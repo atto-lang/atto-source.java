@@ -38,7 +38,7 @@ final class UntrustedActorBorrowBoundaryMatrixTest {
                     pub untrusted actor fnc probe(): void {
                       val Channel<int> ch = Channel.new<int>(1);
                       let Box target = new Box();
-                      val &Box view = rt borrow target;
+                      val borrow Box view = rt borrow target;
                     """ + boundary.statement() + """
                     
                       stdio.println(view.value);

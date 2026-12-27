@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = d3dff47c7238574d7f6822aed25405337b75cf19
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = 187a48f8ee8ee4b8a56db8bdf56c77a44682e89e
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173

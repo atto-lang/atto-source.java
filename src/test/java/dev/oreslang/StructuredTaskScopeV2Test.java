@@ -64,15 +64,22 @@ final class StructuredTaskScopeV2Test {
                 .mimeType(OresLanguage.MIME_TYPE)
                 .build();
 
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
         Throwable failure;
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
+                .out(output)
                 .build()) {
             failure = assertThrows(Throwable.class, () -> context.eval(source));
         }
+        // The stackless ordinary-throw signal reports the stable diagnostic,
+        // not the old human-readable method spelling. Require the exact
+        // signal suffix and ensure the parent never executes past the join.
         assertNotNull(failure.getMessage());
-        assertTrue(failure.getMessage().contains("Option::unwrap"),
+        assertTrue(failure.getMessage().endsWith("GuestOrdinaryThrow: ORES_OPTION_UNWRAP"),
                 failure::getMessage);
+        assertEquals("", output.toString(StandardCharsets.UTF_8),
+                "parent executed after failed structured join");
     }
 
     @Test

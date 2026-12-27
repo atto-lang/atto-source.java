@@ -1,0 +1,5 @@
+// Draft standalone reference, not production runtime evidence.
+// Run: node formal/ReactorLagAccountingReference.mjs
+// Scope: test(runtime): reference monotonic reactor lag and missed-tick accounting. Integrate against actual backend traces before promotion.
+const run = function(assert){function sample(due,now,period){if(![due,now,period].every(Number.isSafeInteger)||period<=0||now<due||due<0)throw Error("invalid monotonic interval");const lag=now-due;const missed=Math.floor(lag/period);const next=due+(missed+1)*period;if(!Number.isSafeInteger(next))throw Error("clock exhausted");return {lag,missed,next}}let a=sample(100,135,10);assert(a.lag===35&&a.missed===3&&a.next===140,"preserve cadence");a=sample(a.next,140,10);assert(a.lag===0&&a.next===150,"no catchup storm");assert(sample(100,100,10).missed===0,"on time");assert(sample(100,135,10).next!==135+10,"negative control: drift");for(const t of [[10,9,1],[10,10,0],[Number.MAX_SAFE_INTEGER,Number.MAX_SAFE_INTEGER,1]]){let rejected=false;try{sample(...t)}catch{rejected=true}assert(rejected,"invalid time")}return {cases:7}};
+console.log(JSON.stringify(run((ok,msg)=>{if(!ok)throw new Error(msg)})));

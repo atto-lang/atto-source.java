@@ -97,8 +97,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
 
     static final class RuntimeWaiterRegistration<T> {
         private final OresFuture<T> owner;
-        private final BiConsumer<? super T, ? super Throwable> callback;
-        private final RuntimeEpochCallback<? super T> epochCallback;
+        private BiConsumer<? super T, ? super Throwable> callback;
+        private RuntimeEpochCallback<? super T> epochCallback;
         private final long epoch;
         private final AtomicBoolean claimed = new AtomicBoolean();
 
@@ -121,12 +121,25 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         }
 
         private void deliver(T value, Throwable failure) {
-            if (epochCallback != null) epochCallback.accept(epoch, value, failure);
-            else callback.accept(value, failure);
+            // The successful claim exclusively owns both fields. Move them
+            // to this stack before invoking arbitrary runtime callback code.
+            // A retained registration must not pin the continuation.
+            var ordinary = callback;
+            var tagged = epochCallback;
+            clearCallback();
+            if (tagged != null) tagged.accept(epoch, value, failure);
+            else ordinary.accept(value, failure);
+        }
+
+        private void clearCallback() {
+            callback = null;
+            epochCallback = null;
         }
 
         boolean detach() {
             boolean detached = claimed.compareAndSet(false, true);
+            // A losing detach cannot clear the delivery winner's callback.
+            if (detached) clearCallback();
             // A concurrent settlement can have already claimed this waiter.
             // Still remove the registration from the producer queue: claiming
             // callback delivery and reclaiming queue retention are separate

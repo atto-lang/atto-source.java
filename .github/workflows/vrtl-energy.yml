@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/vrtl-energy/energy.atto)" = "79cf36b7d21e6268851ecf2ae81e60ab0db50e42"
+          test "$(git hash-object tests/vrtl-energy/energy.atto)" = "f819a64c11e10f36173ba4bb5dc0db61bc298c9f"
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
           version: '25.3'

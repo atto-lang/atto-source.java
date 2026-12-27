@@ -1,0 +1,25 @@
+name: Java stdin lease host
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/StdinLeaseHost.java'
+      - 'verification/stdin-lease/StdinLeaseHostProbe.java'
+      - '.github/workflows/stdin-lease-host.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and Java host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -Xlint:all -Werror -d /tmp/stdin-lease src/main/java/dev/oreslang/runtime/StdinLeaseHost.java verification/stdin-lease/StdinLeaseHostProbe.java
+          java -cp /tmp/stdin-lease dev.oreslang.runtime.StdinLeaseHostProbe

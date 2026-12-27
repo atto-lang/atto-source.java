@@ -1,0 +1,42 @@
+(set-logic QF_LIA)
+; Model of accepted UTF-8 scan steps, not parser/runtime refinement.
+(declare-const n Int)
+(declare-const i Int)
+(declare-const w Int)
+(declare-const k Int)
+(declare-const count Int)
+(define-fun active () Bool
+ (and (<= 0 i) (< i n) (<= n 9223372036854775807)
+      (<= 1 w 4) (<= 0 count i)))
+(define-fun fits () Bool (<= w (- n i)))
+; Every octet in an admitted scalar is in range.
+(push)
+(assert active) (assert fits) (assert (<= 0 k)) (assert (< k w))
+(assert (not (and (<= 0 (+ i k)) (< (+ i k) n))))
+(check-sat)
+(pop)
+; Advancing cannot overflow and strictly decreases the remaining length.
+(push)
+(assert active) (assert fits)
+(assert (not (and (< i (+ i w)) (<= (+ i w) n)
+                  (<= 0 (- n (+ i w))) (< (- n (+ i w)) (- n i)))))
+(check-sat)
+(pop)
+; Counting one scalar preserves count <= consumed bytes and signed range.
+(push)
+(assert active) (assert fits)
+(assert (not (<= 0 (+ count 1) (+ i w) n 9223372036854775807)))
+(check-sat)
+(pop)
+; Mutant: accepting a width without checking remaining length permits OOB.
+(push)
+(assert active) (assert (<= 0 k)) (assert (< k w))
+(assert (>= (+ i k) n))
+(check-sat)
+(pop)
+; Mutant: a zero cursor increment fails to decrease the ranking function.
+(push)
+(assert active) (assert fits)
+(assert (= (- n (+ i 0)) (- n i)))
+(check-sat)
+(pop)

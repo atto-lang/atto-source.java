@@ -53,6 +53,7 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         private final String sourceText;
         private final Ast.Program program;
         private final boolean verifiedLinkedImports;
+        private dev.oreslang.types.TypeChecker.BufferedStdioParkingProof bufferedStdioProof;
         private boolean consumed;
 
         private PrecheckedProgramLease(
@@ -101,6 +102,16 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
             String sourceText,
             Ast.Program program) {
         return openPrecheckedProgram(codeUnitId, sourceText, program, false);
+    }
+
+    /** Host-only, one-shot qualification of a closed source subset; no guest option. */
+    public static PrecheckedProgramScope openClosedBufferedStdio(String codeUnitId, String sourceText) {
+        var proof = dev.oreslang.types.TypeChecker.checkClosedBufferedStdio(
+                dev.oreslang.parser.Parser.parse(sourceText),
+                AttoCheckedI64Profile.select(sourceText, codeUnitId));
+        PrecheckedProgramScope scope = openPrecheckedProgram(codeUnitId, sourceText, proof.program(), false);
+        scope.lease.bufferedStdioProof = proof;
+        return scope;
     }
 
     /** Only the resolved host linker can mint this evidence; a raw AST lease is insufficient. */
@@ -240,7 +251,13 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
             throw new IllegalArgumentException(
                     "ATTO_CHECKED_I64_IMPORT_GRAPH_UNSUPPORTED: imports require profile-checked linking");
         }
-        RootCallTarget evaluator = new OresEvalRootNode(this, program, codeUnitId, checkedI64)
+        var stdioProof = PRECHECKED_PROGRAM.get() == null ? null : PRECHECKED_PROGRAM.get().bufferedStdioProof;
+        // A host lease is not part of Truffle's source cache key. Never allow
+        // this experimental authority to install a reusable cached target.
+        if (stdioProof != null && source.isCached()) {
+            throw new IllegalArgumentException("closed buffered stdio requires uncached source");
+        }
+        RootCallTarget evaluator = new OresEvalRootNode(this, program, codeUnitId, checkedI64, stdioProof)
                 .getCallTarget();
         return new OresInteropRootNode(this, evaluator).getCallTarget();
     }

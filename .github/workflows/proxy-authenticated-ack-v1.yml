@@ -1,0 +1,25 @@
+name: Java authenticated ACK host gate
+on:
+  push:
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*V1.java', 'tools/formal-standalone/Proxy*Ack*Harness.java', '.github/workflows/proxy-authenticated-ack-v1.yml']
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/Proxy*V1.java', 'tools/formal-standalone/Proxy*Ack*Harness.java', '.github/workflows/proxy-authenticated-ack-v1.yml']
+permissions:
+  contents: read
+jobs:
+  ack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: |
+          mkdir -p /tmp/ack
+          javac -Xlint:all -Werror -d /tmp/ack src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java src/main/java/dev/oreslang/runtime/ProxyFramedSessionV1.java src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java tools/formal-standalone/ProxyAckAuthHarness.java tools/formal-standalone/ProxyRoleAckHarness.java
+          java -cp /tmp/ack dev.oreslang.runtime.ProxyAckAuthHarness
+          java -cp /tmp/ack dev.oreslang.runtime.ProxyRoleAckHarness

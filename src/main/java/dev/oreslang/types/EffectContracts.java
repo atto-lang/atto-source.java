@@ -129,34 +129,41 @@ public final class EffectContracts {
             for (Callable def : definitions.values()) {
                 results.put(def.symbol(), enumCopy(def.direct()));
             }
-            // Finite monotonic fixed point works for mutually recursive SCCs as well.
-            boolean changed;
-            do {
-                changed = false;
-                for (Callable def : definitions.values()) {
-                    EnumSet<Effect> acc = enumCopy(def.direct());
-                    for (Call call : def.calls()) {
-                        if (call.callbackParameter()) {
-                            acc.add(Effect.UNKNOWN_CALL); // requires explicit call-site specialization
-                            continue;
-                        }
-                        Set<Effect> from = results.get(call.target());
-                        if (from == null) {
-                            acc.add(Effect.UNKNOWN_CALL); // fail closed across unknown/imported/FFI targets
-                        } else {
-                            if (definitions.get(call.target()).trapsThrow()) {
-                                for (Effect effect : from) if (effect != Effect.THROW) acc.add(effect);
-                            } else {
-                                acc.addAll(from);
-                            }
-                        }
-                    }
-                    if (!acc.equals(results.get(def.symbol()))) {
-                        results.put(def.symbol(), acc);
-                        changed = true;
+            // Traverse reverse edges only when a callee has new facts.
+            // Seed all local unknowns before scheduling the first wave.
+            Map<String, List<String>> callers = new LinkedHashMap<>();
+            for (Callable def : definitions.values()) {
+                for (Call call : def.calls()) {
+                    if (call.callbackParameter() || !definitions.containsKey(call.target())) {
+                        results.get(def.symbol()).add(Effect.UNKNOWN_CALL);
+                    } else {
+                        callers.computeIfAbsent(call.target(), key -> new ArrayList<>()).add(def.symbol());
                     }
                 }
-            } while (changed);
+            }
+            var pending = new java.util.ArrayDeque<String>();
+            var queued = new java.util.HashSet<String>();
+            results.forEach((symbol, row) -> {
+                if (!row.isEmpty()) {
+                    pending.addLast(symbol);
+                    queued.add(symbol);
+                }
+            });
+            while (!pending.isEmpty()) {
+                String symbol = pending.removeFirst();
+                queued.remove(symbol);
+                Set<Effect> exported = results.get(symbol);
+                if (definitions.get(symbol).trapsThrow() && exported.contains(Effect.THROW)) {
+                    // Keep the local row intact for validation and diagnostics.
+                    exported = enumCopy(exported);
+                    exported.remove(Effect.THROW);
+                }
+                for (String caller : callers.getOrDefault(symbol, List.of())) {
+                    if (results.get(caller).addAll(exported) && queued.add(caller)) {
+                        pending.addLast(caller);
+                    }
+                }
+            }
             Map<String, Set<Effect>> immutable = new LinkedHashMap<>();
             results.forEach((key, value) -> immutable.put(key, Collections.unmodifiableSet(enumCopy(value))));
             return Collections.unmodifiableMap(immutable);
