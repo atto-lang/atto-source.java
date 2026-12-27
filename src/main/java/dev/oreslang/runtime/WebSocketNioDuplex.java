@@ -138,6 +138,10 @@ final class WebSocketNioDuplex {
         // Never pass zero to Selector.select: zero means infinite wait.
         long millis = Math.max(1L, (remaining + 999_999L) / 1_000_000L);
         selector.select(millis);
+        // Selection keys are level-triggered and remain in selectedKeys until
+        // removed. Reusing an old key after an EAGAIN/zero-byte I/O result
+        // can otherwise spin on stale readiness instead of parking.
+        selector.selectedKeys().clear();
         requireBeforeDeadline(deadline);
         if (Thread.currentThread().isInterrupted()) {
             throw new ClosedByInterruptException();
@@ -151,7 +155,13 @@ final class WebSocketNioDuplex {
         return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(deadlineMillis);
     }
 
-    static void requireBeforeDeadline(long deadline) throws SocketTimeoutException {
+    static void requireBeforeDeadline(long deadline) throws IOException {
+        // A worker retired/cancelled before it reached select() must not issue
+        // even one new physical read/write because channel readiness happened
+        // to be immediately available. Actor carriers never use this helper.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new ClosedByInterruptException();
+        }
         if (deadline - System.nanoTime() <= 0) {
             throw new SocketTimeoutException("WebSocket NIO absolute deadline expired");
         }
