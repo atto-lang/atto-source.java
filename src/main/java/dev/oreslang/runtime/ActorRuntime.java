@@ -4571,10 +4571,6 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    private boolean enqueueContinuation(ActorCell<?> cell, Runnable continuation) {
-        return enqueueContinuation(cell, cell.codeGeneration, continuation);
-    }
-
     private boolean enqueueContinuation(ActorCell<?> cell, long expectedGeneration,
             Runnable continuation) {
         Objects.requireNonNull(cell, "cell");
@@ -4644,6 +4640,7 @@ public final class ActorRuntime implements AutoCloseable {
                     "suspended source receive requires an executing actor turn");
         }
 
+        final ActorReceiveAdmission.Wake wake;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
             if (cell.sourceReceiveSuspended) {
@@ -4655,6 +4652,9 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException(
                         "only an active user-mail receive may suspend the actor mailbox");
             }
+            if (cell.activeReceivePermit == null)
+                throw new IllegalStateException("suspending DATA receive has no permit");
+            wake = cell.activeReceivePermit.suspend(cell.codeGeneration, cell.activeMail.sequence());
             cell.sourceReceiveSuspended = true;
         }
 
@@ -4671,18 +4671,21 @@ public final class ActorRuntime implements AutoCloseable {
             ActorRuntime runtime = runtimeRef.get();
             ActorCell<?> admittedCell = cellRef.get();
             if (runtime == null || admittedCell == null) return;
-            runtime.resumeSuspendedReceiveFromFuture(admittedCell, failure);
+            runtime.resumeSuspendedReceiveFromFuture(admittedCell, wake, failure);
         });
     }
 
     /** A borrowed producer completion never runs source receive code inline. */
     private void resumeSuspendedReceiveFromFuture(
-            ActorCell<?> cell, Throwable failure) {
-        if (!enqueueContinuation(cell, () -> {
+            ActorCell<?> cell, ActorReceiveAdmission.Wake wake, Throwable failure) {
+        synchronized (cell.lifecycleLock) {
+            if (!cell.matchesReceiveLocked(wake) || !cell.activeReceivePermit.claim(wake)) return;
+        }
+        if (!enqueueContinuation(cell, wake.generation, () -> {
             long completedSequence;
             synchronized (cell.lifecycleLock) {
-                completedSequence = cell.activeMail == null
-                        ? -1L : cell.activeMail.sequence();
+                if (!cell.matchesReceiveLocked(wake) || !cell.activeReceivePermit.consume(wake)) return;
+                completedSequence = wake.sequence;
                 // Waking a suspended receive does NOT retire its logical
                 // invocation. Completion accounting and all synchronous
                 // observer notifications must finish before the DATA permit
@@ -4713,7 +4716,7 @@ public final class ActorRuntime implements AutoCloseable {
         })) {
             boolean failActor = false;
             synchronized (cell.lifecycleLock) {
-                if (!cell.stopped.get() && !cell.finalized) {
+                if (cell.matchesReceiveLocked(wake) && cell.activeReceivePermit.consume(wake)) {
                     cell.sourceReceiveSuspended = false;
                     cell.activeMail = null;
                     failActor = true;
@@ -11558,6 +11561,12 @@ public final class ActorRuntime implements AutoCloseable {
         private ActorReceiveAdmission receiveAdmission;
         /** One live permit in the currently single-writer physical scheduler. */
         private ActorReceiveAdmission.Permit activeReceivePermit;
+
+        private boolean matchesReceiveLocked(ActorReceiveAdmission.Wake wake) {
+            return !stopped.get() && !finalized && sourceReceiveSuspended
+                    && activeReceivePermit != null && activeMail != null
+                    && codeGeneration == wake.generation && activeMail.sequence() == wake.sequence;
+        }
         /**
          * Separate actor-owned receipts: the currently RUNNING callback may
          * coexist with a fully reserved continuation mailbox.
