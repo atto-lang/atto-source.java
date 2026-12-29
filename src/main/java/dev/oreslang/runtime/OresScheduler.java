@@ -766,10 +766,63 @@ public final class OresScheduler implements AutoCloseable {
                 Math.max(0L, remainingNanos), onNotificationDrained);
     }
 
+    /**
+     * Trusted host entry for explicitly independent DATA frames. The caller
+     * supplies state-loan checks and any actor-level carrier serialization.
+     * A full gate returns null without scheduling the task or taking ownership.
+     * A successful admission retains its permit across every TaskRunner await,
+     * including cancellation until both cleanup and notification drain return.
+     */
+    <T> OresFuture<T> tryStartReceive(ActorReceiveAdmission gate, long incarnation,
+                                      Task<T> task, Runnable cleanup) {
+        Objects.requireNonNull(gate, "gate");
+        Objects.requireNonNull(cleanup, "cleanup");
+        ReceiveRetirement debt = new ReceiveRetirement(gate, incarnation);
+        return startAdmitted(task, () -> {
+            cleanup.run(); // failure deliberately retains debt for quarantine
+            debt.retirePhysical();
+        }, null, 0L, debt::drainObservers, debt);
+    }
+
+    private static final class ReceiveRetirement {
+        private final ActorReceiveAdmission gate;
+        private final long incarnation;
+        private ActorReceiveAdmission.Permit permit;
+        private boolean physical, drained;
+
+        ReceiveRetirement(ActorReceiveAdmission gate, long incarnation) {
+            this.gate = gate;
+            this.incarnation = incarnation;
+        }
+
+        synchronized boolean enter() {
+            permit = gate.tryEnter(incarnation);
+            return permit != null;
+        }
+
+        synchronized void retirePhysical() {
+            physical = true;
+            if (drained) permit.close();
+        }
+
+        synchronized void drainObservers() {
+            drained = true;
+            if (physical) permit.close();
+        }
+    }
+
     private <T> OresFuture<T> startAdmitted(
             Task<T> task, Runnable onQuiescent,
             Throwable deadlineFailure, long remainingNanos,
             Runnable onNotificationDrained) {
+        return startAdmitted(task, onQuiescent, deadlineFailure, remainingNanos,
+                onNotificationDrained, null);
+    }
+
+    private <T> OresFuture<T> startAdmitted(
+            Task<T> task, Runnable onQuiescent,
+            Throwable deadlineFailure, long remainingNanos,
+            Runnable onNotificationDrained, ReceiveRetirement receive) {
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(onQuiescent, "onQuiescent");
         Objects.requireNonNull(onNotificationDrained, "onNotificationDrained");
@@ -787,10 +840,12 @@ public final class OresScheduler implements AutoCloseable {
                 }
                 runner.reserveDeadlineSlot();
             }
+            if (receive != null && !receive.enter()) return null;
             try {
                 tasks.add(runner);
                 pendingTerminalNotifications.incrementAndGet();
             } catch (RuntimeException | Error failure) {
+                if (receive != null) receive.permit.close();
                 runner.releaseUnusedDeadlineSlot();
                 throw failure;
             }
