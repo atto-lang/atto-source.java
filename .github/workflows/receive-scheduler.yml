@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ActorReceiveAdmission.java'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ReceiveFrames.java'
       - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
       - 'src/test/java/dev/oreslang/runtime/ReceiveSchedulerTest.java'
       - '.github/workflows/receive-scheduler.yml'
@@ -28,4 +29,4 @@ jobs:
           export PATH="$JAVA_HOME/bin:$PATH"
           mvn -B -ntp -Dtest=dev.oreslang.runtime.ReceiveSchedulerTest -DfailIfNoTests=true test
           report=target/surefire-reports/dev.oreslang.runtime.ReceiveSchedulerTest.txt
-          grep -E 'Tests run: ([7-9]|[1-9][0-9]+), Failures: 0, Errors: 0, Skipped: 0' "$report"
+          grep -E 'Tests run: [1-9][0-9]+, Failures: 0, Errors: 0, Skipped: 0' "$report"
