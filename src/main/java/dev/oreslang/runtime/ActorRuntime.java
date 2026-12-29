@@ -13338,8 +13338,13 @@ public final class ActorRuntime implements AutoCloseable {
                     synchronized (lifecycleLock) {
                         // Stop closes user mail and freezes CONTROL admission
                         // under this same actor lifecycle lock.
-                        if ((stopped.get() && !sourceStopCleanupActive)
-                                || finalized) break;
+                        // A subtree revoker can fence a carrier mid-batch. Let
+                        // the claimed envelope finish, but leave every later one
+                        // queued until rollback reschedules or STOP drains it.
+                        // Keep authenticated STOP cleanup independently eligible.
+                        if (finalized || (stopped.get()
+                                ? !sourceStopCleanupActive
+                                : forceKillFenced)) break;
 
                         // Only scheduler-minted, already-admitted SourceTask
                         // commands may run after STOP. Never consume ordinary
