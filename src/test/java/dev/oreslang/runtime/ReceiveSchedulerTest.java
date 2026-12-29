@@ -6,6 +6,34 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
+    @org.junit.jupiter.api.Test
+    void schedulerCloseDetachesBorrowedProducerAndFencesLateWake() throws Exception {
+        var gate = ActorReceiveAdmission.serial(1);
+        var producer = new OresFuture<Integer>();
+        var turns = new AtomicInteger();
+        var retired = new AtomicInteger();
+        try (var scheduler = new OresScheduler(1)) {
+            var a = scheduler.tryStartReceive(gate, 1, r -> {
+                turns.incrementAndGet();
+                return r.initial() ? OresScheduler.await(producer) : OresScheduler.done(1);
+            }, retired::incrementAndGet);
+            until(() -> producer.pendingRuntimeWaiterCount() == 1);
+            scheduler.close();
+            check(a.isCancelled());
+            check(producer.pendingRuntimeWaiterCount() == 0);
+            check(producer.completeFromRuntime(7));
+            check(turns.get() == 1 && retired.get() == 1);
+            check(gate.activeReceives() == 0);
+            try {
+                scheduler.tryStartReceive(gate, 1, r -> OresScheduler.done(0), retired::incrementAndGet);
+                throw new AssertionError("closed scheduler admitted a new receive");
+            } catch (java.util.concurrent.RejectedExecutionException expected) {
+                check(retired.get() == 1 && gate.activeReceives() == 0);
+            }
+            gate.close();
+        }
+    }
+
     private static void check(boolean ok) {
         if (!ok) throw new AssertionError();
     }
