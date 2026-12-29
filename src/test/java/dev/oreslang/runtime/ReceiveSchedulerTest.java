@@ -7,6 +7,74 @@ import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
     @org.junit.jupiter.api.Test
+    void thousandSuspendedReceivesShareOneWorker() throws Exception {
+        final int count = 1_000;
+        var gate = ActorReceiveAdmission.concurrent(1, count);
+        var producers = new java.util.ArrayList<OresFuture<Integer>>();
+        var results = new java.util.ArrayList<OresFuture<Integer>>();
+        var retired = new AtomicInteger();
+        try (var scheduler = new OresScheduler(1)) {
+            for (int i = 0; i < count; i++) {
+                var producer = new OresFuture<Integer>();
+                producers.add(producer);
+                final int id = i;
+                results.add(scheduler.tryStartReceive(gate, 1, turn -> {
+                    if (turn.initial()) return OresScheduler.await(producer);
+                    check(turn.failure() == null && Integer.valueOf(id).equals(turn.value()));
+                    return OresScheduler.done(id);
+                }, retired::incrementAndGet));
+            }
+            until(() -> producers.stream().allMatch(p -> p.pendingRuntimeWaiterCount() == 1));
+            check(gate.activeReceives() == count && retired.get() == 0);
+            check(scheduler.tryStartReceive(gate, 1, r -> OresScheduler.done(0),
+                    retired::incrementAndGet) == null);
+            check(scheduler.startSync(() -> 42).get(10, TimeUnit.SECONDS) == 42);
+            for (int i = count - 1; i >= 0; i--) {
+                if (i % 7 == 0) check(results.get(i).cancel(false));
+                check(producers.get(i).completeFromRuntime(i));
+            }
+            for (int i = 0; i < count; i++) {
+                if (i % 7 == 0) check(results.get(i).isCancelled());
+                else check(results.get(i).get(10, TimeUnit.SECONDS) == i);
+            }
+            until(() -> gate.activeReceives() == 0);
+            check(retired.get() == count && gate.peakReceives() == count);
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void completedGapsBoundMemoryAndPreserveDrainOrder() {
+        var gate = ActorReceiveAdmission.concurrent(1, 1000);
+        var frames = new ReceiveFrames<Integer>(1000);
+        var wakes = new ActorReceiveAdmission.Wake[1000];
+        for (int i = 0; i < wakes.length; i++) {
+            frames.enter(i, i, gate, 1);
+            check(frames.mail() == i);
+            wakes[i] = frames.suspend(1, i);
+            frames.returned(i);
+            check(frames.mail() == null);
+        }
+        for (int i = 999; i >= 0; i--) {
+            check(!frames.available());
+            check(frames.claim(wakes[i]) && !frames.claim(wakes[i]));
+            check(frames.consume(wakes[i]) && !frames.consume(wakes[i]));
+            check(frames.account(i) == (i == 0 ? 999 : -1));
+            frames.retire(i);
+            check(!frames.claim(wakes[i]));
+        }
+        check(frames.empty() && frames.available());
+        frames.enter(1000, 1000, gate, 1);
+        var last = frames.suspend(1, 1000);
+        frames.returned(1000);
+        gate.fence();
+        check(gate.activeReceives() == 1);
+        frames.retireAll();
+        check(!frames.claim(last) && gate.activeReceives() == 0);
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
     void schedulerCloseDetachesBorrowedProducerAndFencesLateWake() throws Exception {
         var gate = ActorReceiveAdmission.serial(1);
         var producer = new OresFuture<Integer>();
@@ -198,6 +266,42 @@ final class ReceiveSchedulerTest {
             check(second.completeFromRuntime(2));
             drain.get(10, TimeUnit.SECONDS);
             check(received.get() == 2);
+        }
+    }
+    @org.junit.jupiter.api.Test
+    void sharedHostOverlapsSuspensionsWithoutSkippingDrainGaps() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var oldest = new OresFuture<Integer>();
+            var later = new OresFuture<Integer>();
+            var last = new OresFuture<Integer>();
+            var received = new AtomicInteger();
+            var ref = runtime.<Integer>spawnShared(() -> new ActorRuntime.IndependentReceives<Integer>() {
+                @Override public int receiveWindow() { return 3; }
+
+                @Override public void onMessage(Integer message, ActorRuntime.ActorContext<Integer> ctx) {
+                    check(ctx.currentMail().orElseThrow().sequence() == message.longValue());
+                    check(received.getAndIncrement() == message);
+                    if (message == 0) runtime.suspendCurrentUserMailboxUntil(oldest);
+                    if (message == 1) runtime.suspendCurrentUserMailboxUntil(later);
+                    // Message 2 completes synchronously while 0 and 1 are parked.
+                    if (message == 3) runtime.suspendCurrentUserMailboxUntil(last);
+                }
+            });
+            ref.send(0);
+            ref.send(1);
+            ref.send(2);
+            var prefix = ref.drain();
+            ref.send(3);
+            var all = ref.drain();
+            until(() -> received.get() == 3);
+            check(!prefix.isDone() && !all.isDone());
+            check(later.completeFromRuntime(1));
+            check(oldest.completeFromRuntime(0));
+            prefix.get(10, TimeUnit.SECONDS);
+            until(() -> last.pendingRuntimeWaiterCount() == 1);
+            check(received.get() == 4 && !all.isDone());
+            check(last.completeFromRuntime(3));
+            all.get(10, TimeUnit.SECONDS);
         }
     }
 }
