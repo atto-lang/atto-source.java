@@ -1,6 +1,6 @@
 # Java binding for shared sharded counters
 
-Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/2c1b75c370f30aadc93e80fc9df2eb0db6e3bde8/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
+Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/0bd29045bf9d2c2991a7c3ce70371750358e11af/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
 
 Use `new_u64(width)` or `automatic_u64()` for a `ShardedCounter<u64>`.
 Call `counter.add(1u64)` with a typed delta and `value_u64(counter)` to

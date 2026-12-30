@@ -10644,9 +10644,10 @@ public final class OresEvalRootNode extends RootNode {
                 // Borrow/take alter compiler ownership state, not the JVM handle.
                 case "borrow", "take" -> value;
                 case "copy!!" -> {
-                    if (!(value instanceof Long || value instanceof Boolean)) {
+                    if (!(value instanceof Long || value instanceof Boolean
+                            || value instanceof Double || value instanceof Ast.UInt64)) {
                         throw new IllegalStateException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int or bool value");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, u64, float or bool value");
                     }
                     yield value;
                 }

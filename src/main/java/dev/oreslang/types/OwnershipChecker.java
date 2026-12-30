@@ -4210,6 +4210,11 @@ public final class OwnershipChecker {
                 concreteReceiver = receiverValue.type.isBorrow()
                         ? receiverValue.type.borrowedTarget() : receiverValue.type;
             }
+            Ast.TypeRef scalarResult = counterScalarResult(call, scope);
+            if (scalarResult != null) {
+                for (Ast.Expr arg : call.arguments()) checkExpr(arg, scope, false);
+                return new ValueInfo(scalarResult, ValueKind.COPY, null);
+            }
             // Do not let a chained factory call or a projected mutex receiver
             // evade the nested-lock gate above, which handles named locals.
             // TypeChecker already recognizes these builtin receiver types.
@@ -6888,10 +6893,31 @@ public final class OwnershipChecker {
         return null;
     }
 
+    // The type checker has checked argument types. Only built-in operations
+    // on a resolved local can witness an independent scalar for set ... <-.
+    private Ast.TypeRef counterScalarResult(Ast.CallExpr call, Scope scope) {
+        if (!(call.callee() instanceof Ast.MemberExpr member)
+                || !(member.receiver() instanceof Ast.NameExpr local)
+                || call.typeArgumentsPresent()) return null;
+        VarState binding = scope.lookup(local.name());
+        if (binding == null || binding.type == null || binding.type.isBorrow()) return null;
+        Ast.TypeRef type = binding.type;
+        if (findClass(type.name()) != null || hasLocalTypeAliasNamed(type.name())) return null;
+        if (type.name().equals("ShardedCounter") && isShardedCounterType(type)
+                && ((member.member().equals("load_shard") && call.arguments().size() == 1)
+                    || (member.member().equals("value") && call.arguments().isEmpty()))) {
+            return type.arguments().getFirst();
+        }
+        if (type.equals(Ast.TypeRef.simple("u64")) && member.member().equals("wrapping_add")
+                && call.arguments().size() == 1) return type;
+        return null;
+    }
+
     // This deliberately small proof cannot turn an inferred placeholder or
     // an alias into a Copy witness. checkExpr already checks all live reads.
     private Ast.TypeRef provenComputedCopyType(Ast.Expr expr, Scope scope, int depth) {
         if (depth > 64) return null;
+        if (expr instanceof Ast.CallExpr call) return counterScalarResult(call, scope);
         if (expr instanceof Ast.LiteralExpr || expr instanceof Ast.NameExpr) {
             Ast.TypeRef type = syntacticType(expr, scope);
             return isPrimitiveCopyType(type) && isCopyType(type) ? type : null;

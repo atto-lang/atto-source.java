@@ -100,6 +100,29 @@ final class ShardedCounterGuestTest {
     }
 
     @Test
+    void explicitUpdatesCopyScalarsIndependentlyOfTheCounter() throws Exception {
+        assertEquals("9223372036854775808|1.25", run(main("""
+                val c = new ShardedCounter<u64>(1);
+                val f = new ShardedCounter<float>(1);
+                c.add(9223372036854775808u64);
+                f.add(1.25);
+                let n = 0u64;
+                let sum = 0.0;
+                set n <- n.wrapping_add(c.load_shard(0));
+                set sum <- sum + f.load_shard(0);
+                c.add(1u64);
+                f.add(2.0);
+                stdio.stdout.write(n);
+                stdio.stdout.write("|");
+                stdio.stdout.write(sum);
+                """), "STDOUT,SHARED_MEMORY"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(main("""
+                val c = new ShardedCounter<u64>(1);
+                val duplicate = copy!! c;
+                """)));
+    }
+
+    @Test
     void unsignedSamplesKeepTheirWidthInArithmeticAndStrictCalls() throws Exception {
         OresCompiler.parseAndTypeCheckStrictAtto("""
                 pub fnc sample(ShardedCounter<u64> c): u64 {

@@ -5344,9 +5344,10 @@ public final class TypeChecker {
                 }
                 case "copy!!" -> {
                     if (operand != Primitive.INT && operand != Primitive.BOOL
+                            && operand != Primitive.FLOAT && !U64.equals(operand)
                             && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int or bool value");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, u64, float or bool value");
                     }
                     yield operand;
                 }

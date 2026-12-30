@@ -7327,7 +7327,7 @@ public final class Parser {
                 value = rhs;
             } else {
                 // Nonliteral scalar transfer reuses the proven independent-value
-                // copy!! lane (int/bool only). Keep the declaration arrow pilot
+                // copy!! lane (int/u64/float/bool). Keep the declaration arrow pilot
                 // unchanged; no affine or nominal transfer is granted here.
                 value = rhs instanceof Ast.LiteralExpr literal
                         && (literal.value() instanceof Long || literal.value() instanceof Boolean)
