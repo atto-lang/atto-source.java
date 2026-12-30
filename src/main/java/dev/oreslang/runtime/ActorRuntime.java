@@ -4671,19 +4671,35 @@ public final class ActorRuntime implements AutoCloseable {
      * requesting it. Freeze only detached state on the owning carrier, with
      * no I/O, suspension or non-DATA loans. A thrown failure fails the actor.
      * Capturing an image does not acknowledge durable publication.
+     * Only CAPTURE grants permission to snapshot. Abort outcomes run with
+     * peers still live and must not access their state.
      */
-    void checkpointCurrentReceive(Runnable freeze) {
+    ReceiveFrames.Checkpoint checkpointCurrentReceive(long timeoutNanos,
+            java.util.function.Consumer<ReceiveFrames.Decision> onDecision) {
         requireCallerRuntimeAffinity("checkpoint current actor receive");
         ActorCell<?> cell = currentActor.get();
         if (cell == null || !cell.trustedFactory || cell.kind != ActorKind.SHARED
                 || cell.policy.adversarial() || cell.codeActorType != null)
             throw new SecurityException("checkpoint requires a trusted shared host receive");
+        ReceiveFrames.Checkpoint request;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
+            if (cell.pendingUpgrade != null || cell.runningUpgrade != null || cell.endRequested)
+                throw new ReceiveFrames.Busy();
             var mail = cell.receives.mail();
             if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
-            cell.receives.requestCheckpoint(cell.codeGeneration, mail.sequence(), freeze);
+            request = cell.receives.requestCheckpoint(cell.codeGeneration, mail.sequence(),
+                    timeoutNanos, onDecision);
         }
+        request.arm(() -> {
+            ActorReceiveAdmission.Wake wake;
+            synchronized (cell.lifecycleLock) {
+                if (cell.stopped.get() || cell.finalized) return;
+                wake = cell.receives.pollCheckpoint(request);
+            }
+            if (wake != null) resumeSuspendedReceiveFromFuture(cell, wake, null);
+        });
+        return request;
     }
 
     /** A borrowed producer completion never runs source receive code inline. */

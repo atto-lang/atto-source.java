@@ -29,21 +29,89 @@ final class ReceiveFrames<M> {
     private long processed = -1;
     private Frame<M> current;
 
-    // The requesting frame retains its permit and its gap in drain accounting.
-    // Only the owning carrier polls after a successful envelope return.
+    enum Decision { CAPTURE, CANCELLED, TIMED_OUT, TIMER_FAILED }
+
+    static final class Busy extends IllegalStateException {
+        Busy() { super("checkpoint or upgrade already pending"); }
+    }
+
+    /** Detached cancellation handle. Completion only requests an owning-lane turn. */
+    static final class Checkpoint {
+        private final long start = System.nanoTime();
+        private final long budget;
+        private final OresFuture<Void> timer;
+        private Decision decision;
+        private boolean closed;
+
+        private Checkpoint(long timeoutNanos) {
+            if (timeoutNanos <= 0) throw new IllegalArgumentException("positive checkpoint budget required");
+            budget = timeoutNanos;
+            timer = new OresTimers().afterNanos(timeoutNanos);
+        }
+
+        void arm(Runnable signal) {
+            timer.whenCompleteRuntime((ignored, failure) -> {
+                synchronized (this) {
+                    if (closed) return;
+                    if (decision == null)
+                        decision = failure == null ? Decision.TIMED_OUT : Decision.TIMER_FAILED;
+                }
+                signal.run();
+            });
+        }
+
+        boolean cancel() {
+            synchronized (this) {
+                if (closed || decision != null || expired()) return false;
+                decision = Decision.CANCELLED;
+            }
+            timer.cancel(false);
+            return true;
+        }
+
+        private boolean expired() { return System.nanoTime() - start >= budget; }
+
+        synchronized boolean aborting() { return decision != null || expired(); }
+
+        // Claim at consumption, even when the successful wake was queued earlier.
+        private Decision finish() {
+            synchronized (this) {
+                if (closed) throw new IllegalStateException("checkpoint already retired");
+                closed = true;
+                if (decision == null) decision = expired() ? Decision.TIMED_OUT : Decision.CAPTURE;
+            }
+            timer.cancel(false);
+            return decision;
+        }
+    }
+
     private ActorReceiveAdmission.Wake checkpoint;
-    private Runnable freeze;
+    private Checkpoint ticket;
+    private java.util.function.Consumer<Decision> freeze;
     private boolean dispatched;
 
-    void requestCheckpoint(long generation, long sequence, Runnable capture) {
+    Checkpoint requestCheckpoint(long generation, long sequence, long timeoutNanos,
+                                 java.util.function.Consumer<Decision> capture) {
         java.util.Objects.requireNonNull(capture);
-        if (checkpoint != null) throw new IllegalStateException("checkpoint already pending");
-        checkpoint = suspend(generation, sequence);
+        if (checkpoint != null) throw new Busy();
+        var request = new Checkpoint(timeoutNanos);
+        try {
+            checkpoint = suspend(generation, sequence);
+        } catch (RuntimeException | Error ex) {
+            request.finish();
+            throw ex;
+        }
+        ticket = request;
         freeze = capture;
+        return request;
+    }
+
+    ActorReceiveAdmission.Wake pollCheckpoint(Checkpoint expected) {
+        return expected == ticket ? pollCheckpoint() : null;
     }
 
     ActorReceiveAdmission.Wake pollCheckpoint() {
-        if (checkpoint == null || dispatched || live.size() != 1) return null;
+        if (checkpoint == null || dispatched || (live.size() != 1 && !ticket.aborting())) return null;
         dispatched = true;
         return checkpoint;
     }
@@ -54,11 +122,15 @@ final class ReceiveFrames<M> {
         if (!dispatched || frame == null || frame.parked || freeze == null)
             throw new IllegalStateException("invalid checkpoint wake");
         var action = freeze;
+        var decision = ticket.finish();
+        ticket = null;
         freeze = null;
-        return action;
+        return () -> action.accept(decision);
     }
 
     private void clearCheckpoint() {
+        if (ticket != null) ticket.finish();
+        ticket = null;
         checkpoint = null;
         freeze = null;
         dispatched = false;

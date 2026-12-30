@@ -7,6 +7,72 @@ import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
     @org.junit.jupiter.api.Test
+    void checkpointAbortReopensDataWithoutRetiringPeer() throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            var frames = new ReceiveFrames<Integer>(4);
+            var gate = ActorReceiveAdmission.concurrent(1, 4);
+            frames.enter(0, 0, gate, 1);
+            var peer = frames.suspend(1, 0);
+            frames.returned(0);
+            frames.enter(1, 1, gate, 1);
+            var decisions = new AtomicInteger();
+            var ticket = frames.requestCheckpoint(1, 1,
+                    cancel ? TimeUnit.SECONDS.toNanos(30) : 1L, d -> {
+                check(d == (cancel ? ReceiveFrames.Decision.CANCELLED : ReceiveFrames.Decision.TIMED_OUT));
+                decisions.incrementAndGet();
+            });
+            try {
+                frames.requestCheckpoint(1, 1, 1, d -> {});
+                throw new AssertionError("duplicate checkpoint");
+            } catch (ReceiveFrames.Busy expected) { }
+            frames.returned(1);
+            var signal = new CountDownLatch(1);
+            ticket.arm(signal::countDown);
+            if (cancel) check(ticket.cancel());
+            await(signal);
+            check(!ticket.cancel() && !frames.available());
+            var wake = frames.pollCheckpoint(ticket);
+            check(wake != null && frames.claim(wake) && frames.consume(wake));
+            frames.takeCapture(wake).run();
+            check(decisions.get() == 1 && frames.account(1) == -1);
+            frames.retire(1);
+            check(frames.available() && frames.parked(0) && gate.activeReceives() == 1);
+            frames.enter(2, 2, gate, 1);
+            frames.returned(2);
+            check(frames.account(2) == -1);
+            frames.retire(2);
+            check(frames.claim(peer) && frames.consume(peer));
+            check(frames.account(0) == 2);
+            frames.retire(0);
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void cancellationWinsUntilCaptureClaimAndCannotAffectReplacement() {
+        var frames = new ReceiveFrames<Integer>(1);
+        var gate = ActorReceiveAdmission.serial(1);
+        ReceiveFrames.Checkpoint previous = null;
+        for (int i = 0; i < 1000; i++) {
+            frames.enter(i, i, gate, 1);
+            var ticket = frames.requestCheckpoint(1, i, TimeUnit.SECONDS.toNanos(30),
+                    d -> check(d == ReceiveFrames.Decision.CANCELLED));
+            frames.returned(i);
+            if (previous != null) check(frames.pollCheckpoint(previous) == null);
+            var wake = frames.pollCheckpoint();
+            check(frames.claim(wake));
+            ticket.arm(() -> check(frames.pollCheckpoint(ticket) == null));
+            check(ticket.cancel());
+            check(frames.consume(wake));
+            frames.takeCapture(wake).run();
+            check(!ticket.cancel() && frames.account(i) == i);
+            frames.retire(i);
+            previous = ticket;
+        }
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
     void selfCheckpointWaitsForPeersButKeepsItsOwnPermit() {
         for (int window : new int[]{1, 4}) {
             var gate = ActorReceiveAdmission.concurrent(1, window);
@@ -19,7 +85,10 @@ final class ReceiveSchedulerTest {
                     var peer = frames.suspend(1, sequence);
                     frames.returned(sequence);
                     frames.enter(sequence + 1, 2, gate, 1);
-                    frames.requestCheckpoint(1, sequence + 1, count::incrementAndGet);
+                    frames.requestCheckpoint(1, sequence + 1, TimeUnit.SECONDS.toNanos(10), d -> {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        count.incrementAndGet();
+                    });
                     frames.returned(sequence + 1);
                     check(!frames.available() && frames.pollCheckpoint() == null);
                     check(frames.claim(peer) && frames.consume(peer));
@@ -28,7 +97,10 @@ final class ReceiveSchedulerTest {
                     frames.retire(sequence++);
                 } else {
                     frames.enter(sequence, 1, gate, 1);
-                    frames.requestCheckpoint(1, sequence, count::incrementAndGet);
+                    frames.requestCheckpoint(1, sequence, TimeUnit.SECONDS.toNanos(10), d -> {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        count.incrementAndGet();
+                    });
                     frames.returned(sequence);
                 }
                 var wake = frames.pollCheckpoint();
@@ -52,7 +124,7 @@ final class ReceiveSchedulerTest {
         var frames = new ReceiveFrames<Integer>(1);
         var gate = ActorReceiveAdmission.serial(1);
         frames.enter(0, 1, gate, 1);
-        frames.requestCheckpoint(1, 0, () -> { throw new AssertionError(); });
+        frames.requestCheckpoint(1, 0, TimeUnit.SECONDS.toNanos(10), d -> { throw new AssertionError(); });
         frames.returned(0);
         var wake = frames.pollCheckpoint();
         check(frames.claim(wake));
@@ -475,7 +547,8 @@ final class ReceiveSchedulerTest {
                     if (message == 0) {
                         runtime.suspendCurrentUserMailboxUntil(peer);
                     } else if (message == 1) {
-                        runtime.checkpointCurrentReceive(() -> {
+                        runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                            check(d == ReceiveFrames.Decision.CAPTURE);
                             check(!concurrent || peer.isDone());
                             check(phase.compareAndSet(1, 2));
                         });
@@ -503,6 +576,43 @@ final class ReceiveSchedulerTest {
                     check(peer.completeFromRuntime(0));
                 }
                 all.get(10, TimeUnit.SECONDS);
+                check(phase.get() == 3);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void laterMessageCanResolveOlderPeerAfterCheckpointAbort() throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            try (var runtime = new ActorRuntime()) {
+                var peer = new OresFuture<Integer>();
+                var phase = new AtomicInteger();
+                var ref = runtime.<Integer>spawnShared(() -> new ActorRuntime.IndependentReceives<Integer>() {
+                    @Override public int receiveWindow() { return 4; }
+
+                    @Override public void onMessage(Integer m, ActorRuntime.ActorContext<Integer> ctx) {
+                        if (m == 0) {
+                            runtime.suspendCurrentUserMailboxUntil(peer);
+                        } else if (m == 1) {
+                            var ticket = runtime.checkpointCurrentReceive(
+                                    cancel ? TimeUnit.SECONDS.toNanos(30) : TimeUnit.MILLISECONDS.toNanos(5),
+                                    decision -> {
+                                        check(decision == (cancel ? ReceiveFrames.Decision.CANCELLED
+                                                : ReceiveFrames.Decision.TIMED_OUT));
+                                        check(!peer.isDone() && phase.compareAndSet(1, 2));
+                                    });
+                            if (cancel) check(ticket.cancel());
+                            check(phase.compareAndSet(0, 1));
+                        } else {
+                            check(phase.compareAndSet(2, 3));
+                            check(peer.completeFromRuntime(1));
+                        }
+                    }
+                });
+                ref.send(0);
+                ref.send(1);
+                ref.send(2);
+                ref.drain().get(10, TimeUnit.SECONDS);
                 check(phase.get() == 3);
             }
         }
