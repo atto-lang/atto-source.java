@@ -1,0 +1,17 @@
+// expect-exit: 42
+import module text_convert from "atto.alloc/text_convert";
+import module text_fmt from "atto.alloc/text_fmt";
+
+pub fnc main(): int {
+  val String minimum = "-9223372036854775808";
+  val String overflow = "9223372036854775808";
+  val String truth = "true";
+  if text_fmt.format_int(-9223372036854775807 - 1) != minimum do return 1; fi
+  if text_fmt.format_int(42) != "42" do return 2; fi
+  if text_fmt.format_bool(false) != "false" do return 3; fi
+  val parsed = text_convert.try_int_from_string(borrow! minimum);
+  if parsed.unwrap_or(0) != -9223372036854775807 - 1 do return 4; fi
+  if !text_convert.try_int_from_string(borrow! overflow).is_err() do return 5; fi
+  if !text_convert.try_bool_from_string(borrow! truth).unwrap_or(false) do return 6; fi
+  return 42;
+}

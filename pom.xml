@@ -105,6 +105,8 @@
           <include>box.atto</include>
           <include>vec.atto</include>
           <include>string.atto</include>
+          <include>text_convert.atto</include>
+          <include>text_fmt.atto</include>
           <include>budget_growth_v2.atto</include>
         </includes>
       </resource>
@@ -112,12 +114,30 @@
       <resource>
         <directory>stdlib/core</directory>
         <targetPath>dev/oreslang/lib/core</targetPath>
-        <includes><include>utf8_width_v1.atto</include></includes>
+        <includes>
+          <include>utf8_width_v1.atto</include>
+          <include>borrow_ranges.atto</include>
+          <include>byte_budget.atto</include>
+        </includes>
+      </resource>
+      <resource>
+        <directory>stdlib/policy/core</directory>
+        <targetPath>dev/oreslang/lib/core</targetPath>
+        <includes><include>arena_limits.atto</include></includes>
+      </resource>
+      <resource>
+        <directory>stdlib/policy/alloc</directory>
+        <targetPath>dev/oreslang/lib/alloc</targetPath>
+        <includes><include>arena_lifecycle.atto</include></includes>
       </resource>
       <resource>
         <directory>stdlib/std</directory>
         <targetPath>dev/oreslang/lib/std</targetPath>
-        <includes><include>html_text_width_v1.atto</include></includes>
+        <includes>
+          <include>html_text_width_v1.atto</include>
+          <include>fs_text_policy.atto</include>
+          <include>stream_watermarks.atto</include>
+        </includes>
       </resource>
       <!-- The alloc tier has a separate closed, compiler-owned registry. -->
       <resource>
