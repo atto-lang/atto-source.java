@@ -2,10 +2,11 @@
 // field model. NOT sealed handle_state, WAL, disk storage or a TCP server.
 // A production version must replace direct fields with sealed state loans.
 define actor KvShardSmoke as
-  let Map<string,int> values;
+  let mut Map<string,int> values;
 
   on_start(): void {
-    self.values = ~map<string,int>();
+    val mut initial: Map<string,int> = Map.of();
+    set self.values <- take! initial;
     return;
   }
 

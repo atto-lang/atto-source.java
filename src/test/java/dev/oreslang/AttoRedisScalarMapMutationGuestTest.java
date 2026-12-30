@@ -46,12 +46,12 @@ final class AttoRedisScalarMapMutationGuestTest {
         assertThrows(IllegalArgumentException.class, () ->
                 OresCompiler.parseAndTypeCheck(
                         "pub fnc main(): void {"
-                        + "let Map<string,int> db = ~map<string,int>(); "
+                        + "let mut db: Map<string,int> = Map.of(); "
                         + "db.set(4, 12); return; }"));
         assertThrows(IllegalArgumentException.class, () ->
                 OresCompiler.parseAndTypeCheck(
                         "pub fnc main(): void {"
-                        + "let Map<string,int> db = ~map<string,int>(); "
+                        + "let mut db: Map<string,int> = Map.of(); "
                         + "db.set(\"k\", \"wrong\"); return; }"));
     }
     @Test
@@ -79,13 +79,13 @@ final class AttoRedisScalarMapMutationGuestTest {
     void atomicOptionalLookupPreservesPresentAbsentAcrossDelete() throws Exception {
         String src = """
                 pub fnc main(): int {
-                  let Map<string,int> db = ~map<string,int>();
-                  if db.get_optional("missing").is_some() then return 1; fi
+                  let mut db: Map<string,int> = Map.of();
+                  if db.get_optional("missing").is_some() do return 1; fi
                   db.set("key", 41);
                   val found = db.get_optional("key");
-                  if found.is_none() then return 2; fi
+                  if found.is_none() do return 2; fi
                   db.delete("key");
-                  if db.get_optional("key").is_some() then return 3; fi
+                  if db.get_optional("key").is_some() do return 3; fi
                   return found.unwrap() + 1;
                 }
                 """;

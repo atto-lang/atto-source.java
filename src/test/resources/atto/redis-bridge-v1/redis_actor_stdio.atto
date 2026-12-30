@@ -5,13 +5,14 @@
 // TODO: migrate legacy fields to sealed state{} + critical handle_state once
 // the exact compiler/runtime branch executes that contract.
 define actor RedisKvActor as
-  let Map<string,string> values;
+  let mut Map<string,string> values;
   let string operation = "";
   let string key = "";
   let int phase = 0;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val mut initial: Map<string,string> = Map.of();
+    set self.values <- take! initial;
     return;
   }
 

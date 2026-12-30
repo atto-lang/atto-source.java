@@ -6,10 +6,11 @@
 // Optimized reply ABI: one actor output per command. VALUE:<lowercase hex>
 // is only a transport envelope; bounded NIO2 codec validates and emits RESP.
 define actor FramedNioKvActor as
-  let Map<string,string> values;
+  let mut Map<string,string> values;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val mut initial: Map<string,string> = Map.of();
+    set self.values <- take! initial;
     return;
   }
 

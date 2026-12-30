@@ -5,10 +5,11 @@
 // One reply tuple per command (status, hex-payload); no GET double-mail.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
 define actor FramedNioKvActor as
-  let Map<string,string> values;
+  let mut Map<string,string> values;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val mut initial: Map<string,string> = Map.of();
+    set self.values <- take! initial;
     return;
   }
 

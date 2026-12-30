@@ -2,12 +2,12 @@
 // Compile+run with the Java/GraalVM Map mutation candidate.
 // Not persistent, actor-concurrent, or a TCP server yet.
 pub fnc main(): int {
-    let Map<string,int> db = ~map<string,int>();
+    let mut db: Map<string,int> = Map.of();
     db.set("answer", 41);
     val int value = db["answer"];
     val bool removed = db.delete("answer");
-    if removed then
-        if db.size eq 0 then
+    if removed do
+        if db.size eq 0 do
             return value + 1;
         fi
     fi

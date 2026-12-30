@@ -3,9 +3,10 @@
 // Only exact RESP2 commands: PING, GET answer, SET answer 41, DEL answer, QUIT.
 // One client per run; finite 128-byte prefix framing; no WAL or production claim.
 define actor NativeNioKvActor as
-  let Map<string,string> values;
+  let mut Map<string,string> values;
   on_start(): void {
-    self.values = ~map<string,string>();
+    val mut initial: Map<string,string> = Map.of();
+    set self.values <- take! initial;
     return;
   }
   receive(ActorMail<string> mail): void {

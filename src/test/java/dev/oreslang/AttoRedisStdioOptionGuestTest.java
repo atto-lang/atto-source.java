@@ -43,7 +43,7 @@ final class AttoRedisStdioOptionGuestTest {
     void stringMapDistinguishesMissingAndEmptyInsideRealGuest() throws Exception {
         String source = """
                 pub routine main(): void {
-                  let Map<string,string> kv = ~map<string,string>();
+                  let mut kv: Map<string,string> = Map.of();
                   stdio.println(kv.get_optional("a").is_none());
                   kv.set("a", "");
                   stdio.println(kv.get_optional("a").is_none());
