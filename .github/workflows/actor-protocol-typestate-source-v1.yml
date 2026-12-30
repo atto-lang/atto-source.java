@@ -12,6 +12,7 @@ on:
       - 'src/main/java/dev/oreslang/compiler/IncrementalCompiler.java'
       - 'src/main/java/dev/oreslang/parser/Parser.java'
       - 'src/test/java/dev/oreslang/ActorProtocolTypestateV1Test.java'
+      - 'src/test/resources/actor-protocol-typestate-v1/**'
       - 'src/test/java/dev/oreslang/ActorProtocolNominalResolverV1Test.java'
       - 'src/test/java/dev/oreslang/ActorProtocolOptimizerContractTest.java'
       - 'src/test/java/dev/oreslang/ActorProtocolIncrementalAbiTest.java'

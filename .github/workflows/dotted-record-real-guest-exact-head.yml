@@ -7,6 +7,7 @@ on:
       - 'src/test/java/dev/oreslang/RecursiveRecordParserTest.java'
       - 'tools/ci/DottedRecordReceipt.java'
       - '.github/workflows/dotted-record-real-guest-exact-head.yml'
+      - 'tools/ci/VerifyDottedRecordReports.java'
 permissions:
   contents: read
 jobs:
@@ -31,6 +32,12 @@ jobs:
         with:
           distribution: graalvm
           java-version: '25'
+      - name: Compile and self-test receipt verifier
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tools/ci/VerifyDottedRecordReports.java)" = 36e2940d8cd2f467374d316e96e1536783f7731a
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" tools/ci/VerifyDottedRecordReports.java
+          java -cp "$RUNNER_TEMP" VerifyDottedRecordReports --self-test
       - name: Execute actual guest and production parser regressions
         run: mvn -B -ntp -DfailIfNoTests=true -Dtest=DottedRecordGuestTest,RecursiveRecordParserTest clean test
       - name: Require every named guest and parser case with no failures or skips

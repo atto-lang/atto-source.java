@@ -499,7 +499,7 @@ public final class CapabilityChecker {
                 return;
             }
             if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail",
-                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate").contains(runtime.operation())) {
+                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate", Ast.VerifiedI64.CHECK_REFINEMENT).contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");
             }

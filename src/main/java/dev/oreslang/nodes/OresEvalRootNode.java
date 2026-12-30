@@ -31,6 +31,7 @@ import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
+import dev.oreslang.runtime.BoundedQueueRuntime;
 import dev.oreslang.runtime.CountedTaskSelection;
 import dev.oreslang.runtime.OresKeyedMap;
 import dev.oreslang.runtime.Awaitable;
@@ -3606,6 +3607,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 if (call.callee() instanceof Ast.NameExpr name
                         && !functionNameBoundLocally(name.name())) {
+                    // This scan has no lexical environment. An ambiguous
+                    // file name may be shadowed by a method or local. Keep
+                    // the resumable path and let real call resolution decide.
+                    if (ambiguousFunctions.contains(name.name())) return true;
                     ImportedBinding sourceImport = unshadowedImport(name.name());
                     if (sourceImport != null
                             && sourceImport.declaration().kind() == Ast.ImportKind.FUNCTION) {
@@ -7030,12 +7035,14 @@ public final class OresEvalRootNode extends RootNode {
                 return;
             }
 
-            if (runtime.arguments().size() != 1) {
+            boolean refinement = runtime.operation().equals(Ast.VerifiedI64.CHECK_REFINEMENT);
+            if (runtime.arguments().size() != (refinement ? 3 : 1)) {
                 continuation.accept(
                         task,
                         null,
                         new IllegalArgumentException(
-                                "rt " + runtime.operation() + " expects exactly one argument"));
+                                "rt " + runtime.operation() + " expects exactly "
+                                        + (refinement ? "three arguments" : "one argument")));
                 return;
             }
             evalSuspendableExpr(
@@ -7060,9 +7067,11 @@ public final class OresEvalRootNode extends RootNode {
                         try {
                             continuation.accept(
                                     t,
-                                    runtime.operation().equals("workflow_request")
-                                            ? submitWorkflowGuestIntrinsic(value, env)
-                                            : applyScopedMapOwnership(runtime, value, env),
+                                    switch (runtime.operation()) {
+                                        case Ast.VerifiedI64.CHECK_REFINEMENT -> checkedRefinement(runtime, value);
+                                        case "workflow_request" -> submitWorkflowGuestIntrinsic(value, env);
+                                        default -> applyScopedMapOwnership(runtime, value, env);
+                                    },
                                     null);
                         } catch (RuntimeException | Error ownershipFailure) {
                             continuation.accept(t, null, ownershipFailure);
@@ -7675,6 +7684,10 @@ public final class OresEvalRootNode extends RootNode {
             Ast.MemberExpr member =
                     (Ast.MemberExpr) call.callee();
 
+            if (receiver instanceof BoundedQueueFactory factory) {
+                return invokableInvocation(values -> factory.create(call, member.member(), values), args);
+            }
+
             if (receiver instanceof OptionValue option
                     && member.member().equals("unwrap_all")) {
                 int depth = checkedOptionDepth(call);
@@ -8073,6 +8086,7 @@ public final class OresEvalRootNode extends RootNode {
                 case "!" -> !truth(value);
                 case "~" -> ~integralLong(value);
                 case "-" -> negate(value);
+                case Ast.VerifiedI64.CHECK_I32 -> checkedI32(integralLong(value));
                 default -> throw new IllegalArgumentException(
                         "unsupported unary operator " + operator);
             };
@@ -10009,6 +10023,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 List<Object> args = evaluateArguments(call.arguments(), env);
 
+                if (receiver instanceof BoundedQueueFactory factory) {
+                    return invokableInvocation(values -> factory.create(call, methodCall.member(), values), args);
+                }
+
                 if (receiver instanceof OptionValue option
                         && methodCall.member().equals("unwrap_all")) {
                     int depth = checkedOptionDepth(call);
@@ -10816,6 +10834,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("SharedMutex")) return new MutexFactory(true, context);
                 if (name.name().equals("Atomic")) return AtomicFactory.INSTANCE;
                 if (name.name().equals("Channel")) return new ChannelFactory();
+                if (name.name().equals("BoundedQueue") && findClass("BoundedQueue") == null) return new BoundedQueueFactory();
                 if (name.name().equals("Bytes")) return BytesFactory.INSTANCE;
                 if (name.name().equals("ByteBuffer")) return ByteBufferFactory.INSTANCE;
                 if (name.name().equals("SelectCase")) return new SelectCaseFactory();
@@ -10995,15 +11014,7 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
             if (expr instanceof Ast.UnaryExpr unary) {
-                Object value = eval(unary.operand(), env);
-                return switch (unary.operator()) {
-                    case "&", "&mut" -> value;
-                    case "!" -> !truth(value);
-                    case "~" -> ~integralLong(value);
-                    case "+" -> value;
-                    case "-" -> negate(value);
-                    default -> throw new IllegalArgumentException("unsupported unary operator " + unary.operator());
-                };
+                return unaryValue(unary.operator(), eval(unary.operand(), env));
             }
             if (expr instanceof Ast.BinaryExpr binary) {
                 if (binary.operator().equals("pipe")) {
@@ -11055,6 +11066,9 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("spread expressions are only valid inside call argument lists");
             }
             if (expr instanceof Ast.RuntimeCallExpr runtime) {
+                if (runtime.operation().equals(Ast.VerifiedI64.CHECK_REFINEMENT)) {
+                    return checkedRefinement(runtime, eval(runtime.arguments().getFirst(), env));
+                }
                 if (runtime.operation().equals("spawn")) {
                     if (runtime.arguments().size() != 1
                             || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
@@ -13012,6 +13026,106 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return (Invokable) factory::create;
             }
+            if (receiver instanceof BoundedQueueFactory) {
+                throw new IllegalArgumentException("BoundedQueue.new<T> is direct-call-only");
+            }
+            if (receiver instanceof LocalScalarQueue local) {
+                BoundedQueueRuntime<Object> queue = local.queue();
+                return switch (name) {
+                    case "new_ticket" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.new_ticket");
+                        return queue.newTicket();
+                    };
+                    case "try_push" -> (Invokable) args -> {
+                        requireTwo(args, "BoundedQueue.try_push");
+                        if (!(args.get(1) instanceof BoundedQueueRuntime.Ticket ticket)) {
+                            throw new IllegalArgumentException(
+                                    "BoundedQueue.try_push expects QueueTicket as second argument");
+                        }
+                        Object payload = args.getFirst();
+                        local.requirePayload(payload);
+                        return queue.tryPush(payload, ticket);
+                    };
+                    case "try_pop" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.try_pop");
+                        return queue.tryPop();
+                    };
+                    case "close" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.close");
+                        return queue.closeQueue();
+                    };
+                    case "is_closed" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.is_closed");
+                        return queue.isClosed();
+                    };
+                    case "capacity" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.capacity");
+                        return (long) queue.capacity();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.generation");
+                        return queue.generation();
+                    };
+                    case "pending_registrations" -> (Invokable) args -> {
+                        requireZero(args, "BoundedQueue.pending_registrations");
+                        return (long) queue.pendingRegistrations();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown BoundedQueue member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.Ticket ticket) {
+                return switch (name) {
+                    case "cancel" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.cancel");
+                        return ticket.cancel();
+                    };
+                    case "is_cancelled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_cancelled");
+                        return ticket.isCancelled();
+                    };
+                    case "is_settled" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.is_settled");
+                        return ticket.isSettled();
+                    };
+                    case "generation" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.generation");
+                        return ticket.generation();
+                    };
+                    case "id" -> (Invokable) args -> {
+                        requireZero(args, "QueueTicket.id");
+                        return ticket.sequence();
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueueTicket member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PushResult<?> pushed) {
+                return switch (name) {
+                    case "status" -> pushed.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePush.take_value");
+                        return pushed.status() == BoundedQueueRuntime.PushStatus.ADMITTED
+                                ? new OptionValue(false, null)
+                                : new OptionValue(true, pushed.rejectedValue());
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePush member " + name);
+                };
+            }
+            if (receiver instanceof BoundedQueueRuntime.PopResult<?> popped) {
+                return switch (name) {
+                    case "status" -> popped.status().symbol();
+                    case "take_value" -> (Invokable) args -> {
+                        requireZero(args, "QueuePop.take_value");
+                        return popped.status() == BoundedQueueRuntime.PopStatus.VALUE
+                                ? new OptionValue(true, popped.value())
+                                : new OptionValue(false, null);
+                    };
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePop member " + name);
+                };
+            }
             if (receiver instanceof SelectCaseFactory factory) {
                 return switch (name) {
                     case "read" -> (Invokable) factory::read;
@@ -13208,6 +13322,18 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (receiver instanceof FutureFactory) {
                 return switch (name) {
+                    case "from_task" -> (Invokable) args -> {
+                        requireOne(args, "Future.from_task");
+                        // TypeChecker admits only an inline task { } on this
+                        // source slice; the evaluator sees its already-created
+                        // OresFuture. Never re-execute it or leak its raw
+                        // producer cancellation authority across the adapter.
+                        if (!(args.getFirst() instanceof OresFuture<?> source)) {
+                            throw new IllegalArgumentException(
+                                    "Future.from_task requires one compiler-admitted task { } result");
+                        }
+                        return OresFuture.observe(source);
+                    };
                     case "all" -> (Invokable) args -> {
                         requireOne(args, "Future.all");
                         return OresFutures.all(asSequence(args.getFirst()));
@@ -15254,6 +15380,8 @@ public final class OresEvalRootNode extends RootNode {
 
         private Object binary(String op, Object left, Object right) {
             return switch (op) {
+                case Ast.VerifiedI64.ADD, Ast.VerifiedI64.SUBTRACT, Ast.VerifiedI64.MULTIPLY,
+                        Ast.VerifiedI64.DIVIDE -> verifiedI64(op, integralLong(left), integralLong(right));
                 case "+" -> add(left, right); case "-" -> numeric(left, right, '-'); case "*" -> numeric(left, right, '*');
                 case "/" -> numeric(left, right, '/'); case "%" -> numeric(left, right, '%');
                 case "eq", "==" -> valueEquals(left, right);
@@ -15270,6 +15398,39 @@ public final class OresEvalRootNode extends RootNode {
                 // and rejected anywhere else by the checker: never a shift.
                 default -> throw new IllegalArgumentException("unsupported operator " + op);
             };
+        }
+
+        private long checkedRefinement(Ast.RuntimeCallExpr cast, Object operand) {
+            long value = integralLong(operand);
+            long minimum = (Long) ((Ast.LiteralExpr) cast.arguments().get(1)).value();
+            long maximum = (Long) ((Ast.LiteralExpr) cast.arguments().get(2)).value();
+            if (value < minimum || value > maximum) {
+                throw new OresCastError("E_REFINEMENT_CHECK_FAILED: value " + value
+                        + " is outside [" + minimum + ", " + maximum + "]");
+            }
+            return value;
+        }
+
+        private long checkedI32(long value) {
+            if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE)
+                throw new ArithmeticException("E_I32_OVERFLOW: checked signed i32 arithmetic");
+            return value;
+        }
+
+        private long verifiedI64(String op, long left, long right) {
+            if (op.equals(Ast.VerifiedI64.DIVIDE) && right == 0)
+                throw new ArithmeticException("E_I64_DIV_ZERO: signed division by zero");
+            try {
+                return switch (op) {
+                    case Ast.VerifiedI64.ADD -> Math.addExact(left, right);
+                    case Ast.VerifiedI64.SUBTRACT -> Math.subtractExact(left, right);
+                    case Ast.VerifiedI64.MULTIPLY -> Math.multiplyExact(left, right);
+                    case Ast.VerifiedI64.DIVIDE -> Math.divideExact(left, right);
+                    default -> throw new AssertionError("unexpected verified i64 operator");
+                };
+            } catch (ArithmeticException overflow) {
+                throw new ArithmeticException("E_I64_OVERFLOW: checked signed i64 arithmetic");
+            }
         }
 
         private boolean identityEquals(Object left, Object right) {
@@ -16739,6 +16900,58 @@ public final class OresEvalRootNode extends RootNode {
             }
             int capacity = Math.toIntExact(number.longValue());
             return new ChannelRuntime.Channel<>(capacity);
+        }
+    }
+
+    private enum LocalQueueKind {
+        INT, BOOL, STRING;
+        static LocalQueueKind from(Ast.TypeRef type) {
+            if (type.isBorrow() || type.inferArguments() || !type.arguments().isEmpty())
+                throw new IllegalArgumentException("invalid local queue payload type");
+            return switch (type.name()) {
+                case "int" -> INT;
+                case "bool" -> BOOL;
+                case "string", "String" -> STRING;
+                default -> throw new IllegalArgumentException("unsupported local queue payload type");
+            };
+        }
+    }
+
+    private record LocalScalarQueue(LocalQueueKind kind, BoundedQueueRuntime<Object> queue) {
+        void requirePayload(Object payload) {
+            boolean valid = switch (kind) {
+                case INT -> payload instanceof Long || payload instanceof Integer
+                        || payload instanceof Short || payload instanceof Byte;
+                case BOOL -> payload instanceof Boolean;
+                case STRING -> payload instanceof String;
+            };
+            if (!valid) throw new IllegalArgumentException("BoundedQueue payload does not match its construction type");
+        }
+    }
+
+    private static final class BoundedQueueFactory {
+        private Object create(Ast.CallExpr call, String member, List<Object> args) {
+            if (!member.equals("new") || !call.typeArgumentsPresent() || call.typeArguments().size() != 1)
+                throw new IllegalArgumentException("BoundedQueue.new<T> requires a direct explicit type argument");
+            LocalQueueKind kind = LocalQueueKind.from(call.typeArguments().getFirst());
+            if (args.size() < 1 || args.size() > 2) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> expects capacity and optional max_pending");
+            }
+            if (!(args.getFirst() instanceof Number capacityValue) || !(capacityValue instanceof Long || capacityValue instanceof Integer || capacityValue instanceof Short || capacityValue instanceof Byte)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> capacity must be an integer");
+            }
+            int capacity = Math.toIntExact(capacityValue.longValue());
+            if (args.size() == 1) {
+                return new LocalScalarQueue(kind, new BoundedQueueRuntime<>(capacity));
+            }
+            if (!(args.get(1) instanceof Number maxPendingValue) || !(maxPendingValue instanceof Long || maxPendingValue instanceof Integer || maxPendingValue instanceof Short || maxPendingValue instanceof Byte)) {
+                throw new IllegalArgumentException(
+                        "BoundedQueue.new<T> max_pending must be an integer");
+            }
+            int maxPending = Math.toIntExact(maxPendingValue.longValue());
+            return new LocalScalarQueue(kind, new BoundedQueueRuntime<>(capacity, maxPending));
         }
     }
 

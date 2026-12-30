@@ -378,6 +378,80 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         return this;
     }
 
+    /**
+     * Create a distinct, non-owning observation of one existing Future.
+     *
+     * <p>The returned observer may be cancelled independently to detach its
+     * runtime waiter; doing so NEVER cancels the source producer. Unlike
+     * {@link #from(OresFuture)}, this method does not preserve the source
+     * Future's cancellation capability or object identity.</p>
+     *
+     * <p>Actual guest-language projection still requires checked T ownership
+     * (especially affine/move-only T), actor permissions and a separate
+     * physical Task/producer retirement receipt. This host helper does not
+     * grant such proofs. Runtime callbacks only settle observer state; guest
+     * continuations remain scheduler/actor-enqueued.</p>
+     */
+    private record ObservationCompletion<V>(
+            V value, Throwable failure, boolean cancelled) { }
+
+    public static <T> OresFuture<T> observe(OresFuture<T> source) {
+        Objects.requireNonNull(source, "source");
+        AtomicReference<RuntimeWaiterRegistration<T>> subscription =
+                new AtomicReference<>();
+        OresFuture<T> observer = new OresFuture<>(() -> {
+            RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+            if (active != null) active.detach();
+        });
+
+        // Terminal callback may run before subscribe returns a detachable
+        // handle. Stage until registration succeeds: synchronous completion
+        // is never published before we have the authority to unsubscribe.
+        AtomicReference<ObservationCompletion<T>> staged = new AtomicReference<>();
+        AtomicBoolean registrationValid = new AtomicBoolean();
+        Runnable deliver = () -> {
+            if (!registrationValid.get()) return;
+            ObservationCompletion<T> terminal = staged.getAndSet(null);
+            if (terminal == null) return;
+            try {
+                if (terminal.cancelled()) {
+                    observer.cancel(false); // authenticated source cancellation
+                } else if (terminal.failure() != null) {
+                    observer.failFromRuntime(unwrap(terminal.failure()));
+                } else {
+                    observer.completeFromRuntime(terminal.value());
+                }
+            } finally {
+                RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+                if (active != null) active.detach();
+            }
+        };
+        final RuntimeWaiterRegistration<T> registration;
+        try {
+            registration = source.whenCompleteRuntimeCancellable((value, failure) -> {
+                staged.compareAndSet(null, new ObservationCompletion<>(
+                        value, failure, source.isCancelled()));
+                deliver.run();
+            });
+            if (registration == null) {
+                throw new IllegalStateException(
+                        "Future observer registration returned no detach token");
+            }
+        } catch (RuntimeException | Error registrationFailure) {
+            staged.set(null);
+            observer.failFromRuntime(registrationFailure);
+            return observer;
+        }
+        subscription.set(registration);
+        registrationValid.set(true);
+        deliver.run();
+        if (observer.isDone()) {
+            RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+            if (active != null) active.detach();
+        }
+        return observer;
+    }
+
     @SuppressWarnings("unchecked")
     public static <T> OresFuture<T> from(OresFuture<? extends T> future) {
         return (OresFuture<T>) Objects.requireNonNull(future, "future");

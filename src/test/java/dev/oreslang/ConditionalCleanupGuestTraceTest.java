@@ -55,7 +55,7 @@ final class ConditionalCleanupGuestTraceTest {
         assertEquals(trace, out.toString(StandardCharsets.UTF_8), source);
     }
 
-    @Test void selectedCallableDefersRunExactlyOnceInLifoOrderAcrossSixForms() throws Exception {
+    @Test void rejectEffectfulValuesAndKeepImperativeLifoCleanup() throws Exception {
         int count = 0;
         for (boolean p : new boolean[]{true, false}) {
             String[] bodies = forms("predicate(" + p + ")", "arm(7)", "arm(9)");
@@ -64,8 +64,11 @@ final class ConditionalCleanupGuestTraceTest {
                 int selected = p ? 7 : 9;
                 String source = HELPERS + "pub fnc main(): int { defer stdio.stdout.write(\"M\"); "
                         + bodies[i] + " }";
-                run(source, selected + (expression ? 100 : 0),
-                        "P" + selected + "i2i1a2a1" + (expression ? "J" : "") + "M");
+                if (expression) {
+                    var error = assertThrows(IllegalArgumentException.class,
+                            () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+                    assertTrue(error.getMessage().contains("E_IF_EFFECT"), error::getMessage);
+                } else run(source, selected, "P" + selected + "i2i1a2a1M");
                 count++;
             }
         }
@@ -90,9 +93,11 @@ final class ConditionalCleanupGuestTraceTest {
             String source = HELPERS + """
                     pub fnc main(): int {
                         defer stdio.stdout.write("M");
-                        val int a = if predicate(%s) then arm(7) else arm(9) fi;
+                        let int a = 0;
+                        if predicate(%s) do a = arm(7); else a = arm(9); fi
                         stdio.stdout.write("J");
-                        val int b = if predicate(%s) then arm(9) else arm(7) fi;
+                        let int b = 0;
+                        if predicate(%s) do b = arm(9); else b = arm(7); fi
                         stdio.stdout.write("K");
                         return a * 10 + b;
                     }

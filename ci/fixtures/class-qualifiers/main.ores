@@ -11,11 +11,11 @@ define class Foo as
     stdio.stdout.write("|");
     stdio.stdout.write(pkg::roodles());
     stdio.stdout.write("|");
-    stdio.stdout.write(imports::roodles());
   }
 end
 
 pub routine main(): void {
   val foo = new Foo();
   foo.park_it();
+  stdio.stdout.write(imports::roodles());
 }

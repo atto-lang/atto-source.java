@@ -39,16 +39,31 @@ final class ImportsQualifiedCallTest {
                     stdio.stdout.write("|");
                     stdio.stdout.write(pkg::roodles());
                     stdio.stdout.write("|");
-                    stdio.stdout.write(imports::roodles());
                   }
                 end
 
                 pub routine main(): void {
                   val foo = new Foo();
                   foo.park_it();
+                  stdio.stdout.write(imports::roodles());
                 }
                 """);
         assertEquals("7|7|99|23", run(entry));
+    }
+
+    @Test
+    void opaqueImportCannotSuspendAcrossSelfLoan() throws Exception {
+        Files.writeString(temp.resolve("lib.ores"), "pub fnc roodles(): int { return 23; }");
+        Path entry = temp.resolve("caller.ores");
+        Files.writeString(entry, """
+                import fnc roodles from "./lib.ores";
+                define class Foo as
+                  pub park_it(): int { return imports::roodles(); }
+                end
+                pub routine main(): void { val foo = new Foo(); stdio.stdout.write(foo.park_it()); }
+                """);
+        var failure = assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(entry));
+        assertTrue(failure.getMessage().contains("E_LOAN_SUSPEND"), failure::getMessage);
     }
 
     @Test

@@ -11,14 +11,15 @@ It does not create a first-class bound method or a new ambient capability.
    callable type determines validity; it never falls through to a `self` method.
 2. Preserve compiler builtins, lifecycle hooks, and special names. For these,
    use explicit `self.name(...)` to distinguish a user method.
-3. Only when the current callable has a valid lexical `self` and an instance
-   method exists at the **exact explicit argument arity**, consider implicit
-   instance dispatch. Static methods, free functions and non-lexical closures
-   never gain an implicit receiver.
-4. If a free/imported function of that name and arity also exists, reject as
-   ambiguous and require `self.name(...)` or fully qualified free-call syntax.
-   Do not rely on declaration order, parameter types, return types, dynamic
-   receiver methods, or accidental import priority.
+3. In an instance method, select the entire accessible lexical instance
+   method family before file-root functions and imports. Resolve arity and
+   types within that family. A mismatch is a compile error even if a free
+   function has the exact requested signature. Static methods, free functions
+   and closures without an admitted receiver never gain implicit self.
+4. For a same-name file-root function use `pkg::name(...)`. For an explicitly
+   named function import use `imports::name(...)`. These selectors do not
+   grant access to inaccessible declarations or bypass actor isolation.
+   See the [shared lookup contract](https://github.com/atto-lang/atto-spec/blob/main/language/implicit-receiver-qualified-calls-v1.md).
 5. Typecheck through the existing explicit member-call path, preserving
    visibility, inherited slots, generics, effects, suspension, ownership and
    protected receiver constraints. At runtime, use the compiled lexical slot
@@ -43,7 +44,7 @@ an exclusive loan without the runtime implementation.
 
 - Java/Graal: run the `ImplicitSelfMethodLookupTest` `.atto` fixtures, including
   virtual dispatch, actor-local helper, lexical shadowing, static rejection and
-  free-call ambiguity; prove full guest execution, not parser-only success.
+  method-family precedence and wrong-arity rejection; prove full guest execution, not parser-only success.
 - LLVM: run `native_source_class_methods` with real compiler+clang execution,
   sanitizer mode, and differential reference cases. LLVM's current scalar
   class subset does not provide inheritance or sealed actor state.
