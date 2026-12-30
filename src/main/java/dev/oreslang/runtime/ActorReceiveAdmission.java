@@ -28,6 +28,64 @@ public final class ActorReceiveAdmission implements AutoCloseable {
     private int peak;
     private boolean fenced;
     private boolean closed;
+    private Capture<?> capture;
+
+    /**
+     * Supervisor-only snapshot of independent tryStartReceive frames. Never
+     * await this from a receive counted by this gate (including self). ActorCell
+     * also needs mailbox coordination and must not use this entry directly.
+     * The caller owns non-DATA loan exclusion. Freeze must be bounded and
+     * return a detached immutable image. Perform storage I/O separately.
+     * Returns null on contention. Cancellation releases admission only at
+     * physical exit. A permanent fence wins until the freeze turn is claimed.
+     */
+    <T> OresFuture<T> tryCapture(OresScheduler scheduler, long actorIncarnation,
+                                 java.util.concurrent.Callable<T> freeze) {
+        java.util.Objects.requireNonNull(scheduler);
+        java.util.Objects.requireNonNull(freeze);
+        Capture<T> request;
+        boolean idle;
+        synchronized (this) {
+            if (actorIncarnation != incarnation)
+                throw new SecurityException("stale or foreign actor incarnation");
+            if (fenced || closed) throw new IllegalStateException("actor receive admission closed");
+            if (capture != null) return null;
+            request = new Capture<>(freeze);
+            capture = request;
+            idle = active.isEmpty();
+        }
+        try {
+            if (idle) request.signal();
+            return scheduler.start(request, request::release);
+        } catch (RuntimeException | Error failure) {
+            request.release();
+            throw failure;
+        }
+    }
+
+    private final class Capture<T> implements OresScheduler.Task<T> {
+        private final OresFuture<Void> drained = new OresFuture<>(() -> false, () -> {});
+        private final java.util.concurrent.Callable<T> freeze;
+
+        Capture(java.util.concurrent.Callable<T> freeze) { this.freeze = freeze; }
+
+        void signal() { drained.completeFromRuntime(null); }
+
+        void release() {
+            synchronized (ActorReceiveAdmission.this) {
+                if (capture == this) capture = null;
+            }
+        }
+
+        @Override public OresScheduler.Step<T> resume(OresScheduler.Resume turn) throws Exception {
+            if (turn.initial() && !drained.isDone()) return OresScheduler.await(drained);
+            synchronized (ActorReceiveAdmission.this) {
+                if (turn.failure() != null || capture != this || fenced || !active.isEmpty())
+                    throw new IllegalStateException("snapshot no longer admissible", turn.failure());
+            }
+            return OresScheduler.done(freeze.call());
+        }
+    }
 
     private ActorReceiveAdmission(long incarnation, int maximum, boolean serialReceive) {
         if (incarnation <= 0 || maximum <= 0)
@@ -60,7 +118,7 @@ public final class ActorReceiveAdmission implements AutoCloseable {
         if (actorIncarnation != incarnation)
             throw new SecurityException("stale or foreign actor incarnation");
         if (fenced || closed) throw new IllegalStateException("actor receive admission closed");
-        if (active.size() >= maximum) return null;
+        if (capture != null || active.size() >= maximum) return null;
         if (nextTicket == Long.MAX_VALUE)
             throw new IllegalStateException("receive admission ticket sequence exhausted");
         Permit permit = new Permit(++nextTicket);
@@ -115,12 +173,16 @@ public final class ActorReceiveAdmission implements AutoCloseable {
         }
 
         @Override public void close() {
+            Capture<?> ready;
             synchronized (ActorReceiveAdmission.this) {
                 if (retired) return;
                 retired = true;
                 pending = null;
                 active.remove(this);
+                ready = active.isEmpty() ? capture : null;
             }
+            // A wake may schedule work synchronously. Leave the monitor first.
+            if (ready != null) ready.signal();
         }
     }
 
@@ -146,7 +208,7 @@ public final class ActorReceiveAdmission implements AutoCloseable {
     @Override public synchronized void close() {
         if (closed) return;
         fenced = true;
-        if (!active.isEmpty()) {
+        if (capture != null || !active.isEmpty()) {
             throw new IllegalStateException("actor receive admission has live retirement debt");
         }
         closed = true;

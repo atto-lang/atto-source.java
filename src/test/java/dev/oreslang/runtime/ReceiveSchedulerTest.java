@@ -7,6 +7,111 @@ import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
     @org.junit.jupiter.api.Test
+    void captureDrainsOneActorWithoutOccupyingTheCarrier() throws Exception {
+        var gate = ActorReceiveAdmission.concurrent(1, 3);
+        var other = ActorReceiveAdmission.serial(2);
+        var left = new OresFuture<Integer>();
+        var right = new OresFuture<Integer>();
+        var retired = new AtomicInteger();
+        try (var scheduler = new OresScheduler(1)) {
+            for (var input : java.util.List.of(left, right)) {
+                check(scheduler.tryStartReceive(gate, 1, r -> r.initial()
+                        ? OresScheduler.await(input) : OresScheduler.done(r.value()),
+                        retired::incrementAndGet) != null);
+            }
+            until(() -> left.pendingRuntimeWaiterCount() == 1 && right.pendingRuntimeWaiterCount() == 1);
+            var snapshot = gate.tryCapture(scheduler, 1, () -> {
+                check(!Thread.holdsLock(gate) && OresScheduler.current() == scheduler);
+                check(gate.activeReceives() == 0 && gate.tryEnter(1) == null);
+                return retired.get();
+            });
+            check(gate.tryCapture(scheduler, 1, () -> 0) == null);
+            check(scheduler.tryStartReceive(gate, 1, r -> OresScheduler.done(0), () -> {}) == null);
+            right.completeFromRuntime(2);
+            until(() -> retired.get() == 1);
+            check(scheduler.tryStartReceive(other, 2, r -> OresScheduler.done(7), () -> {})
+                    .get(10, TimeUnit.SECONDS) == 7);
+            check(!snapshot.isDone());
+            left.completeFromRuntime(1);
+            check(snapshot.get(10, TimeUnit.SECONDS) == 2);
+            check(gate.tryCapture(scheduler, 1, () -> 3).get(10, TimeUnit.SECONDS) == 3);
+            until(() -> other.activeReceives() == 0);
+            gate.close();
+            other.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void cancelledCaptureCannotReopenItsReplacementOrBypassFence() throws Exception {
+        var gate = ActorReceiveAdmission.concurrent(1, 2);
+        var debt = gate.tryEnter(1);
+        var calls = new AtomicInteger();
+        try (var scheduler = new OresScheduler(1)) {
+            try {
+                gate.tryCapture(scheduler, 2, calls::incrementAndGet);
+                throw new AssertionError("stale incarnation");
+            } catch (SecurityException expected) { }
+            var cancelled = gate.tryCapture(scheduler, 1, calls::incrementAndGet);
+            scheduler.start(r -> OresScheduler.done(1)).get(10, TimeUnit.SECONDS);
+            check(cancelled.cancel(false));
+            until(() -> {
+                var p = gate.tryEnter(1);
+                if (p == null) return false;
+                p.close();
+                return true;
+            });
+            var next = gate.tryCapture(scheduler, 1, calls::incrementAndGet);
+            check(gate.tryEnter(1) == null);
+            gate.fence();
+            debt.close();
+            try {
+                next.get(10, TimeUnit.SECONDS);
+                throw new AssertionError("fenced capture");
+            } catch (java.util.concurrent.ExecutionException expected) {
+                check(expected.getCause() instanceof IllegalStateException);
+            }
+            check(calls.get() == 0);
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void runningCaptureRetainsAdmissionUntilPhysicalExit() throws Exception {
+        var gate = ActorReceiveAdmission.serial(1);
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        try (var scheduler = new OresScheduler(1)) {
+            var snapshot = gate.tryCapture(scheduler, 1, () -> {
+                started.countDown();
+                await(finish); // Test-only stall to expose physical retirement.
+                return 1;
+            });
+            try {
+                await(started);
+                check(snapshot.cancel(false));
+                check(gate.tryEnter(1) == null);
+            } finally {
+                finish.countDown();
+            }
+            scheduler.start(r -> OresScheduler.done(1)).get(10, TimeUnit.SECONDS);
+            var failed = gate.tryCapture(scheduler, 1, () -> { throw new IllegalArgumentException(); });
+            try {
+                failed.get(10, TimeUnit.SECONDS);
+                throw new AssertionError("missing freeze failure");
+            } catch (java.util.concurrent.ExecutionException expected) {
+                check(expected.getCause() instanceof IllegalArgumentException);
+            }
+        }
+        var stopped = new OresScheduler(1);
+        stopped.close();
+        try {
+            gate.tryCapture(stopped, 1, () -> 0);
+            throw new AssertionError("admitted to closed scheduler");
+        } catch (java.util.concurrent.RejectedExecutionException | IllegalStateException expected) { }
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
     void thousandSuspendedReceivesShareOneWorker() throws Exception {
         final int count = 1_000;
         var gate = ActorReceiveAdmission.concurrent(1, count);
