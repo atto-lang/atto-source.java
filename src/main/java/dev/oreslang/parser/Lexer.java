@@ -402,7 +402,7 @@ public final class Lexer {
         }
         String text = source.substring(start, current);
         if (text.equals("fail") && !tokens.isEmpty() && tokens.getLast().type() == RT) {
-            throw error("E_REMOVED_RT_FAIL: use typed throw! or raise!");
+            throw diagnostic("E_REMOVED_RT_FAIL", "use typed throw! or raise!", current);
         }
         // Keep contextual bare identifiers and inequality tokens unchanged.
         if (isBangKeyword(text)
@@ -411,7 +411,7 @@ public final class Lexer {
                     && (current + 3 == source.length() || !isIdentPart(source.codePointAt(current + 3))))) {
             int after = current + (text.equals("copy") && peekNext() == '!' ? 2 : 1);
             if (after >= source.length() || " \t\r\n\u000b\f".indexOf(source.charAt(after)) < 0) {
-                throw error("E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword");
+                throw diagnostic("E_BANG_KEYWORD_WHITESPACE", "whitespace required after bang keyword", after);
             }
         }
 
@@ -456,6 +456,25 @@ public final class Lexer {
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
     private boolean isIdentStart(int c) { return Character.isLetter(c) || c == '_' || c == 0x3007; }
     private boolean isIdentPart(int c) { return isIdentStart(c) || (c >= '0' && c <= '9'); }
+    /** Half-open UTF-16 offsets into the exact input passed to this lexer. */
+    public static final class SourceDiagnostic extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+        public final String code;
+        public final int startOffset;
+        public final int endOffset;
+
+        private SourceDiagnostic(String code, String rendered, int start, int end) {
+            super(rendered);
+            this.code = code;
+            this.startOffset = start;
+            this.endOffset = end;
+        }
+    }
+
+    private SourceDiagnostic diagnostic(String code, String message, int end) {
+        return new SourceDiagnostic(code, error(code + ": " + message).getMessage(), start, end);
+    }
+
     private IllegalArgumentException error(String message) {
         return new IllegalArgumentException("Oreslang lexer error at " + line + ":" + startColumn + ": " + message);
     }
