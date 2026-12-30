@@ -284,8 +284,8 @@ final class OwnershipBangAliasesTest {
                 RuntimeException error = assertThrows(RuntimeException.class,
                         () -> OresCompiler.parseAndTypeCheck(source.formatted(spelling)),
                         spelling);
-                assertTrue(error.getMessage().contains("move-only")
-                                || error.getMessage().contains("non-Copy"),
+                String expected = operation.equals("share") ? "E_SHARE_ALIAS" : "E_COPY_SHALLOW_ALIAS";
+                assertTrue(error.getMessage().contains(expected),
                         spelling + ": " + error.getMessage());
             }
         }
