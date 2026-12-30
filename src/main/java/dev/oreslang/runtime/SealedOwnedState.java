@@ -179,6 +179,7 @@ public final class SealedOwnedState implements AutoCloseable {
 
     static void validateDeclaration(Ast.ClassDecl actor) {
         if (!actor.actorConcurrency().serialReceive()) throw denied("owned state requires a serial actor");
+        if (actor.sealedStateFields().size() > 64) throw denied("owned state field capacity");
         Set<String> required = new HashSet<>();
         for (var field : actor.sealedStateFields()) {
             if (!slotShape(field.type()) || !field.rebindable()) throw denied("owned profile requires rebindable typed slots");
@@ -194,7 +195,8 @@ public final class SealedOwnedState implements AutoCloseable {
         // Only unconditional direct startup write operations can discharge a
         // required initial slot. Every actual write is separately checked.
         for (var method : actor.methods()) {
-            if (!method.name().equals("on_start") || method.suspends() || method.async()) continue;
+            if (!method.name().equals("on_start") && !method.name().equals("init")
+                    || method.suspends() || method.async()) continue;
             for (int i = 0; i < method.body().size(); i++) {
                 var statement = method.body().get(i);
                 if (statement instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.RuntimeCallExpr call

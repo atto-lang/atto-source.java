@@ -1225,8 +1225,14 @@ public final class OresEvalRootNode extends RootNode {
 
         @Override
         public ActorRuntime.ActorOwnedGuestState initializeActor(
-                String actorTypeName,
-                ActorRuntime.ActorContext<Object> actorContext) {
+                String actorTypeName, ActorRuntime.ActorContext<Object> actorContext) {
+            return initializeActorWithArgs(actorTypeName, actorContext, List.of());
+        }
+
+        @Override
+        public ActorRuntime.ActorOwnedGuestState initializeActorWithArgs(
+                String actorTypeName, ActorRuntime.ActorContext<Object> actorContext,
+                List<Object> startupArguments) {
             Objects.requireNonNull(actorContext, "actorContext");
             SharedCodeImageStore.CodeImage image =
                     actorContext.codeImage().orElseThrow(
@@ -1238,6 +1244,12 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            var init = dev.oreslang.runtime.ActorStartupProfile.init(klass);
+            var parameters = dev.oreslang.runtime.ActorStartupProfile.requireArity(klass, startupArguments.size());
+            for (int i = 0; i < parameters.size(); i++) {
+                if (!validOwnedStateValue(parameters.get(i).type(), startupArguments.get(i)))
+                    throw new SecurityException("actor startup argument runtime type or domain mismatch");
+            }
             requireSupportedActorExecutionPolicy(klass, klass.actorConcurrency().unaryHttp());
             ActorRuntime.ActorKind expectedKind = switch (klass.actorKind()) {
                 case NONE -> throw new IllegalArgumentException(
@@ -1278,16 +1290,14 @@ public final class OresEvalRootNode extends RootNode {
                             eval(field.initializer(), initializerEnv));
                 }
 
-                Ast.MethodDecl startup =
-                        findMethod(
-                                klass,
-                                CallableSelector.instance("on_start", 0));
+                Ast.MethodDecl startup = init != null ? init : findMethod(
+                        klass, CallableSelector.instance("on_start", 0));
                 if (startup != null) {
                     if (methodContainsPotentialSuspension(startup) && !provedSealedScalarStartup(startup)) {
                         throw new IllegalStateException(
                                 "actor on_start cannot suspend; startup must finish before ready settles");
                     }
-                    executeActorStartup(object, startup);
+                    executeActorLifecycleMethod(object, startup, startup.name(), startupArguments);
                 }
 
                 for (Map.Entry<String, Object> field : fields.entrySet()) {
@@ -1472,6 +1482,75 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
+        private record ActorSpawnTarget(Evaluator owner, Ast.ClassDecl actor, String runtimeName) { }
+
+        private static Ast.NewExpr spawnTargetExpression(Ast.RuntimeCallExpr call) {
+            if (call.arguments().size() != 1 || !(call.arguments().getFirst() instanceof Ast.NewExpr created))
+                throw new IllegalStateException("spawn requires one compiler-owned nominal target");
+            return created;
+        }
+
+        private Object spawnActorEvaluated(Ast.NewExpr created, List<Object> arguments) {
+            ActorSpawnTarget target = resolveActorSpawnTarget(created.type().name());
+            dev.oreslang.runtime.ActorStartupProfile.requireArity(target.actor(), arguments.size());
+            target.owner().requireSupportedActorExecutionPolicy(target.actor());
+            ActorRuntime.ActorKind kind = switch (target.actor().actorKind()) {
+                case NONE -> throw new AssertionError("non-actor spawn target");
+                case PRIVATE -> ActorRuntime.ActorKind.PRIVATE;
+                case SHARED -> ActorRuntime.ActorKind.SHARED;
+                case UNTRUSTED -> ActorRuntime.ActorKind.UNTRUSTED;
+            };
+            return context.actors().spawnCodeActor(kind, target.owner(), target.runtimeName(), arguments);
+        }
+
+        private ActorSpawnTarget localActorSpawnTarget(Ast.ClassDecl actor) {
+            if (actor.actorKind() == Ast.ActorKind.NONE || actor.isAbstract())
+                throw new IllegalArgumentException("spawn requires a concrete source actor");
+            for (Ast.ModuleDecl module : program.modules()) {
+                if (module.declarations().stream().anyMatch(decl -> decl == actor)) {
+                    String name = module.name().equals(Parser.ROOT_MODULE) ? actor.name()
+                            : module.name() + "." + actor.name();
+                    if (requireLocalActorClass(name) != actor) throw new SecurityException("actor image identity mismatch");
+                    return new ActorSpawnTarget(this, actor, name);
+                }
+            }
+            throw new SecurityException("unknown source actor image origin");
+        }
+
+        private ActorSpawnTarget exportedActorSpawnTarget(String name) {
+            ImportedBinding reexported = reexport(Ast.ImportKind.ACTOR, name);
+            if (reexported != null)
+                return importedTarget(reexported.declaration()).exportedActorSpawnTarget(reexported.sourceName());
+            Ast.ClassDecl actor = findClass(name);
+            if (actor == null || actor.visibility() != Ast.Visibility.PUBLIC
+                    || !isPubliclyExportableDeclaration(actor))
+                throw new SecurityException("spawn target is not an exported actor: " + name);
+            return localActorSpawnTarget(actor);
+        }
+
+        private ActorSpawnTarget resolveActorSpawnTarget(String name) {
+            Ast.ClassDecl local = findClass(name);
+            if (local != null) return localActorSpawnTarget(local);
+            ImportedBinding direct = namedImports.get(name);
+            if (direct != null && direct.declaration().kind() == Ast.ImportKind.ACTOR)
+                return importedTarget(direct.declaration()).exportedActorSpawnTarget(direct.sourceName());
+            int separator = name.indexOf('.');
+            if (separator > 0 && separator == name.lastIndexOf('.')) {
+                String qualifier = name.substring(0, separator);
+                String actorName = name.substring(separator + 1);
+                ImportedBinding moduleImport = namedImports.get(qualifier);
+                if (moduleImport != null && moduleImport.declaration().kind() == Ast.ImportKind.MODULE
+                        && importedValue(qualifier) instanceof ModuleFacade module) {
+                    for (Ast.Decl declaration : module.module().declarations()) {
+                        if (declaration instanceof Ast.ClassDecl actor && actor.name().equals(actorName)
+                                && actor.visibility() == Ast.Visibility.PUBLIC)
+                            return module.owner().localActorSpawnTarget(actor);
+                    }
+                }
+            }
+            throw new SecurityException("spawn target is not visible in this source unit: " + name);
+        }
+
         private Ast.ClassDecl requireLocalActorClass(String actorTypeName) {
             Ast.ClassDecl klass = findClass(actorTypeName);
             if (klass == null) {
@@ -1489,16 +1568,17 @@ public final class OresEvalRootNode extends RootNode {
             return klass;
         }
 
-        private void executeActorStartup(OresObject object, Ast.MethodDecl startup) {
-            executeActorLifecycleMethod(object, startup, "on_start");
+        private void executeActorLifecycleMethod(
+                OresObject object, Ast.MethodDecl method, String hook) {
+            executeActorLifecycleMethod(object, method, hook, List.of());
         }
 
         private void executeActorLifecycleMethod(
-                OresObject object, Ast.MethodDecl method, String hook) {
+                OresObject object, Ast.MethodDecl method, String hook, List<Object> arguments) {
             Env env = new Env(null, false, declaringClass(method), object);
             env.instanceMethodOwner = declaringClass(method);
             env.define("self", object, Ast.BindingKind.VAL);
-            bindCallableArguments(env, method.parameters(), List.of(), "actor " + hook);
+            bindCallableArguments(env, method.parameters(), arguments, "actor " + hook);
             try {
                 executeBlock(method.body(), env);
             } catch (ReturnSignal signal) {
@@ -1696,6 +1776,8 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Invocation methodInvocation(OresObject receiver, Ast.MethodDecl method, List<?> args) {
+            if (receiver.klass.actorKind() != Ast.ActorKind.NONE && method.name().equals("init"))
+                throw new SecurityException("actor init is a runtime-only lifecycle hook");
             requireSnapshotDispatchReceiver(receiver, method);
             if (codeUnitId.equals("@std/fs.atto") && receiver.owner == this
                     && receiver.klass.name().equals("TextTail")) {
@@ -7356,7 +7438,12 @@ public final class OresEvalRootNode extends RootNode {
         private boolean validOwnedStateValue(Ast.TypeRef type, Object value) {
             if (dev.oreslang.runtime.SealedOwnedState.scalar(type))
                 return dev.oreslang.runtime.SealedOwnedState.scalarValue(type, value);
-            if (type.name().equals("ActorRef")) return value instanceof ActorRuntime.ActorRef<?>;
+            if (type.name().equals("ActorRef")) {
+                if (!(value instanceof ActorRuntime.ActorRef<?> ref) || type.arguments().size() != 1)
+                    return false;
+                ActorSpawnTarget target = resolveActorSpawnTarget(type.arguments().getFirst().name());
+                return ref.matchesSourceActor(context.actors(), target.owner().codeImage(), target.runtimeName());
+            }
             if (type.name().equals("Option"))
                 return value instanceof OptionValue option && (!option.present()
                         || validOwnedStateValue(type.arguments().getFirst(), option.value()));
@@ -7387,6 +7474,18 @@ public final class OresEvalRootNode extends RootNode {
             if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) {
                 try { continuation.accept(task, evalSealedState(runtime, env), null); }
                 catch (RuntimeException | Error failure) { continuation.accept(task, null, failure); }
+                return;
+            }
+            if (runtime.operation().equals("spawn")) {
+                try {
+                    Ast.NewExpr created = spawnTargetExpression(runtime);
+                    rejectUnloweredNamedArguments(created.arguments(), "actor startup");
+                    evalSuspendableArguments(task, created.arguments(), env, (owner, args, failure) -> {
+                        if (failure != null) { continuation.accept(owner, null, failure); return; }
+                        try { continuation.accept(owner, spawnActorEvaluated(created, args), null); }
+                        catch (RuntimeException | Error invalid) { continuation.accept(owner, null, invalid); }
+                    });
+                } catch (RuntimeException | Error invalid) { continuation.accept(task, null, invalid); }
                 return;
             }
             if (runtime.operation().equals("cooperate")) {
@@ -11651,30 +11750,11 @@ public final class OresEvalRootNode extends RootNode {
                     return checkedRefinement(runtime, eval(runtime.arguments().getFirst(), env));
                 }
                 if (runtime.operation().equals("spawn")) {
-                    if (runtime.arguments().size() != 1
-                            || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
-                        throw new IllegalStateException(
-                                "internal spawn intrinsic requires exactly one actor target");
-                    }
-                    if (!created.arguments().isEmpty()) {
-                        throw new IllegalArgumentException(
-                                "actor spawn arguments are not enabled; initialize actor-local state with fields and on_start()");
-                    }
-                    Ast.ClassDecl actorClass =
-                            requireLocalActorClass(created.type().name());
-                    requireSupportedActorExecutionPolicy(actorClass);
-                    ActorRuntime.ActorKind runtimeKind =
-                            switch (actorClass.actorKind()) {
-                                case NONE -> throw new AssertionError(
-                                        "non-actor reached source spawn lowering");
-                                case PRIVATE -> ActorRuntime.ActorKind.PRIVATE;
-                                case SHARED -> ActorRuntime.ActorKind.SHARED;
-                                case UNTRUSTED -> ActorRuntime.ActorKind.UNTRUSTED;
-                            };
-                    return context.actors().spawnCodeActor(
-                            runtimeKind,
-                            this,
-                            created.type().name());
+                    Ast.NewExpr created = spawnTargetExpression(runtime);
+                    rejectUnloweredNamedArguments(created.arguments(), "actor startup");
+                    List<Object> arguments = new ArrayList<>();
+                    for (Ast.Expr argument : created.arguments()) arguments.add(eval(argument, env));
+                    return spawnActorEvaluated(created, arguments);
                 }
                 if (runtime.operation().equals("cooperate")) {
                     if (!runtime.arguments().isEmpty()) {
@@ -12276,6 +12356,8 @@ public final class OresEvalRootNode extends RootNode {
                     return value;
                 }
                 if (object.owner.hasInstanceMethodNamed(object.klass, name, classVisitSet())) {
+                    if (object.klass.actorKind() != Ast.ActorKind.NONE && name.equals("init"))
+                        throw new SecurityException("actor init is a runtime-only lifecycle hook");
                     return new BoundMethod(object, name, env == null ? null : env.accessClass());
                 }
                 throw new IllegalArgumentException("unknown member " + object.klass.name() + "." + name);

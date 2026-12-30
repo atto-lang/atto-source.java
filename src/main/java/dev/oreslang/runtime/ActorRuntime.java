@@ -3606,6 +3606,12 @@ public final class ActorRuntime implements AutoCloseable {
                 String actorTypeName,
                 ActorContext<Object> context) throws Exception;
 
+        default ActorOwnedGuestState initializeActorWithArgs(String actorTypeName,
+                ActorContext<Object> context, List<Object> arguments) throws Exception {
+            if (!arguments.isEmpty()) throw new SecurityException("executor does not admit startup arguments");
+            return initializeActor(actorTypeName, context);
+        }
+
         void receiveActor(
                 String actorTypeName,
                 ActorOwnedGuestState state,
@@ -4795,6 +4801,8 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorId id;
         private final ActorKind kind;
         private final long generation;
+        private final SharedCodeImageStore.CodeImage initialSourceImage;
+        private final String initialSourceType;
         private final AtomicReference<Throwable> terminationCause = new AtomicReference<>();
         /** Cause-free immutable cross-actor failure metadata retained after finalization. */
         private final AtomicReference<ActorFailureNotice> terminalFailureNotice =
@@ -4817,10 +4825,13 @@ public final class ActorRuntime implements AutoCloseable {
         private final AtomicBoolean cleanRetirementAvailable = new AtomicBoolean();
         private volatile ActorOutputStream<Object> outputStream;
 
-        private ActorRef(ActorId id, ActorKind kind, long generation) {
+        private ActorRef(ActorId id, ActorKind kind, long generation,
+                         SharedCodeImageStore.CodeImage sourceImage, String sourceType) {
             this.id = id;
             this.kind = kind;
             this.generation = generation;
+            this.initialSourceImage = sourceImage;
+            this.initialSourceType = sourceType;
             readyFuture.whenCompleteRuntime((ignored, failure) -> {
                 if (failure != null) {
                     readyRefFuture.failFromRuntime(OresFuture.unwrap(failure));
@@ -4837,6 +4848,12 @@ public final class ActorRuntime implements AutoCloseable {
             return new ActorAddress(runtimeInstanceId, id, generation, kind, "local-process");
         }
         private boolean ownedBy(ActorRuntime runtime) { return ActorRuntime.this == runtime; }
+        /** Compiler-owned check of the immutable source declaration identity
+         * even after the referenced incarnation has physically terminated. */
+        public boolean matchesSourceActor(ActorRuntime runtime, SharedCodeImageStore.CodeImage image, String type) {
+            return ownedBy(runtime) && initialSourceImage == image && image != null
+                    && Objects.equals(initialSourceType, type);
+        }
         public boolean isAlive() { return ActorRuntime.this.isAlive(this); }
 
         /**
@@ -8107,6 +8124,41 @@ public final class ActorRuntime implements AutoCloseable {
                 actorTypeName);
     }
 
+    /** Compiler-only positional startup. Capture immutable Copy values in a
+     * bounded, charged packet before registering a new actor incarnation. */
+    public ActorRef<Object> spawnCodeActor(ActorKind kind, ActorCodeExecutor executor,
+            String actorTypeName, List<Object> arguments) {
+        StartupArguments packet = captureStartupArguments(arguments);
+        return spawnCodeActor(kind, defaultSpawnPolicy(), executor, actorTypeName, null, false, packet);
+    }
+
+    private record StartupArguments(List<Object> values, long bytes) {
+        private static final StartupArguments EMPTY = new StartupArguments(List.of(), 0);
+    }
+
+    private StartupArguments captureStartupArguments(List<Object> arguments) {
+        Objects.requireNonNull(arguments, "startup arguments");
+        if (arguments.isEmpty()) return StartupArguments.EMPTY;
+        if (arguments.size() > 64) throw new IllegalArgumentException("actor startup argument count exceeds 64");
+        List<Object> values = List.copyOf(arguments);
+        long bytes = 32L + 8L * values.size();
+        for (Object value : values) {
+            if (value instanceof String text) {
+                if (text.length() > 65536) throw new IllegalArgumentException("actor startup String exceeds bound");
+                bytes = Math.addExact(bytes, 32L + 2L * text.length());
+            } else if (value instanceof ActorRuntime.ActorRef<?> ref) {
+                if (!ref.ownedBy(this)) throw new SecurityException("foreign runtime ActorRef startup argument");
+                bytes = Math.addExact(bytes, 32L);
+            } else if (value instanceof Long || value instanceof Boolean) {
+                bytes = Math.addExact(bytes, 16L);
+            } else {
+                throw new IllegalArgumentException("actor startup argument must be immutable scalar or local ActorRef");
+            }
+        }
+        if (bytes > 1024L * 1024L) throw new IllegalArgumentException("actor startup packet exceeds byte bound");
+        return new StartupArguments(values, bytes);
+    }
+
     public ActorRef<Object> spawnCodeActor(
             ActorKind kind,
             IsolatePolicy policy,
@@ -8131,6 +8183,14 @@ public final class ActorRuntime implements AutoCloseable {
     private ActorRef<Object> spawnCodeActor(ActorKind kind, IsolatePolicy policy,
             ActorCodeExecutor executor, String actorTypeName,
             SupervisorStrategy.SourceSlot directorSourceSlot, boolean httpBinding) {
+        return spawnCodeActor(kind, policy, executor, actorTypeName, directorSourceSlot,
+                httpBinding, StartupArguments.EMPTY);
+    }
+
+    private ActorRef<Object> spawnCodeActor(ActorKind kind, IsolatePolicy policy,
+            ActorCodeExecutor executor, String actorTypeName,
+            SupervisorStrategy.SourceSlot directorSourceSlot, boolean httpBinding,
+            StartupArguments startup) {
         Objects.requireNonNull(executor, "executor");
         if (actorTypeName == null || actorTypeName.isBlank()) {
             throw new IllegalArgumentException(
@@ -8149,7 +8209,7 @@ public final class ActorRuntime implements AutoCloseable {
                 image,
                 executor,
                 actorTypeName,
-                directorSourceSlot);
+                directorSourceSlot, startup);
     }
 
     private <M> ActorRef<M> spawnInternal(
@@ -8194,6 +8254,14 @@ public final class ActorRuntime implements AutoCloseable {
             ActorCodeExecutor codeExecutor,
             String codeActorType,
             SupervisorStrategy.SourceSlot directorSourceSlot) {
+        return spawnInternal(kind, policy, behaviorFactory, trustedFactory, codeImage, codeExecutor,
+                codeActorType, directorSourceSlot, StartupArguments.EMPTY);
+    }
+
+    private <M> ActorRef<M> spawnInternal(ActorKind kind, IsolatePolicy policy,
+            BehaviorFactory<M> behaviorFactory, boolean trustedFactory,
+            SharedCodeImageStore.CodeImage codeImage, ActorCodeExecutor codeExecutor,
+            String codeActorType, SupervisorStrategy.SourceSlot directorSourceSlot, StartupArguments startup) {
         requireCallerRuntimeAffinity("spawn actors");
         requireNotActorGroupMailman("spawn actors");
         Objects.requireNonNull(kind);
@@ -8285,7 +8353,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (generation <= 0) {
                     throw new IllegalStateException("actor generation sequence exhausted");
                 }
-                ActorRef<M> ref = new ActorRef<>(id, kind, generation);
+                ActorRef<M> ref = new ActorRef<>(id, kind, generation, codeImage, codeActorType);
                 rootSupervisionControl.reserve(id, generation);
                 rootControlReserved = true;
                 cell = new ActorCell<>(
@@ -8299,6 +8367,7 @@ public final class ActorRuntime implements AutoCloseable {
                         codeActorType,
                         directorSourceSlot,
                         parent);
+                cell.installStartup(startup);
                 // Lazy pools: the first actor of a kind creates its carrier here.
                 startCarrierForAdmission(kind, cell.dispatchLane);
 
@@ -8359,7 +8428,14 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (RuntimeException | Error failure) {
                 // Roll back every registry when spawn admission fails. In
                 // particular, never strand an inherited group ownership ref.
-                if (cell != null) actors.remove(cell.ref.id(), cell);
+                if (cell != null) {
+                    actors.remove(cell.ref.id(), cell);
+                    cell.releaseStartup(cell.takeStartup());
+                    // No guest turn was admitted, so no startup or output
+                    // remains reachable. Release the constructor's empty
+                    // output registration if packet budget admission failed.
+                    cell.outputStream.closeAndDrainFromRuntime();
+                }
                 if (linkedToParent && cell != null) parent.children.remove(cell);
                 if (parentControlReserved && parent != null && id != null) {
                     try {
@@ -11565,6 +11641,8 @@ public final class ActorRuntime implements AutoCloseable {
         private final SupervisorStrategy.SourceSlot directorSourceSlot;
         /** Mutable source actor state, created on this actor's dispatcher. */
         private ActorOwnedGuestState codeActorState;
+        /** Retained only until the physical startup turn claims the packet. */
+        private StartupArguments pendingStartup = StartupArguments.EMPTY;
         private final ActorCell<?> parent;
         private final Set<ActorCell<?>> children = ConcurrentHashMap.newKeySet();
         /** Separate pre-reserved child terminal CONTROL plane. */
@@ -11799,6 +11877,33 @@ public final class ActorRuntime implements AutoCloseable {
                     ? new ActorMemorySlice(ref.id(), policy.maxHeapBytes(), actorChargeLedger)
                     : null;
             this.heap = newHeap();
+        }
+
+        private void installStartup(StartupArguments startup) {
+            if (startup.bytes() == 0) return;
+            if (kind == ActorKind.UNTRUSTED)
+                throw new SecurityException("untrusted actor startup arguments are not admitted");
+            actorChargeLedger.reserve(ActorChargeLedger.Kind.STARTUP, startup.bytes(), bytes -> {
+                if (isPrivateKind(kind)) reservePrivateRuntimeBytes(bytes, ref.id(), "actor startup");
+                else reserveSharedRuntimeBytes(bytes, "actor startup");
+            });
+            pendingStartup = startup;
+        }
+
+        private StartupArguments takeStartup() {
+            synchronized (lifecycleLock) {
+                StartupArguments packet = pendingStartup;
+                pendingStartup = StartupArguments.EMPTY;
+                return packet;
+            }
+        }
+
+        private void releaseStartup(StartupArguments packet) {
+            if (packet.bytes() != 0) actorChargeLedger.release(ActorChargeLedger.Kind.STARTUP,
+                    packet.bytes(), bytes -> {
+                        if (isPrivateKind(kind)) releasePrivateRuntimeBytes(bytes, ref.id());
+                        else releaseSharedRuntimeBytes(bytes);
+                    });
         }
 
         /** A fresh heap for this incarnation, charged to its policy and the runtime budget. */
@@ -12812,6 +12917,7 @@ public final class ActorRuntime implements AutoCloseable {
             // retains its scalar storage until every finally releases.
             retiringState = codeActorState;
             codeActorState = null;
+            releaseStartup(takeStartup());
             finalizationReady = true;
             lifecycleLock.notifyAll();
         }
@@ -13475,12 +13581,15 @@ public final class ActorRuntime implements AutoCloseable {
                         @SuppressWarnings("unchecked")
                         ActorContext<Object> sourceContext =
                                 (ActorContext<Object>) (ActorContext<?>) context;
-                        ActorOwnedGuestState created =
-                                Objects.requireNonNull(
-                                        codeExecutor.initializeActor(
-                                                codeActorType,
-                                                sourceContext),
-                                        "source actor executor returned null state");
+                        StartupArguments packet = takeStartup();
+                        ActorOwnedGuestState created;
+                        try {
+                            created = Objects.requireNonNull(codeExecutor.initializeActorWithArgs(
+                                    codeActorType, sourceContext, packet.values()),
+                                    "source actor executor returned null state");
+                        } finally {
+                            releaseStartup(packet);
+                        }
                         if (!created.ownerActorId().equals(ref.id())) {
                             throw new SecurityException(
                                     "source actor state owner "

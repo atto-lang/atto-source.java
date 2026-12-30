@@ -610,8 +610,8 @@ public final class IncrementalCompiler {
             }
             if (imported.kind() == Ast.ImportKind.MODULE) {
                 // The validated import graph establishes source-unit identity.
-                // Link public non-actor layouts only under the explicit module
-                // qualifier; never expose a short class name or a sibling module.
+                // Link public ordinary classes and actor declarations under the
+                // exact explicit module qualifier; no short-name export.
                 for (String moduleName : imported.names()) {
                     Ast.ModuleDecl selected = null;
                     for (Ast.ModuleDecl module : source.modules()) {
@@ -639,8 +639,7 @@ public final class IncrementalCompiler {
                     }
                     for (Ast.Decl declaration : selected.declarations()) {
                         if (declaration instanceof Ast.ClassDecl klass
-                                && klass.visibility() == Ast.Visibility.PUBLIC
-                                && klass.actorKind() == Ast.ActorKind.NONE) {
+                                && klass.visibility() == Ast.Visibility.PUBLIC) {
                             String qualified = prefix + klass.name();
                             // Signatures name sibling module classes by short
                             // name; the importer only reaches them as alias.X.

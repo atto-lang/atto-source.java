@@ -1165,7 +1165,7 @@ public final class TypeChecker {
                                     && use.names().stream().anyMatch(sourceName ->
                                             sourceName.equals(declaration.name())
                                                     && ImportRules.localName(use, sourceName).equals(name)));
-            if (!importedDirectly && declaration.actorKind() == Ast.ActorKind.NONE) {
+            if (!importedDirectly) {
                 int separator = name.lastIndexOf('.');
                 if (separator > 0 && separator < name.length() - 1
                         && name.substring(separator + 1).equals(declaration.name())) {
@@ -1174,14 +1174,15 @@ public final class TypeChecker {
                             (use.kind() == Ast.ImportKind.MODULE && !use.wildcard()
                                     && use.names().stream().anyMatch(sourceName ->
                                             ImportRules.localName(use, sourceName).equals(prefix)))
-                                    || (use.wildcard() && prefix.equals(use.namespace())));
+                                    || (declaration.actorKind() == Ast.ActorKind.NONE
+                                        && use.wildcard() && prefix.equals(use.namespace())));
                     if (importedModule) linkedModuleAlias = prefix;
                 }
             }
 
             // A checked actor signature is transport/protocol metadata, not
             // a transferable actor instance. Actor declarations require an
-            // exact actor import; module namespaces never turn them into classes.
+            // exact actor selector or explicitly imported public module qualifier.
             Ast.ImportKind expectedKind = declaration.actorKind()
                     == Ast.ActorKind.NONE ? Ast.ImportKind.CLASS : Ast.ImportKind.ACTOR;
             boolean importedActor = declaration.actorKind() != Ast.ActorKind.NONE
@@ -2492,6 +2493,7 @@ public final class TypeChecker {
         // State metadata must NEVER be typechecked as ordinary actor fields.
         // Only a compiler-issued, turn/incarnation-bound physical state region
         // and verified non-suspending critical loan may lower these fields.
+        dev.oreslang.runtime.ActorStartupProfile.init(klass);
         dev.oreslang.runtime.SealedScalarState.validateActor(klass);
         Ast.ActorMessageContract protocol = klass.actorMessageContract();
         boolean unaryHttp = klass.actorConcurrency().unaryHttp();
@@ -2945,6 +2947,8 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "actor superclasses must be stateless actor types: " + parent.name());
         }
+        if (dev.oreslang.runtime.ActorStartupProfile.init(parent) != null)
+            throw new IllegalArgumentException("actor superclasses cannot declare positional init hooks");
         for (Ast.TypeRef ancestor : parent.parents()) {
             Ast.ClassDecl next = resolveClassParent(ancestor, parent);
             if (next == null) {
@@ -3217,7 +3221,8 @@ public final class TypeChecker {
                                 + "' is reserved by the non-overridable actor transport/lifecycle API");
             }
 
-            boolean actorStartupHook = method.name().equals("on_start");
+            boolean positionalActorInit = klass.actorKind() != Ast.ActorKind.NONE && method.name().equals("init");
+            boolean actorStartupHook = method.name().equals("on_start") || positionalActorInit;
             boolean actorReceiveHook = klass.actorKind() != Ast.ActorKind.NONE
                     && method.name().equals("receive");
             if (actorStartupHook) {
@@ -3246,7 +3251,7 @@ public final class TypeChecker {
                     throw new IllegalArgumentException(
                             "actor lifecycle hook '" + klass.name() + ".on_start' cannot declare generic parameters");
                 }
-                if (!method.parameters().isEmpty()) {
+                if (!positionalActorInit && !method.parameters().isEmpty()) {
                     throw new IllegalArgumentException(
                             "actor lifecycle hook '" + klass.name() + ".on_start' must take zero arguments");
                 }
@@ -3383,7 +3388,7 @@ public final class TypeChecker {
                     method.parameters(), method.body(), method.returnType(), generics, callableSelf);
             if (actorStartupHook && returns != Primitive.VOID) {
                 throw new IllegalArgumentException(
-                        "actor lifecycle hook '" + klass.name() + ".on_start' must return void");
+                        "actor lifecycle hook '" + klass.name() + "." + method.name() + "' must return void");
             }
             if (actorReceiveHook) {
                 Type expected = concurrency.unaryHttp()
@@ -5502,11 +5507,16 @@ public final class TypeChecker {
                                     + "request-dispatch adapter yet. Use an explicit transport "
                                     + "binding once the runtime provides one.");
                 }
-                if (!created.arguments().isEmpty()) {
-                    throw new IllegalArgumentException(
-                            "actor '" + actorClass.name()
-                                    + "' does not accept constructor/startup arguments; "
-                                    + "initialize actor-local state with fields and on_start()");
+                var startup = dev.oreslang.runtime.ActorStartupProfile.requireArity(actorClass, created.arguments().size());
+                for (int i = 0; i < startup.size(); i++) {
+                    var expression = created.arguments().get(i);
+                    if (expression instanceof Ast.NamedArgExpr || expression instanceof Ast.SpreadExpr)
+                        throw new IllegalArgumentException("actor init requires positional arguments");
+                    Type expected = resolve(startup.get(i).type(), Set.of(), nominalClassType(actorClass));
+                    Type actual = typeOfAgainstExpected(expression, expected, env, generics, self);
+                    if (expected == Unknown.INSTANCE || actual == Unknown.INSTANCE)
+                        throw new IllegalArgumentException("actor init argument requires resolved type");
+                    requireAssignable(actual, expected, "actor init argument " + i);
                 }
                 Type actorType = resolve(created.type(), generics, self);
                 return new Named("ActorRef", List.of(actorType));
@@ -6722,7 +6732,7 @@ public final class TypeChecker {
                         && member.receiver() instanceof Ast.NameExpr selfName
                         && selfName.name().equals("self");
                 if (actorSelf && (member.member().equals("on_start")
-                        || member.member().equals("receive"))) {
+                        || member.member().equals("init") || member.member().equals("receive"))) {
                     throw new IllegalArgumentException(
                             member.member()
                                     + " is a reserved actor lifecycle hook and cannot be called directly");
@@ -7611,6 +7621,10 @@ public final class TypeChecker {
             return fn.result();
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (currentInstanceMethodOwner != null && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE
+                    && member.receiver() instanceof Ast.NameExpr receiver && receiver.name().equals("self")
+                    && member.member().equals("init"))
+                throw new IllegalArgumentException("init is a reserved actor lifecycle hook");
             // Nullary enum variants are immutable, nominal values. A payload-bearing
             // variant remains a constructor and cannot be referenced as a constant.
             // Resolve only a free enum namespace, never a shadowing local binding.

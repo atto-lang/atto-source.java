@@ -358,9 +358,9 @@ public final class OwnershipChecker {
             checker.rejectPreludeForgeNow(name, "linked class binding");
             checker.rejectPreludeForgeNow(declaration.name(), "linked class origin");
             // A checked actor signature is transport/protocol metadata, not
-            // a transferable actor instance. Link it only through an exact
-            // named actor import; class imports cannot silently reclassify
-            // actor objects as mailbox-safe references (or vice versa).
+            // a transferable actor instance. Link it through an exact
+            // actor selector or explicitly imported public module qualifier;
+            // class and wildcard selectors do not confer actor spawn authority.
             Ast.ImportKind expectedKind = declaration.actorKind()
                     == Ast.ActorKind.NONE
                     ? Ast.ImportKind.CLASS
@@ -371,7 +371,7 @@ public final class OwnershipChecker {
                             && use.names().contains(name)
                             && (use.namespace() == null
                                     || use.namespace().equals(name)));
-            if (!directlyNamed && declaration.actorKind() == Ast.ActorKind.NONE) {
+            if (!directlyNamed) {
                 // An import of module M only authorizes the exact M.Class
                 // name exposed by that import, not Class or another module's
                 // identically named class. The linker validates source identity.
@@ -381,7 +381,8 @@ public final class OwnershipChecker {
                                         name.equals(ImportRules.localName(use, moduleName)
                                                 + "." + declaration.name())))
                                 // import * as ns: file-root classes as ns.Class
-                                || (use.wildcard() && use.namespace() != null
+                                || (declaration.actorKind() == Ast.ActorKind.NONE
+                                        && use.wildcard() && use.namespace() != null
                                         && name.equals(use.namespace() + "." + declaration.name())));
             }
             if (!imported || checker.classes.containsKey(name)
@@ -703,6 +704,13 @@ public final class OwnershipChecker {
             validateCopyPolicyAnnotations(field.annotations(), "field " + klass.name() + "." + field.name());
         }
         rejectBorrowedFields(klass);
+        var init = dev.oreslang.runtime.ActorStartupProfile.init(klass);
+        if (init != null) {
+            for (var parameter : init.parameters()) {
+                if (!isCopyType(parameter.type()))
+                    throw error(E_UNSUPPORTED, "actor init parameter lacks verified Copy authority: " + parameter.name());
+            }
+        }
         if (dev.oreslang.runtime.SealedOwnedState.selected(klass)) {
             for (var field : klass.sealedStateFields()) {
                 if (!safeSealedOwner(field.type(), new HashSet<>()))
@@ -2774,8 +2782,16 @@ public final class OwnershipChecker {
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
                     throw error(E_ARITY, "internal spawn intrinsic requires exactly one actor target");
                 }
-                if (!created.arguments().isEmpty()) {
-                    throw error(E_UNSUPPORTED, "actor spawn arguments are not enabled; initialize actor-local state with fields and on_start()");
+                Ast.ClassDecl actor = findClass(created.type().name());
+                if (actor == null || actor.actorKind() == Ast.ActorKind.NONE)
+                    throw error(E_UNSUPPORTED, "actor spawn target requires a resolved actor declaration");
+                var parameters = dev.oreslang.runtime.ActorStartupProfile.requireArity(actor, created.arguments().size());
+                for (int i = 0; i < parameters.size(); i++) {
+                    var argument = created.arguments().get(i);
+                    ValueInfo value = checkExpr(argument, scope, false);
+                    if (!isCopyType(parameters.get(i).type()) || value.kind != ValueKind.COPY
+                            || value.type == null || !isCopyType(value.type) || isBorrowValue(value))
+                        throw error(E_BORROW, "actor init argument requires a verified Copy value");
                 }
                 return new ValueInfo(
                         new Ast.TypeRef(
