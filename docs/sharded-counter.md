@@ -1,26 +1,7 @@
-# Sharded counters on the Java backend
+# Java binding for shared sharded counters
 
-Use `ShardedCounter<int>` for signed 64-bit counts or `ShardedCounter<float>` for binary64 measurements that are updated frequently and read infrequently. Construction starts the counter at zero. Tasks in the same Atto context can share its handle through task capture. Creating the counter and calling its methods requires the `SHARED_MEMORY` capability.
+Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/a0e53067f513f2a695e574f67071003c4f7abd15/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
 
-```atto
-pub async fnc main(): void {
-  val requests = new ShardedCounter<int>(4);
-  val Future<void> worker = cpu task {
-    requests.add(42);
-    return;
-  };
-  requests.add(1);
-  await worker;
-  requests.set_parallelism(1);
-  stdio.stdout.write(requests.value());
-  return;
-}
-```
+Construction and each invocation require `SHARED_MEMORY`. Task capture shares the same handle within an Atto context. Actor mailbox transport is rejected. Java selects the active shard by executing JVM thread ID modulo active width. Threads may share a cell or migrate between CPUs. The no-argument handle constructor uses the JVM's available processor count at construction, capped at 4096. Resize is explicit.
 
-The active shard count defaults to the JVM's available processor count at construction, capped at 4096. Pass an explicit count to the constructor or use `set_parallelism` to change it later. Both take values from 1 through 4096. The executing Java thread maps to one active shard by thread ID. The JVM may schedule that thread on different physical CPUs, and threads may share a shard. Resizing publishes a layout that retains every allocated shard and its count. An update already in flight can finish on its old shard.
-
-`add` updates one padded atomic cell. `value` walks every shard ever allocated by the counter, including inactive shards. While writes are in flight, `value` can combine readings from different moments. After writers finish and the reader synchronizes with them, it includes all completed writes. Use task joins or another synchronization primitive to publish unrelated data.
-
-Integer totals wrap modulo 2⁶⁴. Floating-point updates round within each shard before the shards are summed, so operation ordering and shard placement can affect the result.
-
-This implementation covers the Java guest evaluator and task capture. Actor mailbox transport, standalone native AOT and other compiler backends remain outside this implementation.
+The JVM provides padded atomic cells, thread selection and stable layout publication. Direct handle methods remain available for existing programs. The shared module performs reduction through `retained_shards()` and `load_shard(index)`. Invalid indices fail before narrowing to a JVM array index.

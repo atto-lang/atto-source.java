@@ -1,0 +1,23 @@
+// Pure policy for hosted sharded counters.
+define module counter_math as
+  pub fnc valid_parallelism(int count): bool {
+    return count >= 1 && count <= 4096;
+  }
+
+  // Add modulo 2^64, even on targets that check every signed operation.
+  // On overflow, measure the excess past the boundary before wrapping it.
+  pub fnc wrapping_add(int total, int delta): int {
+    val maximum = 9223372036854775807;
+    val minimum = -9223372036854775807 - 1;
+    if delta > 0 then
+      if total > maximum - delta then
+        return minimum + (total - (maximum - delta) - 1);
+      fi
+    elif delta < 0 then
+      if total < minimum - delta then
+        return maximum + (total - (minimum - delta) + 1);
+      fi
+    fi
+    return total + delta;
+  }
+end

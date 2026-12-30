@@ -7453,6 +7453,8 @@ public final class TypeChecker {
                 return switch (member.member()) {
                     case "add" -> new Function(List.of(element), Primitive.VOID);
                     case "value" -> new Function(List.of(), element);
+                    case "retained_shards" -> new Function(List.of(), Primitive.INT);
+                    case "load_shard" -> new Function(List.of(Primitive.INT), element);
                     case "set_parallelism" -> new Function(List.of(Primitive.INT), Primitive.VOID);
                     default -> throw new IllegalArgumentException(
                             "unknown ShardedCounter member '" + member.member() + "'");

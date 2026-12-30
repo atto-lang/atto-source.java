@@ -50,6 +50,21 @@ public final class ShardedCounter {
         } while (!WORD.weakCompareAndSetPlain(shard, 0, oldBits, newBits));
     }
 
+    public int retainedShards() {
+        return layout.shards.length;
+    }
+
+    /** Read one retained cell. The extent only grows across resizes. */
+    public Number loadShard(long index) {
+        long[][] shards = layout.shards;
+        if (index < 0 || index >= shards.length) {
+            throw new IllegalArgumentException("ShardedCounter shard index out of bounds");
+        }
+        long bits = (long) WORD.getOpaque(shards[(int) index], 0);
+        if (floatingPoint) return Double.longBitsToDouble(bits);
+        return bits;
+    }
+
     public long longValue() {
         if (floatingPoint) throw new IllegalStateException("expected an integer counter");
         long total = 0;

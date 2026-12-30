@@ -2,6 +2,7 @@ package dev.oreslang;
 
 import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.runtime.ShardedCounter;
+import dev.oreslang.stdlib.CoreLibrarySources;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
@@ -10,6 +11,8 @@ import org.junit.jupiter.api.Timeout;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -22,6 +25,35 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(30)
 final class ShardedCounterGuestTest {
+    @Test
+    void packagedCounterUnitsMatchTheSharedSources() throws Exception {
+        for (String unit : new String[]{"core/counter_math", "std/sharded_counter"}) {
+            var registered = CoreLibrarySources.libraryUnit("atto." + unit);
+            assertEquals(registered, CoreLibrarySources.libraryUnit(unit));
+            assertEquals(Files.readString(Path.of("vendor/atto-stdlib/upstream/stdlib", unit + ".atto")),
+                    CoreLibrarySources.librarySource(registered));
+        }
+    }
+
+    @Test
+    void sampledCellsKeepTheirTypesAndRejectInvalidIndices() throws Exception {
+        assertEquals("9223372036854775807|1.25", run(main("""
+                val requests = new ShardedCounter<int>(1);
+                requests.add(9223372036854775807);
+                stdio.stdout.write(requests.load_shard(0));
+                stdio.stdout.write("|");
+                val weights = new ShardedCounter<float>(1);
+                weights.add(1.25);
+                stdio.stdout.write(weights.load_shard(0));
+                """), "STDOUT,SHARED_MEMORY"));
+        for (String index : new String[]{"-1", "1", "4294967296"}) {
+            PolyglotException failure = assertThrows(PolyglotException.class,
+                    () -> run(main("val c = new ShardedCounter<int>(1); c.load_shard(" + index + ");"),
+                            "STDOUT,SHARED_MEMORY"));
+            assertTrue(failure.getMessage().contains("shard index out of bounds"), failure::getMessage);
+        }
+    }
+
     @Test
     void guestTasksShareTheCounterAndKeepTheirCountsAfterShrink() throws Exception {
         String program = """
@@ -114,6 +146,8 @@ final class ShardedCounterGuestTest {
         writer.join();
         counter.setParallelism(1);
         floating.setParallelism(1);
+        assertEquals(8, counter.retainedShards());
+        assertEquals(8, floating.retainedShards());
         assertEquals(42, counter.longValue());
         assertEquals(1.5, floating.doubleValue());
 
@@ -149,6 +183,8 @@ final class ShardedCounterGuestTest {
             resize.get(15, TimeUnit.SECONDS);
         }
         assertEquals(42L + workers * updates, counter.longValue());
+        assertEquals(128, counter.retainedShards());
+        assertEquals(128, floating.retainedShards());
         assertEquals(1.5 + workers * updates / 2.0, floating.doubleValue());
         assertThrows(IllegalArgumentException.class, () -> counter.setParallelism(Long.MAX_VALUE));
         assertEquals(42L + workers * updates, counter.longValue());

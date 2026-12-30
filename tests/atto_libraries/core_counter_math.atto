@@ -1,0 +1,18 @@
+// expect-exit: 0
+import module counter_math from "atto.core/counter_math";
+pub fnc main(): int {
+  val maximum = 9223372036854775807;
+  val minimum = -9223372036854775807 - 1;
+  if counter_math.valid_parallelism(0) then return 1; fi
+  if !counter_math.valid_parallelism(1) then return 2; fi
+  if !counter_math.valid_parallelism(4096) then return 3; fi
+  if counter_math.valid_parallelism(4097) then return 4; fi
+  if counter_math.wrapping_add(maximum, 1) != minimum then return 5; fi
+  if counter_math.wrapping_add(minimum, -1) != maximum then return 6; fi
+  if counter_math.wrapping_add(maximum, maximum) != -2 then return 7; fi
+  if counter_math.wrapping_add(minimum, minimum) != 0 then return 8; fi
+  if counter_math.wrapping_add(minimum, maximum) != -1 then return 9; fi
+  if counter_math.wrapping_add(-1, minimum) != maximum then return 10; fi
+  if counter_math.wrapping_add(1, maximum) != minimum then return 11; fi
+  return 0;
+}

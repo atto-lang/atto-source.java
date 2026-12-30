@@ -13424,6 +13424,16 @@ public final class OresEvalRootNode extends RootNode {
                     if (counter.floatingPoint()) return counter.doubleValue();
                     return counter.longValue();
                 };
+                case "retained_shards" -> (Invokable) args -> {
+                    requireZero(args, operation);
+                    guest.requireAccess(context, operation);
+                    return (long) counter.retainedShards();
+                };
+                case "load_shard" -> (Invokable) args -> {
+                    requireOne(args, operation);
+                    guest.requireAccess(context, operation);
+                    return counter.loadShard(shardedCounterInteger(args.getFirst(), "shard index"));
+                };
                 case "set_parallelism" -> (Invokable) args -> {
                     requireOne(args, operation);
                     guest.requireAccess(context, operation);

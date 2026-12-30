@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "f9980029fe59bc033af6a63bae41fa0cfd5dea35",
-    "tree": "8aa74ee6e377181858c9712739b38b35a1f7ee22"
+    "commit": "a0e53067f513f2a695e574f67071003c4f7abd15",
+    "tree": "f38493d9ae898fb0fae9d731febe2c6cce115fe2"
   },
   "units": [
     {
@@ -72,14 +72,26 @@
     {
       "source": "stdlib/alloc/secure.atto",
       "output": "library/alloc/secure.atto",
-      "source_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517",
-      "output_sha256": "9c68ec659dba8a45c5e0f573284072ecbac3ff2be60d4eb206cb359fdd6c3517"
+      "source_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562",
+      "output_sha256": "dafc5d4bd14836d49f5924589194ad6cb35be6803cfb9ef6ef35ff1664e55562"
     },
     {
       "source": "stdlib/alloc/stats.atto",
       "output": "library/alloc/stats.atto",
-      "source_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45",
-      "output_sha256": "5951d1cb5b976e042312f15fd494e5af3b7afc93143aeefbd42654b2d43e1e45"
+      "source_sha256": "308b49f609910c13fe3b43a761ba3f332bcbe38a338fcf70327bed7e821cd8f5",
+      "output_sha256": "308b49f609910c13fe3b43a761ba3f332bcbe38a338fcf70327bed7e821cd8f5"
+    },
+    {
+      "source": "stdlib/core/counter_math.atto",
+      "output": "library/core/counter_math.atto",
+      "source_sha256": "173165475cc80626f7edc45d9793aa79125410df54a9b79c507c52e115123695",
+      "output_sha256": "173165475cc80626f7edc45d9793aa79125410df54a9b79c507c52e115123695"
+    },
+    {
+      "source": "stdlib/std/sharded_counter.atto",
+      "output": "library/std/sharded_counter.atto",
+      "source_sha256": "9d1162da9c407e8fa78f6e28637c1307a58354d3dc9b03fbf08cacb671e3a816",
+      "output_sha256": "9d1162da9c407e8fa78f6e28637c1307a58354d3dc9b03fbf08cacb671e3a816"
     }
   ]
 }
