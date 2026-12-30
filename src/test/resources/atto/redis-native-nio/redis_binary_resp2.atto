@@ -145,7 +145,8 @@ pub fnc feed_resp2(borrow mut RespReader r, int b): int {
   fi
   if r.phase == 8; do
     if b != 10 then return -1; fi
-    r.args.add(r.body);
+    val completed_body = copy_bytes(borrow! r.body);
+    r.args.add(completed_body);
     r.arg_index = r.arg_index + 1;
     if r.arg_index == r.argc then return 1; fi
     r.phase = 3;

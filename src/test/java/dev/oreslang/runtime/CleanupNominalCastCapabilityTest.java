@@ -49,10 +49,24 @@ final class CleanupNominalCastCapabilityTest {
     }
 
     @Test
-    void optionalAndNonNominalCastsRemainFailClosed() {
+    void optionalNominalCastRemainsFailClosed() {
         var optional = Parser.parse(CHECKED.replace("animal as Dog", "animal as? Dog"));
         assertThrows(SecurityException.class, () -> CapabilityChecker.check(optional, IsolatePolicy.developer()));
+    }
+
+    @Test
+    void checkedAndOptionalScalarCastsRetainOperandCapabilities() {
         var scalar = Parser.parse("pub fnc main(): int { return 1 as int; }");
-        assertThrows(SecurityException.class, () -> CapabilityChecker.check(scalar, IsolatePolicy.developer()));
+        var optional = Parser.parse("pub fnc main(): int { val value = 1 as? int; return value.unwrap(); }");
+        assertDoesNotThrow(() -> CapabilityChecker.check(scalar, IsolatePolicy.developer()));
+        assertDoesNotThrow(() -> CapabilityChecker.check(scalar, IsolatePolicy.strictFaas()));
+        assertDoesNotThrow(() -> CapabilityChecker.check(optional, IsolatePolicy.strictFaas()));
+        var forbidden = Parser.parse("""
+                fnc privileged(): int { std.process.exit(1); return 1; }
+                pub fnc main(): int { return privileged() as int; }
+                """);
+        var denied = assertThrows(SecurityException.class,
+                () -> CapabilityChecker.check(forbidden, IsolatePolicy.strictFaas()));
+        assertTrue(denied.getMessage().contains("PROCESS_EXIT"), denied::getMessage);
     }
 }

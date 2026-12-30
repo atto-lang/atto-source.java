@@ -19,7 +19,8 @@ import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Real compiler + Truffle actor execution of canonical Redis-repo .atto:
+ * Real compiler + Truffle actor execution of the Redis-repo .atto fixture,
+ * updated to copy completed bodies through the borrowed reader:
  * RESP2 incremental framing, typed tuple command/reply mail, binary owned KV and
  * a real completion-driven NIO TCP listener. Java is only a test client.
  */
@@ -30,7 +31,7 @@ final class AttoRedisBinaryResp2GuestTest {
     private static String source() throws Exception {
         try (InputStream resource =
                 AttoRedisBinaryResp2GuestTest.class.getResourceAsStream(RESOURCE)) {
-            assertNotNull(resource, "pin the exact Redis .atto source");
+            assertNotNull(resource, "pin the reviewed Redis .atto fixture");
             return new String(resource.readAllBytes(), StandardCharsets.UTF_8);
         }
     }

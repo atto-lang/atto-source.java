@@ -264,6 +264,15 @@ public final class CapabilityChecker {
         checkType(returnType, policy);
     }
 
+    private boolean isBuiltinScalarCast(Ast.TypeRef target) {
+        if (target == null || target.isBorrow() || target.inferArguments() || !target.arguments().isEmpty())
+            return false;
+        String name = target.name();
+        return Set.of("int", "bool", "Bool", "string", "String", "float").contains(name)
+                && !javaImports.containsKey(name) && !importedRoots.contains(name)
+                && findClass(name) == null && findAlias(name) == null;
+    }
+
     private void checkType(Ast.TypeRef type, IsolatePolicy policy) {
         if (type == null) return;
 
@@ -637,6 +646,14 @@ public final class CapabilityChecker {
             } else {
                 throw new SecurityException("static callable conversion requires a fresh lambda or proven local name");
             }
+        }
+        else if (expr instanceof Ast.CastExpr e
+                && (e.mode() == Ast.CastMode.CHECKED || e.mode() == Ast.CastMode.OPTIONAL)
+                && isBuiltinScalarCast(e.targetType())) {
+            // Runtime scalar casts test the exact guest value representation.
+            // The operand keeps its original capabilities under either policy.
+            checkExpr(e.value(), policy);
+            checkType(e.targetType(), policy);
         }
         else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.CHECKED) {
             // Only an ordinary, non-generic, locally declared nominal guest
