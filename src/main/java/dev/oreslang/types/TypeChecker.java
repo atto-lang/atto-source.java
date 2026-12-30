@@ -5550,9 +5550,9 @@ public final class TypeChecker {
                 }
                 case "$binding_transfer" -> {
                     if (operand != Primitive.INT && operand != Primitive.BOOL
-                            && operand != Primitive.STRING && !(operand instanceof Types.BoolLiteral)) {
+                            && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires an intrinsic int, bool or String value");
+                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires an intrinsic int or bool value");
                     }
                     yield operand;
                 }
