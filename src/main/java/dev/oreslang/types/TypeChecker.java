@@ -5549,10 +5549,15 @@ public final class TypeChecker {
                     yield operand;
                 }
                 case "$binding_transfer" -> {
+                    // A computed String result (e.g. replace_literal) is a value.
+                    // This grants no transfer rights over a named String binding.
+                    if (operand == Primitive.STRING && runtime.arguments().getFirst() instanceof Ast.CallExpr) {
+                        yield operand;
+                    }
                     if (operand != Primitive.INT && operand != Primitive.BOOL
                             && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires an intrinsic int or bool value");
+                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires int, bool or a computed String result");
                     }
                     yield operand;
                 }

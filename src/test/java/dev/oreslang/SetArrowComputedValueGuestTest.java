@@ -22,6 +22,7 @@ final class SetArrowComputedValueGuestTest {
                 "let int x = 21; set x <- x <<< 1; return x;",
                 // std/zorde.atto: arithmetic below a unary minus
                 "let int x = 5; set x <- (-x - 1) * 2 + 1; return x + 53;",
+                "let string s = \"ab\"; set s <- s.replace_literal(\"a\", \"\"); return s eq \"b\" ? 42 : 1;",
                 // alloc/text_fmt.atto: string concatenation
                 "let string s = \"a\"; set s <- s + \"bc\"; return s eq \"abc\" ? 42 : 1;",
                 "let string s = \"a\"; set s <- \"b\"; return s eq \"b\" ? 42 : 1;",

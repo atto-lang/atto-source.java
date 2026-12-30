@@ -10833,9 +10833,9 @@ public final class OresEvalRootNode extends RootNode {
                     yield value;
                 }
                 case "$binding_transfer" -> {
-                    if (!(value instanceof Long || value instanceof Boolean)) {
+                    if (!(value instanceof Long || value instanceof Boolean || value instanceof String)) {
                         throw new IllegalStateException(
-                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires an intrinsic int or bool value");
+                                "E_COPY_GRAPH_UNPROVEN: binding transfer requires an intrinsic int, bool or String value");
                     }
                     yield value;
                 }
