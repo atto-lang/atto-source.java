@@ -10820,7 +10820,7 @@ public final class Parser {
 
     private Ast.Expr parseUnary() {
         if (unaryNesting >= unaryNestingLimit) {
-            throw error(peek(), "expression nesting exceeds parser budget");
+            throw error(peek(), "unary expression nesting exceeds " + unaryNestingLimit);
         }
         unaryNesting++;
         try {
