@@ -684,6 +684,8 @@ public final class OwnershipChecker {
         Ast.ClassDecl klass = findClass(type.name());
         if (klass == null && type.arguments().size() == 1 && List.of("Option", "Array").contains(type.name()))
             return safeSealedOwner(type.arguments().getFirst(), visiting);
+        if (klass == null && type.name().equals("Result") && type.arguments().size() == 2)
+            return type.arguments().stream().allMatch(part -> safeSealedOwner(part, visiting));
         if (klass == null || !type.arguments().isEmpty() || klass.actorKind() != Ast.ActorKind.NONE
                 || !klass.parents().isEmpty() || !klass.genericParameters().isEmpty()
                 || !visiting.add(type.name())) return false;
@@ -2753,6 +2755,23 @@ public final class OwnershipChecker {
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
             if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) {
                 if (dev.oreslang.runtime.SealedOwnedState.selected(currentInstanceMethodOwner)) {
+                    var guarded = dev.oreslang.runtime.GuardedStateCalls.site(currentInstanceMethodOwner, runtime);
+                    if (guarded != null) {
+                        Scope scoped = new Scope(scope);
+                        Ast.TypeRef loan = Ast.TypeRef.borrowed(guarded.field().type(), guarded.write());
+                        scoped.define(dev.oreslang.runtime.GuardedStateCalls.LOAN, new VarState(loan, guarded.write(),
+                                guarded.write() ? ValueKind.MUT_BORROW : ValueKind.IMM_BORROW, Origin.PARAM));
+                        try {
+                            ValueInfo result = checkExpr(guarded.call(), scoped, false);
+                            if (result.type == null || isBorrowValue(result) || result.borrowSource != null
+                                    || containsBorrowType(result.type)
+                                    || !result.type.name().equals("void") && !safeSealedOwner(result.type, new HashSet<>()))
+                                throw error(E_LIFETIME, "guarded state call result lacks independent owned graph proof");
+                            return result;
+                        } finally {
+                            scoped.close();
+                        }
+                    }
                     var plan = dev.oreslang.runtime.SealedOwnedState.plan(currentInstanceMethodOwner, runtime);
                     for (var assignment : plan.assignments()) {
                         var capture = assignment.capture();

@@ -1759,6 +1759,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Invocation functionInvocation(Ast.FunctionDecl fn, List<?> args) {
+            if (guardedCallActive()) verifyGuardedFunction(fn);
             if (codeUnitId.equals("@std/fs.atto") && fn.name().equals("open_text_tail")
                     && "fs".equals(declarationModules.get(fn))) {
                 return invokableInvocation(this::openTextTail, args);
@@ -1776,6 +1777,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Invocation methodInvocation(OresObject receiver, Ast.MethodDecl method, List<?> args) {
+            if (guardedCallActive()) verifyGuardedMethod(receiver, method);
             if (receiver.klass.actorKind() != Ast.ActorKind.NONE && method.name().equals("init"))
                 throw new SecurityException("actor init is a runtime-only lifecycle hook");
             requireSnapshotDispatchReceiver(receiver, method);
@@ -7435,6 +7437,148 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        // A guarded call cannot become a SourceTask or park while a state
+        // slot loan is active. Every source target is independently effect
+        // checked against the actual linked declaration, and CPU work is
+        // bounded by a turn-local counter rather than a continuation yield.
+        private static final ThreadLocal<GuardCallBudget> GUARDED_CALL = new ThreadLocal<>();
+
+        private static final class GuardCallBudget {
+            private final ActorRuntime.ActorId actor = ActorRuntime.currentActorId().orElseThrow();
+            private final Object domain = ActorRuntime.currentActorExecutionDomain();
+            private int remaining = 1_000_000;
+            private void tick() {
+                if (ActorRuntime.currentActorExecutionDomain() != domain
+                        || !ActorRuntime.currentActorId().filter(actor::equals).isPresent())
+                    throw new SecurityException("guarded source call left its owning actor turn");
+                if (--remaining < 0) throw new OresPanic("guarded source call work budget exceeded");
+            }
+        }
+
+        private static boolean guardedCallActive() { return GUARDED_CALL.get() != null; }
+        private static void guardCallTick() {
+            GuardCallBudget budget = GUARDED_CALL.get();
+            if (budget != null) budget.tick();
+        }
+
+        /** Resolve class declarations only. A module member value lookup
+         * could execute a field initializer and is not an effect proof. */
+        private Ast.ClassDecl guardedClass(String name) {
+            Ast.ClassDecl direct = findClass(name);
+            if (direct != null) return direct;
+            ImportedBinding binding = namedImports.get(name);
+            if (binding != null && binding.declaration().kind() == Ast.ImportKind.CLASS
+                    && importedValue(name) instanceof ClassFacade facade) return facade.klass();
+            int separator = name.indexOf('.');
+            if (separator <= 0 || separator != name.lastIndexOf('.')) return null;
+            String prefix = name.substring(0, separator);
+            String member = name.substring(separator + 1);
+            ImportedBinding moduleBinding = namedImports.get(prefix);
+            if (moduleBinding == null || moduleBinding.declaration().kind() != Ast.ImportKind.MODULE
+                    || !(importedValue(prefix) instanceof ModuleFacade module)) return null;
+            for (Ast.Decl declaration : module.module().declarations()) {
+                if (declaration instanceof Ast.ClassDecl klass && klass.name().equals(member)
+                        && klass.visibility() == Ast.Visibility.PUBLIC) return klass;
+            }
+            return null;
+        }
+
+        private void verifyGuardedMethod(OresObject receiver, Ast.MethodDecl method) {
+            guardCallTick();
+            if (receiver.owner.codeUnitId.startsWith("@std/") || !receiver.inAllocationDomain(context))
+                throw new SecurityException("guarded call cannot invoke host or foreign object methods");
+            try {
+                dev.oreslang.runtime.GuardedStateEffects.verifyMethod(receiver.klass, method, receiver.owner::guardedClass);
+            } catch (IllegalArgumentException failure) {
+                throw new SecurityException("guarded method effect proof differs from admitted runtime target", failure);
+            }
+        }
+
+        private void verifyGuardedFunction(Ast.FunctionDecl function) {
+            guardCallTick();
+            if (codeUnitId.startsWith("@std/"))
+                throw new SecurityException("guarded call cannot invoke host functions");
+            try {
+                dev.oreslang.runtime.GuardedStateEffects.verifyFunction(function, this::guardedClass);
+            } catch (IllegalArgumentException failure) {
+                throw new SecurityException("guarded function effect proof differs from admitted runtime target", failure);
+            }
+        }
+
+        private void validateGuardedArguments(List<Ast.Param> parameters, List<?> arguments) {
+            if (parameters.size() != arguments.size())
+                throw new SecurityException("guarded call argument arity differs from proof");
+            for (int i = 0; i < parameters.size(); i++) {
+                if (!validGuardedArgument(parameters.get(i).type(), arguments.get(i)))
+                    throw new SecurityException("guarded call argument differs from exact typed declaration");
+            }
+        }
+
+        private boolean validGuardedArgument(Ast.TypeRef type, Object value) {
+            if (type.isBorrow()) type = type.borrowedTarget();
+            if (dev.oreslang.runtime.SealedOwnedState.scalar(type))
+                return dev.oreslang.runtime.SealedOwnedState.scalarValue(type, value);
+            if (type.name().equals("Array") && type.arguments().size() == 1)
+                return value instanceof NativeAttoSequence;
+            if (type.name().equals("Option") && type.arguments().size() == 1)
+                return value instanceof OptionValue option && (!option.present()
+                        || validGuardedArgument(type.arguments().getFirst(), option.value()));
+            if (type.name().equals("Result") && type.arguments().size() == 2)
+                return value instanceof ResultValue result && validGuardedArgument(
+                        type.arguments().get(result.ok() ? 0 : 1), result.value());
+            if (type.name().equals("ActorRef")) return validOwnedStateValue(type, value);
+            return value instanceof OresObject object && object.inAllocationDomain(context)
+                    && object.klass == guardedClass(type.name());
+        }
+
+        private Object evalGuardedStateCall(dev.oreslang.runtime.GuardedStateCalls.Site site,
+                Object value, Env outer) {
+            if (guardedCallActive() || !validOwnedStateValue(site.field().type(), value))
+                throw new SecurityException("invalid nested or foreign state call loan");
+            Env scoped = new Env(outer);
+            scoped.define(dev.oreslang.runtime.GuardedStateCalls.LOAN, value, Ast.BindingKind.VAL);
+            GuardCallBudget budget = new GuardCallBudget();
+            scoped.guardBudget = budget;
+            GUARDED_CALL.set(budget);
+            try {
+                Object result = eval(site.call(), scoped);
+                Set<Object> returnedOwners = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                scanGuardedOwnedGraph(result, returnedOwners, null, 0, new int[]{0});
+                if (!returnedOwners.isEmpty()) {
+                    Set<Object> stateOwners = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                    scanGuardedOwnedGraph(value, stateOwners, returnedOwners, 0, new int[]{0});
+                }
+                return result;
+            } finally {
+                GUARDED_CALL.remove();
+            }
+        }
+
+        private void scanGuardedOwnedGraph(Object value, Set<Object> seen,
+                Set<Object> forbidden, int depth, int[] visits) {
+            if (value == null || value instanceof Long || value instanceof Boolean || value instanceof String
+                    || value instanceof ActorRuntime.ActorRef<?>) return;
+            if (depth > 64 || ++visits[0] > 100000)
+                throw new IllegalStateException("guarded result ownership graph bound");
+            if (value instanceof OptionValue option) {
+                if (option.present()) scanGuardedOwnedGraph(option.value(), seen, forbidden, depth + 1, visits);
+                return;
+            }
+            if (value instanceof ResultValue result) {
+                scanGuardedOwnedGraph(result.value(), seen, forbidden, depth + 1, visits);
+                return;
+            }
+            if (!seen.add(value)) return;
+            if (forbidden != null && forbidden.contains(value))
+                throw new SecurityException("guarded call cannot publish a state-owned object");
+            Iterable<?> children;
+            if (value instanceof OresObject object && object.inAllocationDomain(context))
+                children = object.fields.values();
+            else if (value instanceof NativeAttoSequence sequence) children = sequence;
+            else throw new SecurityException("guarded call returned unverified or foreign data");
+            for (Object child : children) scanGuardedOwnedGraph(child, seen, forbidden, depth + 1, visits);
+        }
+
         private boolean validOwnedStateValue(Ast.TypeRef type, Object value) {
             if (dev.oreslang.runtime.SealedOwnedState.scalar(type))
                 return dev.oreslang.runtime.SealedOwnedState.scalarValue(type, value);
@@ -7460,9 +7604,12 @@ public final class OresEvalRootNode extends RootNode {
             Object receiver = env.lookup("self");
             if (!(receiver instanceof OresObject object) || object.sealed == null && object.ownedState == null)
                 throw new SecurityException("state guard requires the current owning sealed actor");
-            if (object.ownedState != null)
+            if (object.ownedState != null) {
+                var call = dev.oreslang.runtime.GuardedStateCalls.site(object.klass, runtime);
+                if (call != null) return object.ownedState.executeCall(call, value -> evalGuardedStateCall(call, value, env));
                 return object.ownedState.execute(runtime, env::lookup, this::validOwnedStateValue,
                         value -> new OptionValue(true, value), new OptionValue(false, null));
+            }
             return object.sealed.execute(runtime, env::lookup);
         }
 
@@ -8751,6 +8898,11 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             List<Object> normalized = normalizeFunctionArguments(fn, args);
+            if (guardedCallActive()) {
+                verifyGuardedFunction(fn);
+                validateGuardedArguments(fn.parameters(), normalized);
+                return callFunctionBodyRaw(fn, normalized);
+            }
             if (fn.generator()) {
                 if (fn.actorKind() != Ast.ActorKind.NONE) {
                     throw new IllegalStateException(
@@ -9102,7 +9254,10 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionBodyUnchecked(Ast.FunctionDecl fn, List<?> args) {
-            if (fn.async() || functionContainsPotentialSuspension(fn)) {
+            if (guardedCallActive()) {
+                verifyGuardedFunction(fn);
+                validateGuardedArguments(fn.parameters(), args);
+            } else if (fn.async() || functionContainsPotentialSuspension(fn)) {
                 OresFuture<Object> future =
                         startSourceFunctionTask(
                                 fn,
@@ -9113,6 +9268,7 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             Env env = new Env(null, fn.nonLexical(), null, null, declarationModules.get(fn));
+            env.guardBudget = GUARDED_CALL.get();
             bindSyncReadonlyShapeArguments(env, fn.parameters(), args, "function " + fn.name());
             boolean recovering = registersRecover(fn.body());
             List<Object> recoverHandlers = recovering ? new ArrayList<>() : null;
@@ -9409,7 +9565,10 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException(
                         "method " + method.name() + " arity mismatch");
             }
-            if (method.async() || methodContainsPotentialSuspension(method)) {
+            if (guardedCallActive()) {
+                verifyGuardedMethod(receiver, method);
+                validateGuardedArguments(method.parameters(), args);
+            } else if (method.async() || methodContainsPotentialSuspension(method)) {
                 OresFuture<Object> future =
                         startSourceMethodTask(method, receiver, args);
                 // The task completion is an implementation envelope, not an
@@ -9423,6 +9582,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (args.size() != method.arity()) throw new IllegalArgumentException("method " + method.name() + " arity mismatch");
             Env env = new Env(null, false, declaringClass(method));
+            env.guardBudget = GUARDED_CALL.get();
             if (!method.isStatic()) {
                 env.instanceMethodOwner = declaringClass(method);
                 env.define("self", receiver, Ast.BindingKind.VAL, declaringClass(method));
@@ -9505,6 +9665,7 @@ public final class OresEvalRootNode extends RootNode {
                 Env env,
                 ArrayDeque<RegisteredDefer> deferred,
                 boolean inheritedTailBarrier) {
+            if (env.guardBudget != null) env.guardBudget.tick();
             if (coverage != null) coverage.enterStatement(stmt);
             // Defense in depth: source can reach this evaluator through host
             // adapters that do not run the normal TypeChecker on every call.
@@ -9830,6 +9991,7 @@ public final class OresEvalRootNode extends RootNode {
                         : iterableValues(iterable, env);
                 try {
                     for (Object item : values) {
+                        if (env.guardBudget != null) env.guardBudget.tick();
                         context.schedulerSafepoint();
                         Env iteration = new Env(env);
                         iteration.define(loop.bindingName(), item, loop.bindingKind());
@@ -11388,6 +11550,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object eval(Ast.Expr expr, Env env) {
+            if (env.guardBudget != null) env.guardBudget.tick();
             if (expr instanceof Ast.ClosedRecurExpr loop) {
                 if (ActorRuntime.currentActorKind() != null || activeGeneratorEmitter.get() != null)
                     throw new IllegalStateException("E_VALUE_LOOP_PROFILE: actor/generator cooperation not lowered");
@@ -16788,6 +16951,7 @@ public final class OresEvalRootNode extends RootNode {
         private static final AtomicLong NEXT_SCOPE_EPOCH = new AtomicLong();
         private final long scopeEpoch;
         private final Env parent;
+        private Evaluator.GuardCallBudget guardBudget;
         private final boolean descendantsNonLexical;
         private final Ast.ClassDecl accessClass;
         // Authenticated lexical method context, not a user-supplied self name.
@@ -16862,6 +17026,7 @@ public final class OresEvalRootNode extends RootNode {
             }
             this.scopeEpoch = nextEpoch;
             this.parent = parent;
+            this.guardBudget = parent == null ? null : parent.guardBudget;
             this.descendantsNonLexical = descendantsNonLexical;
             this.accessClass = accessClass;
             this.instanceMethodOwner =

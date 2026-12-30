@@ -5439,6 +5439,48 @@ public final class TypeChecker {
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
             if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) {
                 if (dev.oreslang.runtime.SealedOwnedState.selected(currentInstanceMethodOwner)) {
+                    var guarded = dev.oreslang.runtime.GuardedStateCalls.site(currentInstanceMethodOwner, runtime);
+                    if (guarded != null) {
+                        Type slot = resolve(guarded.field().type(), generics, self);
+                        if (!(slot instanceof Named named) || containsUnknown(slot))
+                            throw new IllegalArgumentException("guarded state call requires resolved nominal slot");
+                        Ast.CallExpr call = guarded.call();
+                        Ast.MemberExpr member = (Ast.MemberExpr) call.callee();
+                        if (guarded.moduleQualifier() == null) {
+                            Ast.ClassDecl owner = findClass(named.name());
+                            Ast.MethodDecl target = dev.oreslang.runtime.GuardedStateCalls.method(owner,
+                                    member.member(), call.arguments().size());
+                            if (!guarded.write() && target.explicitReceiverType() != null
+                                    && target.explicitReceiverType().isBorrow() && target.explicitReceiverType().mutableBorrow())
+                                throw new IllegalArgumentException("guarded read cannot invoke writable state method");
+                            int separator = named.name().lastIndexOf('.');
+                            String prefix = separator < 0 ? "" : named.name().substring(0, separator + 1);
+                            dev.oreslang.runtime.GuardedStateEffects.verifyMethod(owner, target, name -> {
+                                Ast.ClassDecl qualified = name.indexOf('.') < 0 && !prefix.isEmpty()
+                                        ? findClass(prefix + name) : null;
+                                return qualified != null ? qualified : findClass(name);
+                            });
+                        } else {
+                            String qualifier = guarded.moduleQualifier();
+                            if (env.lookup(qualifier) != null)
+                                throw new IllegalArgumentException("guarded source function namespace is shadowed");
+                            Ast.FunctionDecl function = findQualifiedFunction(qualifier + "." + member.member(), call.arguments().size());
+                            if (function == null)
+                                throw new IllegalArgumentException("guarded state call requires a resolved source function");
+                            dev.oreslang.runtime.GuardedStateEffects.verifyFunction(function, name -> {
+                                Ast.ClassDecl qualified = name.indexOf('.') < 0
+                                        ? findClass(qualifier + "." + name) : null;
+                                return qualified != null ? qualified : findClass(name);
+                            });
+                        }
+                        Env scoped = new Env(env);
+                        scoped.define(dev.oreslang.runtime.GuardedStateCalls.LOAN,
+                                new Borrow(slot, guarded.write()), Ast.BindingKind.VAL);
+                        Type result = typeOf(call, scoped, generics, self);
+                        if (containsUnknown(result) || containsChannelBorrow(result, new LinkedHashSet<>(), Map.of()))
+                            throw new IllegalArgumentException("guarded state call requires an independently owned result");
+                        return result;
+                    }
                     var plan = dev.oreslang.runtime.SealedOwnedState.plan(currentInstanceMethodOwner, runtime);
                     for (var assignment : plan.assignments()) {
                         if (assignment.optionNone() && env.lookup("None") != null

@@ -22,6 +22,7 @@ public final class SealedOwnedState implements AutoCloseable {
     private final Ast.ClassDecl actor;
     private final Map<String, Object> values = new LinkedHashMap<>();
     private boolean retired;
+    private boolean guardedCallActive;
 
     private static IllegalArgumentException denied(String detail) {
         return new IllegalArgumentException("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: " + detail);
@@ -249,6 +250,7 @@ public final class SealedOwnedState implements AutoCloseable {
                                        BiPredicate<Ast.TypeRef, Object> accepts,
                                        Function<Object, Object> some, Object none) {
         requireOwner();
+        if (guardedCallActive) throw denied("nested state guard cannot enter a live call loan");
         Plan plan = plan(actor, call);
         Map<String, Object> staged = new LinkedHashMap<>();
         for (Assignment write : plan.assignments()) {
@@ -273,6 +275,36 @@ public final class SealedOwnedState implements AutoCloseable {
         return result;
     }
 
+    /** Critical call uses a single ephemeral slot loan. The caller retains
+     * physical turn ownership; STOP may fence immediately without waiting on
+     * the guest body or observing a half-published result. */
+    public Object executeCall(GuardedStateCalls.Site site, Function<Object, Object> invoke) {
+        Object value;
+        synchronized (this) {
+            requireOwner();
+            if (actor.sealedStateFields().stream().noneMatch(field -> field == site.field()))
+                throw new SecurityException("guarded state call slot lacks exact schema identity");
+            if (guardedCallActive) throw denied("nested guarded call");
+            guardedCallActive = true;
+            value = values.get(site.field().name());
+            if (value == null) {
+                guardedCallActive = false;
+                throw new IllegalStateException("guarded call uses uninitialized state slot");
+            }
+        }
+        try {
+            Object result = invoke.apply(value);
+            synchronized (this) { requireOwner(); }
+            return result;
+        } finally {
+            synchronized (this) { guardedCallActive = false; }
+        }
+    }
+
     public synchronized void sealOnStop() { retired = true; }
-    @Override public synchronized void close() { retired = true; values.clear(); }
+    @Override public synchronized void close() {
+        if (guardedCallActive) throw new IllegalStateException("owned state retired before guarded call quiescence");
+        retired = true;
+        values.clear();
+    }
 }
