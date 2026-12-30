@@ -40,6 +40,51 @@ public final class GuardedStateEffects {
         new GuardedStateEffects(classes).function(function);
     }
 
+    /** The borrowed iterable profile admits only a stable named incoming
+     * readonly Array/List of intrinsic Copy elements in a synchronous fnc. */
+    public static boolean borrowedCopyIteration(Ast.FunctionDecl function, Ast.ForOfStmt loop) {
+        if (function == null || loop.asyncIteration() || function.kind() != Ast.CallableKind.FNC
+                || function.actorKind() != Ast.ActorKind.NONE || function.async() || function.suspends()
+                || function.generator() || !(loop.iterable() instanceof Ast.NameExpr name)) return false;
+        for (Ast.Param parameter : function.parameters())
+            if (parameter.name().equals(name.name()) && borrowedCopyParameter(parameter)) return true;
+        return false;
+    }
+
+    private static boolean borrowedCopyParameter(Ast.Param parameter) {
+        Ast.TypeRef type = parameter.type();
+        if (!type.isBorrow() || type.mutableBorrow()) return false;
+        Ast.TypeRef target = type.borrowedTarget();
+        return (target.name().equals("Array") || target.name().equals("List")) && target.arguments().size() == 1
+                && !target.inferArguments() && SealedOwnedState.scalar(target.arguments().getFirst());
+    }
+
+    public static boolean usesBorrowedCopyIteration(Ast.FunctionDecl function) {
+        for (Ast.Param parameter : function.parameters())
+            if (borrowedCopyParameter(parameter)) return usesBorrowedCopyIteration(function, function.body(), 0);
+        return false;
+    }
+
+    private static boolean usesBorrowedCopyIteration(Ast.FunctionDecl function,
+                                                     List<Ast.Stmt> body, int depth) {
+        if (depth > 64) return false;
+        for (Ast.Stmt statement : body) {
+            if (statement instanceof Ast.ForOfStmt loop) {
+                if (borrowedCopyIteration(function, loop)
+                        || usesBorrowedCopyIteration(function, loop.body(), depth + 1)) return true;
+            } else if (statement instanceof Ast.ForStmt loop) {
+                if (usesBorrowedCopyIteration(function, loop.body(), depth + 1)) return true;
+            } else if (statement instanceof Ast.BlockStmt block) {
+                if (usesBorrowedCopyIteration(function, block.body(), depth + 1)) return true;
+            } else if (statement instanceof Ast.IfStmt conditional) {
+                for (var branch : conditional.branches())
+                    if (usesBorrowedCopyIteration(function, branch.body(), depth + 1)) return true;
+                if (usesBorrowedCopyIteration(function, conditional.elseBody(), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
     private static IllegalArgumentException denied(String detail) {
         return new IllegalArgumentException("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: guarded call " + detail);
     }
@@ -161,8 +206,8 @@ public final class GuardedStateEffects {
     }
 
     private boolean array(Ast.TypeRef type) {
-        return type.name().equals("Array") && type.arguments().size() == 1
-                && !type.inferArguments() && classFor("Array") == null;
+        return Set.of("Array", "List").contains(type.name()) && type.arguments().size() == 1
+                && !type.inferArguments() && classFor(type.name()) == null;
     }
 
     private static boolean writablePlace(Ast.Expr value, Map<String, Ast.TypeRef> env, boolean write) {

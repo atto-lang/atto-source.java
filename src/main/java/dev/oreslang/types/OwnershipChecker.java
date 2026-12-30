@@ -2229,6 +2229,23 @@ public final class OwnershipChecker {
                 checkSuspensionBorrows(scope, "resume synchronous generator iteration");
                 rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
             }
+            VarState iterationLoan = null;
+            if (iterable.type.isBorrow()) {
+                if (!(currentParkingCallable instanceof Ast.FunctionDecl function)
+                        || !dev.oreslang.runtime.GuardedStateEffects.borrowedCopyIteration(function, loop)
+                        || !(loop.iterable() instanceof Ast.NameExpr name)
+                        || iterable.kind != ValueKind.IMM_BORROW || concreteIterable.arguments().size() != 1
+                        || !Set.of("Array", "List").contains(concreteIterable.name())
+                        || findClass(concreteIterable.name()) != null || hasLocalTypeAliasNamed(concreteIterable.name())
+                        || !isCopyType(concreteIterable.arguments().getFirst()))
+                    throw error(E_BORROW, "borrowed for-of requires a readonly incoming Copy collection loan");
+                VarState parameter = requireState(scope, name.name());
+                if (parameter.origin != Origin.PARAM || !parameter.type.isBorrow()
+                        || parameter.type.mutableBorrow())
+                    throw error(E_BORROW, "borrowed iteration cannot reinterpret a local owner or temporary loan");
+                beginPersistentBorrow(parameter, false);
+                iterationLoan = ownershipRoot(parameter);
+            }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
             Map<VarState,Boolean> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
@@ -2238,9 +2255,13 @@ public final class OwnershipChecker {
                     loop.bindingKind() == Ast.BindingKind.LET,
                     kindOfType(elementType),
                     Origin.LOCAL));
-            checkLoopBlock(loop.body(), loopScope, returnType);
-            loopScope.close();
-            rejectLoopMoves(before, scope);
+            try {
+                checkLoopBlock(loop.body(), loopScope, returnType);
+                rejectLoopMoves(before, scope);
+            } finally {
+                loopScope.close();
+                if (iterationLoan != null) iterationLoan.immutableBorrows--;
+            }
             return;
         }
         if (stmt instanceof Ast.ForStmt loop) {

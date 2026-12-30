@@ -3682,6 +3682,10 @@ public final class OresEvalRootNode extends RootNode {
         private boolean functionContainsPotentialSuspension(
                 Ast.FunctionDecl function,
                 Set<Object> seen) {
+            if (dev.oreslang.runtime.GuardedStateEffects.usesBorrowedCopyIteration(function)) {
+                verifyGuardedFunction(function);
+                return false;
+            }
             // Re-entering a callable on the active analysis path is a recursive
             // call-graph cycle. Promote it to a SourceTask boundary so recursive
             // guest calls suspend through heap-owned continuations instead of
@@ -7444,13 +7448,16 @@ public final class OresEvalRootNode extends RootNode {
         private static final ThreadLocal<GuardCallBudget> GUARDED_CALL = new ThreadLocal<>();
 
         private static final class GuardCallBudget {
-            private final ActorRuntime.ActorId actor = ActorRuntime.currentActorId().orElseThrow();
+            private final ActorRuntime.ActorId actor = ActorRuntime.currentActorId().orElse(null);
             private final Object domain = ActorRuntime.currentActorExecutionDomain();
+            private final Object logicalTask = OresScheduler.currentExecutionContext();
+            private final Thread carrier = Thread.currentThread();
             private int remaining = 1_000_000;
             private void tick() {
-                if (ActorRuntime.currentActorExecutionDomain() != domain
-                        || !ActorRuntime.currentActorId().filter(actor::equals).isPresent())
-                    throw new SecurityException("guarded source call left its owning actor turn");
+                if (Thread.currentThread() != carrier || OresScheduler.currentExecutionContext() != logicalTask
+                        || ActorRuntime.currentActorExecutionDomain() != domain
+                        || !Objects.equals(ActorRuntime.currentActorId().orElse(null), actor))
+                    throw new SecurityException("bounded source call left its owning physical turn");
                 if (--remaining < 0) throw new OresPanic("guarded source call work budget exceeded");
             }
         }
@@ -7483,9 +7490,13 @@ public final class OresEvalRootNode extends RootNode {
             return null;
         }
 
+        private boolean guardHostProvider() {
+            return codeUnitId.equals("@std/fs.atto") || codeUnitId.equals("@std/db/sqlite.atto");
+        }
+
         private void verifyGuardedMethod(OresObject receiver, Ast.MethodDecl method) {
             guardCallTick();
-            if (receiver.owner.codeUnitId.startsWith("@std/") || !receiver.inAllocationDomain(context))
+            if (receiver.owner.guardHostProvider() || !receiver.inAllocationDomain(context))
                 throw new SecurityException("guarded call cannot invoke host or foreign object methods");
             try {
                 dev.oreslang.runtime.GuardedStateEffects.verifyMethod(receiver.klass, method, receiver.owner::guardedClass);
@@ -7496,7 +7507,7 @@ public final class OresEvalRootNode extends RootNode {
 
         private void verifyGuardedFunction(Ast.FunctionDecl function) {
             guardCallTick();
-            if (codeUnitId.startsWith("@std/"))
+            if (guardHostProvider())
                 throw new SecurityException("guarded call cannot invoke host functions");
             try {
                 dev.oreslang.runtime.GuardedStateEffects.verifyFunction(function, this::guardedClass);
@@ -7518,8 +7529,20 @@ public final class OresEvalRootNode extends RootNode {
             if (type.isBorrow()) type = type.borrowedTarget();
             if (dev.oreslang.runtime.SealedOwnedState.scalar(type))
                 return dev.oreslang.runtime.SealedOwnedState.scalarValue(type, value);
-            if (type.name().equals("Array") && type.arguments().size() == 1)
-                return value instanceof NativeAttoSequence;
+            if (Set.of("Array", "List").contains(type.name()) && type.arguments().size() == 1) {
+                if (!(value instanceof NativeAttoSequence sequence)
+                        || !Set.of("Array", "List").contains(sequence.kind())) return false;
+                Ast.TypeRef element = type.arguments().getFirst();
+                if (!dev.oreslang.runtime.SealedOwnedState.scalar(element)) return true;
+                sequence.acquireRead();
+                try {
+                    for (Object item : sequence) {
+                        guardCallTick();
+                        if (!dev.oreslang.runtime.SealedOwnedState.scalarValue(element, item)) return false;
+                    }
+                    return true;
+                } finally { sequence.releaseRead(); }
+            }
             if (type.name().equals("Option") && type.arguments().size() == 1)
                 return value instanceof OptionValue option && (!option.present()
                         || validGuardedArgument(type.arguments().getFirst(), option.value()));
@@ -9254,6 +9277,23 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object callFunctionBodyUnchecked(Ast.FunctionDecl fn, List<?> args) {
+            if (!guardedCallActive() && dev.oreslang.runtime.GuardedStateEffects.usesBorrowedCopyIteration(fn)) {
+                verifyGuardedFunction(fn);
+                GUARDED_CALL.set(new GuardCallBudget());
+                try {
+                    Object result = callFunctionBodyUnchecked(fn, args);
+                    Set<Object> returned = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+                    scanGuardedOwnedGraph(result, returned, null, 0, new int[]{0});
+                    if (!returned.isEmpty()) {
+                        for (int i = 0; i < fn.parameters().size(); i++) {
+                            if (fn.parameters().get(i).type().isBorrow())
+                                scanGuardedOwnedGraph(args.get(i), java.util.Collections.newSetFromMap(new IdentityHashMap<>()),
+                                        returned, 0, new int[]{0});
+                        }
+                    }
+                    return result;
+                } finally { GUARDED_CALL.remove(); }
+            }
             if (guardedCallActive()) {
                 verifyGuardedFunction(fn);
                 validateGuardedArguments(fn.parameters(), args);
@@ -9989,6 +10029,9 @@ public final class OresEvalRootNode extends RootNode {
                 Iterable<?> values = loop.asyncIteration()
                         ? asyncIterableValues(iterable, env)
                         : iterableValues(iterable, env);
+                NativeAttoSequence loan = env.guardBudget != null && iterable instanceof NativeAttoSequence sequence
+                        ? sequence : null;
+                if (loan != null) loan.acquireRead();
                 try {
                     for (Object item : values) {
                         if (env.guardBudget != null) env.guardBudget.tick();
@@ -10007,7 +10050,8 @@ public final class OresEvalRootNode extends RootNode {
                         }
                     }
                 } finally {
-                    closeIterable(values);
+                    try { closeIterable(values); }
+                    finally { if (loan != null) loan.releaseRead(); }
                 }
                 return;
             }

@@ -4625,6 +4625,13 @@ public final class TypeChecker {
                     throw new IllegalArgumentException("'for await' is only valid inside an async fnc/routine or async generator");
                 }
                 element = asyncIterableElementType(iterable);
+            } else if (iterable instanceof Borrow borrow) {
+                if (!dev.oreslang.runtime.GuardedStateEffects.borrowedCopyIteration(currentFunction, loop)
+                        || borrow.mutable() || !(borrow.target() instanceof ListType sequence)
+                        || !nativeCollectionCopyScalar(sequence.element()))
+                    throw new IllegalArgumentException("borrowed for-of requires a named readonly Copy Array/List parameter in a nonparking fnc");
+                dev.oreslang.runtime.GuardedStateEffects.verifyFunction(currentFunction, this::findClass);
+                element = sequence.element();
             } else {
                 element = iterableElementType(iterable);
             }
