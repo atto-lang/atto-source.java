@@ -69,6 +69,17 @@ final class ActorSpawnReservation {
         p.receives++;
         return lease;
     }
+    // Preserve nullable polling and idempotent AutoCloseable cleanup for existing callers.
+    synchronized ReceiveLease tryEnterReceiveChecked(Permit p) {
+        ReceiveLease lease = tryEnterReceive(p);
+        if (lease == null && p.phase == Phase.READY) throw new IllegalStateException("E_SPAWN_FULL");
+        return lease;
+    }
+    synchronized void finishReceive(ReceiveLease lease) {
+        if (lease == null || lease.permit.owner != this || lease.closed)
+            throw new IllegalStateException("E_SPAWN_STALE_PERMIT");
+        leaveReceive(lease);
+    }
     private synchronized void leaveReceive(ReceiveLease lease) {
         if (lease.closed) return;
         Permit p = lease.permit;

@@ -10,14 +10,16 @@ import java.util.Set;
 import static dev.oreslang.parser.Token.Type.*;
 
 /**
- * Opt-in build-time lowering for the two-u64 read-loan profile.
+ * Opt-in build-time lowering for the two-to-eight u64 read-loan profile.
  * No runtime dispatch, reflection or fallback. The generated JVM descriptors
  * promise primitive components only, never native register placement.
  */
 public final class ByvalPairSource {
     private final List<Token> tokens;
     private int position;
-    private record Signature(int scalars, int loans) {}
+    private record Signature(int scalars, Parser.LoanFormal first, Parser.LoanFormal second) {
+        int loans() { return first == null ? 0 : second == null ? 1 : 2; }
+    }
     private final Map<String, Signature> signatures = new HashMap<>();
     private final Map<String, Set<String>> dependencies = new HashMap<>();
     private Set<String> calls;
@@ -104,23 +106,13 @@ public final class ByvalPairSource {
                         fields.add(field + "." + child);
                     }
                 }
-                if (fields.size() > 2) throw error("LAYOUT");
+                if (fields.size() > 8) throw error("LAYOUT");
             }
             if (fields.isEmpty()) throw error("LAYOUT");
             known.put(root, List.copyOf(fields));
         } while (token().type() == DEFINE);
         paths = known.get(root);
-        if (paths.size() != 2) throw error("LAYOUT");
-    }
-
-    private boolean modifier(String text) {
-        if (!word(text)) return false;
-        if (root.equals(text) && position + 2 < tokens.size()) {
-            Token.Type following = tokens.get(position + 2).type();
-            if (following == COMMA || following == RPAREN) return false;
-        }
-        position++;
-        return true;
+        if (paths.size() < 2) throw error("LAYOUT");
     }
 
     private String binding() {
@@ -129,11 +121,14 @@ public final class ByvalPairSource {
         return value;
     }
 
-    private String pair() {
-        modifier("byval");
-        borrow();
-        requireWord(root);
-        return binding();
+    private Parser.LoanFormal loan(boolean allowRebind) {
+        var formal = Parser.readLoanFormal(tokens, position);
+        if (!allowRebind && formal.rebindable()) throw error("MODE");
+        var param = formal.parameter();
+        if (!root.equals(param.type().borrowedTarget().name())) throw error("LAYOUT");
+        position = formal.end() - 1;
+        binding(); // also enforce the profile's identifier and duplicate checks
+        return formal;
     }
 
     private String scalar(Map<String, String> scalars) {
@@ -180,7 +175,21 @@ public final class ByvalPairSource {
         requireWord(next);
         need(SEMICOLON);
         if (conditional) need(FI);
-        return guard + "{ x = nextX; y = nextY; } ";
+        StringBuilder update = new StringBuilder(guard).append("{ ");
+        for (int i = 0; i < paths.size(); i++)
+            update.append(slot(false, i)).append(" = ").append(slot(true, i)).append("; ");
+        return update.append("} ").toString();
+    }
+
+    private static String slot(boolean second, int index) {
+        return (second ? "right" : "left") + index;
+    }
+
+    private void appendLoan(StringBuilder signature, boolean second) {
+        for (int i = 0; i < paths.size(); i++) {
+            if (second || i > 0) signature.append(", ");
+            signature.append("long ").append(slot(second, i));
+        }
     }
 
     private String module() {
@@ -239,17 +248,18 @@ public final class ByvalPairSource {
                 signature.append(", ");
                 need(COMMA);
             }
-            boolean rebind = modifier("rebind");
-            String parameter = scalarOnly ? null : pair();
-            String next = take(COMMA) ? pair() : null;
-            if (!scalarOnly) signature.append("long x, long y");
-            if (next != null) signature.append(", long nextX, long nextY");
+            var first = scalarOnly ? null : loan(true);
+            var second = take(COMMA) ? loan(false) : null;
+            String parameter = first == null ? null : first.parameter().name();
+            String next = second == null ? null : second.parameter().name();
+            if (!scalarOnly) appendLoan(signature, false);
+            if (next != null) appendLoan(signature, true);
             need(RPAREN);
             if (!take(COLON)) need(ARROW);
             requireWord("u64");
             need(LBRACE);
             if (out == null) {
-                signatures.put(fn, new Signature(scalars.size(), scalarOnly ? 0 : next == null ? 1 : 2));
+                signatures.put(fn, new Signature(scalars.size(), first, second));
                 while (!take(RBRACE)) {
                     if (token().type() == EOF || token().type() == LBRACE) throw error("BODY");
                     position++;
@@ -258,7 +268,7 @@ public final class ByvalPairSource {
             }
             calls = new HashSet<>();
             dependencies.put(fn, calls);
-            String update = scalarOnly ? "" : assignment(parameter, next, rebind, scalars);
+            String update = scalarOnly ? "" : assignment(parameter, next, first.rebindable(), scalars);
             need(RETURN);
             operands = 0;
             String expression = product(parameter, next, scalars);
@@ -301,51 +311,39 @@ public final class ByvalPairSource {
             List<String> args = new ArrayList<>();
             for (int i = 0; i < target.scalars(); i++) {
                 if (i != 0) need(COMMA);
-                if (target.loans() == 0 && parameter != null && word(parameter)
+                if (target.loans() == 0 && parameter != null && (word(parameter) || word(next))
                         && tokens.get(position + 1).type() == DOT) {
-                    position++;
-                    args.add(projection());
+                    args.add(projection(name().equals(next)));
                 } else args.add(scalar(scalars));
             }
             if (target.loans() != 0) {
                 if (parameter == null) throw error("ORIGIN");
                 if (target.scalars() != 0) need(COMMA);
-                borrow();
-                requireWord(parameter);
-                args.add("x");
-                args.add("y");
-                if (target.loans() == 2) {
-                    need(COMMA);
+                for (int i = 0; i < target.loans(); i++) {
+                    if (i > 0) need(COMMA);
                     borrow();
-                    if (word(parameter)) {
-                        position++;
-                        args.add("x");
-                        args.add("y");
-                    } else {
-                        if (next == null) throw error("ORIGIN");
-                        requireWord(next);
-                        args.add("nextX");
-                        args.add("nextY");
-                    }
+                    if (!word(parameter) && !word(next)) throw error("ORIGIN");
+                    boolean second = name().equals(next);
+                    for (int field = 0; field < paths.size(); field++) args.add(slot(second, field));
                 }
             }
             need(RPAREN);
             return "atto_pair_" + source + "(" + String.join(",", args) + ")";
         }
         if (scalars.containsKey(source)) return scalars.get(source);
-        if (!source.equals(parameter)) throw error("ORIGIN");
-        return projection();
+        if (!source.equals(parameter) && !source.equals(next)) throw error("ORIGIN");
+        return projection(source.equals(next));
     }
 
-    private String projection() {
+    private String projection(boolean second) {
         need(DOT);
         String field = name();
         while (take(DOT)) {
             if (field.length() > 259) throw error("FIELD");
             field += "." + name();
         }
-        if (field.equals(paths.get(0))) return "x";
-        if (field.equals(paths.get(1))) return "y";
-        throw error("FIELD");
+        int index = paths.indexOf(field);
+        if (index < 0) throw error("FIELD");
+        return slot(second, index);
     }
 }

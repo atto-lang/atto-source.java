@@ -40,7 +40,7 @@ mvn -version
 
 # The exact JUnit method names are intentionally not manufactured from source
 # greps. Surefire must execute both real classes and report zero skipped cases.
-mvn -B -ntp -Dtest=ImplicitSelfMethodCallTest,ImportsQualifiedCallTest \
+mvn -B -ntp -Dores.runtime.carriers=native -Dtest=ImplicitSelfMethodCallTest,ImportsQualifiedCallTest \
   -DfailIfNoTests=true test
 
 report_dir=target/surefire-reports
@@ -57,6 +57,9 @@ for klass in ImplicitSelfMethodCallTest ImportsQualifiedCallTest; do
   skipped="$(printf '%s\n' "$header" | sed -n 's/.* skipped="\([0-9][0-9]*\)".*/\1/p')"
   [[ "$tests" =~ ^[0-9]+$ && "$failures" == 0 && "$errors" == 0 && "$skipped" == 0 ]] \
     || die "incomplete or failing Surefire data for $klass"
+  expected=18
+  [[ "$tests" == "$expected" ]] || die "wrong test count for $klass"
+  [[ "$(grep -c '<testcase ' "$report")" == "$expected" ]] || die "missing cases for $klass"
   (( total += tests ))
   printf 'SUITE=%s TESTS=%s FAILURES=%s ERRORS=%s SKIPPED=%s\n' \
     "$klass" "$tests" "$failures" "$errors" "$skipped"
@@ -67,9 +70,9 @@ done
 fixture=ci/fixtures/class-qualifiers/main.ores
 [[ -f "$fixture" && -f ci/fixtures/class-qualifiers/imported.ores ]] \
   || die "linked namespace guest fixture missing"
-jvm_output="$(mvn -q -ntp -DskipTests exec:java -Dexec.args="$fixture")" \
+jvm_output="$(mvn -q -ntp -Dstyle.color=never -Dores.runtime.carriers=native -DskipTests exec:java -Dexec.args="$fixture")" \
   || die "JVM guest namespace conformance execution failed"
-[[ "$jvm_output" == *"7|7|99|23"* ]] \
+[[ "$jvm_output" == "7|7|99|23" ]] \
   || die "JVM guest namespace conformance mismatch: $jvm_output"
 printf 'JVM_GUEST_SCOPES=PASS OUTPUT=7|7|99|23\n'
 
@@ -83,7 +86,7 @@ case "${CLASS_QUALIFIER_PROFILE:-jvm}" in
     [[ -x target/ores-aot ]] || die "native executable target/ores-aot missing"
     aot_output="$(./target/ores-aot --mode=aot --platform=linux "$fixture")" \
       || die "AOT guest namespace conformance execution failed"
-    [[ "$aot_output" == *"7|7|99|23"* ]] \
+    [[ "$aot_output" == "7|7|99|23" ]] \
       || die "AOT guest namespace conformance mismatch: $aot_output"
     printf 'AOT_GUEST_SCOPES=PASS OUTPUT=7|7|99|23\n'
     ;;
@@ -93,15 +96,15 @@ case "${CLASS_QUALIFIER_PROFILE:-jvm}" in
     [[ -x target/ores-hybrid ]] || die "native executable target/ores-hybrid missing"
     hybrid_output="$(./target/ores-hybrid --mode=hybrid --platform=linux "$fixture")" \
       || die "Hybrid guest namespace conformance execution failed"
-    [[ "$hybrid_output" == *"7|7|99|23"* ]] \
+    [[ "$hybrid_output" == "7|7|99|23" ]] \
       || die "Hybrid guest namespace conformance mismatch: $hybrid_output"
     printf 'HYBRID_GUEST_SCOPES=PASS OUTPUT=7|7|99|23\n'
     ;;
   *) die "unsupported CLASS_QUALIFIER_PROFILE, expected jvm, aot or hybrid" ;;
 esac
 
-# The count is pinned to the currently committed 18 + 16 regression tests.
+# The count is pinned to the currently committed 18 + 18 regression tests.
 # Any new head that adds/removes cases must independently update this gate.
-[[ "$total" -eq 34 ]] || die "regression count mismatch: expected 34, got $total"
+[[ "$total" -eq 36 ]] || die "regression count mismatch: expected 36, got $total"
 printf 'CLASS_QUALIFIER_PROOF=PASS SOURCE_COMMIT=%s EXACT_SOURCE_TREE=%s TESTS=%s\n' \
   "$EXPECTED_SOURCE_COMMIT" "$actual_tree" "$total"
