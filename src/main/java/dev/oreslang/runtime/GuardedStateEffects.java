@@ -25,6 +25,7 @@ public final class GuardedStateEffects {
     private final Function<String, Ast.ClassDecl> classes;
     private final Set<Object> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
     private int remaining = 20000;
+    private String nominalPrefix = "";
 
     private GuardedStateEffects(Function<String, Ast.ClassDecl> classes) {
         this.classes = classes;
@@ -32,7 +33,7 @@ public final class GuardedStateEffects {
 
     public static void verifyMethod(Ast.ClassDecl owner, Ast.MethodDecl method,
                                     Function<String, Ast.ClassDecl> classes) {
-        new GuardedStateEffects(classes).method(owner, method);
+        new GuardedStateEffects(classes).method(owner, method, owner.name());
     }
 
     public static void verifyFunction(Ast.FunctionDecl function, Function<String, Ast.ClassDecl> classes) {
@@ -54,19 +55,25 @@ public final class GuardedStateEffects {
                 && method.explicitReceiverType().mutableBorrow();
     }
 
-    private void method(Ast.ClassDecl owner, Ast.MethodDecl method) {
+    private void method(Ast.ClassDecl owner, Ast.MethodDecl method, String concreteReceiver) {
         if (GuardedStateCalls.method(owner, method.name(), method.arity()) != method
                 || method.isAbstract() || method.async() || method.suspends() || method.structural()
                 || method.critical() || !method.genericParameters().isEmpty())
             throw denied("method has unverified or parking effects: " + method.name());
         enter(method);
+        String previousPrefix = nominalPrefix;
+        int separator = concreteReceiver.lastIndexOf('.');
+        if (separator >= 0) nominalPrefix = concreteReceiver.substring(0, separator + 1);
         try {
             Map<String, Ast.TypeRef> env = parameters(method.parameters());
             // A class name may be qualified by a linked import. Its exact
             // declaration is also passed for self-field resolution below.
             env.put("self", Ast.TypeRef.simple(owner.name()));
             statements(method.body(), env, owner, writable(method));
-        } finally { visiting.remove(method); }
+        } finally {
+            nominalPrefix = previousPrefix;
+            visiting.remove(method);
+        }
     }
 
     private void function(Ast.FunctionDecl function) {
@@ -143,9 +150,19 @@ public final class GuardedStateEffects {
         return type.isBorrow() ? type.borrowedTarget() : type;
     }
 
+    /** Nested source methods resolve sibling nominals in their own imported
+     * module, rather than inheriting the initiating function's qualifier. */
+    private Ast.ClassDecl classFor(String name) {
+        if (!nominalPrefix.isEmpty() && name.indexOf('.') < 0) {
+            Ast.ClassDecl qualified = classes.apply(nominalPrefix + name);
+            if (qualified != null) return qualified;
+        }
+        return classes.apply(name);
+    }
+
     private boolean array(Ast.TypeRef type) {
         return type.name().equals("Array") && type.arguments().size() == 1
-                && !type.inferArguments() && classes.apply("Array") == null;
+                && !type.inferArguments() && classFor("Array") == null;
     }
 
     private static boolean writablePlace(Ast.Expr value, Map<String, Ast.TypeRef> env, boolean write) {
@@ -158,7 +175,7 @@ public final class GuardedStateEffects {
 
     private Ast.ClassDecl receiverClass(Ast.Expr expr, Ast.TypeRef type, Ast.ClassDecl self) {
         return expr instanceof Ast.NameExpr name && name.name().equals("self") ? self
-                : classes.apply(concrete(type).name());
+                : classFor(concrete(type).name());
     }
 
     private Ast.TypeRef expression(Ast.Expr expr, Map<String, Ast.TypeRef> env,
@@ -210,11 +227,11 @@ public final class GuardedStateEffects {
         }
         if (expr instanceof Ast.NewExpr created) {
             if (array(created.type()) && created.arguments().isEmpty()) return created.type();
-            Ast.ClassDecl klass = classes.apply(created.type().name());
+            Ast.ClassDecl klass = classFor(created.type().name());
             if (klass == null || klass.actorKind() != Ast.ActorKind.NONE || klass.isAbstract()
                     || !klass.parents().isEmpty() || !klass.genericParameters().isEmpty()
                     || klass.constructor() != null || !created.type().arguments().isEmpty())
-                throw denied("allocation requires a plain generated constructor");
+                throw denied("allocation requires a plain generated constructor: " + created.type().name());
             for (Ast.FieldDecl field : klass.fields()) {
                 Ast.Expr init = field.initializer();
                 if (init != null && !(init instanceof Ast.LiteralExpr)
@@ -246,7 +263,7 @@ public final class GuardedStateEffects {
                 Ast.MethodDecl method = GuardedStateCalls.method(owner, member.member(), call.arguments().size());
                 if (!writablePlace(member.receiver(), env, write) && writable(method))
                     throw denied("read-only call cannot use mutable state method");
-                method(owner, method);
+                method(owner, method, receiver.name());
                 return method.returnType();
             }
         }

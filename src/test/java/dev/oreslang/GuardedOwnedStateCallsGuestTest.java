@@ -31,6 +31,13 @@ final class GuardedOwnedStateCallsGuestTest {
                   set self.count <- self.count + delta.value;
                   return Ok(true);
                 }
+                pub owned_snapshot(): Array<Delta> {
+                  val mut Array<Delta> result = new Array<Delta>();
+                  for (let int index = 0; index < self.count; set index <- index + 1) {
+                    result.add(new Delta(index));
+                  }
+                  return take! result;
+                }
                 pub snapshot(): Array<int> {
                   val mut Array<int> result = new Array<int>();
                   for (let int index = 0; index < self.count; set index <- index + 1) {
@@ -74,6 +81,20 @@ final class GuardedOwnedStateCallsGuestTest {
 
     @Test void qualifiedFunctionBorrowsStateAndReturnsFreshArray() throws Exception {
         run(MAIN.replace("s.store.snapshot()", "model.snapshot_of(borrow! s.store)"));
+    }
+
+    @Test void nestedImportedMethodResolvesItsOwnModuleNominals() throws Exception {
+        Files.writeString(temp.resolve("batch.atto"), """
+                import module model from "./model.atto";
+                define pub module batch as
+                  pub fnc collect(borrow! model.CounterStore store): Array<model.Delta> {
+                    return store.owned_snapshot();
+                  }
+                end
+                """);
+        run(MAIN.replace("import module model from \"./model.atto\";",
+                         "import module model from \"./model.atto\"; import module batch from \"./batch.atto\";")
+                .replace("s.store.snapshot()", "batch.collect(borrow! s.store)"));
     }
 
     @Test void guardedMethodConsumesOwnedOuterArgument() throws Exception {
