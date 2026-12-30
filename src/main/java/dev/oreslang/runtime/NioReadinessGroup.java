@@ -11,6 +11,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -49,6 +51,12 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             new IdentityHashMap<>();
     private final PriorityQueue<Watch> deadlines =
             new PriorityQueue<>(Comparator.comparingLong(watch -> watch.deadlineNanos));
+    private final long timerOrigin = System.nanoTime();
+    private final OresTimerWheel<OresFuture<Void>> timers =
+            new OresTimerWheel<>(64, 65_536, 1_000_000L, 0L);
+    private final Map<Long, OresFuture<Void>> liveTimers = new HashMap<>();
+    private final long[] expiredTimerHandles = new long[MAX_COMMANDS_PER_POLL];
+    private final Object[] expiredTimers = new Object[MAX_COMMANDS_PER_POLL];
     private final ArrayDeque<Runnable> commands = new ArrayDeque<>();
     private final CountDownLatch stopped = new CountDownLatch(1);
     private final AtomicInteger liveReactors = new AtomicInteger();
@@ -102,7 +110,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         Objects.requireNonNull(unit, "unit");
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         synchronized (lifecycle) {
-            while (pending != 0) {
+            while (pending != 0 || !liveTimers.isEmpty()) {
                 long left = deadline - System.nanoTime();
                 if (left <= 0) return false;
                 TimeUnit.NANOSECONDS.timedWait(lifecycle, left);
@@ -190,6 +198,68 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         return watch.future;
     }
 
+    /** Settle a runtime deadline on the same carrier that polls socket readiness. */
+    OresFuture<Void> afterNanos(long delayNanos) {
+        if (delayNanos < 0) throw new IllegalArgumentException("negative timer delay");
+        final Selector wake;
+        final OresFuture<Void> future;
+        synchronized (lifecycle) {
+            if (closed) return OresFuture.failed(new RejectedExecutionException("NIO readiness group closed"));
+            try {
+                ensureStartedLocked();
+            } catch (IOException failure) {
+                return OresFuture.failed(failure);
+            }
+            long now = timerNow();
+            long deadline = delayNanos >= Long.MAX_VALUE - now ? Long.MAX_VALUE - 1 : now + delayNanos;
+            long[] handle = new long[1];
+            future = new OresFuture<>(() -> cancelTimer(handle[0]));
+            handle[0] = timers.arm(deadline, future);
+            if (handle[0] == 0) return OresFuture.failed(new RejectedExecutionException("VM timer capacity exhausted"));
+            liveTimers.put(handle[0], future);
+            wake = claimCommandWakeLocked();
+        }
+        wakeup(wake);
+        carriers.signalPoller();
+        return future;
+    }
+
+    private long timerNow() {
+        return Math.max(0L, System.nanoTime() - timerOrigin);
+    }
+
+    private void cancelTimer(long handle) {
+        synchronized (lifecycle) {
+            if (!timers.cancel(handle)) return;
+            liveTimers.remove(handle);
+            lifecycle.notifyAll();
+        }
+        wake();
+        carriers.signalPoller();
+    }
+
+    private void expireTimers() {
+        final int count;
+        synchronized (lifecycle) {
+            count = timers.poll(timerNow(), MAX_COMMANDS_PER_POLL, expiredTimerHandles, expiredTimers);
+            for (int i = 0; i < count; i++) liveTimers.remove(expiredTimerHandles[i]);
+            if (count != 0) lifecycle.notifyAll();
+        }
+        for (int i = 0; i < count; i++) {
+            @SuppressWarnings("unchecked")
+            OresFuture<Void> timer = (OresFuture<Void>) expiredTimers[i];
+            expiredTimers[i] = null;
+            timer.completeFromRuntime(null);
+        }
+    }
+
+    private List<OresFuture<Void>> retireTimersLocked() {
+        List<OresFuture<Void>> snapshot = new ArrayList<>(liveTimers.values());
+        for (long handle : liveTimers.keySet()) timers.cancel(handle);
+        liveTimers.clear();
+        return snapshot;
+    }
+
     private void ensureStartedLocked() throws IOException {
         if (started) return;
         Selector opened = Selector.open();
@@ -262,7 +332,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     public boolean hasWork() {
         synchronized (lifecycle) {
             return started && stopped.getCount() != 0 &&
-                    (closed || pending != 0 || !commands.isEmpty());
+                    (closed || pending != 0 || !liveTimers.isEmpty() || !commands.isEmpty());
         }
     }
 
@@ -286,11 +356,12 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             drainCommands();
             processSelected();
             expireWatches();
+            expireTimers();
             final boolean block;
             final boolean closing;
             synchronized (lifecycle) {
                 closing = closed;
-                block = !closing && mayWait && pending != 0 && commands.isEmpty()
+                block = !closing && mayWait && (pending != 0 || !liveTimers.isEmpty()) && commands.isEmpty()
                         && selector.selectedKeys().isEmpty();
                 selectArmed = block;
             }
@@ -308,6 +379,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             }
             processSelected();
             expireWatches();
+            expireTimers();
         } catch (IOException | RuntimeException | Error failure) {
             terminal = failure;
         }
@@ -345,8 +417,11 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     private long millisUntilDeadline() {
         synchronized (lifecycle) {
             Watch next = deadlines.peek();
-            if (next == null) return -1;
-            long left = next.deadlineNanos - System.nanoTime();
+            long watchLeft = next == null ? Long.MAX_VALUE : next.deadlineNanos - System.nanoTime();
+            long timerDeadline = timers.nextDeadlineNanos();
+            long timerLeft = timerDeadline == OresTimerWheel.NO_DEADLINE ? Long.MAX_VALUE : timerDeadline - timerNow();
+            long left = Math.min(watchLeft, timerLeft);
+            if (left == Long.MAX_VALUE) return -1;
             return left <= 0 ? 0 : Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
         }
     }
@@ -428,8 +503,9 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     }
 
     private void failAllFromReactor(Throwable failure) {
-        List<Watch> snapshot = snapshotAndFence();
-        for (Watch watch : snapshot) {
+        Snapshot snapshot = snapshotAndFence();
+        for (OresFuture<Void> timer : snapshot.timers()) timer.failFromRuntime(failure);
+        for (Watch watch : snapshot.watches()) {
             if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
                 watch.future.failFromRuntime(failure);
             }
@@ -437,17 +513,20 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     }
 
     private void retireAllFromReactor() {
-        List<Watch> snapshot = snapshotAndFence();
+        Snapshot snapshot = snapshotAndFence();
         RejectedExecutionException closedFailure =
                 new RejectedExecutionException("NIO readiness group closed");
-        for (Watch watch : snapshot) {
+        for (OresFuture<Void> timer : snapshot.timers()) timer.failFromRuntime(closedFailure);
+        for (Watch watch : snapshot.watches()) {
             if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
                 watch.future.failFromRuntime(closedFailure);
             }
         }
     }
 
-    private List<Watch> snapshotAndFence() {
+    private record Snapshot(List<Watch> watches, List<OresFuture<Void>> timers) { }
+
+    private Snapshot snapshotAndFence() {
         synchronized (lifecycle) {
             closed = true;
             selectArmed = false;
@@ -456,8 +535,9 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             pending = 0;
             commands.clear();
             deadlines.clear();
+            List<OresFuture<Void>> retiredTimers = retireTimersLocked();
             lifecycle.notifyAll();
-            return snapshot;
+            return new Snapshot(snapshot, retiredTimers);
         }
     }
 
@@ -479,6 +559,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     @Override
     public void close() {
         final List<Watch> snapshot;
+        final List<OresFuture<Void>> retiredTimers;
         final Selector wake;
         final boolean neverStarted;
         synchronized (lifecycle) {
@@ -490,6 +571,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             pending = 0;
             commands.clear();
             deadlines.clear();
+            retiredTimers = retireTimersLocked();
             wake = selector;
             neverStarted = !started;
             lifecycle.notifyAll();
@@ -497,6 +579,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
 
         RejectedExecutionException failure =
                 new RejectedExecutionException("NIO readiness group closed");
+        for (OresFuture<Void> timer : retiredTimers) timer.failFromRuntime(failure);
         for (Watch watch : snapshot) {
             SelectionKey key = watch.key;
             if (key != null) key.cancel();

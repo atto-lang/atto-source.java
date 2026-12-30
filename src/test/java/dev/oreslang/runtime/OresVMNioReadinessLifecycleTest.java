@@ -80,4 +80,37 @@ final class OresVMNioReadinessLifecycleTest {
         }
         assertTrue(readiness.isClosed());
     }
+
+    @Test
+    void vmDeadlineAndReadinessShareTheExistingControlCarrier() throws Exception {
+        OresVM vm = OresVM.createConfigured(Runnable::run, null, "1");
+        var readiness = vm.nioReadiness();
+        OresFuture<Void> outstanding;
+        try {
+            long before = System.nanoTime();
+            OresFuture<Void> timer = readiness.afterNanos(TimeUnit.MILLISECONDS.toNanos(150));
+            CompletableFuture<Thread> timerCarrier = new CompletableFuture<>();
+            timer.whenCompleteRuntime((ignored, failure) -> {
+                if (failure != null) timerCarrier.completeExceptionally(failure);
+                else if (!OresVM.onNioWorker()) timerCarrier.completeExceptionally(new AssertionError("missing carrier poll marker"));
+                else timerCarrier.complete(Thread.currentThread());
+            });
+            OresFuture<Void> cancelled = readiness.afterNanos(TimeUnit.MINUTES.toNanos(1));
+            assertTrue(cancelled.cancel(false));
+            CompletableFuture<Thread> controlCarrier = new CompletableFuture<>();
+            vm.executeControl(() -> controlCarrier.complete(Thread.currentThread())).get(2, TimeUnit.SECONDS);
+            timer.get(3, TimeUnit.SECONDS);
+            assertTrue(System.nanoTime() - before >= TimeUnit.MILLISECONDS.toNanos(150));
+            assertSame(controlCarrier.get(2, TimeUnit.SECONDS), timerCarrier.get(2, TimeUnit.SECONDS));
+            assertEquals(1, vm.controlCarrierCount());
+            assertTrue(readiness.awaitIdle(2, TimeUnit.SECONDS));
+            outstanding = readiness.afterNanos(TimeUnit.MINUTES.toNanos(1));
+        } finally {
+            vm.close();
+        }
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> outstanding.get(2, TimeUnit.SECONDS));
+        assertTrue(readiness.awaitIdle(2, TimeUnit.SECONDS));
+    }
+
 }
