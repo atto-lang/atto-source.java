@@ -355,6 +355,10 @@ public final class CoreLibrarySources {
 
     public static String oresCoreUnitId(String importPath) {
         String relative = canonicalCoreRelativePath(importPath);
+        if (!CORE_SOURCES.contains(relative)) {
+            throw new IllegalArgumentException(
+                    "unknown compiler-owned ores.core module: " + importPath);
+        }
         // Linked code-unit identity remains stable during the source migration.
         return CORE_UNIT_PREFIX + (relative.equals("numeric.atto") ? "numeric.ores" : relative);
     }

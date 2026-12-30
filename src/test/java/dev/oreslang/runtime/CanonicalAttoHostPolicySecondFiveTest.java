@@ -100,19 +100,34 @@ final class CanonicalAttoHostPolicySecondFiveTest {
         AtomicLong clock = new AtomicLong(0);
         var quantum = new SourceCooperationQuantum(clock::get);
         quantum.beginDispatch();
-        for (int backedge = 1; backedge <= 65; backedge++) {
-            assertEquals(backedge == 64, quantum.completedBackedgeNeedsCheck());
-        }
+        // One poll ticket per 128 backedges; a consumed ticket cannot be reused.
+        runToTicket(quantum, 128);
         assertFalse(quantum.shouldCooperateAtCheck());
         clock.set(2000000);
+        assertFalse(quantum.shouldCooperateAtCheck());
+        runToTicket(quantum, 128);
         assertTrue(quantum.shouldCooperateAtCheck());
+        // A watchdog request alone is enough on a fresh dispatch.
+        quantum.recordedCooperate();
+        quantum.beginDispatch();
+        runToTicket(quantum, 128);
         assertTrue(quantum.shouldCooperateAtCheck(true));
-        for (int i = 66; i <= 512; i++) {
-            boolean due = quantum.completedBackedgeNeedsCheck();
-            assertEquals((i % 64 == 0) || i >= 512, due);
+        // So is the 512-backedge cap, with no time elapsed.
+        quantum.recordedCooperate();
+        quantum.beginDispatch();
+        for (int poll = 1; poll <= 4; poll++) {
+            runToTicket(quantum, 128);
+            assertEquals(poll == 4, quantum.shouldCooperateAtCheck());
         }
-        assertTrue(quantum.shouldCooperateAtCheck());
-        expectGuest("cooperation_policy", "false\ntrue\nfalse\nfalse\ntrue\ntrue\n1\n9223372036854775807\nfalse\ntrue\ntrue\ntrue");
+        // Past the cap polls stay periodic.
+        runToTicket(quantum, 128);
+        expectGuest("cooperation_policy", "false\ntrue\nfalse\nfalse\ntrue\nfalse\n1\n9223372036854775807\nfalse\ntrue\ntrue\ntrue");
+    }
+
+    private static void runToTicket(SourceCooperationQuantum quantum, int backedges) {
+        for (int i = 1; i <= backedges; i++) {
+            assertEquals(i == backedges, quantum.completedBackedgeNeedsCheck());
+        }
     }
 
     @Test

@@ -168,9 +168,9 @@ final class LocalMutableStateBoundaryTest {
         rejects(COUNTER + """
                 pub async fnc main(): void {
                   const mutex = Mutex.new(new Counter());
-                  const guard = mutex.lock();
+                  const held = mutex.lock();
                   rt cooperate;
-                  guard.release();
+                  held.release();
                   return;
                 }
                 """, "MutexGuard");
@@ -181,9 +181,9 @@ final class LocalMutableStateBoundaryTest {
         accepts(COUNTER + """
                 pub async fnc main(): void {
                   const mutex = Mutex.new(new Counter());
-                  const guard = mutex.lock();
-                  guard.value = 7;
-                  guard.release();
+                  const held = mutex.lock();
+                  held.value = 7;
+                  held.release();
                   rt cooperate;
                   return;
                 }

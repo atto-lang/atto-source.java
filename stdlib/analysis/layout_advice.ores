@@ -5,6 +5,24 @@
 // These are preliminary semantic kernels for eventual self-hosted analysis.
 define module LayoutAdvice as
 
+  // Floor division for a >= 0 and b > 0: int / int is a float in .ores units.
+  // Binary long division, so no step can overflow i64.
+  fnc floor_div(int a, int b): int {
+    let mut int quotient = 0;
+    let mut int rest = a;
+    while rest >= b do
+      let mut int chunk = b;
+      let mut int count = 1;
+      while chunk <= rest - chunk do
+        chunk = chunk + chunk;
+        count = count + count;
+      done
+      rest = rest - chunk;
+      quotient = quotient + count;
+    done
+    return quotient;
+  }
+
   // Returns a stable diagnostic code or "" if evidence is insufficient.
   pub fnc selective_aos_candidate(
     bool hot, int rows, int fields, int accessed_bytes, int record_bytes,
@@ -19,7 +37,7 @@ define module LayoutAdvice as
     if !dense || !sequential || !relocatable; do return ""; fi
     if stable_address || whole_record; do return ""; fi
     // Divide instead of multiplying accessed_bytes: no overflow.
-    if accessed_bytes <= record_bytes / 2; do
+    if accessed_bytes <= floor_div(record_bytes, 2); do
       return "ORES-LAYOUT101";
     fi
     return "";
@@ -42,7 +60,7 @@ define module LayoutAdvice as
   ): String {
     if !hot || rows < 128; do return ""; fi
     if current_tile < 2 || candidate_tile < 2 || candidate_tile > 64; do return ""; fi
-    if current_tile < candidate_tile / 2; do
+    if current_tile < floor_div(candidate_tile, 2); do
       return "ORES-LAYOUT133";
     fi
     // candidate_tile is bounded to 64, so multiplying by 4 is safe.
@@ -85,11 +103,11 @@ define module LayoutAdvice as
     bool hot, bool ecs_layout, int rows, int changes
   ): String {
     if !hot || !ecs_layout || rows < 128 || changes < 0; do return ""; fi
-    if changes > rows / 8; do
+    if changes > floor_div(rows, 8); do
       return "ORES-LAYOUT135";
     fi
-    if changes == rows / 8; do
-      if rows / 8 * 8 == rows; do
+    if changes == floor_div(rows, 8); do
+      if floor_div(rows, 8) * 8 == rows; do
         return "ORES-LAYOUT135";
       fi
     fi

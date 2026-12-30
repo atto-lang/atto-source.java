@@ -436,14 +436,9 @@ final class DynamicPropertyAccessBoundaryTest {
     @Test
     void heterogeneousDynamicReadsReturnUnionsAndWritesMustFitEveryDestination() {
         accepted("""
-                fnc struct_read(Mixed value, string key): int | string {
+                fnc struct_read({count: int, label: string} value, string key): int | string {
                     return value[key];
                 }
-
-                const Mixed seed = infer<Mixed> struct{
-                    count: 1,
-                    label: "one"
-                };
 
                 define class MixedClass as
                     pub let int count = 1;
@@ -484,12 +479,11 @@ final class DynamicPropertyAccessBoundaryTest {
                 """);
 
         accepted("""
-                const Pair seed = infer<Pair> struct{
-                    left: 1,
-                    right: 2
-                };
-
                 fnc good_struct(string key): int {
+                    const Pair seed = infer<Pair> struct{
+                        left: 1,
+                        right: 2
+                    };
                     val Pair value = infer struct{
                         left: 3,
                         right: 4

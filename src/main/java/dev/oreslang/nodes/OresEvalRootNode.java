@@ -1748,6 +1748,9 @@ public final class OresEvalRootNode extends RootNode {
             if (expression instanceof Ast.CallExpr call) {
                 if (call.callee() instanceof Ast.NameExpr name
                         && (env == null || env.lookup(name.name()) == Env.MISSING)) {
+                    // The checker already bound this call; an ambiguous flat
+                    // name here is an implicit self method, not a root fnc.
+                    if (ambiguousFunctions.contains(name.name())) return null;
                     Ast.FunctionDecl fn = findFunction(name.name(), call.arguments().size());
                     if (fn != null) return staticClassView(fn.returnType());
                     Ast.ClassDecl staticOwner = findClass(name.name());
@@ -3593,6 +3596,9 @@ public final class OresEvalRootNode extends RootNode {
                             }
                         }
                     }
+                    // Core sequence combinators run a guest loop over a dynamic
+                    // callback, so their caller must be able to await the body.
+                    if (Set.of("map", "filter", "reduce").contains(member.member())) return true;
                     // Imported receiver bodies are not in the local index.
                     // A local receiver may shadow a builtin namespace spelling,
                     // so names alone cannot prove a member call non-suspending.
@@ -3610,6 +3616,9 @@ public final class OresEvalRootNode extends RootNode {
                         // a first-class Future.
                         return true;
                     }
+                    // Scheduling only: an implicit self method may share a name
+                    // with functions of several modules. Take the resumable path.
+                    if (ambiguousFunctions.contains(name.name())) return true;
                     Ast.FunctionDecl target = findFunction(name.name(), call.arguments().size());
                     if (target != null) {
                         // Creating a generator activation does not pull or await it.
@@ -3810,7 +3819,7 @@ public final class OresEvalRootNode extends RootNode {
             // signal, including when a discarded do-select value is a call.
             if (statementRunsInline(stmt)) {
                 try {
-                    executeStatement(stmt, env, defers, false);
+                    executeStatement(stmt, env, defers, true);
                 } catch (ReturnSignal returned) {
                     finishBlock(
                             task,
@@ -7836,6 +7845,16 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
 
+            // A scoped readonly view reads value[key] exactly as value.key: the
+            // loan itself enforces liveness, layout generation and field shape.
+            if (receiver instanceof ReadonlyShapeLoan loan) {
+                if (checkedStructuralDomain == null) {
+                    throw new IllegalStateException(
+                            "computed structural indexing requires a type-checked field domain");
+                }
+                return loan.read((String) index);
+            }
+
             if (receiver instanceof OresObject object) {
                 if (!object.klass.actorKind().equals(Ast.ActorKind.NONE)) {
                     throw new IllegalArgumentException(
@@ -8493,7 +8512,7 @@ public final class OresEvalRootNode extends RootNode {
                     return copy;
                 }
                 if (value instanceof List<?> list) {
-                    ArrayList<Object> copy = new ArrayList<>(list.size());
+                    ArrayList<Object> copy = emptySequenceLike(list);
                     for (Object item : list) copy.add(detachAsyncValue(item, visiting));
                     return copy;
                 }
@@ -10290,8 +10309,9 @@ public final class OresEvalRootNode extends RootNode {
             }
             long left = integralLong(values.get(0));
             long right = integralLong(values.get(1));
-            if (checkedI64Arithmetic && right == 0
-                    && (operation.equals("rem") || operation.equals("mod"))) {
+            // As with '/', a zero divisor is a guest failure in every arithmetic
+            // profile; it must never escape as a host ArithmeticException.
+            if (right == 0 && (operation.equals("rem") || operation.equals("mod"))) {
                 throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
                         dev.oreslang.runtime.GuestErrorValue.divisionByZero());
             }
@@ -11391,6 +11411,17 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         /**
+         * Empty storage for a copy of {@code source}. A returned or detached
+         * guest sequence stays a guest sequence of the same kind, so the native
+         * .atto methods still apply to it.
+         */
+        private static ArrayList<Object> emptySequenceLike(List<?> source) {
+            return source instanceof NativeAttoSequence sequence
+                    ? new NativeAttoSequence(sequence.kind())
+                    : new ArrayList<>(source.size());
+        }
+
+        /**
          * No Java implementation of map/filter/reduce lives here: invoke the
          * original compiler-owned .atto function AST in the guest evaluator.
          * Member dispatch is just a checked adapter for the receiver argument.
@@ -11415,19 +11446,40 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (receiver instanceof FrozenAttoSequence frozen)
                 return invokeNativeAttoCollectionMethod(operation, frozen.kind, receiver, arguments);
-            if (!(receiver instanceof NativeAttoSequence typed)) {
+            // A declared Vector keeps its capacity bound in OresVector storage;
+            // Array, List and an undeclared Vector use the tagged sequence.
+            final String kind;
+            final Runnable release;
+            // Hold a VM metadata read loan for the entire guest callback body.
+            // Nested readers coexist; mutation by the callback (including
+            // mutating the input through another alias) is denied immediately.
+            if (receiver instanceof NativeAttoSequence typed) {
+                kind = typed.kind();
+                typed.acquireRead();
+                release = typed::releaseRead;
+            } else if (receiver instanceof OresVector vector) {
+                kind = "Vector";
+                vector.acquireRead();
+                release = vector::releaseRead;
+            } else {
                 throw new IllegalArgumentException(
                         "collection." + operation
                                 + " requires compiler-owned Atto sequence storage");
             }
-            // Reads can nest; an exclusive writer (including a callback
-            // mutating the input through another alias) is denied immediately.
-            // The finally arm also covers throw/panic/callback failures.
-            typed.acquireRead();
+            boolean pending = false;
             try {
-                return invokeNativeAttoCollectionMethod(operation, typed.kind(), receiver, arguments);
+                Object result = invokeNativeAttoCollectionMethod(
+                        operation, kind, receiver, arguments);
+                // The guest loop may run as its own SourceTask. The input stays
+                // read-locked until that body settles, not until it is started.
+                if (result instanceof OresFuture<?> body) {
+                    pending = true;
+                    body.whenCompleteRuntime((value, failure) -> release.run());
+                }
+                return result;
             } finally {
-                typed.releaseRead();
+                // The finally arm also covers throw/panic/callback failures.
+                if (!pending) release.run();
             }
         }
 
@@ -13268,8 +13320,10 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof List<?> rawList) {
                 return switch (name) {
                     // Run the matching, checked guest .atto function body.
-                    case "map", "filter", "reduce" -> (Invokable) args ->
-                            invokeNativeAttoCollectionMethod(name, rawList, args);
+                    // Its result type is never Future, so a scheduled body is
+                    // awaited by the calling source continuation.
+                    case "map", "filter", "reduce" -> new TailCallable(this, args ->
+                            invokeNativeAttoCollectionMethod(name, rawList, args), false, false);
                     // TypeChecker admits length as a read-only scalar property.
                     // Keep its runtime value identical to the canonical size.
                     case "size", "length" -> (long) rawList.size();
@@ -15620,7 +15674,7 @@ public final class OresEvalRootNode extends RootNode {
             if (declared.name().equals("Array") || declared.name().equals("List")) {
                 if (declared.arguments().size() != 1) return value;
                 List<?> items = asSequence(value);
-                ArrayList<Object> shaped = new ArrayList<>(items.size());
+                ArrayList<Object> shaped = emptySequenceLike(items);
                 for (int i = 0; i < items.size(); i++) {
                     shaped.add(shapeReturnedValue(declared.arguments().getFirst(), items.get(i), callable + "[" + i + "]", resolving));
                 }
@@ -15780,6 +15834,9 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return field;
             }
+            // The scoped view checks liveness, layout generation and field shape
+            // itself, exactly as it does for value.name.
+            if (value instanceof ReadonlyShapeLoan loan) return loan.read(name);
             throw new IllegalArgumentException("value is not object-destructurable");
         }
         private String display(Object value) { return CycleSafeDisplay.render(value); }

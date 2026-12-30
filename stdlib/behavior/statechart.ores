@@ -15,7 +15,7 @@ pub define class Chart as
   pub val Array<Symbol> targets;
 end
 
-fnc index_of(Array<Symbol> states, Symbol target): int {
+fnc index_of(borrow Array<Symbol> states, Symbol target): int {
   for (let i = 0; i < states.size; i = i + 1) {
     if states.get(i) eq target {
       return i;
@@ -24,7 +24,7 @@ fnc index_of(Array<Symbol> states, Symbol target): int {
   return -1;
 }
 
-pub fnc validate(&Chart chart): void {
+pub fnc validate(borrow Chart chart): void {
   val int count = chart.states.size;
   val int edges = chart.sources.size;
 
@@ -61,8 +61,8 @@ pub fnc validate(&Chart chart): void {
   }
 
   for (let i = 0; i < edges; i = i + 1) {
-    if index_of(chart.states, chart.sources.get(i)) == -1 |
-       index_of(chart.states, chart.targets.get(i)) == -1 {
+    if index_of(rt borrow chart.states, chart.sources.get(i)) == -1 |
+       index_of(rt borrow chart.states, chart.targets.get(i)) == -1 {
       throw! new Error("Statechart: unknown source or target");
     } fi
     for (let j = 0; j < i; j = j + 1) {
@@ -84,12 +84,12 @@ pub fnc checked(
   Array<Symbol> targets
 ): Chart {
   val Chart chart = new Chart(states, parent_index, sources, event_keys, targets);
-  validate(&chart);
+  validate(rt borrow chart);
   return chart;
 }
 
-pub fnc step(&Chart chart, Symbol active, Symbol event): Symbol {
-  validate(&chart); // fail closed even when raw arrays are mutated after checked()
+pub fnc step(borrow Chart chart, Symbol active, Symbol event): Symbol {
+  validate(rt borrow chart); // fail closed even when raw arrays are mutated after checked()
   // Resolve active state without consuming this move-sensitive Symbol: it
   // must remain available for the stutter result on an unhandled event.
   let cursor = -1;

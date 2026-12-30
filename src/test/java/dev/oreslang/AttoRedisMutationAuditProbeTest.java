@@ -28,8 +28,8 @@ final class AttoRedisMutationAuditProbeTest {
 
     @Test
     void immutableAndUnknownOwnerCannotMutateGuestMap() {
-        rejects("directly owned writable let", "pub fnc main(): int { const db: Map<string,int> = Map.of(); db.set(\"key\",41); return 42; }");
-        rejects("directly owned writable let", "pub fnc main(): int { val db: Map<string,int> = Map.of(); db.delete(\"key\"); return 42; }");
+        rejects("directly owned writable local", "pub fnc main(): int { const db: Map<string,int> = Map.of(); db.set(\"key\",41); return 42; }");
+        rejects("through read-only binding", "pub fnc main(): int { let db: Map<string,int> = Map.of(); db.delete(\"key\"); return 42; }");
     }
 
     @Test

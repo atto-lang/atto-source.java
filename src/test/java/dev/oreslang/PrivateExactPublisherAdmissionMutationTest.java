@@ -14,6 +14,11 @@ final class PrivateExactPublisherAdmissionMutationTest {
     private static final String EXPECTED_DENIAL = "${{ github.repository != 'ores-truffle-oreslang/oreslang-source.java' || github.event.repository.id != 1400792274 || github.event.repository.private != true || github.ref != 'refs/heads/main' || github.ref_protected != true || vars.ORESLANG_PRIVATE_EPHEMERAL_RUNNER != 'true' || vars.ORESLANG_PRIVATE_PUBLISHER_WORKFLOW_SHA == '' || vars.ORESLANG_PRIVATE_PUBLISHER_WORKFLOW_SHA != github.sha || vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_SHA == '' || vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_SHA != inputs.candidate_sha || vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_TREE == '' }}";
     private static final String EXPECTED_ADMISSION = "${{ github.repository == 'ores-truffle-oreslang/oreslang-source.java' && github.event.repository.id == 1400792274 && github.event.repository.private == true && github.ref == 'refs/heads/main' && github.ref_protected == true && vars.ORESLANG_PRIVATE_EPHEMERAL_RUNNER == 'true' && vars.ORESLANG_PRIVATE_PUBLISHER_WORKFLOW_SHA != '' && vars.ORESLANG_PRIVATE_PUBLISHER_WORKFLOW_SHA == github.sha && vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_SHA != '' && vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_SHA == inputs.candidate_sha && vars.ORESLANG_PRIVATE_PUBLISHER_APPROVED_TREE != '' }}";
 
+    /** Comments and blank lines carry no authority; everything else must match exactly. */
+    private static String withoutComments(String yaml) {
+        return java.util.regex.Pattern.compile("(?m)^[ \\t]*(?:#.*)?\\n").matcher(yaml).replaceAll("");
+    }
+
     @Test
     void publisherRunnerAdmissionMustMatchReviewedExpressionExactly() throws Exception {
         String yaml = Files.readString(WORKFLOW);
@@ -28,9 +33,9 @@ final class PrivateExactPublisherAdmissionMutationTest {
                 yaml.substring(yaml.indexOf("\non:\n"),
                         yaml.indexOf("      candidate_sha:")),
                 "no unapproved PR/push trigger is permitted");
-        assertEquals("\npermissions:\n  contents: read\n",
-                yaml.substring(yaml.indexOf("\npermissions:"),
-                        yaml.indexOf("\nconcurrency:")));
+        assertEquals("permissions:\n  contents: read\n",
+                withoutComments(yaml.substring(yaml.indexOf("\npermissions:"),
+                        yaml.indexOf("\nconcurrency:")) + "\n"));
     }
 
     @Test

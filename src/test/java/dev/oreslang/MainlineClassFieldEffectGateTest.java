@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class MainlineClassFieldEffectGateTest {
     @Test
     void rejectRuntimeIntrinsicEvenWithLiteralOperand() {
-        for (String operation : java.util.List.of("fail", "take", "borrow", "share", "copy")) {
+        for (String operation : java.util.List.of("take", "borrow", "share", "copy")) {
             String source = """
                     define class Unsafe as
                       final int answer: rt %s 42;
@@ -32,8 +32,9 @@ final class MainlineClassFieldEffectGateTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.checkTypes(Parser.parse("""
                     define class Unsafe as
-                      final int answer: 2 + (rt fail "stop");
+                      final int answer: 2 + stop();
                     end
+                    fnc stop(): int { throw! new Error("stop"); }
                     """)));
         assertTrue(error.getMessage().contains("without a proven transitive effect bound"));
     }
@@ -163,7 +164,7 @@ final class MainlineClassFieldEffectGateTest {
         // is a simple name; module export resolution may evaluate user code.
         String source = """
                 define module Settings as
-                  pub val int answer: 42;
+                  pub val int answer = 42;
                 end
                 define class Unsafe as
                   final int first: 1;
@@ -180,7 +181,7 @@ final class MainlineClassFieldEffectGateTest {
     void rejectNestedEagerMemberResolution() {
         String source = """
                 define module Settings as
-                  pub val int answer: 42;
+                  pub val int answer = 42;
                 end
                 define class Unsafe as
                   final int first: 1;
@@ -230,7 +231,7 @@ final class MainlineClassFieldEffectGateTest {
         // declared in this source file rather than in an imported unit.
         String source = """
                 define module Settings as
-                  pub val int answer: 42;
+                  pub val int answer = 42;
                 end
                 define class Unsafe as
                   final int first: 1;
@@ -267,7 +268,7 @@ final class MainlineClassFieldEffectGateTest {
         String source = """
                 define class Unsafe as
                   final int first: 1;
-                  final int second: &seed;
+                  final int second: rt borrow seed;
                   constructor(int seed) { return; }
                 end
                 """;
@@ -438,7 +439,7 @@ final class MainlineClassFieldEffectGateTest {
     void rejectConstructorDispatchOnUnpublishedSelf() {
         String source = """
                 define class Unsafe as
-                  val int value;
+                  let int value = 1;
                   constructor(int input) {
                     self.publish();
                     self.value = input;

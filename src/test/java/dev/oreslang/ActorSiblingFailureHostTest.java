@@ -53,7 +53,9 @@ final class ActorSiblingFailureHostTest {
             // before admitting the healthy sibling's next message.
             var doneFailure = assertThrows(ExecutionException.class,
                     () -> faulting.getDone().get(2, TimeUnit.SECONDS));
-            assertSame(faulting.failure().orElseThrow(), doneFailure.getCause());
+            var snapshot = assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class,
+                    doneFailure.getCause());
+            assertTrue(snapshot.getMessage().contains("IllegalStateException"), snapshot::getMessage);
 
             witness.send(2);
             assertTrue(secondReply.await(2, TimeUnit.SECONDS),

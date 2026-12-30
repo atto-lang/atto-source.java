@@ -24,10 +24,11 @@ final class BoundedQueueSourceSurfaceTest {
     void genericTicketedQueueSurfaceTypeChecksAndPassesOwnership() {
         var program = TypeChecker.check(Parser.parse("""
                 define class QueueTicket as
-                  val Channel<bool> cancelled = Channel.new<bool>(1);
+                  val Channel<bool> cancelled;
                   val int generation;
 
                   constructor(int generation) {
+                    self.cancelled = Channel.new<bool>(1);
                     self.generation = generation;
                   }
 
@@ -36,7 +37,12 @@ final class BoundedQueueSourceSurfaceTest {
                   }
 
                   pub restore_cancelled(): void {
-                    try writech self.cancelled, true;
+                    val TryWriteResult<bool> outcome = try writech self.cancelled, true;
+                    match outcome over
+                      on Accepted -> { return; }
+                      on Full(rejected) -> { return; }
+                      on Closed(rejected) -> { return; }
+                    end
                     return;
                   }
                 end
@@ -54,14 +60,19 @@ final class BoundedQueueSourceSurfaceTest {
                     if self.items.is_closed(); then
                       return Err("closed");
                     fi
-                    val bool admitted = try writech self.items, value;
+                    val TryWriteResult<T> outcome = try writech self.items, take! value;
+                    val bool admitted = match<bool> outcome over
+                      on Accepted -> true
+                      on Full(rejected) -> false
+                      on Closed(rejected) -> false
+                    end;
                     if admitted; then
                       return Ok(true);
                     fi
                     return Err("full");
                   }
 
-                  pub push_blocking(
+                  pub suspends push_blocking(
                       T value,
                       QueueTicket ticket
                   ): Result<bool, String> {
@@ -74,7 +85,7 @@ final class BoundedQueueSourceSurfaceTest {
                           ticket.restore_cancelled();
                           return Err("cancelled");
                         }
-                        when writech self.items, value: {
+                        when writech self.items, take! value: {
                           return Ok(true);
                         }
                       }
@@ -82,18 +93,18 @@ final class BoundedQueueSourceSurfaceTest {
                       if self.items.is_closed(); then
                         return Err("closed");
                       fi
-                      throw err;
+                      throw new Error("queue operation failed");
                     }
                   }
 
-                  pub pop_blocking(): Option<T> {
+                  pub suspends pop_blocking(): Option<T> {
                     try {
                       return Some(readch self.items);
                     } catch (err) {
                       if self.items.is_closed(); then
                         return None;
                       fi
-                      throw err;
+                      throw new Error("queue operation failed");
                     }
                   }
 
@@ -122,7 +133,7 @@ final class BoundedQueueSourceSurfaceTest {
                     if channel.is_closed(); then
                       return "closed";
                     fi
-                    throw err;
+                    throw new Error("unexpected write failure");
                   }
                   return "unreachable";
                 }
@@ -146,7 +157,7 @@ final class BoundedQueueSourceSurfaceTest {
                     if channel.is_closed(); then
                       stdio.stdout.write("drained");
                     else
-                      throw err;
+                      throw new Error("unexpected read failure");
                     fi
                   }
                   return;

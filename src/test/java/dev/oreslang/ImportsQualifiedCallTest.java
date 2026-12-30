@@ -115,8 +115,7 @@ final class ImportsQualifiedCallTest {
                           r(41);
                         }
                         """)));
-        assertTrue(failure.getMessage().contains("imports::roodles")
-                && failure.getMessage().contains("lifetime"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("imports::roodles is direct-call-only"), failure.getMessage());
     }
 
     @Test

@@ -5433,6 +5433,11 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException("ActorGroup is closed");
             }
             if (actorGroups.get(group.id()) != group || group.supervisor != this) {
+                // The group may have closed and left the registry after the
+                // check above. That is a lost race, not a foreign group.
+                if (group.supervisor == this && group.closed()) {
+                    throw new IllegalStateException("ActorGroup is closed");
+                }
                 throw new IllegalArgumentException(
                         "ActorGroup is not directly bound to this supervisor");
             }

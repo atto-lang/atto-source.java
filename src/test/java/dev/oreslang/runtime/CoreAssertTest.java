@@ -63,13 +63,30 @@ final class CoreAssertTest {
             Exception failure = assertThrows(Exception.class, () -> run("""
                 pub routine main(): void {
                     const absent = trap Assert%sequal_throws(1, 2);
-                    const not_catchable = trap absent.unwrap();
+                    const not_catchable = trap absent.expect("terminal panic");
                     stdio.stdout.write(not_catchable);
                     return;
                 }
                 """.formatted(qualifier)));
-            assertTrue(failure.getMessage().contains("Result::unwrap"), failure::toString);
+            assertTrue(failure.getMessage().contains("terminal panic"), failure::toString);
         }
+    }
+
+    /** Trap-result amendment: a failed checked unwrap is an ordinary Throw, not a panic. */
+    @Test void failedUnwrapIsAnOrdinaryThrowThatTrapReports() throws Exception {
+        assertEquals("truetruecaught", run("""
+            pub routine main(): void {
+                const failure = trap Assert.equal_throws(1, 2);
+                const from_result = trap failure.unwrap();
+                stdio.stdout.write(from_result.is_err());
+                val Option<bool> absent = None;
+                const from_option = trap absent.unwrap();
+                stdio.stdout.write(from_option.is_err());
+                try { stdio.stdout.write(absent.unwrap()); }
+                catch (error) { stdio.stdout.write("caught"); }
+                return;
+            }
+            """));
     }
 
     @Test void callSiteTrapAfterCooperationPreservesSuccessAndAbsence() throws Exception {
@@ -90,12 +107,12 @@ final class CoreAssertTest {
             pub async fnc main(): void {
                 rt cooperate;
                 const absent = trap Assert.equal_throws(10, 20);
-                const blocked = trap absent.unwrap();
+                const blocked = trap absent.expect("terminal panic");
                 stdio.stdout.write(blocked);
                 return;
             }
             """));
-        assertTrue(failure.getMessage().contains("Result::unwrap"), failure::toString);
+        assertTrue(failure.getMessage().contains("terminal panic"), failure::toString);
     }
 
     @Test void trapExpressionPreservesLinkedCallReachabilityAndExplicitResultType() throws Exception {
@@ -188,15 +205,15 @@ final class CoreAssertTest {
             trap fnc check(): bool {
                 Assert.equal_throws(1, 1);
                 val Option<bool> absent = None;
-                return absent.unwrap();
+                return absent.expect("terminal panic");
             }
             pub routine main(): void {
-                check();
+                val outcome = check();
                 stdio.stdout.write("unreachable");
                 return;
             }
             """));
-        assertTrue(failure.getMessage().contains("Option::unwrap"), failure::toString);
+        assertTrue(failure.getMessage().contains("terminal panic"), failure::toString);
     }
 
     @Test void untrappedFailureHasUsefulMessage() {
@@ -240,15 +257,15 @@ final class CoreAssertTest {
             trap fnc check(): bool {
                 defer Assert.fail("cleanup is ordinary");
                 val Option<bool> absent = None;
-                return absent.unwrap();
+                return absent.expect("terminal panic");
             }
             pub routine main(): void {
-                check();
+                val outcome = check();
                 stdio.stdout.write("unreachable");
                 return;
             }
             """));
-        assertTrue(failure.getMessage().contains("Option::unwrap"),
+        assertTrue(failure.getMessage().contains("terminal panic"),
                 () -> "panic must remain authoritative: " + failure);
     }
 
@@ -258,15 +275,15 @@ final class CoreAssertTest {
                 defer Assert.fail("cleanup is ordinary");
                 rt cooperate;
                 val Option<bool> absent = None;
-                return absent.unwrap();
+                return absent.expect("terminal panic");
             }
             pub async fnc main(): void {
-                check();
+                val outcome = check();
                 stdio.stdout.write("unreachable");
                 return;
             }
             """));
-        assertTrue(failure.getMessage().contains("Option::unwrap"),
+        assertTrue(failure.getMessage().contains("terminal panic"),
                 () -> "resumed panic must remain authoritative: " + failure);
     }
 
@@ -275,18 +292,18 @@ final class CoreAssertTest {
             trap fnc check(): bool {
                 try {
                     val Option<bool> absent = None;
-                    return absent.unwrap();
+                    return absent.expect("terminal panic");
                 }
                 catch (error) { return true; }
                 finally { Assert.fail("cleanup is ordinary"); }
             }
             pub routine main(): void {
-                check();
+                val outcome = check();
                 stdio.stdout.write("unreachable");
                 return;
             }
             """));
-        assertTrue(failure.getMessage().contains("Option::unwrap"),
+        assertTrue(failure.getMessage().contains("terminal panic"),
                 () -> "finally must not replace a panic: " + failure);
     }
 
@@ -336,7 +353,7 @@ final class CoreAssertTest {
                       await fs.write_text("%s", "forbidden");
                       return true;
                     }
-                    pub routine main(): void { guarded(); return; }
+                    pub routine main(): void { val outcome = guarded(); return; }
                     """.formatted(prefix, blocked.toString().replace("\\", "\\\\").replace("\"", "\\\"")));
                 RuntimeException failure = assertThrows(RuntimeException.class,
                         () -> LinkedProgramRunner.run(
@@ -423,7 +440,7 @@ final class CoreAssertTest {
                     %s
                     try {
                         val Option<bool> absent = None;
-                        return absent.unwrap();
+                        return absent.expect("terminal panic");
                     } catch (error) {
                         stdio.stdout.write("caught-panic");
                         return true;
@@ -432,13 +449,13 @@ final class CoreAssertTest {
                     }
                 }
                 pub %s main(): void {
-                    check();
+                    val outcome = check();
                     stdio.stdout.write("unreachable");
                     return;
                 }
                 """.formatted(resumed ? "rt cooperate;" : "",
                         resumed ? "async fnc" : "routine")));
-            assertTrue(failure.getMessage().contains("Option::unwrap"),
+            assertTrue(failure.getMessage().contains("terminal panic"),
                     () -> "panic must bypass catch and remain authoritative: " + failure);
         }
     }

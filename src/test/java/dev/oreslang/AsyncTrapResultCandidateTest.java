@@ -84,7 +84,10 @@ final class AsyncTrapResultCandidateTest {
                   val Result<int, String | Error> good = await safely.accept();
                   stdio.stdout.write(bad.is_err());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(bad.unwrap_err());
+                  match bad over
+                    on Err(failure) -> { stdio.stdout.write(failure); }
+                    on Ok(value) -> { stdio.stdout.write("unexpected"); }
+                  end
                   stdio.stdout.write(":");
                   stdio.stdout.write(good.unwrap());
                   return;

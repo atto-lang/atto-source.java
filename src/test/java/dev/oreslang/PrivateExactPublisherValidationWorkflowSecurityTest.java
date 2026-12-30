@@ -13,6 +13,11 @@ final class PrivateExactPublisherValidationWorkflowSecurityTest {
     private static final Path WORKFLOW = Path.of(
             ".github/workflows/private-exact-publisher-validation.yml");
 
+    /** Comments and blank lines carry no authority; everything else must match exactly. */
+    private static String withoutComments(String yaml) {
+        return java.util.regex.Pattern.compile("(?m)^[ \\t]*(?:#.*)?\\n").matcher(yaml).replaceAll("");
+    }
+
     @Test
     void onlyApprovedProtectedPrivateMainMayAdmitPublisherTests() throws Exception {
         String text = Files.readString(WORKFLOW);
@@ -20,8 +25,8 @@ final class PrivateExactPublisherValidationWorkflowSecurityTest {
         assertTrue(triggers.contains("  workflow_dispatch:"));
         assertFalse(triggers.contains("pull_request:"));
         assertFalse(triggers.contains("push:"));
-        assertEquals("\npermissions:\n  contents: read\n",
-                between(text, "\npermissions:", "\nconcurrency:"));
+        assertEquals("permissions:\n  contents: read\n",
+                withoutComments(between(text, "\npermissions:", "\nconcurrency:") + "\n"));
         assertEquals(2L, Pattern.compile("(?m)^  [a-z][a-z0-9-]*:$")
                 .matcher(text.substring(text.indexOf("\njobs:") + 6))
                 .results().count(), "all jobs must have explicit admission gates");

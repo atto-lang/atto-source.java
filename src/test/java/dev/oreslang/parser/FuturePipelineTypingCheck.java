@@ -51,7 +51,7 @@ public final class FuturePipelineTypingCheck {
                   val Result<int, Error> result = await trap (source());
                   return;
                 }
-                """, "await requires Future<T> or ActorRef<T>", "name=Result");
+                """, "trap expression cannot wrap Future<T>");
     }
 
     private static void rejected(String source, String... diagnosticFragments) {

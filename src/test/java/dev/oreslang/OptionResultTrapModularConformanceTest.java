@@ -313,10 +313,10 @@ final class OptionResultTrapModularConformanceTest {
     @Test
     void trapped_unwrap_panic_bypasses_option_boundary() throws Exception {
         final String source = """
-                // Must fail with a guest Option::unwrap panic; must NEVER print "UNREACHABLE".
+                // Must fail with a guest Option::expect panic; must NEVER print "UNREACHABLE".
                 trap fnc panicking(): int {
                   val Option<int> missing = None;
-                  return missing.unwrap();
+                  return missing.expect("missing panic");
                 }
                 pub fnc main(): void {
                   val Result<int, Error> ignored = panicking();
@@ -333,7 +333,7 @@ final class OptionResultTrapModularConformanceTest {
                 .allowAllAccess(false).out(output).build()) {
             PolyglotException error = assertThrows(PolyglotException.class,
                     () -> context.eval(guest));
-            assertTrue(error.getMessage().contains("Option::unwrap"));
+            assertTrue(error.getMessage().contains("missing panic"));
         }
         assertFalse(output.toString(StandardCharsets.UTF_8).contains("UNREACHABLE"));
     }

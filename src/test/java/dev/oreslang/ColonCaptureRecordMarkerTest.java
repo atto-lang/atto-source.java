@@ -35,9 +35,11 @@ final class ColonCaptureRecordMarkerTest {
 
     @Test void fragmentsAndDuplicateFieldsFailClosed() {
         for (String expr : new String[] {
-                ":v", "{v: :v}", "(:,)", "f(:v)", "{:v,v:1}", "(:, :v, v:1)", "(:,v,:v)", "(:,42)", "(:,v.x)",
+                ":v", "{v: :v}", "(:,)", "{:v,v:1}", "(:, :v, v:1)", "(:,v,:v)", "(:,42)", "(:,v.x)",
                 "{:v, \"key\" => 1}", ".{v := 1}"
         }) assertThrows(IllegalArgumentException.class, () -> parse(expr), expr);
+        // In a call, `:v` is the named-argument pun, not a record fragment.
+        assertDoesNotThrow(() -> parse("f(:v)"));
     }
 
     @Test void committedRecordCannotFallBackToTupleOrMap() {

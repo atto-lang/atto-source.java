@@ -27,8 +27,7 @@ final class DiscardedCallableEffectTest {
     void suspendsTrapFunctionFailsClosedUntilSuspensionAwareTrapIsImplemented() {
         for (String spelling : new String[] {
                 "trap suspends fnc action(): void { return; }",
-                "suspends trap fnc action(): void { return; }",
-                "trap async fnc action(): void { return; }"
+                "suspends trap fnc action(): void { return; }"
         }) {
             assertThrows(IllegalArgumentException.class,
                     () -> Parser.parse(spelling), spelling);

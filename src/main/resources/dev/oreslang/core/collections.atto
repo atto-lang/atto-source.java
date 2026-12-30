@@ -6,7 +6,7 @@
 
 define module collections as
 
-  pub fnc map_array<T, U>(Array<T> values, Fnc<U(T)> transform): Array<U> {
+  pub fnc map_array<T, U>(borrow Array<T> values, Fnc<U(T)> transform): Array<U> {
     let mut Array<U> output = new Array<U>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -15,7 +15,7 @@ define module collections as
     return output;
   }
 
-  pub fnc filter_array<T>(Array<T> values, Fnc<bool(T)> predicate): Array<T> {
+  pub fnc filter_array<T>(borrow Array<T> values, Fnc<bool(T)> predicate): Array<T> {
     let mut Array<T> output = new Array<T>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -27,7 +27,7 @@ define module collections as
     return output;
   }
 
-  pub fnc reduce_array<T, Acc>(Array<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
+  pub fnc reduce_array<T, Acc>(borrow Array<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -36,7 +36,7 @@ define module collections as
     return accumulator;
   }
 
-  pub fnc map_vector<T, U>(Vector<T> values, Fnc<U(T)> transform): Vector<U> {
+  pub fnc map_vector<T, U>(borrow Vector<T> values, Fnc<U(T)> transform): Vector<U> {
     let mut Vector<U> output = new Vector<U>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -45,7 +45,7 @@ define module collections as
     return output;
   }
 
-  pub fnc filter_vector<T>(Vector<T> values, Fnc<bool(T)> predicate): Vector<T> {
+  pub fnc filter_vector<T>(borrow Vector<T> values, Fnc<bool(T)> predicate): Vector<T> {
     let mut Vector<T> output = new Vector<T>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -57,7 +57,7 @@ define module collections as
     return output;
   }
 
-  pub fnc reduce_vector<T, Acc>(Vector<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
+  pub fnc reduce_vector<T, Acc>(borrow Vector<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -66,7 +66,7 @@ define module collections as
     return accumulator;
   }
 
-  pub fnc map_list<T, U>(List<T> values, Fnc<U(T)> transform): List<U> {
+  pub fnc map_list<T, U>(borrow List<T> values, Fnc<U(T)> transform): List<U> {
     let mut List<U> output = new List<U>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -75,7 +75,7 @@ define module collections as
     return output;
   }
 
-  pub fnc filter_list<T>(List<T> values, Fnc<bool(T)> predicate): List<T> {
+  pub fnc filter_list<T>(borrow List<T> values, Fnc<bool(T)> predicate): List<T> {
     let mut List<T> output = new List<T>();
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do
@@ -87,7 +87,7 @@ define module collections as
     return output;
   }
 
-  pub fnc reduce_list<T, Acc>(List<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
+  pub fnc reduce_list<T, Acc>(borrow List<T> values, Acc initial, Fnc<Acc(Acc, T)> combine): Acc {
     let Acc accumulator = initial;
     val int original_size = values.size;
     for (let i = 0; i < original_size; i++) do

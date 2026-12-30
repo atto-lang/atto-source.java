@@ -60,9 +60,10 @@ final class RxFutureCancellationSelectLanguageTest {
                     SelectCase.future(shared)
                   ]);
                   val Option<SelectResult> selected = select first from cases;
-                  stdio.stdout.write(selected.unwrap().index);
+                  val SelectResult hit = selected.unwrap();
+                  stdio.stdout.write(hit.index);
                   stdio.stdout.write(":");
-                  stdio.stdout.write(selected.unwrap().value);
+                  stdio.stdout.write(hit.value);
                   return;
                 }
                 """;

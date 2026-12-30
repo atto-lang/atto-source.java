@@ -29,13 +29,15 @@ final class RecordWriteVarianceCurrentMainTest {
         }
     }
 
-    @Test void readonlyWidthAndSafeNumericCovarianceStillWork() {
+    @Test void readonlyWidthAndUnionCovarianceStillWork() {
         var source = new Record(Map.of(
                 "field",Types.Primitive.INT,"extra",Types.Primitive.STRING));
-        var narrow = new Record(Map.of("field",Types.Primitive.FLOAT),true);
-        assertTrue(Types.isAssignable(source,narrow));
+        var wider = new Types.Union(java.util.List.of(Types.Primitive.INT,Types.Primitive.STRING));
+        assertTrue(Types.isAssignable(source,new Record(Map.of("field",wider),true)));
+        assertFalse(Types.isAssignable(source,new Record(Map.of("field",wider))));
+        // Numeric types never convert implicitly, not even through a read-only view.
         assertFalse(Types.isAssignable(source,
-                new Record(Map.of("field",Types.Primitive.FLOAT))));
+                new Record(Map.of("field",Types.Primitive.FLOAT),true)));
     }
 
     @Test void readonlySourceCannotRecoverWriterThroughRecord() {
@@ -87,7 +89,7 @@ final class RecordWriteVarianceCurrentMainTest {
                 () -> TypeChecker.check(parsed));
         assertTrue(rejected.getMessage() != null
                         && rejected.getMessage().toLowerCase(java.util.Locale.ROOT)
-                                .contains("readonly"),
+                                .contains("read-only structural record"),
                 "must reject due to readonly authority, not an unrelated error: " + rejected);
     }
 
@@ -126,7 +128,7 @@ final class RecordWriteVarianceCurrentMainTest {
                 () -> TypeChecker.check(parsed));
         assertTrue(rejected.getMessage() != null
                         && rejected.getMessage().toLowerCase(java.util.Locale.ROOT)
-                                .contains("readonly"),
+                                .contains("read-only structural record"),
                 "pattern must reject mutation of the readonly view: " + rejected);
     }
 
@@ -162,7 +164,7 @@ final class RecordWriteVarianceCurrentMainTest {
                 () -> TypeChecker.check(parsed));
         assertTrue(rejected.getMessage() != null
                         && rejected.getMessage().toLowerCase(java.util.Locale.ROOT)
-                                .contains("readonly"),
+                                .contains("read-only structural record"),
                 "the checker must reject mutation, not unrelated syntax: " + rejected);
     }
 

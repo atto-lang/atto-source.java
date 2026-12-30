@@ -3419,7 +3419,10 @@ public final class Parser {
                             || (type.name().equals("bool") && !(initialValue instanceof Boolean)))
                         throw error(previous(), "sealed actor state initializer type must match "
                                 + type.name());
-                    consume(SEMICOLON, "sealed actor state field requires ';'");
+                    // The initializer is one literal, so the next 'let', 'val' or '}'
+                    // already ends the field: ';' is optional, as in spec chapter 05.
+                    if (!match(SEMICOLON) && !check(LET) && !check(VAL) && !check(RBRACE))
+                        throw error(peek(), "sealed actor state field requires ';' or the next field");
                     sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
@@ -4572,7 +4575,7 @@ public final class Parser {
         String name = consumeTypeDeclarationName("expected denoted type name");
         List<String> generics = parseGenericParameters();
         consume(EQUAL, "expected '=' in type denotation");
-        Ast.TypeRef target = parseTypeRef();
+        Ast.TypeRef target = parseAliasTarget();
         // Never route through the legacy alias parser's attachment or optional
         // terminator rules. This construct creates only a transparent type slot.
         consume(SEMICOLON, "type denotation must end with ';'");
@@ -4595,7 +4598,7 @@ public final class Parser {
             consume(EQUAL, "expected '=' in type alias");
         }
         boolean directStruct = check(STRUCT) && checkNext(LBRACE);
-        Ast.TypeRef target = parseTypeRef();
+        Ast.TypeRef target = parseAliasTarget();
         if (directStruct && isContextualIdentifier("with") &&
                 (checkNext(LBRACE) || (current + 1 < tokens.size()
                     && List.of("constructor", "mtd", "pub", "private").contains(tokens.get(current + 1).lexeme())))) {
@@ -5370,6 +5373,18 @@ public final class Parser {
 
     private Ast.TypeRef parseTypeRef() {
         return finishTypeRef(parsePostfixTypeAtom());
+    }
+
+    /**
+     * Right-hand side of a type alias. Integer singleton arms (`5 | 6 | 7`) are
+     * types only here: elsewhere a number after a type position is an expression.
+     */
+    private Ast.TypeRef parseAliasTarget() {
+        List<Ast.TypeRef> options = new ArrayList<>();
+        do {
+            options.add(match(INT) ? Ast.TypeRef.intLiteral(previous().lexeme()) : parsePostfixTypeAtom());
+        } while (match(PIPE));
+        return options.size() == 1 ? options.getFirst() : Ast.TypeRef.union(options);
     }
 
     private Ast.TypeRef finishTypeRef(Ast.TypeRef first) {
@@ -7975,7 +7990,7 @@ public final class Parser {
             if (rest && check(COMMA)) {
                 throw error(peek(), "rest destructure binding must be the final binding");
             }
-        } while (match(COMMA));
+        } while (match(COMMA) && !check(close)); // `(x,)` is the singleton pattern
 
         consume(close, kind == Ast.DestructureKind.SEQUENCE ? "expected ']'" : "expected '}'");
         if (canonicalAttoSource && check(AS))
@@ -11937,7 +11952,7 @@ public final class Parser {
             case IDENT,
                     DEFINE, CLASS, ENUM, MODULE, NAMESPACE, IMPORT, FROM, AS, EXTENDS, IMPLEMENTS,
                     TRY, CATCH, FINALLY, END, FI, IF, DO, ELSE, THEN,
-                    NEW, SPAWN, STOP, DONE, AWAIT, ASYNC, NLEX, TRAP, NB, SELECT, READCH, WRITECH, ACTOR, ISOACTOR, SHARED, DEF, FNC, ROUTINE, FOR, OF, LOOP, BLOCK, BREAK, CONTINUE, YIELD, SUPER, ELSEIF, SWITCH, MATCH, MATCHES, EQ, NEQ, IS, WHEN, CASE, DEFAULT, FIRST, CB, UNTRUSTED, TYPE, TYPES, TYPEOF,
+                    NEW, SPAWN, STOP, DONE, RECOVER, AWAIT, ASYNC, NLEX, TRAP, NB, SELECT, READCH, WRITECH, ACTOR, ISOACTOR, SHARED, DEF, FNC, ROUTINE, FOR, OF, LOOP, BLOCK, BREAK, CONTINUE, YIELD, SUPER, ELSEIF, SWITCH, MATCH, MATCHES, EQ, NEQ, IS, WHEN, CASE, DEFAULT, FIRST, CB, UNTRUSTED, TYPE, TYPES, TYPEOF,
                     INTERFACE, TRAIT, STRUCT, IMPL, ABSTRACT, VOID, STATIC, PUB, PRIVATE, STRUCTURAL, RETURN, DEFER,
                     VAL, CONST, LET, MUT, SELF, TRUE, FALSE, NULL, OBJ, ARR -> true;
             default -> false;
@@ -12321,8 +12336,8 @@ public final class Parser {
         if (check(PIPE)) return parsePipeLambda(false);
         if (check(LPAREN) && looksLikeLambda()) return parseLambda(false);
         if (match(LPAREN)) {
+            if (match(RPAREN)) return new Ast.TupleExpr(List.of()); // `()` is the empty tuple
             if (canonicalAttoSource) {
-                if (match(RPAREN)) return new Ast.TupleExpr(List.of());
                 if (check(COLON) && checkNext(RPAREN)) {
                     advance(); advance();
                     return new Ast.ObjectExpr(List.of(), Ast.ObjectKind.RECORD, List.of());
@@ -12353,7 +12368,11 @@ public final class Parser {
                         if (!match(COMMA)) break;
                     }
                 } else {
-                    do items.add(parseExpression()); while (match(COMMA));
+                    // `(x,)` is the one-element tuple; one trailing comma is legal.
+                    while (!check(RPAREN)) {
+                        items.add(parseExpression());
+                        if (!match(COMMA)) break;
+                    }
                 }
                 consume(RPAREN, "expected ')' after tuple");
                 return new Ast.TupleExpr(items);
@@ -13366,7 +13385,12 @@ public final class Parser {
     }
 
     private void consumeExpressionStatementTerminator(Ast.Expr expression, String message) {
-        if (containsExpressionBodyLambda(expression)) {
+        // A lambda closed by its call's ')' cannot absorb the following block
+        // delimiter: `return self.handle_state(critical-read |s| -> s.count) end`.
+        boolean closedByCall = expression instanceof Ast.CallExpr call
+                && !containsExpressionBodyLambda(call.callee())
+                && isSafeStatementBoundary();
+        if (!closedByCall && containsExpressionBodyLambda(expression)) {
             consume(SEMICOLON, "expression-bodied lambda statements require an explicit ';'");
             return;
         }
@@ -13548,9 +13572,21 @@ public final class Parser {
         if (nextType != IDENT && nextType != LBRACKET && nextType != STATIC
                 && !isReservedCallableName(nextType)
                 && !isContextualStatementCallableName(nextType)
-                && nextType != TRUE && nextType != FALSE) return false;
+                && nextType != TRUE && nextType != FALSE
+                && !startsReturnFirstHeadAfterMarker()) return false;
         advance();
         return true;
+    }
+
+    // 'mtd void <- name()' starts with a type keyword rather than a name.
+    private boolean startsReturnFirstHeadAfterMarker() {
+        int mark = current;
+        try {
+            advance();
+            return looksLikeReturnFirstCallableHead();
+        } finally {
+            current = mark;
+        }
     }
 
     private boolean isAdjacentCompoundKeyword(String first, String second) {

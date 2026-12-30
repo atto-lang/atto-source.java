@@ -57,7 +57,7 @@ lex-bare-hash	23	!expected Symbol name	S	negative lexical oracle
 lex-empty-symbol	232727	!Symbol name requires	S	negative lexical oracle
 lex-unterminated-template	60756e66696e6973686564	!unterminated template literal	S	negative lexical oracle
 lex-malformed-exponent	31652b	!malformed exponent	S	negative lexical oracle
-lex-double-dot	2e2e	!unexpected '..'	S	negative lexical oracle
+lex-double-dot	2e2e	RANGE_DOTS	S	range separator token
 lex-invalid-symbol-escape	23276261645c7127	!invalid quoted Symbol escape	S	negative lexical oracle
 lex-invalid-unicode-string	225c754445414422	!unpaired Unicode surrogate	S	negative lexical oracle
 parse-empty-main	70756220666e63206d61696e28293a20766f6964207b2072657475726e3b207d		P	parser accepts minimal function
@@ -66,7 +66,7 @@ parse-namespace	6e616d6573706163652064656d6f3b2070756220666e63206d61696e28293a20
 parse-reserved-eq-binding	70756220666e63206d61696e28293a20766f6964207b206c6574206571203d20313b2072657475726e3b207d		N	eq cannot be declared as identifier
 parse-reserved-is-binding	70756220666e63206d61696e28293a20766f6964207b206c6574206973203d20313b2072657475726e3b207d		N	is cannot be declared as identifier
 parse-reserved-null-binding	70756220666e63206d61696e28293a20766f6964207b206c6574206e756c6c203d20313b2072657475726e3b207d		N	null cannot be declared as identifier
-parse-legacy-percent	70756220666e63206d61696e28293a20696e74207b2072657475726e2035202520323b207d		P	parser still accepts percent operator
+parse-legacy-percent	70756220666e63206d61696e28293a20696e74207b2072657475726e2035202520323b207d		N	percent operator is reserved; use Integer.rem or Integer.mod
 parse-removed-caret	70756220666e63206d61696e28293a20696e74207b2072657475726e2035205e20323b207d		N	current parser does not consume caret in arithmetic
 parse-legacy-isoactor	646566696e65206d6f64756c6520617070206173207075622069736f6163746f7220666e6320776f726b657228696e742076616c7565293a20696e74207b2072657475726e2076616c75653b207d20656e64		P	legacy actor form accepted in parser test
 parse-future-isolated-actor	646566696e652069736f6c61746564206163746f7220576f726b657220617320656e64		N	isolated is not recognized as actor marker in pinned parser

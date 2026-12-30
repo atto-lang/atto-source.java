@@ -237,23 +237,23 @@ final class EditorLexicalParserAdmissionTest {
         assertEquals(List.of(RETURN, EOF), types(nested));
         assertThrows(IllegalArgumentException.class, () -> lex("/* outer /* inner */"));
 
-        // Inclusive 4,096 comment depth, then a bounded hard rejection.
-        String maxComment = "/*".repeat(4_096) + "throw #ready"
-                + "*/".repeat(4_096) + " return";
+        // Inclusive 128 comment depth, then a bounded hard rejection.
+        String maxComment = "/*".repeat(128) + "throw #ready"
+                + "*/".repeat(128) + " return";
         assertEquals(List.of(RETURN, EOF), types(maxComment));
-        String tooDeep = "/*".repeat(4_097) + "throw #ready"
-                + "*/".repeat(4_097);
+        String tooDeep = "/*".repeat(129) + "throw #ready"
+                + "*/".repeat(129);
         IllegalArgumentException deepError = assertThrows(
                 IllegalArgumentException.class, () -> lex(tooDeep));
-        assertTrue(deepError.getMessage().contains("nesting limit"));
+        assertTrue(deepError.getMessage().contains("block comment nesting exceeds 128"));
 
         // The nested-comment limit applies inside template interpolation too.
         String backtick = String.valueOf((char) 96);
-        String interpolation = backtick + "$" + "{" + "/*".repeat(4_097)
-                + "ignored" + "*/".repeat(4_097) + " 1 }" + backtick;
+        String interpolation = backtick + "$" + "{" + "/*".repeat(129)
+                + "ignored" + "*/".repeat(129) + " 1 }" + backtick;
         IllegalArgumentException templateError = assertThrows(
                 IllegalArgumentException.class, () -> lex(interpolation));
-        assertTrue(templateError.getMessage().contains("nesting limit"));
+        assertTrue(templateError.getMessage().contains("block comment nesting limit exceeded (128)"));
 
         // 'nb-select' is a special lexer compound; a longer identifier must
         // not be consumed as an accidental matching prefix.
@@ -328,7 +328,7 @@ final class EditorLexicalParserAdmissionTest {
     void deterministicOpaqueNestedCommentsNeverLeakReservedWordsOrSymbols() {
         SeededCorpus rng = new SeededCorpus(0xC011AB1E);
         for (int caseNo = 0; caseNo < 256; caseNo++) {
-            int depth = 1 + rng.nextIndex(256);
+            int depth = 1 + rng.nextIndex(128);
             String body = "/*".repeat(depth) + " throw raise #ready \"return\" "
                     + "*/".repeat(depth) + " return";
             assertEquals(List.of(RETURN, EOF), types(body),

@@ -431,7 +431,7 @@ final class OresEtsActorRegistryTest {
             assertEquals(0, registry.liveTableCount());
             var live = registry.<String, Long>create(owner, Access.PUBLIC, 1, 64);
             owner.stop();
-            assertThrows(IllegalStateException.class,
+            assertThrows(SecurityException.class,
                     () -> registry.lookup(live, owner, "sequence"));
             registry.reap();
             assertEquals(0, registry.liveTableCount());

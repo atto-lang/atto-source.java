@@ -153,8 +153,8 @@ final class ImplicitSelfMethodCallTest {
                           pub roodles(): void { return; }
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("constructor")
-                || failure.getMessage().contains("partially initialized"), failure.getMessage());
+        // Constructors have no implicit method receiver, so the bare name does not resolve.
+        assertTrue(failure.getMessage().contains("unknown name 'roodles'"), failure.getMessage());
     }
 
 

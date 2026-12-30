@@ -153,12 +153,12 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void branchReturnsAreRepresentedAsSeparateCfgEdges() {
         var p = analyze("""
                 define fnc branch_return(ProtocolHandle<Connection> handle, bool flag): ProtocolHandle<Connection> {
-                  if flag {
+                  if flag; then
                     const ProtocolHandle<Connection> moved = take! handle;
                     return moved;
-                  } else {
+                  else
                     return handle;
-                  }
+                  fi
                 }
                 ""","branch_return",Map.of("handle","Connection"));
         assertEquals(3,p.proof().verifiedBlocks());
@@ -167,13 +167,13 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void branchJoiningPossibleMoveMustNotUseInvalidatedHandle() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, bool flag): ProtocolHandle<Connection> {
-                  if flag {
+                  if flag; then
                     const ProtocolHandle<Connection> moved = take! handle;
                     return moved;
-                  } else {
+                  else
                     const ProtocolHandle<Connection> other = take! handle;
                     return other;
-                  }
+                  fi
                   return handle;
                 }
                 ""","invalid","E_PROTOCOL_SOURCE_UNREACHABLE");
@@ -182,13 +182,13 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void branchesCanJoinAfterBothSidesCancelTheirOwnLease() {
         var result = analyze("""
                 define fnc safe_branch(ProtocolHandle<Connection> handle, Connect msg, bool flag): void {
-                  if flag {
+                  if flag; then
                     const UnaryLease<Ack> first = handle.request(msg);
                     first.cancel();
-                  } else {
+                  else
                     const UnaryLease<Ack> second = handle.request(msg);
                     second.cancel();
-                  }
+                  fi
                   return;
                 }
                 """, "safe_branch", Map.of("handle","Connection"));
@@ -198,19 +198,19 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void unmatchedBranchLeaseFailsAtJoin() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg, bool flag): void {
-                  if flag {
+                  if flag; then
                     const UnaryLease<Ack> first = handle.request(msg);
                     first.cancel();
-                  } else {
+                  else
                     const UnaryLease<Ack> second = handle.request(msg);
-                  }
+                  fi
                   return;
                 }
                 """, "invalid", "E_PROTOCOL_LEASE_JOIN");
     }
 
     @Test void declarationCannotSpoofCompilerOwnedProtocolHandles() {
-        String forged = "define class ProtocolHandle as end\n" + PRELUDE + "\n"
+        String forged = PRELUDE + "\ndefine class ProtocolHandle as end\n"
                 + """
                   define fnc move_handle(ProtocolHandle<Connection> handle): ProtocolHandle<Connection> {
                     const ProtocolHandle<Connection> moved = take! handle;

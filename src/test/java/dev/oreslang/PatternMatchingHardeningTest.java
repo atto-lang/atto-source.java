@@ -193,7 +193,7 @@ final class PatternMatchingHardeningTest {
                   end
                 }
                 """)));
-        assertTrue(dead.getMessage().contains("unreachable match arm"));
+        assertTrue(dead.getMessage().contains("unguarded wildcard match arm must be last"));
     }
 
     @Test
@@ -209,10 +209,20 @@ final class PatternMatchingHardeningTest {
                 }
                 """));
 
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
-                fnc bad(Option<int> value): int {
+        // Known constructor patterns may omit "on" (direct-pattern-match-arms-v2);
+        // any other bare pattern still needs it.
+        assertDoesNotThrow(() -> Parser.parse("""
+                fnc direct(Option<int> value): int {
                   match value over
                     Some(inner) -> { return inner; }
+                    None -> { return 0; }
+                  end
+                }
+                """));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+                fnc bad(int value): int {
+                  match value over
+                    5 -> { return 1; }
                   end
                 }
                 """));
@@ -442,7 +452,7 @@ final class PatternMatchingHardeningTest {
                           end
                         }
                         """)));
-        assertTrue(mismatch.getMessage().contains("non-exhaustive match"));
+        assertTrue(mismatch.getMessage().contains("unreachable structural pattern"));
 
         IllegalArgumentException nested = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
@@ -452,7 +462,7 @@ final class PatternMatchingHardeningTest {
                           end
                         }
                         """)));
-        assertTrue(nested.getMessage().contains("non-exhaustive match"));
+        assertTrue(nested.getMessage().contains("unreachable structural pattern"));
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc good({ amount: int } value): int {

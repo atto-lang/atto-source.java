@@ -9,10 +9,9 @@ import dev.oreslang.types.TypeChecker;
 import org.junit.jupiter.api.Test;
 
 /**
- * Pending inferred callable exclusion obligations for generics that flow into
- * ordinary Channel<T> payloads. The current compiler permits local Future/Rc
- * payloads; cross-domain transport is governed separately. These are target
- * regression cases, not a claim that inference is implemented.
+ * Callable exclusion for generics that flow into ordinary Channel<T> payloads,
+ * directly or through other generic callables and classes. Local Future/Rc
+ * payloads stay legal; cross-domain transport is governed separately.
  */
 final class ChannelGenericDataConstraintTest {
     private static IllegalArgumentException rejected(String source) {
@@ -85,7 +84,7 @@ final class ChannelGenericDataConstraintTest {
                 end
 
                 fnc bad(): void {
-                  new Box<Fnc<int, int>>();
+                  new Box<Fnc<int, int>>(Channel.new<int>(1));
                   return;
                 }
                 """);
@@ -127,7 +126,7 @@ final class ChannelGenericDataConstraintTest {
     void instanceMethodInternalChannelConstrainsClassGenericAtCall() {
         assertCallableRejected("""
                 define class Worker<T> as
-                  use(T value): void {
+                  pub use(T value): void {
                     val Channel<T> values = Channel.new<T>(1);
                     return;
                   }
@@ -188,8 +187,8 @@ final class ChannelGenericDataConstraintTest {
                   return;
                 }
 
-                fnc ok(Fnc<int, int> pending): void {
-                  route(pending, pending);
+                fnc ok(Fnc<int, int> pending, Fnc<int, int> other): void {
+                  route(pending, other);
                   return;
                 }
                 """)));

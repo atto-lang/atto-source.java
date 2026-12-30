@@ -61,7 +61,7 @@ final class AttoAffineMapOwnershipV1Test {
                   return input["answer"];
                 }
                 pub fnc main(): int {
-                  let Map<string,int> original = produce();
+                  val Map<string,int> original = produce();
                   return consume(rt take original);
                 }
                 """));

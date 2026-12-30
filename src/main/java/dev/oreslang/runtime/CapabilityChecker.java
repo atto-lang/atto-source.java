@@ -611,6 +611,17 @@ public final class CapabilityChecker {
             checkExpr(e.value(), policy);
             checkType(e.targetType(), policy);
         }
+        // `value matches Pattern` and `if let`/`while let`: the subject and every
+        // type named by the pattern stay under the unchanged policy.
+        else if (expr instanceof Ast.PatternTestExpr e) {
+            checkExpr(e.value(), policy);
+            checkPattern(e.pattern(), policy);
+        }
+        // A readonly copy update evaluates its source and each replacement value.
+        else if (expr instanceof Ast.WithExpr e) {
+            checkExpr(e.source(), policy);
+            for (Ast.WithField change : e.changes()) checkExpr(change.value(), policy);
+        }
         else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.STATIC_CALLABLE) {
             // Closed static conversion: inspect the target and the entire
             // operand under the unchanged policy. Other casts keep their
@@ -695,6 +706,10 @@ public final class CapabilityChecker {
                 checkExpr(entry.value(), policy);
             }
         } else if (!(expr instanceof Ast.LiteralExpr)
+                // A closed recur plan holds only integer constants, its own
+                // slots and arithmetic; ClosedRecurPlan.create rejects names
+                // from outside, calls and members, so it carries no authority.
+                && !(expr instanceof Ast.ClosedRecurExpr)
                 && !(expr instanceof Ast.ContextualEmptyMapExpr) && expr != null) {
             // AST extensions must never gain zero-authority admission just
             // because a new expression node was forgotten in this visitor.

@@ -1004,8 +1004,10 @@ Panics are distinct from ordinary recoverable errors. Normal `try/catch` does no
 Built-in numeric families include integral, floating, decimal, and complex types. Imaginary literals use `i`:
 
 ```ores
-const complex z = 3 + 4i;
+const complex z = 3i + 4i;
 ```
+
+Arithmetic operands must have the same numeric type, so `3 + 4i` is rejected.
 
 Numeric widening is loss-aware; real values can widen toward complex values, but silent lossy narrowing is not performed.
 

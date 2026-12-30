@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -124,18 +125,20 @@ final class AsyncAwaitLanguageTest {
         assertTrue(text.contains("99"));
     }
     @Test
-    void awaitRejectsNonFutureExpressions() {
+    void awaitAcceptsReadyValues() {
         String program = """
                 define module app
                   pub fnc main(): void {
-                    val value = await 42;
+                    val int value = await 42;
                     return;
                   }
                 end
                 """;
 
-        assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(program));
+        // ready-or-future-v1: an ordinary value is already ready.
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                program.replace("val int value", "val string value")));
     }
 
     @Test

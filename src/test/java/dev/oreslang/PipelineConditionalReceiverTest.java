@@ -42,7 +42,8 @@ final class PipelineConditionalReceiverTest {
     @Test void constantConditionalReceiverAndAwaitAreProvenWithoutRuntimeCalls() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
                 "pub fnc main(): int { const int x = 42 |> await |> if is int then 30 else 20 fi; return x; }"));
-        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
+        // A scalar const may take a runtime initializer (file-module-const-v1).
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
                 "fnc id(int n): int { return n; } pub fnc main(): int { const int x = id(42) |> if is int then 30 else 20 fi; return x; }"));
     }
     @Test void realGuestEvaluatesReceiverOnceAndOnlySelectedBranches() throws Exception {

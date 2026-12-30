@@ -11,10 +11,14 @@ final class ReachabilityReportTest {
     void emitsSchemaCompatibleSemanticReport() {
         String source = """
                 pub fnc main(): int {
-                  return live();
+                  let int seed = 41;
+                  seed = seed + 1;
+                  return live(seed);
                 }
-                fnc live(): int {
-                  return 42;
+                fnc live(int value): int {
+                  let int total = value;
+                  while total < 42 { total = total + 1; }
+                  return total;
                 }
                 fnc dead(): int {
                   return 7;
@@ -38,8 +42,12 @@ final class ReachabilityReportTest {
     @Test
     void libraryReportDoesNotPromotePrivateDependenciesToRoots() {
         String source = """
-                pub fnc api(): int { return helper(); }
-                fnc helper(): int { return 42; }
+                pub fnc api(int value): int { return helper(value); }
+                fnc helper(int value): int {
+                  let int total = value;
+                  while total < 42 { total = total + 1; }
+                  return total;
+                }
                 """;
         BuildOptions options = BuildOptions.library(Map.of());
         TreeShaker.Result result = OresCompiler.compileForBuild(source, options);

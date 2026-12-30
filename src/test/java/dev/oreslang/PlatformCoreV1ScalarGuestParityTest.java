@@ -133,9 +133,10 @@ final class PlatformCoreV1ScalarGuestParityTest {
         String original=source(NEGATIVE[2]);
         // Manifest specifies a runtime checked-overflow boundary rather than
         // accepting an unrelated parser failure as guest trap evidence.
+        // Checked i64 is the canonical .atto default; unmarked legacy .ores
+        // wrapping is pinned separately by AttoCheckedI64ProfileTest.
         assertDoesNotThrow(()->OresCompiler.parseAndTypeCheck(original));
-        Source guest=Source.newBuilder(OresLanguage.ID,original,"reject-overflow.ores")
-                .mimeType(OresLanguage.MIME_TYPE).build();
+        Source guest=Source.newBuilder(OresLanguage.ID,original,"reject-overflow.atto").build();
         try(Context context=Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false).build()){
             assertThrows(RuntimeException.class,()->context.eval(guest),

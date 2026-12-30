@@ -100,10 +100,12 @@ final class ActorGroupMailmanTest {
                                 null,
                                 new AssertionError("Mailman execution marker is missing"));
                     }
-                    if (OresScheduler.current() != vm.rootScheduler()) {
+                    // CONTROL has its own lane; it never borrows the guest root scheduler.
+                    if (OresScheduler.current() == null
+                            || OresScheduler.current() == vm.rootScheduler()) {
                         callbackFailure.compareAndSet(
                                 null,
-                                new AssertionError("Mailman did not execute on VM root scheduler"));
+                                new AssertionError("Mailman did not execute on the VM CONTROL scheduler"));
                     }
                     carrierNames.add(Thread.currentThread().getName());
                     sequences.add(mail.sequence());

@@ -64,9 +64,14 @@ public final class FuturePipelineProvenanceCheck {
     }
 
     static void actorPipeStaysDistinct() {
-        Ast.Expr expression = expression("left pipe right");
-        require(expression instanceof Ast.BinaryExpr binary && binary.operator().equals("pipe"),
-                "actor pipe confused with value pipeline");
+        try {
+            expression("left pipe right");
+        } catch (IllegalArgumentException expected) {
+            require(expected.getMessage().contains("E_PIPE_BACKEND_UNSUPPORTED"),
+                    "actor pipe confused with value pipeline: " + expected.getMessage());
+            return;
+        }
+        throw new AssertionError("actor pipe admitted without a backend");
     }
 
     static void typedLambdaStageKeepsOrigin() {

@@ -58,9 +58,9 @@ final class SumComposition521GuestTest {
                   val Result<int, String> other_bad = Err("bad");
                   yes.map(active_some);
                   no.and_then(inactive_none);
-                  good.map_err(inactive_ok);
-                  bad.map(inactive_err);
-                  other_bad.map_err(active_err);
+                  val Result<int, String> kept_ok = good.map_err(inactive_ok);
+                  val Result<int, String> kept_err = bad.map(inactive_err);
+                  val Result<int, String> mapped_err = other_bad.map_err(active_err);
                   return;
                 }
                 """;
@@ -127,7 +127,7 @@ final class SumComposition521GuestTest {
                   stdio.stdout.write(assoc1.unwrap());
                   stdio.stdout.write(":");
                   stdio.stdout.write(assoc2.unwrap());
-                  unchanged.map_err(observe_error);
+                  val Result<int, String> observed = unchanged.map_err(observe_error);
                   return;
                 }
                 """;
@@ -155,7 +155,7 @@ final class SumComposition521GuestTest {
                   val Option<int> stopped = some.and_then(stop_option).and_then(inactive_option);
                   val Result<int, String> good = Ok(4);
                   val Result<int, String> failed = good.and_then(stop_result).and_then(inactive_result);
-                  failed.map_err(observe_error);
+                  val Result<int, String> observed = failed.map_err(observe_error);
                   return;
                 }
                 """;

@@ -153,7 +153,7 @@ final class CallableSemanticsTest {
     void routineAndFncDifferByReifiabilityNotRecursion() throws Exception {
         assertDoesNotThrow(() ->
                 TypeChecker.check(Parser.parse("""
-                        routine loop(bool finished): void {
+                        fnc loop(bool finished): void {
                           if finished; do
                             return;
                           else
@@ -185,7 +185,7 @@ final class CallableSemanticsTest {
                   return value + 1;
                 }
 
-                routine countdown(int value): int {
+                fnc countdown(int value): int {
                   if value == 0; do
                     return 0;
                   else
@@ -210,7 +210,7 @@ final class CallableSemanticsTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
-                          pub method addOne(int value): int { return value + 1; }
+                          pub mtd addOne(int value): int { return value + 1; }
                         end
 
                         fnc bad(): void {
@@ -226,7 +226,7 @@ final class CallableSemanticsTest {
                 }
 
                 define class Box as
-                  pub method addOne(int value): int { return value + 1; }
+                  pub mtd addOne(int value): int { return value + 1; }
                   pub static fnc twice(int value): int { return value * 2; }
                 end
 
@@ -287,8 +287,7 @@ final class CallableSemanticsTest {
                   val box = new Box(increment);
                   stdio.stdout.write(box.callback(4));
                   stdio.stdout.write(":");
-                  val Fnc<int, int> callback = box.callback;
-                  stdio.stdout.write(callback(9));
+                  stdio.stdout.write(box.callback(9));
                   return;
                 }
                 """);
@@ -469,7 +468,7 @@ final class CallableSemanticsTest {
                 pub routine main(): void {
                   val Fnc<int, {value: int}> wrap =
                     |value| -> record{value: value * 2};
-                  val wrapped = wrap(4);
+                  const wrapped = wrap(4);
                   stdio.stdout.write(wrapped.value);
                   return;
                 }

@@ -57,18 +57,16 @@ final class AsyncChannelBoundaryTest {
     @Test
     void asyncBoundariesUseCanonicalSmartPointerSendRules() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                async fnc accepts_box(Box<int> value): int {
-                  return 1;
-                }
-
-                async fnc accepts_arc(Arc<int> value): int {
-                  return 2;
-                }
-
                 async fnc accepts_rwlock(RwLock<RefCell<int>> value): int {
                   return 3;
                 }
                 """)));
+
+        // Box and Arc stay local until their native transfer is proven.
+        for (String pointer : new String[]{"Box<int>", "Arc<int>"}) {
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                    "async fnc rejects(" + pointer + " value): int { return 1; }")), pointer);
+        }
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 async fnc rejects_rc(Rc<int> value): int {

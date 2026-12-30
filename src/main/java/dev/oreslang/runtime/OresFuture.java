@@ -592,7 +592,7 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      * must remain strictly host-only: source continuations must be queued
      * through an owning scheduler/actor mailbox, never invoked here.</p>
      */
-    void whenCompleteRuntime(BiConsumer<? super T, ? super Throwable> callback) {
+    public void whenCompleteRuntime(BiConsumer<? super T, ? super Throwable> callback) {
         whenCompleteRuntimeCancellable(callback);
     }
 
