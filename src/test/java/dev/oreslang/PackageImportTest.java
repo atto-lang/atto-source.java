@@ -84,6 +84,40 @@ final class PackageImportTest {
     }
 
     @Test
+    void qualifiedPublicInterfaceCanBeImplementedByAPackageConsumer() throws Exception {
+        put("baz/.atto.pkg.toml", BAZ + "[namespaces]\napi = \"src/lib.atto\"\n"
+                + "[exports]\napi = \"api\"\n");
+        put("baz/src/lib.atto", """
+                namespace api;
+                define pub module api as
+                  define pub interface Reader as
+                    fnc read(): int;
+                  end
+                  define interface Hidden as
+                    fnc read(): int;
+                  end
+                  pub fnc invoke(borrow! Reader reader): int { return reader.read(); }
+                end
+                """);
+        String imported = "import module api as api_alias from pkg '@acme.bar.baz/api';\n";
+        String implementation = """
+                define class ReaderImpl implements api_alias.Reader as
+                  pub read(): int { return 42; }
+                end
+                pub routine main(): void {
+                  val reader = new ReaderImpl();
+                  stdio.stdout.write(api_alias.invoke(reader));
+                }
+                """;
+        assertEquals("42", run(imported + implementation, Map.of()));
+        IllegalArgumentException hidden = assertThrows(IllegalArgumentException.class,
+                () -> run(imported + implementation.replace("api_alias.Reader", "api_alias.Hidden"), Map.of()));
+        assertTrue(hidden.getMessage().contains("unknown interface"), hidden.getMessage());
+        assertThrows(IllegalArgumentException.class,
+                () -> run(imported + implementation.replace("pub read(): int", "pub other(): int"), Map.of()));
+    }
+
+    @Test
     void reexportedClassIsUsable() throws Exception {
         put("baz/src/pair.atto", "pub " + BOX);
         put("baz/src/lib.atto", "export pub class Duo from './pair.atto';\n");

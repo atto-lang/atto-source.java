@@ -354,6 +354,11 @@ public final class OwnershipChecker {
                                 .computeIfAbsent(alias + "." + fn.name(), ignored -> new ArrayList<>())
                                 .add(fn);
                     }
+                } else if (declaration instanceof Ast.InterfaceDecl iface
+                        && iface.visibility() == Ast.Visibility.PUBLIC && !iface.moduleContract()
+                        && iface.declarationKind() != Ast.InterfaceKind.ACTOR_CONTRACT) {
+                    String qualified = alias + "." + iface.name();
+                    checker.interfaces.put(qualified, iface);
                 }
             }
         }

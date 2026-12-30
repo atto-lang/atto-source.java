@@ -923,10 +923,32 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "linked module was not uniquely imported: " + alias);
             }
+            // Public nominal interfaces belong to the authenticated imported
+            // module just like its public classes. Register only the qualified
+            // type binding; never make a type-only declaration a callable value.
+            LinkedHashSet<String> linkedNominals = new LinkedHashSet<>(linkedClasses.keySet());
+            for (Ast.Decl member : module.declarations()) {
+                if (!(member instanceof Ast.InterfaceDecl iface)
+                        || iface.visibility() != Ast.Visibility.PUBLIC || iface.moduleContract()
+                        || iface.declarationKind() == Ast.InterfaceKind.ACTOR_CONTRACT) continue;
+                if (CoreTypeRegistry.protectedIdentity(iface.name())) {
+                    throw new IllegalArgumentException("E_PRELUDE_SPOOF: linked interface cannot replace core identity "
+                            + iface.name());
+                }
+                rejectUnloweredCheckedInterfaceEffects(iface);
+                String qualified = alias + "." + iface.name();
+                Ast.InterfaceDecl linked = new Ast.InterfaceDecl(qualified, iface.visibility(),
+                        iface.genericParameters(), iface.parents(), iface.members(),
+                        false, iface.declarationKind());
+                if (checker.interfaces.putIfAbsent(qualified, linked) != null
+                        || checker.ambiguousInterfaces.contains(qualified)) {
+                    throw new IllegalArgumentException("ambiguous linked module interface '" + qualified + "'");
+                }
+                linkedNominals.add(qualified);
+            }
             // Only concrete, effect-free signatures are linked. Anything else
             // (Any/generic/async/annotated callables, e.g. std/assert) keeps the
             // legacy opaque import behavior instead of a nominal mis-typing.
-            Set<String> linkedNominals = linkedClasses.keySet();
             boolean allConcrete = module.declarations().stream()
                     .allMatch(d -> (d instanceof Ast.FunctionDecl fn
                             && (fn.visibility() != Ast.Visibility.PUBLIC
