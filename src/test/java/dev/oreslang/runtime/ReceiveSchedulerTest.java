@@ -700,4 +700,79 @@ final class ReceiveSchedulerTest {
             check(phase.get() == 2);
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void sealedCheckpointRejectsLoansAndDetachesScalarState() throws Exception {
+        try (var images = new SharedCodeImageStore(); var runtime = new ActorRuntime()) {
+            var image = images.publish("checkpoint-test", new dev.oreslang.ast.Ast.Program(java.util.List.of()));
+            var captured = new java.util.concurrent.atomic.AtomicReference<ActorRuntime.SealedImage>();
+            var rejected = new AtomicInteger();
+            var cancelled = new AtomicInteger();
+            var executor = new ActorRuntime.ActorCodeExecutor() {
+                public SharedCodeImageStore.CodeImage codeImage() { return image; }
+
+                public ActorRuntime.ActorOwnedGuestState initializeActor(String name,
+                        ActorRuntime.ActorContext<Object> ctx) {
+                    return SealedActorStateRegion.allocate(java.util.Map.of("count", 0L, "ready", false));
+                }
+
+                public void receiveActor(String name, ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> ctx) {
+                    var region = (SealedActorStateRegion) state;
+                    long value = (Long) mail.value();
+                    region.write(view -> {
+                        view.writeInt("count", value);
+                        view.writeBool("ready", value == 1);
+                        check(region.trySnapshot() == null);
+                        try {
+                            runtime.checkpointSealedReceive(this, 1, (d, s) -> { throw new AssertionError(); });
+                            throw new AssertionError("checkpoint admitted during write");
+                        } catch (ReceiveFrames.Busy expected) {
+                            rejected.incrementAndGet();
+                        }
+                        return null;
+                    });
+                    region.read(view -> {
+                        check(region.trySnapshot() == null);
+                        try {
+                            runtime.checkpointSealedReceive(this, 1, (d, s) -> { throw new AssertionError(); });
+                            throw new AssertionError("checkpoint admitted during read");
+                        } catch (ReceiveFrames.Busy expected) {
+                            rejected.incrementAndGet();
+                        }
+                        return null;
+                    });
+                    if (value == 1) {
+                        runtime.checkpointSealedReceive(this, TimeUnit.SECONDS.toNanos(10), (d, snapshot) -> {
+                            check(d == ReceiveFrames.Decision.CAPTURE && captured.compareAndSet(null, snapshot));
+                        });
+                    } else if (value == 2) {
+                        check(captured.get() != null);
+                        var request = runtime.checkpointSealedReceive(this, TimeUnit.SECONDS.toNanos(10),
+                                (d, snapshot) -> {
+                                    check(d == ReceiveFrames.Decision.CANCELLED && snapshot == null);
+                                    cancelled.incrementAndGet();
+                                });
+                        check(request.cancel());
+                    } else {
+                        check(cancelled.get() == 1);
+                    }
+                }
+            };
+            var actor = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, executor, "Counter");
+            actor.send(1L);
+            actor.send(2L);
+            actor.send(3L);
+            actor.drain().get(10, TimeUnit.SECONDS);
+            var snapshot = captured.get();
+            check(rejected.get() == 6 && snapshot.actor().equals(actor.id()));
+            check(snapshot.incarnation() == actor.generation() && snapshot.sequence() == 0);
+            check(snapshot.actorType().equals("Counter") && snapshot.codeUnit().equals("checkpoint-test"));
+            check(snapshot.fields().equals(java.util.Map.of("count", 1L, "ready", true)));
+            try {
+                snapshot.fields().clear();
+                throw new AssertionError("mutable image");
+            } catch (UnsupportedOperationException expected) { }
+        }
+    }
 }

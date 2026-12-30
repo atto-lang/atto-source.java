@@ -4683,6 +4683,57 @@ public final class ActorRuntime implements AutoCloseable {
         if (cell == null || !cell.trustedFactory || cell.kind != ActorKind.SHARED
                 || cell.policy.adversarial() || cell.codeActorType != null)
             throw new SecurityException("checkpoint requires a trusted shared host receive");
+        return requestTailCheckpoint(cell, timeoutNanos, onDecision);
+    }
+
+    /** A detached in-memory image. This is not a storage receipt or a resume token. */
+    record SealedImage(ActorId actor, long incarnation, long codeGeneration,
+                       String codeUnit, String actorType, long sequence,
+                       java.util.Map<String, Object> fields) { }
+
+    /**
+     * Trusted executor tail call for a shared scalar DATA turn. No source Task
+     * frames or arbitrary guest continuations are portable in this profile.
+     * The executor must return immediately. Delivery stays on the actor lane.
+     */
+    ReceiveFrames.Checkpoint checkpointSealedReceive(ActorCodeExecutor executor,
+            long timeoutNanos, java.util.function.BiConsumer<ReceiveFrames.Decision, SealedImage> deliver) {
+        requireCallerRuntimeAffinity("checkpoint sealed receive");
+        Objects.requireNonNull(deliver);
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || executor == null || cell.codeExecutor != executor
+                || cell.kind != ActorKind.SHARED || cell.policy.adversarial()
+                || !(cell.codeActorState instanceof SealedActorStateRegion region))
+            throw new SecurityException("checkpoint requires the owning shared sealed executor");
+        long sequence;
+        synchronized (cell.lifecycleLock) {
+            var mail = cell.receives.mail();
+            if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
+            if (cell.sourceScheduler != null || region.activeLoanCount() != 0)
+                throw new ReceiveFrames.Busy();
+            sequence = mail.sequence();
+        }
+        return requestTailCheckpoint(cell, timeoutNanos, decision -> {
+            if (decision != ReceiveFrames.Decision.CAPTURE) {
+                deliver.accept(decision, null);
+                return;
+            }
+            synchronized (cell.lifecycleLock) {
+                if (cell.codeExecutor != executor || cell.codeActorState != region
+                        || cell.sourceScheduler != null) decision = ReceiveFrames.Decision.OWNERSHIP_BUSY;
+            }
+            var fields = decision == ReceiveFrames.Decision.CAPTURE ? region.trySnapshot() : null;
+            if (fields == null) {
+                deliver.accept(ReceiveFrames.Decision.OWNERSHIP_BUSY, null);
+                return;
+            }
+            deliver.accept(decision, new SealedImage(cell.ref.id(), cell.ref.generation(),
+                    cell.codeGeneration, cell.codeImage.codeUnitId(), cell.codeActorType, sequence, fields));
+        });
+    }
+
+    private ReceiveFrames.Checkpoint requestTailCheckpoint(ActorCell<?> cell, long timeoutNanos,
+            java.util.function.Consumer<ReceiveFrames.Decision> onDecision) {
         ReceiveFrames.Checkpoint request;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
