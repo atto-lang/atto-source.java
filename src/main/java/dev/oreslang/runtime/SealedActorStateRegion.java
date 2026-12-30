@@ -348,6 +348,18 @@ final class SealedActorStateRegion
         }
     }
 
+    /** Loan admission and mutation share this lock. Only immutable scalars escape. */
+    Map<String, Object> trySnapshot() {
+        requireActorTurn();
+        synchronized (lock) {
+            if (retired || reclaimed || loans.activeCount() != 0) return null;
+            var detached = new LinkedHashMap<String, Object>();
+            int index = 0;
+            for (String field : slots.keySet()) detached.put(field, values[index++]);
+            return java.util.Collections.unmodifiableMap(detached);
+        }
+    }
+
     int activeLoanCount() {
         return loans.activeCount();
     }

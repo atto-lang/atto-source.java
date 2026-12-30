@@ -4433,6 +4433,7 @@ public final class ActorRuntime implements AutoCloseable {
             // charge the bounded cleanup receipts a second time.
             if (cell.pendingOperations.contains(future)) return true;
             if (!cell.finalized && !closed.get()
+                    && (!cell.freezingCheckpoint || cleanupTurn)
                     && (!cell.stopped.get()
                             || (cleanupTurn && cell.sourceStopCleanupActive))) {
                 cleanupOwned = cell.stopped.get();
@@ -4666,6 +4667,125 @@ public final class ActorRuntime implements AutoCloseable {
         });
     }
 
+    /**
+     * Trusted host tail operation. Return immediately from onMessage after
+     * requesting it. Freeze only detached state on the owning carrier, with
+     * no I/O, suspension or non-DATA loans. A thrown failure fails the actor.
+     * Capturing an image does not acknowledge durable publication.
+     * Only CAPTURE grants permission to snapshot. Abort outcomes run with
+     * peers still live and must not access their state.
+     */
+    ReceiveFrames.Checkpoint checkpointCurrentReceive(long timeoutNanos,
+            java.util.function.Consumer<ReceiveFrames.Decision> onDecision) {
+        Objects.requireNonNull(onDecision, "onDecision");
+        requireCallerRuntimeAffinity("checkpoint current actor receive");
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || !cell.trustedFactory || cell.kind != ActorKind.SHARED
+                || cell.policy.adversarial() || cell.codeActorType != null)
+            throw new SecurityException("checkpoint requires a trusted shared host receive");
+        return requestTailCheckpoint(cell, timeoutNanos, onDecision);
+    }
+
+    /** A detached in-memory image. This is not a storage receipt or a resume token. */
+    record SealedImage(ActorId actor, long incarnation, long codeGeneration,
+                       String codeUnit, String actorType, long sequence,
+                       java.util.Map<String, Object> fields) { }
+
+    /**
+     * Trusted executor tail call for a shared scalar DATA turn. No source Task
+     * frames or arbitrary guest continuations are portable in this profile.
+     * The executor must return immediately. Delivery stays on the actor lane.
+     */
+    ReceiveFrames.Checkpoint checkpointSealedReceive(ActorCodeExecutor executor,
+            long timeoutNanos, java.util.function.BiConsumer<ReceiveFrames.Decision, SealedImage> deliver) {
+        requireCallerRuntimeAffinity("checkpoint sealed receive");
+        Objects.requireNonNull(deliver);
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || executor == null || cell.codeExecutor != executor
+                || cell.kind != ActorKind.SHARED || cell.policy.adversarial()
+                || !(cell.codeActorState instanceof SealedActorStateRegion region))
+            throw new SecurityException("checkpoint requires the owning shared sealed executor");
+        long sequence;
+        synchronized (cell.lifecycleLock) {
+            var mail = cell.receives.mail();
+            if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
+            if (cell.sourceScheduler != null || region.activeLoanCount() != 0)
+                throw new ReceiveFrames.Busy();
+            sequence = mail.sequence();
+        }
+        return requestTailCheckpoint(cell, timeoutNanos, decision -> {
+            if (decision != ReceiveFrames.Decision.CAPTURE) {
+                deliver.accept(decision, null);
+                return;
+            }
+            synchronized (cell.lifecycleLock) {
+                if (cell.codeExecutor != executor || cell.codeActorState != region
+                        || cell.sourceScheduler != null) decision = ReceiveFrames.Decision.OWNERSHIP_BUSY;
+            }
+            var fields = decision == ReceiveFrames.Decision.CAPTURE ? region.trySnapshot() : null;
+            if (fields == null) {
+                deliver.accept(ReceiveFrames.Decision.OWNERSHIP_BUSY, null);
+                return;
+            }
+            deliver.accept(decision, new SealedImage(cell.ref.id(), cell.ref.generation(),
+                    cell.codeGeneration, cell.codeImage.codeUnitId(), cell.codeActorType, sequence, fields));
+        });
+    }
+
+    private ReceiveFrames.Checkpoint requestTailCheckpoint(ActorCell<?> cell, long timeoutNanos,
+            java.util.function.Consumer<ReceiveFrames.Decision> onDecision) {
+        ReceiveFrames.Checkpoint request;
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
+            if (cell.pendingUpgrade != null || cell.runningUpgrade != null || cell.endRequested)
+                throw new ReceiveFrames.Busy();
+            var mail = cell.receives.mail();
+            if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
+            request = cell.receives.requestCheckpoint(cell.codeGeneration, mail.sequence(),
+                    timeoutNanos, decision -> deliverCheckpointDecision(cell, decision, onDecision));
+        }
+        request.arm(() -> {
+            ActorReceiveAdmission.Wake wake;
+            synchronized (cell.lifecycleLock) {
+                if (cell.stopped.get() || cell.finalized) return;
+                wake = cell.receives.pollCheckpoint(request);
+            }
+            if (wake != null) resumeSuspendedReceiveFromFuture(cell, wake, null);
+        });
+        return request;
+    }
+
+    /**
+     * Recheck ownership on the consuming actor turn, after the last peer
+     * retired. A Future may already be terminal while still draining observers.
+     * Reject new ordinary ownership until the bounded freeze returns. The
+     * native gate is a retirement observation, not a lease on external memory.
+     * Host handlers must still exclude independently acquired external loans.
+     */
+    private void deliverCheckpointDecision(ActorCell<?> cell, ReceiveFrames.Decision decision,
+            java.util.function.Consumer<ReceiveFrames.Decision> callback) {
+        if (decision == ReceiveFrames.Decision.CAPTURE) {
+            boolean nativeReady = nativeIoLoanRetired.test(cell.ref.id());
+            synchronized (cell.lifecycleLock) {
+                if (cell.stopped.get() || cell.finalized || closed.get()) return;
+                if (!nativeReady || cell.sourceStopCleanupAborted || !cell.pendingOperations.isEmpty()) {
+                    decision = ReceiveFrames.Decision.OWNERSHIP_BUSY;
+                } else {
+                    cell.freezingCheckpoint = true;
+                }
+            }
+        }
+        try {
+            callback.accept(decision);
+        } finally {
+            if (decision == ReceiveFrames.Decision.CAPTURE) {
+                synchronized (cell.lifecycleLock) {
+                    cell.freezingCheckpoint = false;
+                }
+            }
+        }
+    }
+
     /** A borrowed producer completion never runs source receive code inline. */
     private void resumeSuspendedReceiveFromFuture(
             ActorCell<?> cell, ActorReceiveAdmission.Wake wake, Throwable failure) {
@@ -4674,9 +4794,11 @@ public final class ActorRuntime implements AutoCloseable {
         }
         if (!enqueueContinuation(cell, wake.generation, () -> {
             long completedSequence;
+            Runnable capture;
             synchronized (cell.lifecycleLock) {
                 if (!cell.matchesReceiveLocked(wake) || !cell.receives.consume(wake)) return;
                 completedSequence = wake.sequence;
+                capture = cell.receives.takeCapture(wake);
                 // Waking a suspended receive does NOT retire its logical
                 // invocation. Completion accounting and all synchronous
                 // observer notifications must finish before the DATA permit
@@ -4696,6 +4818,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (completedSequence < 0) {
                 throw new IllegalStateException("source receive lost pending mail sequence");
             }
+            if (capture != null) capture.run();
             cell.markMessageProcessed(completedSequence);
             synchronized (cell.lifecycleLock) {
                 // Only a successful terminal completion releases the permit.
@@ -11469,6 +11592,8 @@ public final class ActorRuntime implements AutoCloseable {
                 new ActorSupervisorControlLane(dispatcherConfig.maxActors());
         private final AtomicLong supervisorFairnessYields = new AtomicLong();
         private int consecutiveSupervisorControls;
+        // Guarded by lifecycleLock. Never run the snapshot callback under it.
+        private boolean freezingCheckpoint;
         private final Set<OresFuture<?>> pendingOperations = ConcurrentHashMap.newKeySet();
         /** Bounded async-close Future receipts admitted only by cleanup Tasks. */
         private int pendingCleanupFutures;
@@ -13604,6 +13729,15 @@ public final class ActorRuntime implements AutoCloseable {
                             // leaves this permit owned by fail-stop cleanup.
                             receives.retire(envelope.sequence());
                         }
+                    }
+                    // Ready only after the caller returned and all other DATA
+                    // frames physically retired. Use the regular fenced lane.
+                    ActorReceiveAdmission.Wake checkpoint;
+                    synchronized (lifecycleLock) {
+                        checkpoint = stopped.get() ? null : receives.pollCheckpoint();
+                    }
+                    if (checkpoint != null) {
+                        resumeSuspendedReceiveFromFuture(this, checkpoint, null);
                     }
                     processed++;
 

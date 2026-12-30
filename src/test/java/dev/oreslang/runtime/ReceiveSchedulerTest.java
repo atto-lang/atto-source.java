@@ -7,6 +7,134 @@ import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
     @org.junit.jupiter.api.Test
+    void checkpointAbortReopensDataWithoutRetiringPeer() throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            var frames = new ReceiveFrames<Integer>(4);
+            var gate = ActorReceiveAdmission.concurrent(1, 4);
+            frames.enter(0, 0, gate, 1);
+            var peer = frames.suspend(1, 0);
+            frames.returned(0);
+            frames.enter(1, 1, gate, 1);
+            var decisions = new AtomicInteger();
+            var ticket = frames.requestCheckpoint(1, 1,
+                    cancel ? TimeUnit.SECONDS.toNanos(30) : 1L, d -> {
+                check(d == (cancel ? ReceiveFrames.Decision.CANCELLED : ReceiveFrames.Decision.TIMED_OUT));
+                decisions.incrementAndGet();
+            });
+            try {
+                frames.requestCheckpoint(1, 1, 1, d -> {});
+                throw new AssertionError("duplicate checkpoint");
+            } catch (ReceiveFrames.Busy expected) { }
+            frames.returned(1);
+            var signal = new CountDownLatch(1);
+            ticket.arm(signal::countDown);
+            if (cancel) check(ticket.cancel());
+            await(signal);
+            check(!ticket.cancel() && !frames.available());
+            var wake = frames.pollCheckpoint(ticket);
+            check(wake != null && frames.claim(wake) && frames.consume(wake));
+            frames.takeCapture(wake).run();
+            check(decisions.get() == 1 && frames.account(1) == -1);
+            frames.retire(1);
+            check(frames.available() && frames.parked(0) && gate.activeReceives() == 1);
+            frames.enter(2, 2, gate, 1);
+            frames.returned(2);
+            check(frames.account(2) == -1);
+            frames.retire(2);
+            check(frames.claim(peer) && frames.consume(peer));
+            check(frames.account(0) == 2);
+            frames.retire(0);
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void cancellationWinsUntilCaptureClaimAndCannotAffectReplacement() {
+        var frames = new ReceiveFrames<Integer>(1);
+        var gate = ActorReceiveAdmission.serial(1);
+        ReceiveFrames.Checkpoint previous = null;
+        for (int i = 0; i < 1000; i++) {
+            frames.enter(i, i, gate, 1);
+            var ticket = frames.requestCheckpoint(1, i, TimeUnit.SECONDS.toNanos(30),
+                    d -> check(d == ReceiveFrames.Decision.CANCELLED));
+            frames.returned(i);
+            if (previous != null) check(frames.pollCheckpoint(previous) == null);
+            var wake = frames.pollCheckpoint();
+            check(frames.claim(wake));
+            ticket.arm(() -> check(frames.pollCheckpoint(ticket) == null));
+            check(ticket.cancel());
+            check(frames.consume(wake));
+            frames.takeCapture(wake).run();
+            check(!ticket.cancel() && frames.account(i) == i);
+            frames.retire(i);
+            previous = ticket;
+        }
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
+    void selfCheckpointWaitsForPeersButKeepsItsOwnPermit() {
+        for (int window : new int[]{1, 4}) {
+            var gate = ActorReceiveAdmission.concurrent(1, window);
+            var frames = new ReceiveFrames<Integer>(window);
+            var count = new AtomicInteger();
+            for (int cycle = 0; cycle < 1000; cycle++) {
+                long sequence = (long) cycle * (window == 1 ? 1 : 2);
+                if (window > 1) {
+                    frames.enter(sequence, 1, gate, 1);
+                    var peer = frames.suspend(1, sequence);
+                    frames.returned(sequence);
+                    frames.enter(sequence + 1, 2, gate, 1);
+                    frames.requestCheckpoint(1, sequence + 1, TimeUnit.SECONDS.toNanos(10), d -> {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        count.incrementAndGet();
+                    });
+                    frames.returned(sequence + 1);
+                    check(!frames.available() && frames.pollCheckpoint() == null);
+                    check(frames.claim(peer) && frames.consume(peer));
+                    check(frames.takeCapture(peer) == null);
+                    check(frames.account(sequence) == sequence && frames.pollCheckpoint() == null);
+                    frames.retire(sequence++);
+                } else {
+                    frames.enter(sequence, 1, gate, 1);
+                    frames.requestCheckpoint(1, sequence, TimeUnit.SECONDS.toNanos(10), d -> {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        count.incrementAndGet();
+                    });
+                    frames.returned(sequence);
+                }
+                var wake = frames.pollCheckpoint();
+                check(wake != null && frames.pollCheckpoint() == null);
+                check(frames.claim(wake) && !frames.claim(wake));
+                check(frames.consume(wake) && !frames.consume(wake));
+                check(!frames.available() && gate.activeReceives() == 1);
+                frames.takeCapture(wake).run();
+                check(count.get() == cycle + 1 && frames.account(sequence) == sequence);
+                check(!frames.available());
+                frames.retire(sequence);
+                check(frames.available() && frames.empty() && gate.activeReceives() == 0);
+                check(!frames.claim(wake));
+            }
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void stopDiscardsClaimedCheckpoint() {
+        var frames = new ReceiveFrames<Integer>(1);
+        var gate = ActorReceiveAdmission.serial(1);
+        frames.enter(0, 1, gate, 1);
+        frames.requestCheckpoint(1, 0, TimeUnit.SECONDS.toNanos(10), d -> { throw new AssertionError(); });
+        frames.returned(0);
+        var wake = frames.pollCheckpoint();
+        check(frames.claim(wake));
+        gate.fence();
+        frames.retireAll();
+        check(!frames.consume(wake) && frames.takeCapture(wake) == null);
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
     void captureDrainsOneActorWithoutOccupyingTheCarrier() throws Exception {
         var gate = ActorReceiveAdmission.concurrent(1, 3);
         var other = ActorReceiveAdmission.serial(2);
@@ -407,6 +535,244 @@ final class ReceiveSchedulerTest {
             check(received.get() == 4 && !all.isDone());
             check(last.completeFromRuntime(3));
             all.get(10, TimeUnit.SECONDS);
+        }
+    }
+    @org.junit.jupiter.api.Test
+    void actorCellSelfCheckpointRunsBeforeNextData() throws Exception {
+        for (boolean concurrent : new boolean[]{false, true}) {
+            try (var runtime = new ActorRuntime()) {
+                var peer = new OresFuture<Integer>();
+                var phase = new AtomicInteger();
+                ActorRuntime.Behavior<Integer> handler = (message, ctx) -> {
+                    if (message == 0) {
+                        runtime.suspendCurrentUserMailboxUntil(peer);
+                    } else if (message == 1) {
+                        runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                            check(d == ReceiveFrames.Decision.CAPTURE);
+                            check(!concurrent || peer.isDone());
+                            check(phase.compareAndSet(1, 2));
+                        });
+                        check(phase.compareAndSet(0, 1));
+                    } else {
+                        check(phase.compareAndSet(2, 3));
+                    }
+                };
+                var ref = runtime.<Integer>spawnShared(() -> {
+                    if (!concurrent) return handler;
+                    return new ActorRuntime.IndependentReceives<Integer>() {
+                        @Override public int receiveWindow() { return 4; }
+                        @Override public void onMessage(Integer m, ActorRuntime.ActorContext<Integer> ctx) throws Exception {
+                            handler.onMessage(m, ctx);
+                        }
+                    };
+                });
+                if (concurrent) ref.send(0);
+                ref.send(1);
+                ref.send(2);
+                var all = ref.drain();
+                if (concurrent) {
+                    until(() -> phase.get() == 1);
+                    check(!all.isDone());
+                    check(peer.completeFromRuntime(0));
+                }
+                all.get(10, TimeUnit.SECONDS);
+                check(phase.get() == 3);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void laterMessageCanResolveOlderPeerAfterCheckpointAbort() throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            try (var runtime = new ActorRuntime()) {
+                var peer = new OresFuture<Integer>();
+                var phase = new AtomicInteger();
+                var ref = runtime.<Integer>spawnShared(() -> new ActorRuntime.IndependentReceives<Integer>() {
+                    @Override public int receiveWindow() { return 4; }
+
+                    @Override public void onMessage(Integer m, ActorRuntime.ActorContext<Integer> ctx) {
+                        if (m == 0) {
+                            runtime.suspendCurrentUserMailboxUntil(peer);
+                        } else if (m == 1) {
+                            var ticket = runtime.checkpointCurrentReceive(
+                                    cancel ? TimeUnit.SECONDS.toNanos(30) : TimeUnit.MILLISECONDS.toNanos(5),
+                                    decision -> {
+                                        check(decision == (cancel ? ReceiveFrames.Decision.CANCELLED
+                                                : ReceiveFrames.Decision.TIMED_OUT));
+                                        check(!peer.isDone() && phase.compareAndSet(1, 2));
+                                    });
+                            if (cancel) check(ticket.cancel());
+                            check(phase.compareAndSet(0, 1));
+                        } else {
+                            check(phase.compareAndSet(2, 3));
+                            check(peer.completeFromRuntime(1));
+                        }
+                    }
+                });
+                ref.send(0);
+                ref.send(1);
+                ref.send(2);
+                ref.drain().get(10, TimeUnit.SECONDS);
+                check(phase.get() == 3);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void checkpointRechecksOwnershipAndRestoresAdmission() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var nativeReady = new java.util.concurrent.atomic.AtomicBoolean(false);
+            runtime.setNativeIoLoanRetirementGate(id -> nativeReady.get());
+            var operation = new OresFuture<Integer>();
+            var phase = new AtomicInteger();
+            var ref = runtime.<Integer>spawnShared(() -> (message, ctx) -> {
+                if (message == 3) {
+                    var next = runtime.ownCurrentActorFuture(new OresFuture<Integer>());
+                    check(next.completeFromRuntime(1));
+                    check(phase.compareAndSet(3, 4));
+                    return;
+                }
+                if (message == 1) {
+                    nativeReady.set(true);
+                    runtime.ownCurrentActorFuture(operation);
+                }
+                if (message == 2) check(operation.completeFromRuntime(1));
+                runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                    if (message < 2) {
+                        check(d == ReceiveFrames.Decision.OWNERSHIP_BUSY);
+                        check(!operation.isDone());
+                    } else {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        var denied = runtime.ownCurrentActorFuture(new OresFuture<Integer>());
+                        check(denied.isCancelled());
+                    }
+                    check(phase.compareAndSet(message, message + 1));
+                });
+            });
+            try {
+                for (int i = 0; i < 4; i++) ref.send(i);
+                ref.drain().get(10, TimeUnit.SECONDS);
+                check(phase.get() == 4);
+            } finally {
+                nativeReady.set(true);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void settledFutureStillFencesCheckpointUntilObserversDrain() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var operation = new OresFuture<Integer>();
+            var observing = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var phase = new AtomicInteger();
+            var ref = runtime.<Integer>spawnShared(() -> (message, ctx) -> {
+                if (message == 0) {
+                    runtime.ownCurrentActorFuture(operation);
+                    operation.whenCompleteRuntime((value, failure) -> {
+                        observing.countDown();
+                        await(release);
+                    });
+                    return;
+                }
+                check(operation.isDone());
+                runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                    check(d == (message == 1 ? ReceiveFrames.Decision.OWNERSHIP_BUSY
+                            : ReceiveFrames.Decision.CAPTURE));
+                    check(phase.compareAndSet(message - 1, message));
+                });
+            });
+            ref.send(0);
+            ref.drain().get(10, TimeUnit.SECONDS);
+            var producer = Thread.ofVirtual().start(() -> operation.completeFromRuntime(7));
+            try {
+                await(observing);
+                ref.send(1);
+                ref.drain().get(10, TimeUnit.SECONDS);
+                check(phase.get() == 1);
+            } finally {
+                release.countDown();
+                producer.join(10_000);
+            }
+            check(!producer.isAlive());
+            ref.send(2);
+            ref.drain().get(10, TimeUnit.SECONDS);
+            check(phase.get() == 2);
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void sealedCheckpointRejectsLoansAndDetachesScalarState() throws Exception {
+        try (var images = new SharedCodeImageStore(); var runtime = new ActorRuntime()) {
+            var image = images.publish("checkpoint-test", new dev.oreslang.ast.Ast.Program(java.util.List.of()));
+            var captured = new java.util.concurrent.atomic.AtomicReference<ActorRuntime.SealedImage>();
+            var rejected = new AtomicInteger();
+            var cancelled = new AtomicInteger();
+            var executor = new ActorRuntime.ActorCodeExecutor() {
+                public SharedCodeImageStore.CodeImage codeImage() { return image; }
+
+                public ActorRuntime.ActorOwnedGuestState initializeActor(String name,
+                        ActorRuntime.ActorContext<Object> ctx) {
+                    return SealedActorStateRegion.allocate(java.util.Map.of("count", 0L, "ready", false));
+                }
+
+                public void receiveActor(String name, ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> ctx) {
+                    var region = (SealedActorStateRegion) state;
+                    long value = (Long) mail.value();
+                    region.write(view -> {
+                        view.writeInt("count", value);
+                        view.writeBool("ready", value == 1);
+                        check(region.trySnapshot() == null);
+                        try {
+                            runtime.checkpointSealedReceive(this, 1, (d, s) -> { throw new AssertionError(); });
+                            throw new AssertionError("checkpoint admitted during write");
+                        } catch (ReceiveFrames.Busy expected) {
+                            rejected.incrementAndGet();
+                        }
+                        return null;
+                    });
+                    region.read(view -> {
+                        check(region.trySnapshot() == null);
+                        try {
+                            runtime.checkpointSealedReceive(this, 1, (d, s) -> { throw new AssertionError(); });
+                            throw new AssertionError("checkpoint admitted during read");
+                        } catch (ReceiveFrames.Busy expected) {
+                            rejected.incrementAndGet();
+                        }
+                        return null;
+                    });
+                    if (value == 1) {
+                        runtime.checkpointSealedReceive(this, TimeUnit.SECONDS.toNanos(10), (d, snapshot) -> {
+                            check(d == ReceiveFrames.Decision.CAPTURE && captured.compareAndSet(null, snapshot));
+                        });
+                    } else if (value == 2) {
+                        check(captured.get() != null);
+                        var request = runtime.checkpointSealedReceive(this, TimeUnit.SECONDS.toNanos(10),
+                                (d, snapshot) -> {
+                                    check(d == ReceiveFrames.Decision.CANCELLED && snapshot == null);
+                                    cancelled.incrementAndGet();
+                                });
+                        check(request.cancel());
+                    } else {
+                        check(cancelled.get() == 1);
+                    }
+                }
+            };
+            var actor = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, executor, "Counter");
+            actor.send(1L);
+            actor.send(2L);
+            actor.send(3L);
+            actor.drain().get(10, TimeUnit.SECONDS);
+            var snapshot = captured.get();
+            check(rejected.get() == 6 && snapshot.actor().equals(actor.id()));
+            check(snapshot.incarnation() == actor.generation() && snapshot.sequence() == 0);
+            check(snapshot.actorType().equals("Counter") && snapshot.codeUnit().equals("checkpoint-test"));
+            check(snapshot.fields().equals(java.util.Map.of("count", 1L, "ready", true)));
+            try {
+                snapshot.fields().clear();
+                throw new AssertionError("mutable image");
+            } catch (UnsupportedOperationException expected) { }
         }
     }
 }
