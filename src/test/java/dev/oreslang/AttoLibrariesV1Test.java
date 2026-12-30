@@ -30,6 +30,7 @@ class AttoLibrariesV1Test {
             "alloc_arena.atto", "std_io.atto", "std_path_posix.atto", "std_path_windows.atto",
             "core_counter_math.atto", "std_sharded_counter.atto",
             "std_sharded_counter_resize.atto", "std_sharded_counter_unsigned.atto",
+            "std_sharded_counter_u64.atto", "neg_u64_delta.atto", "neg_u64_overflow.atto",
             "neg_counter_delta.atto", "neg_counter_width.atto",
             "aliases.atto", "neg_unknown_core.atto", "neg_unknown_std.atto", "neg_traversal.atto",
             "neg_nested.atto", "neg_private.atto", "neg_dotted_selector.atto", "neg_ores_selector.atto");

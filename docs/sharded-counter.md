@@ -1,6 +1,17 @@
 # Java binding for shared sharded counters
 
-Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/a0e53067f513f2a695e574f67071003c4f7abd15/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
+Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/2c1b75c370f30aadc93e80fc9df2eb0db6e3bde8/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
+
+Use `new_u64(width)` or `automatic_u64()` for a `ShardedCounter<u64>`.
+Call `counter.add(1u64)` with a typed delta and `value_u64(counter)` to
+read the unsigned sum. The [guest test](../tests/atto_libraries/std_sharded_counter_u64.atto) covers wraparound
+and concurrent updates while shrinking.
+
+Java keeps `u64` distinct from signed `int`. A declared `u64` binding,
+parameter or return can use a nonnegative contextual integer literal. Pass a
+typed value to `add`, including the suffix on literal deltas. Signed and
+unsigned variables cannot be mixed implicitly. Use `wrapping_add` for
+explicit modulo addition in ordinary guest code.
 
 Construction and each invocation require `SHARED_MEMORY`. Task capture shares the same handle within an Atto context. Actor mailbox transport is rejected. Java selects the active shard by executing JVM thread ID modulo active width. Threads may share a cell or migrate between CPUs. The no-argument handle constructor uses the JVM's available processor count at construction, capped at 4096. Resize is explicit.
 

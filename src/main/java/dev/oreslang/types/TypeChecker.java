@@ -38,6 +38,7 @@ import java.util.Set;
 
 /** Static semantic pass run before Oreslang code is lowered/executed. */
 public final class TypeChecker {
+    private static final Type U64 = new Named("u64", List.of());
     // Keep the stage-one default-type allowlist consistent with concrete
     // compiler-known scalar and nominal constructors. Do not allocate it per
     // recursive validation node or admit arbitrary unresolved nominal names.
@@ -186,6 +187,7 @@ public final class TypeChecker {
     private final IdentityHashMap<Ast.CallExpr, Env> checkedLinkedIntCallScopes =
             new IdentityHashMap<>();
     private final IdentityHashMap<Ast.CallExpr, Env> checkedTuplePipeIntScopes = new IdentityHashMap<>();
+    private final IdentityHashMap<Ast.CallExpr, Env> checkedU64CallScopes = new IdentityHashMap<>();
 
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
@@ -3733,7 +3735,7 @@ public final class TypeChecker {
             }
             Type actual;
             try {
-                actual = typeOfAgainstExpected(binding.initializer(), declaredAhead, env, generics, self);
+                actual = typeOfDeclaredValue(binding.initializer(), declaredAhead, env, generics, self);
             } finally {
                 permittedPartialStructInitializer = previousPartial;
             }
@@ -4045,7 +4047,7 @@ public final class TypeChecker {
             }
             Type actual = ret.value() == null
                     ? Primitive.VOID
-                    : typeOfAgainstExpected(ret.value(), expectedReturn, env, generics, self);
+                    : typeOfDeclaredValue(ret.value(), expectedReturn, env, generics, self);
             if (actual instanceof Named named && named.name().equals("$TelemetrySpan")) {
                 throw new IllegalArgumentException("lexical telemetry span cannot escape via return");
             }
@@ -4575,6 +4577,7 @@ public final class TypeChecker {
         if (expr instanceof Ast.LiteralExpr literal) {
             Object value = literal.value();
             if (value == null) throw new IllegalArgumentException("standalone null values are forbidden; use Option<T>");
+            if (value instanceof Ast.UInt64) return U64;
             if (value instanceof Long) return Primitive.INT;
             if (value instanceof Double) return Primitive.FLOAT;
             if (value instanceof Boolean) return Primitive.BOOL;
@@ -5155,7 +5158,7 @@ public final class TypeChecker {
                     yield Primitive.BOOL;
                 }
                 case "<", "<=", ">", ">=" -> {
-                    boolean sameNumeric = Types.isNumeric(left) && left.equals(right);
+                    boolean sameNumeric = (Types.isNumeric(left) || U64.equals(left)) && left.equals(right);
                     if (!sameNumeric && !(isStringLike(left) && isStringLike(right))) {
                         throw new IllegalArgumentException(
                                 "comparison requires the same numeric type or two strings; "
@@ -7236,6 +7239,9 @@ public final class TypeChecker {
                         "argument " + (i + 1) + " to mutable function parameter");
                 requireAssignable(actualArgument, fn.parameters().get(i), "argument " + (i + 1));
             }
+            if (strictAttoEquality && U64.equals(fn.result())) {
+                checkedU64CallScopes.put(call, env);
+            }
             return fn.result();
         }
         if (expr instanceof Ast.MemberExpr member) {
@@ -7688,6 +7694,9 @@ public final class TypeChecker {
             if (mutexMember != null) return mutexMember;
             Type atomicMember = builtinAtomicMember(receiver, member.member());
             if (atomicMember != null) return atomicMember;
+            if (U64.equals(receiver) && member.member().equals("wrapping_add")) {
+                return new Function(List.of(U64), U64);
+            }
             if (receiver instanceof Named counter && counter.name().equals("ShardedCounter")) {
                 Type element = counter.arguments().getFirst();
                 return switch (member.member()) {
@@ -9636,6 +9645,22 @@ public final class TypeChecker {
                         || type.name().equals("Bool") || type.name().equals("string")
                         || type.name().equals("String") || type.name().equals("Symbol")
                         || type.name().equals("Bytes"));
+    }
+
+    // Only source declarations provide contextual integer widths. Intrinsic
+    // member calls such as counter.add still require a matching typed delta.
+    private Type typeOfDeclaredValue(Ast.Expr expr, Type expected, Env env, Set<String> generics, Type self) {
+        if (U64.equals(expected)) {
+            Long n = contextualIntegerLiteral(expr);
+            if (n != null) {
+                if (n < 0) {
+                    throw new IllegalArgumentException("ATTO_STRICT_NUMERIC_LITERAL_OUT_OF_RANGE: "
+                            + n + " does not fit u64");
+                }
+                return U64;
+            }
+        }
+        return typeOfAgainstExpected(expr, expected, env, generics, self);
     }
 
     private Type typeOfAgainstExpected(Ast.Expr expr, Type expected, Env env, Set<String> generics, Type self) {
@@ -13945,6 +13970,7 @@ public final class TypeChecker {
     }
 
     private Type numericJoin(Type left, Type right, String op) {
+        if (U64.equals(left) && U64.equals(right)) return U64;
         Type result = Types.numericJoin(left, right);
         if (result == Unknown.INSTANCE) throw new IllegalArgumentException(
                 "operator '" + op + "' needs identical numeric operand types; "
@@ -13959,7 +13985,7 @@ public final class TypeChecker {
     /**
      * Source-type provenance for strict AttoLang equality.
      *
-     * The legacy type resolver intentionally maps all fixed-width integers to
+     * The legacy type resolver maps fixed-width integers other than u64 to
      * Primitive.INT and all binary floating widths to Primitive.FLOAT. That
      * lossy representation is insufficient evidence for strict equality:
      * i32 eq i64 would otherwise look like INT eq INT.
@@ -14088,6 +14114,7 @@ public final class TypeChecker {
     private String strictNumericSource(Ast.Expr expr, Env env) {
         if (expr instanceof Ast.ClosedRecurExpr) return "int";
         if (expr instanceof Ast.LiteralExpr lit) {
+            if (lit.value() instanceof Ast.UInt64) return "u64";
             if (lit.value() instanceof Long) return "int";
             if (lit.value() instanceof Double) return "float";
             return null;
@@ -14172,6 +14199,8 @@ public final class TypeChecker {
             String right = strictNumericSource(arithmetic.right(), env);
             return left != null && left.equals(right) ? left : null;
         }
+        if (expr instanceof Ast.CallExpr word && checkedU64CallScopes.get(word) == env)
+            return "u64";
         if (expr instanceof Ast.CallExpr linked && checkedLinkedIntCallScopes.get(linked) == env)
             return "int";
         if (expr instanceof Ast.CallExpr pipe && checkedTuplePipeIntScopes.get(pipe) == env)
@@ -14370,7 +14399,10 @@ public final class TypeChecker {
             throw new IllegalArgumentException("ATTO_STRICT_UNRESOLVED_EQUALITY_TYPE: "
                     + a + " and " + b);
         }
-        if (Types.isNumeric(a) && Types.isNumeric(b)) {
+        if ((Types.isNumeric(a) || U64.equals(a)) && (Types.isNumeric(b) || U64.equals(b))) {
+            if (!strictAttoEquality && !a.equals(b) && (U64.equals(a) || U64.equals(b))) {
+                throw new IllegalArgumentException("unsigned equality requires two u64 operands");
+            }
             if (strictAttoEquality && !a.equals(b)) {
                 throw new IllegalArgumentException("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES: "
                         + a + " and " + b + "; explicit conversion required");
@@ -14401,7 +14433,7 @@ public final class TypeChecker {
                             && (nominalEnums.enums().containsKey(named.name())
                                     || nominalEnums.caseOrNull(named.name()) != null)));
 
-        if (value instanceof Primitive || value instanceof StringLiteral
+        if (value instanceof Primitive || U64.equals(value) || value instanceof StringLiteral
                 || value instanceof ClassNamespace || value instanceof Generic
                 || value == Unknown.INSTANCE
                 || valueSemanticAggregate
@@ -15828,8 +15860,9 @@ public final class TypeChecker {
         // arguments whose expected type changes after generic inference.
         List<Type> inferredArgumentTypes = new ArrayList<>(expanded.size());
         for (int i = 0; i < expanded.size(); i++) {
-            Type actual = expandedCallArgumentType(
-                    expanded.get(i), patterns.get(i), env, callerGenerics, callerSelf);
+            ExpandedCallArgument argument = expanded.get(i);
+            Type actual = argument.expression() == null ? argument.staticType()
+                    : typeOfDeclaredValue(argument.expression(), patterns.get(i), env, callerGenerics, callerSelf);
             inferredArgumentTypes.add(actual);
             inferGenericBindings(patterns.get(i), actual, bindings, fixedBindings, label);
         }
@@ -16753,7 +16786,8 @@ public final class TypeChecker {
         }
 
         return switch (ref.name()) {
-            case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "int", "uint", "bigint" -> Primitive.INT;
+            case "u64" -> U64;
+            case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "int", "uint", "bigint" -> Primitive.INT;
             case "f32", "f64", "float" -> Primitive.FLOAT;
             case "decimal" -> Primitive.DECIMAL;
             case "complex64", "complex128", "complex" -> Primitive.COMPLEX;
@@ -16904,15 +16938,14 @@ public final class TypeChecker {
                     "AtomicCompareExchange is compiler-generated and cannot be constructed directly");
             case "ShardedCounter" -> {
                 if (ref.inferArguments() || ref.arguments().size() != 1) {
-                    throw new IllegalArgumentException("ShardedCounter requires an explicit int or float element");
+                    throw new IllegalArgumentException("ShardedCounter requires an explicit int, u64 or float element");
                 }
                 Ast.TypeRef element = ref.arguments().getFirst();
                 if (!element.arguments().isEmpty() || element.inferArguments()
-                        || !(element.name().equals("int") || element.name().equals("float"))) {
-                    throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                        || !Set.of("int", "u64", "float").contains(element.name())) {
+                    throw new IllegalArgumentException("ShardedCounter supports int, u64 and float elements");
                 }
-                yield new Named("ShardedCounter", List.of(
-                        element.name().equals("int") ? Primitive.INT : Primitive.FLOAT));
+                yield new Named("ShardedCounter", List.of(resolve(element, generics, self)));
             }
             case "MutexGuard" -> throw new IllegalArgumentException(
                     "MutexGuard<T> is compiler-managed and cannot be named in source declarations; acquire it from lock()/try_lock()/lock_async()");

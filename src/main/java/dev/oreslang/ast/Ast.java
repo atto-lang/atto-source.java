@@ -1776,6 +1776,11 @@ public final class Ast {
     }
 
     public record LiteralExpr(Object value) implements Expr { }
+
+    /** Full-width unsigned scalar. The carrier preserves all 64 bits. */
+    public record UInt64(long bits) {
+        @Override public String toString() { return Long.toUnsignedString(bits); }
+    }
     public record Imaginary(double coefficient) { }
     public record NameExpr(String name) implements Expr { }
     public record BinaryExpr(String operator, Expr left, Expr right) implements Expr { }

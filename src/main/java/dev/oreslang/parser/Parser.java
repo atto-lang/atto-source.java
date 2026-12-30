@@ -13032,6 +13032,15 @@ public final class Parser {
         if (match(SWITCH)) return parseValueMatch(null, true);
         if (match(INT)) {
             Token number = previous();
+            if (check(IDENT) && adjacent(number, peek()) && peek().lexeme().equals("u64")) {
+                advance();
+                try {
+                    return new Ast.LiteralExpr(new Ast.UInt64(
+                            Long.parseUnsignedLong(number.lexeme().replace("_", ""))));
+                } catch (NumberFormatException invalid) {
+                    throw error(number, "invalid u64 literal");
+                }
+            }
             long value = parseSignedI64(number);
             // Duration literal `100ms` / `2s` / `1min`: integer milliseconds.
             if (check(IDENT) && adjacent(number, peek())) {

@@ -100,11 +100,67 @@ final class ShardedCounterGuestTest {
     }
 
     @Test
+    void unsignedSamplesKeepTheirWidthInArithmeticAndStrictCalls() throws Exception {
+        OresCompiler.parseAndTypeCheckStrictAtto("""
+                pub fnc sample(ShardedCounter<u64> c): u64 {
+                  val n: u64 = c.load_shard(0);
+                  return n.wrapping_add(1u64);
+                }
+                """);
+        assertEquals("9223372036854775807|6", run(main("""
+                val c = new ShardedCounter<u64>(1);
+                c.add(18446744073709551615u64);
+                val n = c.value();
+                stdio.stdout.write(n / 2u64);
+                stdio.stdout.write("|");
+                stdio.stdout.write((n - n + 2u64) * 3u64);
+                """), "STDOUT,SHARED_MEMORY"));
+    }
+
+    @Test
+    void declaredUnsignedValuesAcceptInRangeContextualLiterals() throws Exception {
+        assertEquals("42", run("""
+                pub fnc increment(u64 x): u64 {
+                  val one: u64 = 1;
+                  return x.wrapping_add(one);
+                }
+                pub fnc main(): void {
+                  val c = new ShardedCounter<u64>(1);
+                  c.add(increment(41));
+                  stdio.stdout.write(c.value());
+                  return;
+                }
+                """, "STDOUT,SHARED_MEMORY"));
+    }
+
+    @Test
+    void unsignedHandlesPreserveTheHighBitAndWrap() throws Exception {
+        assertEquals("18446744073709551615|0", run(main("""
+                val c = new ShardedCounter<u64>(1);
+                c.add(18446744073709551615u64);
+                val high: u64 = c.load_shard(0);
+                if high > 0u64 then stdio.stdout.write(high); fi
+                stdio.stdout.write("|");
+                c.add(1u64);
+                if c.value() == 0u64 then stdio.stdout.write(c.value()); fi
+                """), "STDOUT,SHARED_MEMORY"));
+        PolyglotException denial = assertThrows(PolyglotException.class,
+                () -> run(main("val c = new ShardedCounter<u64>();"), "STDOUT"));
+        assertTrue(denial.getMessage().contains("SHARED_MEMORY"), denial::getMessage);
+    }
+
+    @Test
     void rejectsInvalidTypesAndMissingCapability() {
         for (String statements : new String[] {
                 "val c = new ShardedCounter<String>();",
                 "val c = new ShardedCounter<int>(true);",
                 "val c = new ShardedCounter<int>(); c.add(1.5);",
+                "val c = new ShardedCounter<int>(); c.add(1u64);",
+                "val c = new ShardedCounter<u64>(); c.add(-1u64);",
+                "val c = new ShardedCounter<u64>(); c.add(1.25);",
+                "val c = new ShardedCounter<u64>(); c.add(1);",
+                "val c = new ShardedCounter<u64>(); val n: int = 1; c.add(n);",
+                "val c = new ShardedCounter<u64>(); val n: int = c.value();",
                 "val c = new ShardedCounter<float>(); c.value(1);",
                 "val c = new ShardedCounter<int>(); c.reset();"
         }) {

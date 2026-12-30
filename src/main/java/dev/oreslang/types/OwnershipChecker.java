@@ -8613,7 +8613,7 @@ public final class OwnershipChecker {
         if (type.inferArguments() || type.arguments().size() != 1) return false;
         Ast.TypeRef element = type.arguments().getFirst();
         return !element.inferArguments() && element.arguments().isEmpty()
-                && (element.name().equals("int") || element.name().equals("float"));
+                && (element.name().equals("int") || element.name().equals("u64") || element.name().equals("float"));
     }
 
     private boolean isScopedMutexReceiver(VarState state) {
@@ -8692,6 +8692,7 @@ public final class OwnershipChecker {
     }
 
     private Ast.TypeRef inferLiteralType(Object value) {
+        if (value instanceof Ast.UInt64) return Ast.TypeRef.simple("u64");
         if (value instanceof Boolean) return Ast.TypeRef.simple("bool");
         if (value instanceof Long) return Ast.TypeRef.simple("int");
         if (value instanceof Double) return Ast.TypeRef.simple("float");
