@@ -25,6 +25,8 @@ public final class AttoDeployRouteV1 {
     public static final int BAD_MEMBER = 6;
     public static final int INVALID_ARGUMENT = 7;
     public static final int RESOURCE_LIMIT = 8;
+    /** Schema-changing candidate has no reverse migrator (v1): promote-all or abort-before-routing. */
+    public static final int ROLLBACK_UNAVAILABLE = 9;
 
     public static final int BUCKETS = 10_000;
 

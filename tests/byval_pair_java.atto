@@ -1,0 +1,15 @@
+define struct Cell as
+    u64 n;
+end
+
+define struct Point as
+    Cell x;
+    Cell y;
+end
+
+fnc read_x(Point p): u64 { return p.x.n; }
+fnc read_y(byval Point p): u64 { return p.y.n; }
+
+fnc sum(byval Point p): u64 {
+    return read_x(p) + read_y(p);
+}

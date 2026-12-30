@@ -53,8 +53,7 @@ public final class ActorReceiveAdmission implements AutoCloseable {
     public synchronized boolean isClosed() { return closed; }
 
     /**
-     * Mints an opaque one-shot logical receive identity. Only a physically
-     * admitted receive obtains a permit; full capacity does not spend tickets.
+     * Mints an opaque one-shot logical receive identity. Only the trusted scheduler may admit a logical receive; full capacity does not spend tickets.
      * Validation uses the incarnation, not carrier thread identity.
      */
     public synchronized Permit tryEnter(long actorIncarnation) {
@@ -99,14 +98,16 @@ public final class ActorReceiveAdmission implements AutoCloseable {
     public synchronized void fence() { fenced = true; }
 
     /**
-     * Closing a retired actor fences every old permit. No permit can ever be
-     * applied to a different gate/incarnation, even if ticket numbers repeat.
+     * Final closure requires physical retirement of every issued permit.
+     * A premature close fences new admission but fails closed, preserving
+     * outstanding retirement debt until the trusted caller returns each permit.
      */
     @Override public synchronized void close() {
         if (closed) return;
         fenced = true;
+        if (!active.isEmpty()) {
+            throw new IllegalStateException("actor receive admission has live retirement debt");
+        }
         closed = true;
-        for (Permit permit : active) permit.retired = true;
-        active.clear();
     }
 }

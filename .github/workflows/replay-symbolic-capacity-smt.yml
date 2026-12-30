@@ -1,0 +1,47 @@
+name: Replay symbolic capacity proof and JVM reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ReplayWindowSymbolicCapacity.smt2'
+      - 'tools/ci/ReplayWindowSymbolicCapacityCheck.java'
+      - 'stdlib/replay_stream.atto'
+      - '.github/workflows/replay-symbolic-capacity-smt.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact tree and execute arithmetic references
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git hash-object formal/ReplayWindowSymbolicCapacity.smt2)" = 63b5015c34897ec5ce469ec215d65132b173ce58
+          test "$(git hash-object tools/ci/ReplayWindowSymbolicCapacityCheck.java)" = f72f465625199395daafd6c1bcb4a4790866567c
+          test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          test -n "${JAVA_HOME_21_X64:-}"
+          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          java -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" tools/ci/ReplayWindowSymbolicCapacityCheck.java
+          expected='REPLAY_FOLD_JVM_PASS capacities=2097152 cases=9911392 single_mutation=4577221 boundary_mutation=2105408'
+          test "$(java -cp "$RUNNER_TEMP" ReplayWindowSymbolicCapacityCheck)" = "$expected"
+          test "$(java -Xint -cp "$RUNNER_TEMP" ReplayWindowSymbolicCapacityCheck)" = "$expected"
+          printf '%s\n' "$expected" "$expected"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          result="$(timeout 60s z3 -smt2 formal/ReplayWindowSymbolicCapacity.smt2)"
+          printf '%s\n' "$result"
+          test "$result" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat)"
+          git diff --exit-code
+          echo MODEL_AND_JVM_REFERENCE_ONLY_NOT_ATTO_GUEST

@@ -1,0 +1,56 @@
+{
+  "schema": "atto-diagnostic-catalog-v1",
+  "owner": "java",
+  "source_revision": "0c21a9871f95f0873f055dedbf4e93f0f85cce49",
+  "definitions": [
+    {
+      "code": "E_JAVA_COPY_ANNOTATION",
+      "title": "Copy annotation",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_ANNOTATION"
+    },
+    {
+      "code": "E_JAVA_COPY_FORBIDDEN",
+      "title": "Copy forbidden",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_FORBIDDEN"
+    },
+    {
+      "code": "E_JAVA_COPY_UNPROVEN",
+      "title": "Copy unproven",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_COPY_UNPROVEN"
+    },
+    {
+      "code": "E_JAVA_GUARD",
+      "title": "Invalid MutexGuard lifetime or use",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_GUARD"
+    },
+    {
+      "code": "E_JAVA_MOVE_UNPROVEN",
+      "title": "Move unproven",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_MOVE_UNPROVEN"
+    },
+    {
+      "code": "E_JAVA_PRELUDE_SPOOF",
+      "title": "Prelude spoof",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_PRELUDE_SPOOF"
+    },
+    {
+      "code": "E_JAVA_UNKNOWN",
+      "title": "Unknown",
+      "kind": "Backend",
+      "families": [],
+      "legacy": "E_UNKNOWN"
+    }
+  ]
+}

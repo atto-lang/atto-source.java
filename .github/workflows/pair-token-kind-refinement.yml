@@ -1,0 +1,44 @@
+name: Pair token kind refinement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/Token.java'
+      - 'src/main/java/dev/oreslang/parser/Lexer.java'
+      - 'src/main/java/dev/oreslang/parser/LocalConstantPair.java'
+      - 'tests/PairTokenKindProbe.java'
+      - '.github/workflows/pair-token-kind-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  token-kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact production component and synthetic token mutation corpus
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/parser/Token.java)" = b929ab7f03ac100987e7739a1eab969122987b52
+          test "$(git hash-object src/main/java/dev/oreslang/parser/LocalConstantPair.java)" = eab7c171c08c3f4f31557af32a5790be00ff4613
+          test "$(git hash-object tests/PairTokenKindProbe.java)" = 894b5bcbe7d8d7e4772d44222d3d619d691f31ea
+          java -version
+          mkdir -p "$RUNNER_TEMP/pair-token"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/pair-token" src/main/java/dev/oreslang/parser/Token.java src/main/java/dev/oreslang/parser/LocalConstantPair.java tests/PairTokenKindProbe.java
+          for mode in default interpreter; do
+            args=()
+            if [ "$mode" = interpreter ]; then args=(-Xint); fi
+            actual="$(timeout 60 java "${args[@]}" -cp "$RUNNER_TEMP/pair-token" dev.oreslang.parser.PairTokenKindProbe)"
+            test "$actual" = 'PAIR_TOKEN_KIND_PASS positive=1 rejected=900'
+            printf '%s %s\n' "$mode" "$actual"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

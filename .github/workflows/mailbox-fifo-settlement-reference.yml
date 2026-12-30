@@ -1,0 +1,29 @@
+name: Bounded mailbox FIFO settlement reference
+on:
+  pull_request:
+    paths:
+      - 'formal/MailboxFifoSettlementReference.mjs'
+      - 'experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java'
+      - '.github/workflows/mailbox-fifo-settlement-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute bounded reference on exact head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object experiments/mailbox-spsc-v1/MailboxMpscCancelV1.java)" = 5711e849a2d3dc45d08b9bc069a73b370f6cfd72
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          timeout 60s node formal/MailboxFifoSettlementReference.mjs | tee "$RUNNER_TEMP/mailbox-model.txt"
+          grep -Fx 'ATTO_MAILBOX_FIFO_REFERENCE_PASS mutants=4' "$RUNNER_TEMP/mailbox-model.txt"
+          git diff --exit-code HEAD --

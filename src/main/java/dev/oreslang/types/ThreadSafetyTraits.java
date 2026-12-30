@@ -46,7 +46,7 @@ public final class ThreadSafetyTraits {
     private static final Set<String> UNPROVEN_CAPABILITIES = Set.of(
             "Mutex", "MutexGuard", "SharedMutex", "Atomic", "AtomicCompareExchange", "Future",
             "ActorRef", "ActorMail", "ActorOutput", "ActorOutputStream",
-            "SelectCase", "SelectSet", "SelectResult",
+            "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "SelectCase", "SelectSet", "SelectResult",
             "Iterator", "AsyncIterator", "TcpConnection", "HttpExchange",
             "HttpServer", "HttpHandler", "ExecutionPermit",
             "ReadLoan", "WriteLoan", "PartitionLoan",

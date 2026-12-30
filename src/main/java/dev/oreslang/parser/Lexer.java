@@ -389,7 +389,8 @@ public final class Lexer {
     private static boolean isBangKeyword(String text) {
         return switch (text) {
             case "trap", "throw", "raise", "panic", "copy", "take", "move",
-                 "borrow", "share", "mut", "pin", "drop", "pipe", "rpipe", "stop", "expand" -> true;
+                 "borrow", "share", "mut", "pin", "drop", "pipe", "rpipe", "stop", "expand",
+                 "checkpoint", "fork", "migrate", "hibernate", "restore", "suspend", "resume", "terminate" -> true;
             default -> false;
         };
     }

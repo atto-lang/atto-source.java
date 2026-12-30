@@ -481,6 +481,7 @@ public final class LinkedProgramRunner {
                     for (String id : ids) {
                         IncrementalCompiler.CompiledUnit unit = build.units().get(id);
                         CheckedLinkedImportAdmission admission = checkedAdmissions.get(id);
+                        dev.oreslang.compiler.AttoCoverageV1.prepare(unit.program(), unit.sourceText());
                         Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
                                 .mimeType(OresLanguage.MIME_TYPE)
                                 .cached(admission == null)

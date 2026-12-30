@@ -1,0 +1,39 @@
+name: Scheduler deadline retirement reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/SchedulerDeadlineRetirement.smt2'
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - '.github/workflows/scheduler-deadline-retirement-smt.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify immutable source and execute reference proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresScheduler.java)" = 771ec321395c1635f9aaf1c9ef9b80128d796334
+          test "$(git hash-object formal/SchedulerDeadlineRetirement.smt2)" = 6d9b848785bd372c146bab3fa5dfcdff5aae19a4
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/SchedulerDeadlineRetirement.smt2 | tee "$RUNNER_TEMP/deadline-proof.txt"
+          printf 'unsat\nsat\nunsat\nsat\nsat\nunsat\n' > "$RUNNER_TEMP/deadline-expected.txt"
+          diff -u "$RUNNER_TEMP/deadline-expected.txt" "$RUNNER_TEMP/deadline-proof.txt"
+          git diff --exit-code
+          echo 'SCHEDULER_DEADLINE_RETIREMENT_REFERENCE_PASS unsat=3 sat=3'

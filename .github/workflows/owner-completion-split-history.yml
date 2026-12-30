@@ -1,0 +1,31 @@
+name: JVM owner completion split history qualification
+on:
+  pull_request:
+    paths:
+      - 'verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPump.java'
+      - 'verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPumpHistoryHostTest.java'
+      - 'verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPumpHostTest.java'
+      - '.github/workflows/owner-completion-split-history.yml'
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head JVM history execution
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          mkdir -p /tmp/atto-history-classes
+          javac -Xlint:all -Werror -d /tmp/atto-history-classes verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPump.java verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPumpHistoryHostTest.java verification/java/dev/oreslang/runtime/ScalarOwnerCompletionPumpHostTest.java
+          timeout 45 java -cp /tmp/atto-history-classes dev.oreslang.runtime.ScalarOwnerCompletionPumpHostTest
+          timeout 45 java -cp /tmp/atto-history-classes dev.oreslang.runtime.ScalarOwnerCompletionPumpHistoryHostTest
+          timeout 45 java -Xint -cp /tmp/atto-history-classes dev.oreslang.runtime.ScalarOwnerCompletionPumpHistoryHostTest

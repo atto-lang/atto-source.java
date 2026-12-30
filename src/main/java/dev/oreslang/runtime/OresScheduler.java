@@ -1706,15 +1706,24 @@ public final class OresScheduler implements AutoCloseable {
                     if (observed == TERMINAL) break;
                     won = phase.compareAndSet(observed, TERMINAL);
                 } while (!won);
+                if (won) {
+                    Resume queued = pendingResume.get();
+                    // A wall timer cannot execute a source defer/finally. A
+                    // running, suspended or resumed task may still own lexical
+                    // resources even if cancellation has never been injected.
+                    // Only the winning terminal transition may classify this
+                    // deadline, under the same gate that admits retirement.
+                    boolean lexicalFramesPossible = observed == RUNNING || observed == WAITING
+                            || (observed == QUEUED && (queued == null || !queued.initial()));
+                    if (task instanceof CleanupAwareTask<?> && lexicalFramesPossible) {
+                        cleanupIncomplete.set(true);
+                        failure = new CleanupIncompleteError(
+                                "deadline terminated live source continuation; quarantine loans",
+                                failure);
+                    }
+                }
             }
             if (won) {
-                if (task instanceof CleanupAwareTask<?>
-                        && cleanupCancellationInjected.get()) {
-                    cleanupIncomplete.set(true);
-                    failure = new CleanupIncompleteError(
-                            "deadline terminated in-progress source cleanup; quarantine loans",
-                            failure);
-                }
                 pendingResume.set(null);
                 terminalOutcome.compareAndSet(null, new TerminalFailure<>(failure));
             }
@@ -1805,15 +1814,16 @@ public final class OresScheduler implements AutoCloseable {
         private void retireWhenQuiescent() {
             // Never run physical retirement while a source defer/finally/FFI
             // obligation remains incomplete, or while a guest carrier runs.
-            if (cleanupIncomplete.get()) {
+            final boolean quarantine;
+            synchronized (pendingResume) {
+                quarantine = cleanupIncomplete.get();
+                if (!quarantine && (phase.get() != TERMINAL
+                        || executing.get() || acceptedDispatches.get() != 0
+                        || !quiescenceState.compareAndSet(0, 1))) return;
+            }
+            if (quarantine) {
                 quarantineIfStopped();
                 return;
-            }
-            synchronized (pendingResume) {
-                if (phase.get() != TERMINAL
-                        || executing.get() || acceptedDispatches.get() != 0
-                        || !quiescenceState.compareAndSet(0, 1))
-                    return;
             }
             // Also retire a producer published concurrently with terminal phase
             // arbitration, after the last physical turn has fully unwound.

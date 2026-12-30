@@ -1,0 +1,5 @@
+# Host-only proxy stream credit ledger v1
+
+Aggregate quota, direction and opaque host handle fencing; unsigned cumulative offsets, signed nonnegative byte budgets. OPEN -> CLOSING -> RETIRED. Begin close fences reserve and ACK and holds the slot and bytes; retirement requires closing plus trusted physical disposal. Monitor serializes operations. Invariant: aggregate outstanding = sum of sent minus acknowledged over all live and closing streams, <= configured budget. Reserve/ACK/close/retire preserve it; stale or foreign handles cannot change state. Physical disposal and authenticated identity are caller obligations, not proven by this ledger. No guest or IPC wiring yet.
+
+Local strict javac and harness: 262144 histories, 1048576 transition checks, 1000 real ACK/close thread races, boundary and identity controls passed. Exact source blob 2d9d4e3f9bb15a27228f7a94729cb85b660bbb9b; test blob daed4f1a40b20c5c9eee879535303b4018688240. Bounded tests and serialized invariant argument, not an unbounded concurrent refinement proof. Hosted CI/full compiler build pending.
