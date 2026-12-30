@@ -8153,9 +8153,9 @@ public final class OresEvalRootNode extends RootNode {
                     case "float" -> true;
                     default -> throw new IllegalArgumentException("ShardedCounter supports int and float elements");
                 };
-                long parallelism = args.isEmpty() ? ShardedCounter.defaultParallelism()
-                        : shardedCounterInteger(args.getFirst(), "parallelism");
-                return new GuestShardedCounter(context, new ShardedCounter(floatingPoint, parallelism));
+                ShardedCounter counter = args.isEmpty() ? new ShardedCounter(floatingPoint)
+                        : new ShardedCounter(floatingPoint, shardedCounterInteger(args.getFirst(), "parallelism"));
+                return new GuestShardedCounter(context, counter);
             }
             if (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null) {
                 if (created.type().inferArguments() || !created.type().arguments().isEmpty() || args.size() > 1)

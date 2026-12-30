@@ -2,6 +2,24 @@
 // atomic cells, local writer selection and grow-only storage publication.
 import module counter_math from "atto.core/counter_math";
 define module sharded_counter as
+  // With no explicit width the runtime can follow its scheduler.
+  pub fnc automatic_int(): ShardedCounter<int> {
+    return new ShardedCounter<int>();
+  }
+
+  pub fnc automatic_float(): ShardedCounter<float> {
+    return new ShardedCounter<float>();
+  }
+
+  // One update even if the low limb carries. Read once with value_int,
+  // then decode both limbs from that same sample using counter_math.
+  pub fnc add_u64(ShardedCounter<int> counter, int high, int low): bool {
+    if !counter_math.valid_limb(high) then return false; fi
+    if !counter_math.valid_limb(low) then return false; fi
+    counter.add(counter_math.u64_bits(high, low));
+    return true;
+  }
+
   pub fnc new_int(int parallelism): ShardedCounter<int> {
     if !counter_math.valid_parallelism(parallelism) then
       throw! new Error("invalid counter parallelism");

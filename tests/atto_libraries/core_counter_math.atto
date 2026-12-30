@@ -14,5 +14,12 @@ pub fnc main(): int {
   if counter_math.wrapping_add(minimum, maximum) != -1 then return 9; fi
   if counter_math.wrapping_add(-1, minimum) != maximum then return 10; fi
   if counter_math.wrapping_add(1, maximum) != minimum then return 11; fi
+  if counter_math.u64_bits(4294967295, 4294967295) != -1 then return 12; fi
+  if counter_math.u64_bits(2147483648, 0) != minimum then return 13; fi
+  if counter_math.u64_bits(2147483647, 4294967295) != maximum then return 14; fi
+  if counter_math.u64_high(minimum) != 2147483648 then return 15; fi
+  if counter_math.u64_low(minimum) != 0 then return 16; fi
+  if counter_math.u64_high(maximum) != 2147483647 then return 17; fi
+  if counter_math.u64_low(maximum) != 4294967295 then return 18; fi
   return 0;
 }

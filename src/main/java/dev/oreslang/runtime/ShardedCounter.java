@@ -10,15 +10,16 @@ public final class ShardedCounter {
     private static final int SHARD_WORDS = 128 / Long.BYTES;
     private static final VarHandle WORD = MethodHandles.arrayElementVarHandle(long[].class);
 
-    private record Layout(long[][] shards, int active) {
-        long[] localShard() {
-            int index = (int) (Thread.currentThread().threadId() % active);
-            return shards[index];
-        }
-    }
+    // Zero means the writer's carrier pool chooses the active width.
+    private record Layout(long[][] shards, int active) {}
 
     private final boolean floatingPoint;
     private volatile Layout layout;
+
+    public ShardedCounter(boolean floatingPoint) {
+        this.floatingPoint = floatingPoint;
+        layout = new Layout(grow(new long[0][], defaultParallelism()), 0);
+    }
 
     public ShardedCounter(boolean floatingPoint, long parallelism) {
         this.floatingPoint = floatingPoint;
@@ -27,7 +28,33 @@ public final class ShardedCounter {
     }
 
     public static int defaultParallelism() {
+        int carriers = NativeCarrierExecutor.currentCarrierCount();
+        if (carriers == 0) carriers = LocalityCarrierPool.currentCarrierCount();
+        if (carriers > 0) return Math.min(carriers, MAX_PARALLELISM);
         return Math.min(Runtime.getRuntime().availableProcessors(), MAX_PARALLELISM);
+    }
+
+    private long[] localShard() {
+        Layout snapshot = layout;
+        int slot = NativeCarrierExecutor.currentCarrierSlot();
+        if (slot < 0) slot = LocalityCarrierPool.currentCarrierSlot();
+        int width = snapshot.active;
+        if (width == 0) {
+            width = slot < 0 ? snapshot.shards.length : defaultParallelism();
+            if (width > snapshot.shards.length) {
+                snapshot = ensureCapacity(width);
+                if (snapshot.active != 0) width = snapshot.active;
+            }
+        }
+        long writer = slot < 0 ? Thread.currentThread().threadId() : slot;
+        return snapshot.shards[(int) (writer % width)];
+    }
+
+    private synchronized Layout ensureCapacity(int width) {
+        // An explicit resize racing a first write takes precedence.
+        Layout current = layout;
+        if (current.active != 0 || current.shards.length >= width) return current;
+        return layout = new Layout(grow(current.shards, width), 0);
     }
 
     public boolean floatingPoint() {
@@ -36,12 +63,12 @@ public final class ShardedCounter {
 
     public void addLong(long delta) {
         if (floatingPoint) throw new IllegalStateException("expected an integer counter");
-        WORD.getAndAddRelease(layout.localShard(), 0, delta);
+        WORD.getAndAddRelease(localShard(), 0, delta);
     }
 
     public void addDouble(double delta) {
         if (!floatingPoint) throw new IllegalStateException("expected a floating-point counter");
-        long[] shard = layout.localShard();
+        long[] shard = localShard();
         long oldBits;
         long newBits;
         do {

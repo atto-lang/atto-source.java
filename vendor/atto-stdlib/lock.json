@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "a0e53067f513f2a695e574f67071003c4f7abd15",
-    "tree": "f38493d9ae898fb0fae9d731febe2c6cce115fe2"
+    "commit": "6b05bb0d5c5917d82156e5626f4c472027406e89",
+    "tree": "f4f217cd0264d18db68e678117f10b6d86c4e153"
   },
   "units": [
     {
@@ -78,8 +78,8 @@
     {
       "source": "stdlib/core/counter_math.atto",
       "output": "library/core/counter_math.atto",
-      "source_sha256": "173165475cc80626f7edc45d9793aa79125410df54a9b79c507c52e115123695",
-      "output_sha256": "173165475cc80626f7edc45d9793aa79125410df54a9b79c507c52e115123695"
+      "source_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7",
+      "output_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7"
     },
     {
       "source": "stdlib/core/mem.atto",
@@ -246,8 +246,8 @@
     {
       "source": "stdlib/std/sharded_counter.atto",
       "output": "library/std/sharded_counter.atto",
-      "source_sha256": "9d1162da9c407e8fa78f6e28637c1307a58354d3dc9b03fbf08cacb671e3a816",
-      "output_sha256": "9d1162da9c407e8fa78f6e28637c1307a58354d3dc9b03fbf08cacb671e3a816"
+      "source_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339",
+      "output_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339"
     },
     {
       "source": "stdlib/std/stream_watermarks.atto",
