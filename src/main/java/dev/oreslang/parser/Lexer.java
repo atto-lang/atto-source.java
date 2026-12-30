@@ -51,6 +51,14 @@ public final class Lexer {
 
     public List<Token> scan() { return scan(false); }
 
+    // Preserve the general lexer's handling of unknown escapes and identifiers.
+    private boolean regexGuest;
+    public List<Token> scanRegexGuest() {
+        regexGuest = true;
+        try { return scan(false); }
+        finally { regexGuest = false; }
+    }
+
     // Only the dedicated SQL inspection unit uses this contextual boundary.
     // The full source admission preflight still runs before any tokens.
     record SqlInspectionPrefix(List<Token> tokens, int suffixStart) { }
@@ -263,6 +271,10 @@ public final class Lexer {
             if (c == '\r') { match('\n'); newline(); }
             else if (c == '\n') newline();
         }
+        if (regexGuest && span.dynamic()) {
+            tokens.add(new Token(TEMPLATE_LITERAL, source.substring(start, current), tokenLine, startColumn, '@'));
+            return;
+        }
         // Dynamic pipe templates use the existing checked template AST path.
         // The canonical payload is lexical data, never reinterpreted as a raw String token.
         tokens.add(new Token(span.dynamic() ? TEMPLATE_LITERAL : STRING,
@@ -271,7 +283,7 @@ public final class Lexer {
 
     private void template() {
         int tokenLine = line;
-        int end = TemplateLiterals.closingBacktick(source, current);
+        int end = TemplateBoundaries.backtickEnd(source, current, 0, new TemplateBoundaries.Budget(), false);
         String contents = source.substring(start + 1, end);
         while (current <= end) {
             char c = advance();
@@ -298,7 +310,10 @@ public final class Lexer {
                 char escaped = advance();
                 value.append(switch (escaped) {
                     case 'u' -> unicodeEscape();
-                    case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t'; case '"' -> '"'; case '\'' -> '\''; case '\\' -> '\\'; default -> escaped;
+                    case 'n' -> '\n'; case 'r' -> '\r'; case 't' -> '\t'; case '"' -> '"'; case '\'' -> '\''; case '\\' -> '\\'; default -> {
+                        if (regexGuest) throw error("E_REGEX_ESCAPE: unknown escape in quoted string");
+                        yield escaped;
+                    }
                 });
             } else value.append(c);
         }
@@ -405,7 +420,7 @@ public final class Lexer {
             throw error("E_REMOVED_RT_FAIL: use typed throw! or raise!");
         }
         // Keep contextual bare identifiers and inequality tokens unchanged.
-        if (isBangKeyword(text)
+        if ((isBangKeyword(text) || (regexGuest && text.equals("regex")))
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
                     && (current + 3 == source.length() || !isIdentPart(source.codePointAt(current + 3))))) {
@@ -415,6 +430,12 @@ public final class Lexer {
             }
         }
 
+        if (regexGuest && text.equals("regex") && peek() == '!' && peekNext() != '='
+                && !source.startsWith("!eq", current)) {
+            advance();
+            add(IDENT);
+            return;
+        }
         // Both 'nb' and 'select' are already reserved, so this spelling cannot
         // change the meaning of a legal subtraction expression. Critical and
         // pipeline compounds are instead recognized only in declaration

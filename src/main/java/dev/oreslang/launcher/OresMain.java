@@ -167,6 +167,9 @@ public final class OresMain {
             System.out.println(dev.oreslang.compiler.AttoIndexFactsV0.emit(readBoundedOresSource(input), args[2]));
             return 0;
         }
+        if (args.length > 0 && args[0].equals("--regex-guest-v1")) {
+            return dev.oreslang.compiler.RegexGuestV1.command(args);
+        }
         if (args.length > 0 && (args[0].equals("--durable-counter-actor-v1") || args[0].equals("--durable-scalar-codec-v1"))) {
             boolean scalarCodec=args[0].equals("--durable-scalar-codec-v1");
             String className=scalarCodec?"AttoDurableScalarV1.java":"AttoDurableCounterV1.java";
