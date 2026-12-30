@@ -14034,6 +14034,12 @@ public final class TypeChecker {
         if (contextualIntegerLiteral(value) != null) return true;
         if (value instanceof Ast.MatchExpr nested)
             return checkedIntMatchScopes.get(nested) == armEnv;
+        // Resolve the actual direct callee in the checked arm scope. Never infer
+        // width from the erased result or an identically named outer binding.
+        if (value instanceof Ast.CallExpr call && call.origin() == Ast.CallOrigin.DIRECT
+                && !call.typeArgumentsPresent() && call.callee() instanceof Ast.NameExpr name
+                && !importedFunctions.containsKey(name.name()))
+            return "int".equals(strictNumericName(strictDirectCallReturnRef(call, armEnv)));
         if (value instanceof Ast.NameExpr name)
             return armEnv.bindings.containsKey(name.name())
                     && arm.prefixStatements().stream().anyMatch(stmt ->

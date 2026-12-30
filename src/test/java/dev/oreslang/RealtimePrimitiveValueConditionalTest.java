@@ -40,7 +40,7 @@ final class RealtimePrimitiveValueConditionalTest {
     @Test
     void costIncludesWorstArmAndTransitiveCallDepth() throws Exception {
         String source = """
-                fnc invert(bool x): bool { return !x; }
+                pure fnc invert(bool x): bool { return !x; }
                 fnc choose(bool flag, bool yes, bool no): bool {
                     return if flag then return invert(yes); else ^ no; fi;
                 }

@@ -81,10 +81,15 @@ final class CanonicalConditionalJoinCurrentMainTest {
                     stdio.stdout.write(answer);
                 }
                 """;
+        var diagnostic = assertThrows(IllegalArgumentException.class, () -> check(source));
+        assertTrue(diagnostic.getMessage().contains("E_IF_EFFECT"), diagnostic::getMessage);
+        String imperative = source.replace(
+                "val int answer = if condition() then return selected(); else ^ other(); fi;",
+                "let int answer = 0; if condition() do answer = selected(); else do answer = other(); fi");
         // Execute each program under its own latest ownership admission.
         // Optimization creates a new AST identity; it cannot inherit a lease.
-        assertConditionalOutput(source, OresCompiler.parseAndTypeCheckStrictAtto(source));
-        var optimized = OresCompiler.compileForBuildStrictAtto(source, BuildOptions.executable());
+        assertConditionalOutput(imperative, OresCompiler.parseAndTypeCheckStrictAtto(imperative));
+        var optimized = OresCompiler.compileForBuildStrictAtto(imperative, BuildOptions.executable());
         assertTrue(optimized.retained(Parser.ROOT_MODULE + ".condition"));
         assertTrue(optimized.retained(Parser.ROOT_MODULE + ".selected"));
         assertTrue(optimized.retained(Parser.ROOT_MODULE + ".other"));
@@ -92,7 +97,27 @@ final class CanonicalConditionalJoinCurrentMainTest {
                 optimized.program(), true);
         dev.oreslang.types.OwnershipChecker.check(
                 readmitted.program(), readmitted.shortInferredAliases());
-        assertConditionalOutput(source, readmitted.program());
+        assertConditionalOutput(imperative, readmitted.program());
+    }
+
+    @Test void strictPureHelperWithLexicalTailExecutes() throws Exception {
+        String src = """
+                pure fnc twice(int n): int { return n * 2; }
+                pub fnc main(): int {
+                    const int answer = if false then 9 elif true then
+                        const int half = 21;
+                        twice(half);
+                    else 7 fi;
+                    return answer;
+                }
+                """;
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(src);
+        String name = "conditional-pure-tail.atto";
+        try (var lease = OresLanguage.openPrecheckedProgram(name, src, checked);
+             Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
+            var result = context.eval(Source.newBuilder(OresLanguage.ID, src, name).build());
+            assertEquals(42, result.asInt());
+        }
     }
 
     private static void assertConditionalOutput(String source, dev.oreslang.ast.Ast.Program program)
