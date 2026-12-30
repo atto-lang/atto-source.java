@@ -617,4 +617,87 @@ final class ReceiveSchedulerTest {
             }
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void checkpointRechecksOwnershipAndRestoresAdmission() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var nativeReady = new java.util.concurrent.atomic.AtomicBoolean(false);
+            runtime.setNativeIoLoanRetirementGate(id -> nativeReady.get());
+            var operation = new OresFuture<Integer>();
+            var phase = new AtomicInteger();
+            var ref = runtime.<Integer>spawnShared(() -> (message, ctx) -> {
+                if (message == 3) {
+                    var next = runtime.ownCurrentActorFuture(new OresFuture<Integer>());
+                    check(next.completeFromRuntime(1));
+                    check(phase.compareAndSet(3, 4));
+                    return;
+                }
+                if (message == 1) {
+                    nativeReady.set(true);
+                    runtime.ownCurrentActorFuture(operation);
+                }
+                if (message == 2) check(operation.completeFromRuntime(1));
+                runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                    if (message < 2) {
+                        check(d == ReceiveFrames.Decision.OWNERSHIP_BUSY);
+                        check(!operation.isDone());
+                    } else {
+                        check(d == ReceiveFrames.Decision.CAPTURE);
+                        var denied = runtime.ownCurrentActorFuture(new OresFuture<Integer>());
+                        check(denied.isCancelled());
+                    }
+                    check(phase.compareAndSet(message, message + 1));
+                });
+            });
+            try {
+                for (int i = 0; i < 4; i++) ref.send(i);
+                ref.drain().get(10, TimeUnit.SECONDS);
+                check(phase.get() == 4);
+            } finally {
+                nativeReady.set(true);
+            }
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void settledFutureStillFencesCheckpointUntilObserversDrain() throws Exception {
+        try (var runtime = new ActorRuntime()) {
+            var operation = new OresFuture<Integer>();
+            var observing = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var phase = new AtomicInteger();
+            var ref = runtime.<Integer>spawnShared(() -> (message, ctx) -> {
+                if (message == 0) {
+                    runtime.ownCurrentActorFuture(operation);
+                    operation.whenCompleteRuntime((value, failure) -> {
+                        observing.countDown();
+                        await(release);
+                    });
+                    return;
+                }
+                check(operation.isDone());
+                runtime.checkpointCurrentReceive(TimeUnit.SECONDS.toNanos(10), d -> {
+                    check(d == (message == 1 ? ReceiveFrames.Decision.OWNERSHIP_BUSY
+                            : ReceiveFrames.Decision.CAPTURE));
+                    check(phase.compareAndSet(message - 1, message));
+                });
+            });
+            ref.send(0);
+            ref.drain().get(10, TimeUnit.SECONDS);
+            var producer = Thread.ofVirtual().start(() -> operation.completeFromRuntime(7));
+            try {
+                await(observing);
+                ref.send(1);
+                ref.drain().get(10, TimeUnit.SECONDS);
+                check(phase.get() == 1);
+            } finally {
+                release.countDown();
+                producer.join(10_000);
+            }
+            check(!producer.isAlive());
+            ref.send(2);
+            ref.drain().get(10, TimeUnit.SECONDS);
+            check(phase.get() == 2);
+        }
+    }
 }

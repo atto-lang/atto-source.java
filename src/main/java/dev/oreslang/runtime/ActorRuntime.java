@@ -4433,6 +4433,7 @@ public final class ActorRuntime implements AutoCloseable {
             // charge the bounded cleanup receipts a second time.
             if (cell.pendingOperations.contains(future)) return true;
             if (!cell.finalized && !closed.get()
+                    && (!cell.freezingCheckpoint || cleanupTurn)
                     && (!cell.stopped.get()
                             || (cleanupTurn && cell.sourceStopCleanupActive))) {
                 cleanupOwned = cell.stopped.get();
@@ -4676,6 +4677,7 @@ public final class ActorRuntime implements AutoCloseable {
      */
     ReceiveFrames.Checkpoint checkpointCurrentReceive(long timeoutNanos,
             java.util.function.Consumer<ReceiveFrames.Decision> onDecision) {
+        Objects.requireNonNull(onDecision, "onDecision");
         requireCallerRuntimeAffinity("checkpoint current actor receive");
         ActorCell<?> cell = currentActor.get();
         if (cell == null || !cell.trustedFactory || cell.kind != ActorKind.SHARED
@@ -4689,7 +4691,7 @@ public final class ActorRuntime implements AutoCloseable {
             var mail = cell.receives.mail();
             if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
             request = cell.receives.requestCheckpoint(cell.codeGeneration, mail.sequence(),
-                    timeoutNanos, onDecision);
+                    timeoutNanos, decision -> deliverCheckpointDecision(cell, decision, onDecision));
         }
         request.arm(() -> {
             ActorReceiveAdmission.Wake wake;
@@ -4700,6 +4702,37 @@ public final class ActorRuntime implements AutoCloseable {
             if (wake != null) resumeSuspendedReceiveFromFuture(cell, wake, null);
         });
         return request;
+    }
+
+    /**
+     * Recheck ownership on the consuming actor turn, after the last peer
+     * retired. A Future may already be terminal while still draining observers.
+     * Reject new ordinary ownership until the bounded freeze returns. The
+     * native gate is a retirement observation, not a lease on external memory.
+     * Host handlers must still exclude independently acquired external loans.
+     */
+    private void deliverCheckpointDecision(ActorCell<?> cell, ReceiveFrames.Decision decision,
+            java.util.function.Consumer<ReceiveFrames.Decision> callback) {
+        if (decision == ReceiveFrames.Decision.CAPTURE) {
+            boolean nativeReady = nativeIoLoanRetired.test(cell.ref.id());
+            synchronized (cell.lifecycleLock) {
+                if (cell.stopped.get() || cell.finalized || closed.get()) return;
+                if (!nativeReady || cell.sourceStopCleanupAborted || !cell.pendingOperations.isEmpty()) {
+                    decision = ReceiveFrames.Decision.OWNERSHIP_BUSY;
+                } else {
+                    cell.freezingCheckpoint = true;
+                }
+            }
+        }
+        try {
+            callback.accept(decision);
+        } finally {
+            if (decision == ReceiveFrames.Decision.CAPTURE) {
+                synchronized (cell.lifecycleLock) {
+                    cell.freezingCheckpoint = false;
+                }
+            }
+        }
     }
 
     /** A borrowed producer completion never runs source receive code inline. */
@@ -11508,6 +11541,8 @@ public final class ActorRuntime implements AutoCloseable {
                 new ActorSupervisorControlLane(dispatcherConfig.maxActors());
         private final AtomicLong supervisorFairnessYields = new AtomicLong();
         private int consecutiveSupervisorControls;
+        // Guarded by lifecycleLock. Never run the snapshot callback under it.
+        private boolean freezingCheckpoint;
         private final Set<OresFuture<?>> pendingOperations = ConcurrentHashMap.newKeySet();
         /** Bounded async-close Future receipts admitted only by cleanup Tasks. */
         private int pendingCleanupFutures;

@@ -29,7 +29,7 @@ final class ReceiveFrames<M> {
     private long processed = -1;
     private Frame<M> current;
 
-    enum Decision { CAPTURE, CANCELLED, TIMED_OUT, TIMER_FAILED }
+    enum Decision { CAPTURE, CANCELLED, TIMED_OUT, TIMER_FAILED, OWNERSHIP_BUSY }
 
     static final class Busy extends IllegalStateException {
         Busy() { super("checkpoint or upgrade already pending"); }
