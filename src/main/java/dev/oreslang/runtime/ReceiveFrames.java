@@ -29,13 +29,48 @@ final class ReceiveFrames<M> {
     private long processed = -1;
     private Frame<M> current;
 
+    // The requesting frame retains its permit and its gap in drain accounting.
+    // Only the owning carrier polls after a successful envelope return.
+    private ActorReceiveAdmission.Wake checkpoint;
+    private Runnable freeze;
+    private boolean dispatched;
+
+    void requestCheckpoint(long generation, long sequence, Runnable capture) {
+        java.util.Objects.requireNonNull(capture);
+        if (checkpoint != null) throw new IllegalStateException("checkpoint already pending");
+        checkpoint = suspend(generation, sequence);
+        freeze = capture;
+    }
+
+    ActorReceiveAdmission.Wake pollCheckpoint() {
+        if (checkpoint == null || dispatched || live.size() != 1) return null;
+        dispatched = true;
+        return checkpoint;
+    }
+
+    Runnable takeCapture(ActorReceiveAdmission.Wake wake) {
+        if (checkpoint == null || checkpoint != wake) return null;
+        var frame = live.get(wake.sequence);
+        if (!dispatched || frame == null || frame.parked || freeze == null)
+            throw new IllegalStateException("invalid checkpoint wake");
+        var action = freeze;
+        freeze = null;
+        return action;
+    }
+
+    private void clearCheckpoint() {
+        checkpoint = null;
+        freeze = null;
+        dispatched = false;
+    }
+
     ReceiveFrames(int limit) {
         if (limit <= 0) throw new IllegalArgumentException("invalid DATA frame capacity");
         this.limit = limit;
     }
 
     int limit() { return limit; }
-    boolean available() { return live.size() + gaps.size() < limit; }
+    boolean available() { return checkpoint == null && live.size() + gaps.size() < limit; }
     boolean empty() { return live.isEmpty() && gaps.isEmpty(); }
     boolean suspended() { return waiting != 0; }
     boolean parked(long sequence) {
@@ -106,11 +141,13 @@ final class ReceiveFrames<M> {
             throw new IllegalStateException("unaccounted DATA retirement");
         frame.permit.close();
         live.remove(sequence);
+        if (checkpoint != null && checkpoint.sequence == sequence) clearCheckpoint();
     }
 
     /** Called only after physical quiescence, including STOP cleanup. */
     void retireAll() {
         for (var frame : live.values()) frame.permit.close();
+        clearCheckpoint();
         live.clear();
         gaps.clear();
         waiting = 0;

@@ -7,6 +7,62 @@ import java.util.function.BooleanSupplier;
 
 final class ReceiveSchedulerTest {
     @org.junit.jupiter.api.Test
+    void selfCheckpointWaitsForPeersButKeepsItsOwnPermit() {
+        for (int window : new int[]{1, 4}) {
+            var gate = ActorReceiveAdmission.concurrent(1, window);
+            var frames = new ReceiveFrames<Integer>(window);
+            var count = new AtomicInteger();
+            for (int cycle = 0; cycle < 1000; cycle++) {
+                long sequence = (long) cycle * (window == 1 ? 1 : 2);
+                if (window > 1) {
+                    frames.enter(sequence, 1, gate, 1);
+                    var peer = frames.suspend(1, sequence);
+                    frames.returned(sequence);
+                    frames.enter(sequence + 1, 2, gate, 1);
+                    frames.requestCheckpoint(1, sequence + 1, count::incrementAndGet);
+                    frames.returned(sequence + 1);
+                    check(!frames.available() && frames.pollCheckpoint() == null);
+                    check(frames.claim(peer) && frames.consume(peer));
+                    check(frames.takeCapture(peer) == null);
+                    check(frames.account(sequence) == sequence && frames.pollCheckpoint() == null);
+                    frames.retire(sequence++);
+                } else {
+                    frames.enter(sequence, 1, gate, 1);
+                    frames.requestCheckpoint(1, sequence, count::incrementAndGet);
+                    frames.returned(sequence);
+                }
+                var wake = frames.pollCheckpoint();
+                check(wake != null && frames.pollCheckpoint() == null);
+                check(frames.claim(wake) && !frames.claim(wake));
+                check(frames.consume(wake) && !frames.consume(wake));
+                check(!frames.available() && gate.activeReceives() == 1);
+                frames.takeCapture(wake).run();
+                check(count.get() == cycle + 1 && frames.account(sequence) == sequence);
+                check(!frames.available());
+                frames.retire(sequence);
+                check(frames.available() && frames.empty() && gate.activeReceives() == 0);
+                check(!frames.claim(wake));
+            }
+            gate.close();
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    void stopDiscardsClaimedCheckpoint() {
+        var frames = new ReceiveFrames<Integer>(1);
+        var gate = ActorReceiveAdmission.serial(1);
+        frames.enter(0, 1, gate, 1);
+        frames.requestCheckpoint(1, 0, () -> { throw new AssertionError(); });
+        frames.returned(0);
+        var wake = frames.pollCheckpoint();
+        check(frames.claim(wake));
+        gate.fence();
+        frames.retireAll();
+        check(!frames.consume(wake) && frames.takeCapture(wake) == null);
+        gate.close();
+    }
+
+    @org.junit.jupiter.api.Test
     void captureDrainsOneActorWithoutOccupyingTheCarrier() throws Exception {
         var gate = ActorReceiveAdmission.concurrent(1, 3);
         var other = ActorReceiveAdmission.serial(2);
@@ -407,6 +463,48 @@ final class ReceiveSchedulerTest {
             check(received.get() == 4 && !all.isDone());
             check(last.completeFromRuntime(3));
             all.get(10, TimeUnit.SECONDS);
+        }
+    }
+    @org.junit.jupiter.api.Test
+    void actorCellSelfCheckpointRunsBeforeNextData() throws Exception {
+        for (boolean concurrent : new boolean[]{false, true}) {
+            try (var runtime = new ActorRuntime()) {
+                var peer = new OresFuture<Integer>();
+                var phase = new AtomicInteger();
+                ActorRuntime.Behavior<Integer> handler = (message, ctx) -> {
+                    if (message == 0) {
+                        runtime.suspendCurrentUserMailboxUntil(peer);
+                    } else if (message == 1) {
+                        runtime.checkpointCurrentReceive(() -> {
+                            check(!concurrent || peer.isDone());
+                            check(phase.compareAndSet(1, 2));
+                        });
+                        check(phase.compareAndSet(0, 1));
+                    } else {
+                        check(phase.compareAndSet(2, 3));
+                    }
+                };
+                var ref = runtime.<Integer>spawnShared(() -> {
+                    if (!concurrent) return handler;
+                    return new ActorRuntime.IndependentReceives<Integer>() {
+                        @Override public int receiveWindow() { return 4; }
+                        @Override public void onMessage(Integer m, ActorRuntime.ActorContext<Integer> ctx) throws Exception {
+                            handler.onMessage(m, ctx);
+                        }
+                    };
+                });
+                if (concurrent) ref.send(0);
+                ref.send(1);
+                ref.send(2);
+                var all = ref.drain();
+                if (concurrent) {
+                    until(() -> phase.get() == 1);
+                    check(!all.isDone());
+                    check(peer.completeFromRuntime(0));
+                }
+                all.get(10, TimeUnit.SECONDS);
+                check(phase.get() == 3);
+            }
         }
     }
 }

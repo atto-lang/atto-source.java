@@ -4666,6 +4666,26 @@ public final class ActorRuntime implements AutoCloseable {
         });
     }
 
+    /**
+     * Trusted host tail operation. Return immediately from onMessage after
+     * requesting it. Freeze only detached state on the owning carrier, with
+     * no I/O, suspension or non-DATA loans. A thrown failure fails the actor.
+     * Capturing an image does not acknowledge durable publication.
+     */
+    void checkpointCurrentReceive(Runnable freeze) {
+        requireCallerRuntimeAffinity("checkpoint current actor receive");
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || !cell.trustedFactory || cell.kind != ActorKind.SHARED
+                || cell.policy.adversarial() || cell.codeActorType != null)
+            throw new SecurityException("checkpoint requires a trusted shared host receive");
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
+            var mail = cell.receives.mail();
+            if (mail == null) throw new IllegalStateException("checkpoint requires DATA");
+            cell.receives.requestCheckpoint(cell.codeGeneration, mail.sequence(), freeze);
+        }
+    }
+
     /** A borrowed producer completion never runs source receive code inline. */
     private void resumeSuspendedReceiveFromFuture(
             ActorCell<?> cell, ActorReceiveAdmission.Wake wake, Throwable failure) {
@@ -4674,9 +4694,11 @@ public final class ActorRuntime implements AutoCloseable {
         }
         if (!enqueueContinuation(cell, wake.generation, () -> {
             long completedSequence;
+            Runnable capture;
             synchronized (cell.lifecycleLock) {
                 if (!cell.matchesReceiveLocked(wake) || !cell.receives.consume(wake)) return;
                 completedSequence = wake.sequence;
+                capture = cell.receives.takeCapture(wake);
                 // Waking a suspended receive does NOT retire its logical
                 // invocation. Completion accounting and all synchronous
                 // observer notifications must finish before the DATA permit
@@ -4696,6 +4718,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (completedSequence < 0) {
                 throw new IllegalStateException("source receive lost pending mail sequence");
             }
+            if (capture != null) capture.run();
             cell.markMessageProcessed(completedSequence);
             synchronized (cell.lifecycleLock) {
                 // Only a successful terminal completion releases the permit.
@@ -13604,6 +13627,15 @@ public final class ActorRuntime implements AutoCloseable {
                             // leaves this permit owned by fail-stop cleanup.
                             receives.retire(envelope.sequence());
                         }
+                    }
+                    // Ready only after the caller returned and all other DATA
+                    // frames physically retired. Use the regular fenced lane.
+                    ActorReceiveAdmission.Wake checkpoint;
+                    synchronized (lifecycleLock) {
+                        checkpoint = stopped.get() ? null : receives.pollCheckpoint();
+                    }
+                    if (checkpoint != null) {
+                        resumeSuspendedReceiveFromFuture(this, checkpoint, null);
                     }
                     processed++;
 
