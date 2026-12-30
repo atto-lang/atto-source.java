@@ -90,7 +90,7 @@ final class CpuTaskLanguageTest {
                           pub let int value = 1;
                         end
                         pub async fnc main(): void {
-                          let original = new Box();
+                          val original = new Box();
                           let Future<int> t = cpu task {
                             original.value = 99;
                             return original.value;
@@ -105,6 +105,23 @@ final class CpuTaskLanguageTest {
                 failure::getMessage);
     }
 
+    @Test void movedMutableObjectIsUsableOnlyInsideTask() throws Exception {
+        assertEquals("99", run("""
+                define class Box as
+                  pub let int value = 1;
+                end
+                pub async fnc main(): void {
+                  val original = new Box();
+                  val Future<int> t = cpu task {
+                    original.value = 99;
+                    return original.value;
+                  };
+                  stdio.stdout.write(await t);
+                  return;
+                }
+                """));
+    }
+
     @Test void taskCannotCaptureALiveMutexGuard() {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
@@ -113,11 +130,11 @@ final class CpuTaskLanguageTest {
                         end
                         pub async fnc main(): void {
                           val mutex = Mutex.new(new Box());
-                          val guard = mutex.lock();
+                          val lock_guard = mutex.lock();
                           let Future<int> t = cpu task {
-                            return guard.value;
+                            return lock_guard.value;
                           };
-                          guard.release();
+                          lock_guard.release();
                           stdio.stdout.write(await t);
                           return;
                         }

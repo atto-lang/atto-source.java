@@ -1,0 +1,60 @@
+name: CBC affine normal admission (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/Cbc*.java'
+      - 'src/main/java/dev/oreslang/compiler/AffineDropPlan*.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcNormalCfgV1Probe.java'
+      - 'src/test/java/dev/oreslang/compiler/CbcAffinePlanBridgeV1Test.java'
+      - 'formal/CbcNormalJoinV1.smt2'
+      - '.github/workflows/cbc-affine-normal-admission-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head projection probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/cbc-normal" src/main/java/dev/oreslang/compiler/CbcOwnershipMirV1.java src/main/java/dev/oreslang/compiler/CbcCheckedExitMirV1.java src/main/java/dev/oreslang/compiler/CbcNominalExitMirV1.java src/main/java/dev/oreslang/compiler/CbcNormalCfgV1.java src/test/java/dev/oreslang/compiler/CbcNormalCfgV1Probe.java
+          java -Xmx256m -cp "$RUNNER_TEMP/cbc-normal" dev.oreslang.compiler.CbcNormalCfgV1Probe | grep -Fx 'CBC_NORMAL_CFG_PASS cases=4096 positive=27 negative=4069 controls=6'
+          git diff --exit-code HEAD --
+      - name: Replay 256-slot normal-join proof
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf 'unsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          z3 formal/CbcNormalJoinV1.smt2 > "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+  source-facade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Exact-head source facade and affine ownership regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          mvn -B -Dtest=CbcAffinePlanBridgeV1Test,AffineDropPlanV1Test,AffineDropCfgAuditV1Test -Dsurefire.failIfNoSpecifiedTests=true test
+          git diff --exit-code HEAD --

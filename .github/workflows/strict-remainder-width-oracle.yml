@@ -1,0 +1,52 @@
+name: Strict remainder width helper differential
+on:
+  pull_request:
+    paths:
+      - 'formal/StrictRemainderWidthOracle.java'
+      - 'src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java'
+      - '.github/workflows/strict-remainder-width-oracle.yml'
+permissions:
+  contents: read
+jobs:
+  oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Exact source helper and independent arithmetic oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git write-tree)" = "$tree"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          source=src/main/java/dev/oreslang/runtime/StrictIntegerArithmetic.java
+          oracle=formal/StrictRemainderWidthOracle.java
+          test "$(git hash-object "$source")" = 78dd287d195d789ada397701b1de48e4a310bdf9
+          test "$(git hash-object "$oracle")" = 9089fd92c8cbb65868a6ac4f430001e3e2713f7f
+          output="$(mktemp -d)"
+          javac --release 21 -Xlint:all -Werror -d "$output" "$source" "$oracle"
+          expected='STRICT_REM_MOD_ORACLE_PASS pairs=165520 traps=544 remMutants=81208 modMutants=81208'
+          for mode in normal interpreter; do
+            args=()
+            if [ "$mode" = interpreter ]; then args=(-Xint); fi
+            actual="$(timeout 90s java "${args[@]}" -cp "$output" StrictRemainderWidthOracle)"
+            printf '%s: %s\n' "$mode" "$actual"
+            test "$actual" = "$expected"
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$tree"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'HOST_HELPER_ONLY_NOT_GUEST_AOT'

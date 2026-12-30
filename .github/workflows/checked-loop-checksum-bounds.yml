@@ -1,0 +1,32 @@
+name: Checked loop checksum mathematical bounds
+on:
+  pull_request:
+    paths:
+      - 'formal/CheckedLoopAllocationBounds.smt2'
+      - '.github/workflows/checked-loop-checksum-bounds.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact mathematical reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/CheckedLoopAllocationBounds.smt2)" = 6a432e1f82b7584f05b86e1575b7803d07124942
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 90s z3 formal/CheckedLoopAllocationBounds.smt2 | paste -sd ' ' -)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'unsat unsat unsat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"

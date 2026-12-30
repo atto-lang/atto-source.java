@@ -5,9 +5,6 @@ define module testing as
 // Compiler/runtime hosts execute ordinary Oreslang; test definitions,
 // assertions, filtering, reporting, and failure policy live here.
 
-type TestBody = () => TestOutcome;
-type IntProperty = (int) => TestOutcome;
-
 pub define class TestOutcome as
   pub val bool passed;
   pub val String message;
@@ -15,7 +12,7 @@ end
 
 pub define class TestCase as
   pub val String name;
-  pub val TestBody body;
+  pub val () => TestOutcome body;
   pub val bool skipped;
   pub val String skip_reason;
 end
@@ -137,7 +134,7 @@ fnc emit_status(String status, String full_name, String detail, bool machine): v
   return;
 }
 
-fnc emit_summary(&RunSummary summary, bool machine): void {
+fnc emit_summary(borrow RunSummary summary, bool machine): void {
   let int total = summary.total;
   let int passed_count = summary.passed;
   let int failed_count = summary.failed;
@@ -176,7 +173,7 @@ fnc emit_summary(&RunSummary summary, bool machine): void {
   return;
 }
 
-pub fnc run_suite(&TestSuite suite, &TestOptions options): RunSummary {
+pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummary {
   let int total = 0;
   let int passed_count = 0;
   let int failed_count = 0;
@@ -184,12 +181,19 @@ pub fnc run_suite(&TestSuite suite, &TestOptions options): RunSummary {
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
   let String suite_name = suite.name;
-  let List<TestCase> tests = suite.tests;
   let String only = options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;
 
-  for const test_case of tests do
+  // The suite remains the owner of its non-Copy test collection. Each
+  // case is a lexical read loan, never an owned projection of the suite.
+  let int case_index = 0;
+  loop {
+    if case_index >= suite.tests.size {
+      break;
+    } fi
+    val TestCase test_case = borrow! suite.tests[case_index];
+    case_index = case_index + 1;
     let String full_name = suite_name + "/" + test_case.name;
 
     if !selected(full_name, only); do
@@ -222,11 +226,11 @@ pub fnc run_suite(&TestSuite suite, &TestOptions options): RunSummary {
           skipped_count,
           filtered_count
         );
-        emit_summary(&early, machine);
+        emit_summary(rt borrow early, machine);
         return early;
       fi
     fi
-  done
+  }
 
   let RunSummary summary = new RunSummary(
     total,
@@ -235,11 +239,11 @@ pub fnc run_suite(&TestSuite suite, &TestOptions options): RunSummary {
     skipped_count,
     filtered_count
   );
-  emit_summary(&summary, machine);
+  emit_summary(rt borrow summary, machine);
   return summary;
 }
 
-pub fnc require_success(&RunSummary summary): void {
+pub fnc require_success(borrow RunSummary summary): void {
   let int failed_count = summary.failed;
   if failed_count > 0; do
     val Result<bool, String> failure = Err("one or more Oreslang tests failed");
@@ -248,12 +252,24 @@ pub fnc require_success(&RunSummary summary): void {
   return;
 }
 
+// Owned entrypoint for linked callers until the linked lifetime ABI is qualified.
+// The suite and options are consumed at the import boundary; ordinary
+// borrow checks still apply to the module-local implementation.
+pub fnc run_suite_owned(TestSuite suite, TestOptions options): RunSummary {
+  return run_suite(rt borrow suite, rt borrow options);
+}
+
+pub fnc require_success_owned(RunSummary summary): void {
+  require_success(rt borrow summary);
+  return;
+}
+
 // Deterministic table/property helper. The caller owns the exact cases,
 // which makes failures reproducible by construction.
 pub fnc check_int_cases(
   String property_name,
   List<int> cases,
-  IntProperty property
+  (int) => TestOutcome property
 ): TestOutcome {
   for const value of cases do
     let TestOutcome outcome = property(value);
@@ -266,6 +282,62 @@ pub fnc check_int_cases(
     fi
   done
 
+  return pass();
+}
+
+
+// Seeded, bounded integer fuzz/property helper. This is an explicit opt-in
+// native property API, not automatic coverage-guided corpus fuzzing.
+// The LCG product fits signed 64-bit because state < 2147483647.
+pub fnc check_fuzz_int_cases(
+  String property_name,
+  int seed,
+  int samples,
+  (int) => TestOutcome property
+): TestOutcome {
+  if samples < 1 || samples > 4096; do
+    return fail("fuzz samples must be between 1 and 4096");
+  fi
+
+  let int state = Integer.rem(seed, 2147483646);
+  if state < 0; do
+    state = 0 - state;
+  fi
+  state = state + 1;
+
+  let int index = 0;
+  loop {
+    if index >= samples {
+      break;
+    } fi
+
+    state = Integer.rem(state * 48271, 2147483647);
+    let int generated = (Integer.rem(state, 200001)) - 100000;
+    let TestOutcome outcome = property(generated);
+
+    if !outcome.passed; do
+      // Try to minimize toward zero. A property must be deterministic and
+      // side-effect-free for this shrink to be a useful reproduction.
+      // Bounded, deterministic candidate reduction. Integer / would
+      // produce float in Oreslang, so use an integer remainder instead.
+      let int reduced = Integer.rem(generated, 10);
+      if reduced != generated; do
+        let TestOutcome smaller = property(reduced);
+        if !smaller.passed; do
+          outcome = smaller;
+        fi
+      fi
+      let TestOutcome zero_case = property(0);
+      if !zero_case.passed; do
+        outcome = zero_case;
+      fi
+      if outcome.message == ""; do
+        return fail("fuzz property failed: " + property_name);
+      fi
+      return outcome;
+    fi
+    index = index + 1;
+  }
   return pass();
 }
 

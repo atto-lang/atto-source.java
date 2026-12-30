@@ -1,0 +1,31 @@
+name: Abstract actor generation ABI lifecycle
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorGenerationAbiLifecycleReference.mjs'
+      - '.github/workflows/actor-generation-abi-lifecycle-reference.yml'
+  push:
+    branches: ['proof/actor-generation-abi-lifecycle-524-20261202']
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind exact source and replay bounded abstract model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test "$(git hash-object formal/ActorGenerationAbiLifecycleReference.mjs)" = 38cc3f2bbbb507255d82a4dc1a1069c1ca6337ce
+          node --version
+          node formal/ActorGenerationAbiLifecycleReference.mjs | tee "$RUNNER_TEMP/lifecycle-reference.log"
+          grep -Fx 'ACTOR_GENERATION_ABI_LIFECYCLE_PASS' "$RUNNER_TEMP/lifecycle-reference.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

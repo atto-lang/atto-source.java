@@ -1,0 +1,38 @@
+name: Java continuation ledger bounded refinement
+on:
+  pull_request:
+    paths: ['verification/ContinuationLedgerRefinement.java','src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java','.github/workflows/continuation-ledger-refinement.yml']
+  push:
+    paths: ['verification/ContinuationLedgerRefinement.java','src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java','.github/workflows/continuation-ledger-refinement.yml']
+permissions:
+  contents: read
+jobs:
+  ledger:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile production ledger and compare exact bounded model counts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/ContinuationLedgerRefinement.java)" = 6f6735e09a5a672b3ebfc96b10d267ac43ad555c
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java)" = 36cda2410ef465e9c005a82f209c929e8afe1989
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java verification/ContinuationLedgerRefinement.java
+          for mode in interpreted tiered; do
+            flags=(-Xint)
+            if [ "$mode" = tiered ]; then flags=(); fi
+            timeout 120 java "${flags[@]}" -cp "$RUNNER_TEMP/classes" dev.oreslang.runtime.ContinuationLedgerRefinement > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
+            test ! -s "$RUNNER_TEMP/$mode.err"
+            cat "$RUNNER_TEMP/$mode.out"
+            printf '%s\n' 'JAVA_LEDGER_PASS profile=0 words=38416 steps=153664 calls=87808 accepted=43650 denied=10386 executed=4884 discarded=5724 replay=606 post_stop_cleanup=276' 'JAVA_LEDGER_PASS profile=1 words=38416 steps=153664 calls=87808 accepted=5884 denied=15316 executed=15377 discarded=20703 replay=4288 post_stop_cleanup=833' 'JAVA_LEDGER_PASS profile=2 words=38416 steps=153664 calls=87808 accepted=3292 denied=18268 executed=8109 discarded=27627 replay=4280 post_stop_cleanup=8109' 'JAVA_LEDGER_QUARANTINE_PASS cases=1' | diff - "$RUNNER_TEMP/$mode.out"
+          done
+          git diff --exit-code HEAD --

@@ -54,6 +54,22 @@ public final class AsyncNativeIo implements AutoCloseable {
     private final ConcurrentHashMap<ActorRuntime.ActorId, Integer> actorOperations =
             new ConcurrentHashMap<>();
     private volatile Consumer<ActorRuntime.ActorId> actorLoanRetired = ignored -> { };
+    // Bound by the context before actor publication. Root and CONTROL work
+    // retain the existing physical loan protocol.
+    private volatile ActorRuntime physicalReceiptRuntime;
+
+    synchronized void bindActorPhysicalReceipts(ActorRuntime runtime) {
+        Objects.requireNonNull(runtime);
+        if (closed || physicalReceiptRuntime != null || !pending.isEmpty() || !controls.isEmpty())
+            throw new IllegalStateException("native receipt runtime already active");
+        physicalReceiptRuntime = runtime;
+    }
+
+    private void finishActorReceipt(Consumer<Throwable> receipt) {
+        if (receipt == null) return;
+        try { receipt.accept(incompleteReceipt); }
+        catch (RuntimeException | Error failure) { recordIncomplete(failure); }
+    }
     private final AtomicLong nextResourceGeneration = new AtomicLong();
     private final AtomicLong nextLoanGeneration = new AtomicLong();
     private final ThreadLocal<ActorRuntime.ActorId> currentOperationActor = new ThreadLocal<>();
@@ -142,11 +158,18 @@ public final class AsyncNativeIo implements AutoCloseable {
             throw new RejectedExecutionException(
                     "native resource is closed, unregistered or shutdown-sealed");
         }
+        // Reserve the nonwrapping receipt identity before mutating any
+        // resource/actor loan counts. Exhaustion is a rejected admission,
+        // not a physical loan that has no completion receipt.
+        if (nextLoanGeneration.get() == Long.MAX_VALUE) {
+            throw new RejectedExecutionException("native I/O loan generation exhausted");
+        }
+        long generation = nextLoanGeneration.incrementAndGet();
         ActorRuntime.ActorId actorId = currentOwnerActor();
         state.active++;
         incrementActorOperationLocked(actorId);
         return new IoLoan(state, new IoLoanIdentity(
-                state.generation, nextLoanGeneration.incrementAndGet(), actorId));
+                state.generation, generation, actorId));
     }
 
     int outstandingActorOperations(ActorRuntime.ActorId id) {
@@ -230,48 +253,147 @@ public final class AsyncNativeIo implements AutoCloseable {
         return submit(operation, work);
     }
 
-    public <T> OresFuture<T> submitClose(OresContext context, Callable<T> work) {
-        context.requireCapability(IsolatePolicy.Capability.NETWORK, "socket.close_async");
-        return submitControl("socket.close_async", work);
+    public <T> OresFuture<T> submitClose(
+            OresContext context, String operation, Callable<T> work) {
+        context.requireCapability(IsolatePolicy.Capability.NETWORK, operation);
+        return submitControl(operation, work);
     }
 
-    synchronized <T> OresFuture<T> submitControl(String operation, Callable<T> work) {
-        return admit(operation, work, controls, CONTROL_CAPACITY, controlWorkers);
+    <T> OresFuture<T> submitControl(String operation, Callable<T> work) {
+        return admit(operation, work, controls, CONTROL_CAPACITY,
+                controlWorkers, null, null);
     }
 
-    synchronized <T> OresFuture<T> submit(String operation, Callable<T> work) {
-        return admit(operation, work, pending, capacity, workers);
+    /**
+     * Host-only physical-retirement callback. Unlike an OresFuture terminal
+     * callback, this runs AFTER all completion subscribers and the worker's
+     * actor loan/operation have physically retired. Never call guest code.
+     * A never-admitted/never-started CONTROL task has NO retirement receipt.
+     */
+    <T> OresFuture<T> submitControlWithRetirementHook(
+            String operation, Callable<T> work, Runnable onPhysicallyRetired) {
+        Objects.requireNonNull(onPhysicallyRetired);
+        return admit(operation, work, controls, CONTROL_CAPACITY,
+                controlWorkers, null, onPhysicallyRetired);
+    }
+
+    <T> OresFuture<T> submit(String operation, Callable<T> work) {
+        return admit(operation, work, pending, capacity, workers, null, null);
+    }
+
+    /**
+     * Host-only notification after admitted data work and its terminal
+     * subscribers drain and its admission/actor accounting is retired.
+     * Future completion alone does not release an admission slot.
+     * Never invoke guest code; no receipt is issued for never-started work.
+     */
+    <T> OresFuture<T> submitWithRetirementHook(
+            String operation, Callable<T> work, Runnable onPhysicallyRetired) {
+        Objects.requireNonNull(onPhysicallyRetired);
+        return admit(operation, work, pending, capacity,
+                workers, null, onPhysicallyRetired);
+    }
+
+
+    /**
+     * Internal physical I/O admission hook. The callback runs exactly once
+     * only if the operation provably never entered its worker. It runs outside
+     * the admission monitor, must be short and nonblocking, and NEVER reports
+     * cancellation of work that started or may have written.
+     */
+    <T> OresFuture<T> submitWithNonStartHook(
+            String operation, Callable<T> work, Runnable onNeverStarted) {
+        Objects.requireNonNull(onNeverStarted);
+        return admit(operation, work, pending, capacity,
+                workers, onNeverStarted, null);
     }
 
     private <T> OresFuture<T> admit(String operation, Callable<T> work,
-            Set<Operation<?>> admitted, int limit, ThreadPoolExecutor executor) {
+            Set<Operation<?>> admitted, int limit, ThreadPoolExecutor executor,
+            Runnable onNeverStarted, Runnable onPhysicallyRetired) {
         Objects.requireNonNull(operation);
         Objects.requireNonNull(work);
         OresFuture<T> result = new OresFuture<>(() -> false, () -> { });
-        if (closed || admitted.size() >= limit) {
-            CoreLog.record(CoreLog.Level.WARN, CoreLog.ASYNC_IO_REJECTED, 1L);
-            result.failFromRuntime(new RejectedExecutionException(
-                    closed ? "I/O context closed" : "I/O admission capacity exhausted"));
-            return result;
+        RuntimeException rejected = null;
+        ActorRuntime.ActorId lastRetired = null;
+        Consumer<Throwable> physicalReceipt = null;
+        // Actor lifecycle monitor must never be acquired under the I/O monitor.
+        ActorRuntime runtime = physicalReceiptRuntime;
+        if (admitted == pending && runtime != null && ActorRuntime.currentActorRuntime() == runtime) {
+            try { physicalReceipt = runtime.enrollCurrentNativePhysicalOperation(); }
+            catch (RuntimeException denied) { rejected = denied; }
         }
-
-        Operation<T> op = new Operation<>(
-                operation, work, result, admitted,
-                ActorRuntime.currentActorId().orElse(null));
-        admitted.add(op); // Reserve before publishing work to any executor.
-        incrementActorOperationLocked(op.admittedActor);
-        long queuedAt = CorePerf.start();
-        op.queuedAt = queuedAt;
+        synchronized (this) {
+            if (rejected != null) {
+                // Enrollment denied before publication; use normal non-start path.
+            } else if (closed || admitted.size() >= limit) {
+                CoreLog.record(CoreLog.Level.WARN, CoreLog.ASYNC_IO_REJECTED, 1L);
+                rejected = new RejectedExecutionException(
+                        closed ? "I/O context closed" : "I/O admission capacity exhausted");
+            } else {
+                Operation<T> op = new Operation<>(
+                        operation, work, result, admitted,
+                        ActorRuntime.currentActorId().orElse(null),
+                        onNeverStarted, onPhysicallyRetired, physicalReceipt);
+                admitted.add(op); // Reserve before publishing work to any executor.
+                incrementActorOperationLocked(op.admittedActor);
+                op.queuedAt = CorePerf.start();
+                try {
+                    executor.execute(op);
+                } catch (RuntimeException failure) {
+                    CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
+                    // An executor may enqueue/start a runnable and then throw.
+                    // Only ADMITTED -> CANCELLED_BEFORE_START proves that no
+                    // worker can still touch actor-owned state. If RUNNING
+                    // already won the claim, the physical operation must own
+                    // its Future, loan and final completion notification.
+                    if (op.state.compareAndSet(
+                            OperationState.ADMITTED, OperationState.CANCELLED_BEFORE_START)) {
+                        admitted.remove(op);
+                        lastRetired = decrementActorOperationLocked(op.admittedActor);
+                        rejected = failure;
+                    }
+                }
+            }
+        }
+        // Never invoke Future subscribers or actor-finalization callbacks
+        // under the native I/O admission lock. Their callbacks may reenter
+        // actor shutdown and would otherwise deadlock or expose a partial
+        // receipt. A genuine post-entry submitter failure leaves the worker
+        // solely responsible for this Future's physical completion.
         try {
-            executor.execute(op);
-        } catch (RuntimeException failure) {
-            // Rejected admission never owns a worker or physical resource.
-            admitted.remove(op);
-            decrementActorOperationLocked(op.admittedActor);
-            CoreLog.record(CoreLog.Level.ERROR, CoreLog.ASYNC_IO_REJECTED, 1L);
-            result.failFromRuntime(failure);
+            if (rejected != null) {
+                // Rejection proves the operation never entered a worker.
+                try {
+                    notifyNeverStarted(onNeverStarted);
+                } finally {
+                    result.failFromRuntime(rejected);
+                }
+            }
+        } catch (RuntimeException | Error notificationFailure) {
+            recordIncomplete(notificationFailure);
+            throw notificationFailure;
+        } finally {
+            notifyActorRetirement(lastRetired);
+            if (rejected != null) finishActorReceipt(physicalReceipt);
         }
         return result;
+    }
+
+    private void notifyNeverStarted(Runnable callback) {
+        if (callback == null) return;
+        try {
+            callback.run();
+        } catch (RuntimeException | Error failure) {
+            recordIncomplete(failure);
+            throw failure;
+        }
+    }
+
+    /** For post-seal registration failure: a retained handle is owned by
+     * the quarantined I/O context and must not be closed by its creator. */
+    synchronized boolean retainsRegisteredResource(AutoCloseable resource) {
+        return resourceLoans.containsKey(resource);
     }
 
     private final class Operation<T> implements Runnable {
@@ -280,17 +402,25 @@ public final class AsyncNativeIo implements AutoCloseable {
         private final OresFuture<T> completion;
         private final Set<Operation<?>> owner;
         private final ActorRuntime.ActorId admittedActor;
+        private final Runnable onNeverStarted;
+        private final Runnable onPhysicallyRetired;
+        private final Consumer<Throwable> physicalReceipt;
         private final AtomicReference<OperationState> state =
                 new AtomicReference<>(OperationState.ADMITTED);
         private long queuedAt;
 
         private Operation(String operation, Callable<T> work, OresFuture<T> completion,
-                Set<Operation<?>> owner, ActorRuntime.ActorId admittedActor) {
+                Set<Operation<?>> owner, ActorRuntime.ActorId admittedActor,
+                Runnable onNeverStarted, Runnable onPhysicallyRetired,
+                Consumer<Throwable> physicalReceipt) {
+            this.physicalReceipt = physicalReceipt;
             this.operation = operation;
             this.work = work;
             this.completion = completion;
             this.owner = owner;
             this.admittedActor = admittedActor;
+            this.onNeverStarted = onNeverStarted;
+            this.onPhysicallyRetired = onPhysicallyRetired;
         }
 
         @Override public void run() {
@@ -333,8 +463,26 @@ public final class AsyncNativeIo implements AutoCloseable {
                     retireDeferredUnregisterLocked();
                     AsyncNativeIo.this.notifyAll();
                 }
-                executingWorker.remove();
-                notifyActorRetirement(retireActor);
+                // Retirement hooks still execute on this physical worker.
+                // Keep the self-join fence armed through notification and settlement.
+                try {
+                    notifyActorRetirement(retireActor);
+                    if (onPhysicallyRetired != null) {
+                        try {
+                            onPhysicallyRetired.run();
+                        } catch (RuntimeException | Error callbackFailure) {
+                            recordIncomplete(callbackFailure);
+                            // An unverified callback must quarantine the context
+                            // rather than convert a file close to an ACK.
+                        }
+                    }
+                    // Keep the exact actor receipt through the existing native
+                    // retirement hook, even after the old aggregate count is zero.
+                    // No native work or actor-owned subscriber runs after this.
+                    finishActorReceipt(physicalReceipt);
+                } finally {
+                    executingWorker.remove();
+                }
             }
             if (failure instanceof VirtualMachineError fatal) throw fatal;
             if (failure instanceof ThreadDeath fatal) throw fatal;
@@ -344,25 +492,42 @@ public final class AsyncNativeIo implements AutoCloseable {
         private void cancelledBeforeStart(Throwable failure) {
             if (!state.compareAndSet(OperationState.ADMITTED,
                     OperationState.CANCELLED_BEFORE_START)) return;
+            // Only the ADMITTED -> CANCELLED_BEFORE_START winner knows
+            // a worker never began. A failed hook quarantines this context
+            // (recordIncomplete) but must not strand the Future's settlement.
+            try {
+                notifyNeverStarted(onNeverStarted);
+            } catch (RuntimeException | Error hookFailure) {
+                // already recorded as incomplete
+            }
             // A Future terminal subscriber may block indefinitely. Deliver
             // never-started cancellation from a detached host notification
             // carrier, never on the close() caller or CONTROL thread. At most
             // capacity + CONTROL_CAPACITY such notifications can be admitted.
             try {
                 Thread.ofVirtual().name("ores-native-io-discard-").start(() -> {
+                    // This detached notification is still an owner of the
+                    // queued operation until its subscribers and receipt drain.
+                    // It must not synchronously wait for its own removal.
+                    executingWorker.set(true);
                     try {
-                        completion.failFromRuntime(failure);
-                    } catch (RuntimeException | Error notificationFailure) {
-                        recordIncomplete(notificationFailure);
-                    } finally {
-                        ActorRuntime.ActorId retireActor;
-                        synchronized (AsyncNativeIo.this) {
-                            owner.remove(this);
-                            retireActor = decrementActorOperationLocked(admittedActor);
-                            retireDeferredUnregisterLocked();
-                            AsyncNativeIo.this.notifyAll();
+                        try {
+                            completion.failFromRuntime(failure);
+                        } catch (RuntimeException | Error notificationFailure) {
+                            recordIncomplete(notificationFailure);
+                        } finally {
+                            ActorRuntime.ActorId retireActor;
+                            synchronized (AsyncNativeIo.this) {
+                                owner.remove(this);
+                                retireActor = decrementActorOperationLocked(admittedActor);
+                                retireDeferredUnregisterLocked();
+                                AsyncNativeIo.this.notifyAll();
+                            }
+                            notifyActorRetirement(retireActor);
+                            finishActorReceipt(physicalReceipt);
                         }
-                        notifyActorRetirement(retireActor);
+                    } finally {
+                        executingWorker.remove();
                     }
                 });
             } catch (RuntimeException | Error startFailure) {

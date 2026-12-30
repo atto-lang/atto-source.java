@@ -1,0 +1,53 @@
+name: Java integration batch exact-head
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/java-integration-batch-20261201.yml'
+      - 'src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java'
+      - 'src/test/java/dev/oreslang/StaticSelectReturnModeAdmissionTest.java'
+      - 'tests/ecosystem-member-identity-gate-20261105.test.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify exact checkout and execute changed regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          mvn -B -ntp -Dtest=AttoCheckedI64ProfileTest,StaticSelectReturnModeAdmissionTest,CheckedQuotientProfileForwardPortTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          node --test tests/ecosystem-member-identity-gate-20261105.test.mjs
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          for (const [name, minimum] of [['AttoCheckedI64ProfileTest', 81], ['StaticSelectReturnModeAdmissionTest', 2], ['CheckedQuotientProfileForwardPortTest', 8]]) {
+            const report = fs.readFileSync('target/surefire-reports/TEST-dev.oreslang.' + name + '.xml', 'utf8');
+            const suite = report.match(/<testsuite\b[^>]*>/)?.[0];
+            assert.ok(suite, name + ': missing test suite');
+            const count = key => {
+              const match = suite.match(new RegExp('\\b' + key + '="([0-9]+)"'));
+              assert.ok(match, name + ': missing ' + key);
+              return Number(match[1]);
+            };
+            assert.ok(count('tests') >= minimum, name + ': insufficient executed tests');
+            for (const key of ['failures', 'errors', 'skipped']) assert.equal(count(key), 0, name + ': ' + key);
+            console.log(name + ': ' + count('tests') + ' tests, zero failures/errors/skips');
+          }
+          NODE

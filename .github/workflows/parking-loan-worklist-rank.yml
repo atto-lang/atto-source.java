@@ -1,0 +1,25 @@
+name: Java known-parking loan graph rank
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/types/RuntimeParkingLoanGraph.java','verification/parking-loan-worklist-rank.py','.github/workflows/parking-loan-worklist-rank.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rank:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Exercise actual Java closure and independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          git hash-object src/main/java/dev/oreslang/types/RuntimeParkingLoanGraph.java
+          python3 verification/parking-loan-worklist-rank.py

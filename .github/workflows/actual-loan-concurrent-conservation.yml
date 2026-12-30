@@ -1,0 +1,42 @@
+name: Actual host loan concurrent conservation
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
+      - 'ci/formal/ActorReadWriteLoansConcurrentMain.java'
+      - '.github/workflows/actual-loan-concurrent-conservation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
+      - 'ci/formal/ActorReadWriteLoansConcurrentMain.java'
+      - '.github/workflows/actual-loan-concurrent-conservation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile and execute actual arbiter with bounded concurrent histories
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git hash-object src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java ci/formal/ActorReadWriteLoansConcurrentMain.java
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/loan-classes" src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java ci/formal/ActorReadWriteLoansConcurrentMain.java
+          timeout 120s java -cp "$RUNNER_TEMP/loan-classes" dev.oreslang.runtime.ActorReadWriteLoansConcurrentMain | tee "$RUNNER_TEMP/loan-history.log"
+          printf '%s\n' 'ACTUAL_LOAN_CONCURRENT_HISTORIES=384 ROUNDS=128' | diff - "$RUNNER_TEMP/loan-history.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_HEAD_TREE %H %T'

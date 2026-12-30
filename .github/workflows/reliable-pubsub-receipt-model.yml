@@ -1,0 +1,35 @@
+name: RELIABLE PubSub receipt interleaving model
+on:
+  pull_request:
+    paths:
+      - 'tests/reliable-pubsub-receipt-model.mjs'
+      - 'tests/reliable-pubsub-fanout-model-v2.mjs'
+      - 'tests/reliable-pubsub-fanout-interleavings-v3.mjs'
+      - '.github/workflows/reliable-pubsub-receipt-model.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object tests/reliable-pubsub-receipt-model.mjs)" = "$(git rev-parse HEAD:tests/reliable-pubsub-receipt-model.mjs)"
+          node tests/reliable-pubsub-receipt-model.mjs | tee "$RUNNER_TEMP/pubsub-model.txt"
+          grep -Fx ATTO_RELIABLE_RECEIPT_MODEL_PASS "$RUNNER_TEMP/pubsub-model.txt"
+          test "$(git hash-object tests/reliable-pubsub-fanout-model-v2.mjs)" = "$(git rev-parse HEAD:tests/reliable-pubsub-fanout-model-v2.mjs)"
+          node tests/reliable-pubsub-fanout-model-v2.mjs | tee "$RUNNER_TEMP/pubsub-fanout-v2.txt"
+          grep -Fx ATTO_RELIABLE_FANOUT_MODEL_V2_PASS "$RUNNER_TEMP/pubsub-fanout-v2.txt"
+          test "$(git hash-object tests/reliable-pubsub-fanout-interleavings-v3.mjs)" = "$(git rev-parse HEAD:tests/reliable-pubsub-fanout-interleavings-v3.mjs)"
+          node tests/reliable-pubsub-fanout-interleavings-v3.mjs | tee "$RUNNER_TEMP/pubsub-fanout-v3.txt"
+          grep -Fx ATTO_FANOUT_INTERLEAVINGS_V3_PASS "$RUNNER_TEMP/pubsub-fanout-v3.txt"

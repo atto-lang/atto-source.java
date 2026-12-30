@@ -1,0 +1,24 @@
+name: Checked atomic i64 boundary contention (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/AtomicI64Cell.java'
+      - 'experiments/AtomicI64BoundaryContention.java'
+      - '.github/workflows/atomic-i64-boundary-contention.yml'
+permissions:
+  contents: read
+jobs:
+  boundary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and execute actual runtime primitive
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d /tmp/atomic src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64BoundaryContention.java
+          for mode in -Xint -Xmixed -Xcomp; do
+            timeout 60s java "$mode" -cp /tmp/atomic AtomicI64BoundaryContention
+          done

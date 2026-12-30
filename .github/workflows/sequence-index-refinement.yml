@@ -1,0 +1,45 @@
+name: Sequence index actual helper differential
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/SequenceIndexRefinementTest.java'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - '.github/workflows/sequence-index-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute actual production helper differential
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -P!native-thread-unix -Dtest=SequenceIndexRefinementTest,FixedCollectionWriteSafetyTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true clean test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for name,count in [('SequenceIndexRefinementTest',3),('FixedCollectionWriteSafetyTest',2)]:
+              r=ET.parse('target/surefire-reports/TEST-dev.oreslang.'+name+'.xml').getroot()
+              assert int(r.get('tests'))==count
+              assert all(r.get(k)=='0' for k in ('errors','failures','skipped'))
+              if name=='SequenceIndexRefinementTest':
+                  assert 'SEQUENCE_INDEX_DIFFERENTIAL_PASS cases=16510' in ''.join(r.itertext())
+          print('SEQUENCE_INDEX_ACTUAL_HELPER_PASS tests=5 differential=16510')
+          PY
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

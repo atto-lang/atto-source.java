@@ -1,0 +1,40 @@
+name: Deferred cancellation physical retirement gates
+on:
+  pull_request:
+    paths:
+      - 'formal/DeferredCancellationPhysicalRetirementReference.mjs'
+      - 'src/test/java/dev/oreslang/runtime/DeferredCancellationPhysicalRetirementTest.java'
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFuture.java'
+      - '.github/workflows/deferred-cancel-retirement-gates.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Execute bounded model and current JVM regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/DeferredCancellationPhysicalRetirementReference.mjs)" = 154ff987c494081700b1429e2b1a45091673a305
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/DeferredCancellationPhysicalRetirementTest.java)" = 81699081011f84e10107227255c031a416bb2921
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorMemorySliceBulkRefundRetryTest.java)" = 7f95ccc42179335b605bf4eaab45c8effeb28f89
+          node formal/DeferredCancellationPhysicalRetirementReference.mjs
+          mvn -B -ntp -Dtest=DeferredCancellationPhysicalRetirementTest,ActorMemorySliceBulkRefundRetryTest,OresSchedulerTest -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true test
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

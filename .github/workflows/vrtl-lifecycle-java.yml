@@ -1,0 +1,36 @@
+name: Virtual-device lifecycle guest (Java JVM)
+on:
+  pull_request:
+    paths:
+      - 'src/test/java/dev/oreslang/VrtlLifecycleGuestTest.java'
+      - 'src/test/resources/atto/vrtl-lifecycle/**'
+      - '.github/workflows/vrtl-lifecycle-java.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Verify exact head and fixture identity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo "SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
+          test "$(git hash-object --no-filters src/test/resources/atto/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+      - name: Compile and execute scalar guest
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=VrtlLifecycleGuestTest -DfailIfNoTests=true test
+          test -s target/surefire-reports/TEST-dev.oreslang.VrtlLifecycleGuestTest.xml

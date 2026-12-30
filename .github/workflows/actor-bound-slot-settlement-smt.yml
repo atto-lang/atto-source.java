@@ -1,0 +1,41 @@
+name: Actor bound slot settlement reference proof
+on:
+  pull_request:
+    paths:
+      - 'formal/ActorBoundSlotSettlement.smt2'
+      - 'formal/ActorBoundSlotSettlement.expected.txt'
+      - '.github/workflows/actor-bound-slot-settlement-smt.yml'
+      - 'src/test/java/dev/oreslang/runtime/ActorBoundSlotSettlementTest.java'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorBoundSlotSettlementTest.java)" = cf77052856ebb7f9345061f95ff890e6c2783dad
+          test "$(git hash-object formal/ActorBoundSlotSettlement.smt2)" = 98eabc9d897d57cf8a67f63209c0d63907213e16
+          git rev-parse HEAD HEAD^{tree}
+      - name: Install Z3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+      - name: Require all reference-model obligations and controls
+        run: |
+          set -euo pipefail
+          timeout 30s z3 -smt2 formal/ActorBoundSlotSettlement.smt2 > "$RUNNER_TEMP/slot-smt.txt"
+          cat "$RUNNER_TEMP/slot-smt.txt"
+          diff -u formal/ActorBoundSlotSettlement.expected.txt "$RUNNER_TEMP/slot-smt.txt"
+          echo 'SLOT_REFERENCE_SMT_EXECUTED invariants=8 controls=3'

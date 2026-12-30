@@ -9,15 +9,17 @@ import static dev.oreslang.parser.Token.Type.*;
 
 public final class Lexer {
     private static final Map<String, Token.Type> KEYWORDS = new HashMap<>();
+    // Bound hostile source while scanning, not only after constructing a name.
+    private static final int MAX_QUOTED_SYMBOL_UNITS = 1_024;
 
     static {
         KEYWORDS.put("define", DEFINE); KEYWORDS.put("class", CLASS); KEYWORDS.put("module", MODULE); KEYWORDS.put("contract", CONTRACT); KEYWORDS.put("conforms", CONFORMS); KEYWORDS.put("namespace", NAMESPACE);
-        KEYWORDS.put("import", IMPORT); KEYWORDS.put("from", FROM); KEYWORDS.put("as", AS);
+        KEYWORDS.put("import", IMPORT); KEYWORDS.put("export", EXPORT); KEYWORDS.put("from", FROM); KEYWORDS.put("as", AS);
         KEYWORDS.put("extends", EXTENDS); KEYWORDS.put("implements", IMPLEMENTS);
         KEYWORDS.put("try", TRY); KEYWORDS.put("catch", CATCH); KEYWORDS.put("finally", FINALLY);
-        KEYWORDS.put("end", END); KEYWORDS.put("fi", FI); KEYWORDS.put("if", IF); KEYWORDS.put("do", DO);
+        KEYWORDS.put("end", END); KEYWORDS.put("fi", FI); KEYWORDS.put("if", IF); KEYWORDS.put("ifnot", IFNOT); KEYWORDS.put("unless", UNLESS); KEYWORDS.put("guard", GUARD); KEYWORDS.put("do", DO);
         KEYWORDS.put("else", ELSE); KEYWORDS.put("then", THEN); KEYWORDS.put("new", NEW); KEYWORDS.put("spawn", SPAWN); KEYWORDS.put("stop", STOP); KEYWORDS.put("done", DONE); KEYWORDS.put("gpu", GPU); KEYWORDS.put("quantum", QUANTUM);
-        KEYWORDS.put("await", AWAIT); KEYWORDS.put("rt", RT); KEYWORDS.put("async", ASYNC); KEYWORDS.put("suspends", SUSPENDS); KEYWORDS.put("generator", GENERATOR); KEYWORDS.put("nlex", NLEX); KEYWORDS.put("trap", TRAP); KEYWORDS.put("actor", ACTOR); KEYWORDS.put("isoactor", ISOACTOR); KEYWORDS.put("def", DEF); KEYWORDS.put("fnc", FNC); KEYWORDS.put("routine", ROUTINE);
+        KEYWORDS.put("await", AWAIT); KEYWORDS.put("rt", RT); KEYWORDS.put("async", ASYNC); KEYWORDS.put("suspends", SUSPENDS); KEYWORDS.put("susp", SUSPENDS); KEYWORDS.put("generator", GENERATOR); KEYWORDS.put("nlex", NLEX); KEYWORDS.put("trap", TRAP); KEYWORDS.put("actor", ACTOR); KEYWORDS.put("isoactor", ISOACTOR); KEYWORDS.put("def", DEF); KEYWORDS.put("fnc", FNC); KEYWORDS.put("routine", ROUTINE);
         KEYWORDS.put("while", WHILE); KEYWORDS.put("for", FOR); KEYWORDS.put("of", OF); KEYWORDS.put("loop", LOOP); KEYWORDS.put("block", BLOCK); KEYWORDS.put("break", BREAK); KEYWORDS.put("continue", CONTINUE); KEYWORDS.put("yield", YIELD); KEYWORDS.put("super", SUPER); KEYWORDS.put("elseif", ELSEIF); KEYWORDS.put("elif", ELSEIF); KEYWORDS.put("switch", SWITCH); KEYWORDS.put("over", OVER); KEYWORDS.put("match", MATCH); KEYWORDS.put("matches", MATCHES); KEYWORDS.put("is", IS); KEYWORDS.put("default", DEFAULT);
         KEYWORDS.put("eq", EQ); KEYWORDS.put("neq", NEQ);
         KEYWORDS.put("nb", NB); KEYWORDS.put("select", SELECT); KEYWORDS.put("readch", READCH); KEYWORDS.put("writech", WRITECH);
@@ -25,6 +27,8 @@ public final class Lexer {
         KEYWORDS.put("type", TYPE); KEYWORDS.put("types", TYPES); KEYWORDS.put("typeof", TYPEOF); KEYWORDS.put("interface", INTERFACE); KEYWORDS.put("trait", TRAIT); KEYWORDS.put("struct", STRUCT); KEYWORDS.put("impl", IMPL); KEYWORDS.put("abstract", ABSTRACT);
         KEYWORDS.put("void", VOID); KEYWORDS.put("static", STATIC); KEYWORDS.put("pub", PUB); KEYWORDS.put("private", PRIVATE);
         KEYWORDS.put("return", RETURN); KEYWORDS.put("defer", DEFER);
+        // Future typed unsafe boundary: reserved, never a generic guest identifier.
+        KEYWORDS.put("unsafe", UNSAFE);
         // Reserved until compiler-checked typed effects and source lowering exist.
         KEYWORDS.put("throw", THROW); KEYWORDS.put("raise", RAISE);
         KEYWORDS.put("panic", PANIC); KEYWORDS.put("recover", RECOVER); KEYWORDS.put("val", VAL); KEYWORDS.put("const", CONST);
@@ -45,23 +49,38 @@ public final class Lexer {
 
     public Lexer(String source) { this.source = source == null ? "" : source; }
 
-    public List<Token> scan() {
-        // Validate ignored comments and string contents as well as tokens.
-        // Embedders can pass malformed UTF-16 without a UTF-8 file decoder.
-        for (int i = 0; i < source.length(); i++) {
-            char c = source.charAt(i);
-            if (c == '\0') throw new IllegalArgumentException("source contains NUL byte");
-            if (Character.isHighSurrogate(c)) {
-                if (++i >= source.length() || !Character.isLowSurrogate(source.charAt(i)))
-                    throw new IllegalArgumentException("source contains invalid UTF-16");
-            } else if (Character.isLowSurrogate(c)) {
-                throw new IllegalArgumentException("source contains invalid UTF-16");
-            }
-        }
+    public List<Token> scan() { return scan(false); }
+
+    // Only the dedicated SQL inspection unit uses this contextual boundary.
+    // The full source admission preflight still runs before any tokens.
+    record SqlInspectionPrefix(List<Token> tokens, int suffixStart) { }
+
+    SqlInspectionPrefix scanSqlInspectionPrefix() {
+        var prefix = scan(true);
+        return new SqlInspectionPrefix(prefix, current);
+    }
+
+    private List<Token> scan(boolean stopAtSqlInspectionSuffix) {
+        // A scan must not reuse tokens or cursors from an earlier pass.
+        // This also resets partially emitted tokens after a parser-facing error.
+        tokens.clear();
+        start = 0;
+        current = 0;
+        line = 1;
+        column = 1;
+        startColumn = 1;
+        SourceAdmissionV1.validate(source);
         while (!isAtEnd()) {
             start = current;
             startColumn = column;
+            int priorSize = tokens.size();
             scanToken();
+            if (stopAtSqlInspectionSuffix && tokens.size() == priorSize + 1
+                    && tokens.getLast().type() == IDENT
+                    && tokens.getLast().lexeme().equals("sql")
+                    && (priorSize == 0 || tokens.get(priorSize - 1).type() == END)) {
+                break;
+            }
         }
         tokens.add(new Token(EOF, "", line, column));
         return List.copyOf(tokens);
@@ -74,29 +93,47 @@ public final class Lexer {
             case '[' -> add(LBRACKET); case ']' -> add(RBRACKET); case ',' -> add(COMMA);
             case '.' -> {
                 if (match('.')) {
-                    if (!match('.')) throw error("unexpected '..'; argument spread uses '...'");
-                    add(ELLIPSIS);
+                    add(match('.') ? ELLIPSIS : RANGE_DOTS);
                 } else add(DOT);
             }
-            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : COLON); case '?' -> add(QUESTION); case '@' -> add(AT); case '`' -> template(); case '+' -> add(PLUS);
-            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> add(match('>') ? PIPE_FORWARD : PIPE); case '&' -> add(AMP);
-            case '^' -> add(CARET); case '~' -> add(TILDE);
+            case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> annotationOrPipeTemplate(); case '`' -> template(); case '+' -> add(PLUS);
+            case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
+            case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
+            case '⧖', '∂' -> add(SUSPENDS);
             case '-' -> add(match('>') ? ARROW : MINUS);
-            case '!' -> add(match('=') ? BANG_EQUAL : BANG);
+            // AttoLang !eq is a single contiguous inequality token. Use the
+            // canonical NEQ token kind so precedence and typed backend lowering
+            // are identical to the word 'neq', without a runtime rewrite.
+            // A following identifier character prevents prefix tokenization.
+            case '¬' -> add(UNICODE_NOT);
+            case '!' -> {
+                if (match('=')) add(BANG_EQUAL); // .ores legacy != remains valid
+                else if (source.startsWith("eq", current)
+                        && (current + 2 == source.length()
+                            || !isIdentPart(source.codePointAt(current + 2)))) {
+                    advance();
+                    advance();
+                    add(NEQ);
+                } else add(BANG);
+            }
             case '=' -> add(match('>') ? FAT_ARROW : match('=') ? EQUAL_EQUAL : EQUAL);
-            case '<' -> add(match('=') ? LTE : LT); case '>' -> add(match('=') ? GTE : GT);
+            case '<' -> add(match('|') ? PIPE_REVERSE : match('=') ? LTE : LT); case '>' -> add(match('=') ? GTE : GT);
             case '/' -> {
-                if (match('/')) while (peek() != '\n' && !isAtEnd()) advance();
+                if (match('/')) while (peek() != '\n' && peek() != '\r' && !isAtEnd()) advance();
                 else if (match('*')) blockComment();
                 else add(SLASH);
             }
-            case ' ', '\r', '\t' -> { }
+            case ' ', '\t', '\u000b', '\f' -> { }
+            case '\r' -> { match('\n'); newline(); }
             case '\n' -> newline();
             case '"', '\'' -> string(c);
             case '#' -> symbol();
             default -> {
                 if (isDigit(c)) number();
-                else if (isIdentStart(c)) identifier();
+                else if (isIdentStart(source.codePointAt(start))) {
+                    if (Character.isHighSurrogate(c)) advance();
+                    identifier();
+                }
                 else throw error("unexpected character '" + c + "'");
             }
         }
@@ -142,6 +179,9 @@ public final class Lexer {
                 };
             }
             value.append(ch);
+            if (value.length() > MAX_QUOTED_SYMBOL_UNITS) {
+                throw error("quoted Symbol name exceeds normalization budget");
+            }
         }
         if (isAtEnd()) throw error("unterminated quoted Symbol literal");
         advance();
@@ -162,10 +202,71 @@ public final class Lexer {
         while (depth > 0) {
             if (isAtEnd()) throw error("unterminated block comment");
             char c = advance();
-            if (c == '\n') newline();
-            else if (c == '/' && match('*')) depth++;
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+            else if (c == '/' && match('*')) {
+                if (++depth > 128) throw error("block comment nesting exceeds 128");
+            }
             else if (c == '*' && match('/')) depth--;
         }
+    }
+
+    // A narrow first slice: only unambiguous value-start contexts. In particular,
+    // GT, LBRACE and PIPE are not admission contexts: checked providers, records
+    // and lambda delimiters need parser-aware disambiguation in a later slice.
+    private boolean rawFenceValueStart() {
+        if (tokens.isEmpty()) return true;
+        return switch (tokens.get(tokens.size() - 1).type()) {
+            case EQUAL, COLON_ASSIGN, RETURN, LPAREN, COMMA -> true;
+            default -> false;
+        };
+    }
+
+    private void pipeOrRawString() {
+        int quoteOffset = rawFenceValueStart() ? RawStringFence.quoteOffset(source, start) : -1;
+        if (quoteOffset < 0) {
+            add(match('>') ? PIPE_FORWARD : PIPE);
+            return;
+        }
+        int tokenLine = line;
+        RawStringFence.Span span;
+        try {
+            span = RawStringFence.scan(source, start, quoteOffset);
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Raw payload is already source-admitted and must not be escape-decoded.
+        // Do not mark it as an ordinary quote-spelled label.
+        tokens.add(new Token(STRING, source.substring(span.payloadStart(), span.payloadEnd()),
+                tokenLine, startColumn));
+    }
+
+    private void annotationOrPipeTemplate() {
+        if (!PipeTemplateText.hasOpener(source, start)) {
+            add(AT);
+            return;
+        }
+        int tokenLine = line;
+        PipeTemplateText.TemplateSpan span;
+        try {
+            span = PipeTemplateText.scanTemplate(source, start, 0, new TemplateBoundaries.Budget());
+        } catch (IllegalArgumentException e) {
+            throw error(e.getMessage());
+        }
+        while (current < span.end()) {
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
+        }
+        // Dynamic pipe templates use the existing checked template AST path.
+        // The canonical payload is lexical data, never reinterpreted as a raw String token.
+        tokens.add(new Token(span.dynamic() ? TEMPLATE_LITERAL : STRING,
+                span.value(), tokenLine, startColumn));
     }
 
     private void template() {
@@ -173,15 +274,24 @@ public final class Lexer {
         int end = TemplateLiterals.closingBacktick(source, current);
         String contents = source.substring(start + 1, end);
         while (current <= end) {
-            if (advance() == '\n') newline();
+            char c = advance();
+            if (c == '\r') { match('\n'); newline(); }
+            else if (c == '\n') newline();
         }
         tokens.add(new Token(TEMPLATE_LITERAL, contents, tokenLine, startColumn));
     }
 
     private void string(char quote) {
+        int tokenLine = line;
         StringBuilder value = new StringBuilder();
         while (!isAtEnd() && peek() != quote) {
             char c = advance();
+            if (c == '\r') {
+                newline();
+                value.append('\r');
+                if (match('\n')) value.append('\n');
+                continue;
+            }
             if (c == '\n') { newline(); value.append('\n'); continue; }
             if (c == '\\') {
                 if (isAtEnd()) throw error("unterminated string escape");
@@ -195,7 +305,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated string");
         advance();
         validateDecodedUnicode(value, "string");
-        tokens.add(new Token(STRING, value.toString(), line, startColumn));
+        tokens.add(new Token(STRING, value.toString(), tokenLine, startColumn, quote));
     }
 
     private void validateDecodedUnicode(CharSequence value, String kind) {
@@ -227,25 +337,83 @@ public final class Lexer {
     }
 
     private void number() {
-        while (isDigit(peek()) || peek() == '_') advance();
+        // 0b / 0o / 0x integer literals (with '_' separators between digits).
+        if (source.charAt(start) == '0' && (peek() == 'b' || peek() == 'B' || peek() == 'o'
+                || peek() == 'O' || peek() == 'x' || peek() == 'X')) {
+            char mark = Character.toLowerCase(peek());
+            String allowed = mark == 'b' ? "01" : mark == 'o' ? "01234567" : "0123456789abcdefABCDEF";
+            advance();
+            if (allowed.indexOf(peek()) < 0) throw error("malformed 0" + mark + " integer literal");
+            while (allowed.indexOf(peek()) >= 0 || peek() == '_') {
+                if (peek() == '_' && allowed.indexOf(peekNext()) < 0) {
+                    throw error("malformed 0" + mark + " integer separator");
+                }
+                advance();
+            }
+            if (isIdentPart(peek())) throw error("malformed 0" + mark + " integer literal");
+            add(INT);
+            return;
+        }
+        // All decimal runs use one lexical separator rule, including actor
+        // configuration integers, floating-point fractions, imaginary
+        // literals and exponents. Never normalize malformed input in the
+        // parser or let other grammar productions admit it accidentally.
+        decimalDigits("integer");
         boolean floating = false;
         if (peek() == '.' && isDigit(peekNext())) {
-            floating = true; advance();
-            while (isDigit(peek()) || peek() == '_') advance();
+            floating = true;
+            advance();
+            decimalDigits("fractional");
         }
         if (peek() == 'e' || peek() == 'E') {
-            floating = true; advance();
+            floating = true;
+            advance();
             if (peek() == '+' || peek() == '-') advance();
             if (!isDigit(peek())) throw error("malformed exponent");
-            while (isDigit(peek()) || peek() == '_') advance();
+            decimalDigits("exponent");
         }
         if (peek() == 'i') { advance(); add(IMAG); }
         else add(floating ? FLOAT : INT);
     }
 
+    /** Called after the first digit in a run is known to exist. */
+    private void decimalDigits(String part) {
+        while (isDigit(peek()) || peek() == '_') {
+            if (peek() == '_' && !isDigit(peekNext())) {
+                throw error("malformed " + part + " separator");
+            }
+            advance();
+        }
+    }
+
+    private static boolean isBangKeyword(String text) {
+        return switch (text) {
+            case "trap", "throw", "raise", "panic", "copy", "take", "move",
+                 "borrow", "share", "mut", "pin", "drop", "pipe", "rpipe", "stop", "expand",
+                 "checkpoint", "fork", "migrate", "hibernate", "restore", "suspend", "resume", "terminate" -> true;
+            default -> false;
+        };
+    }
+
     private void identifier() {
-        while (isIdentPart(peek())) advance();
+        while (!isAtEnd() && isIdentPart(source.codePointAt(current))) {
+            int count = Character.charCount(source.codePointAt(current));
+            for (int i = 0; i < count; i++) advance();
+        }
         String text = source.substring(start, current);
+        if (text.equals("fail") && !tokens.isEmpty() && tokens.getLast().type() == RT) {
+            throw error("E_REMOVED_RT_FAIL: use typed throw! or raise!");
+        }
+        // Keep contextual bare identifiers and inequality tokens unchanged.
+        if (isBangKeyword(text)
+                && peek() == '!' && peekNext() != '='
+                && !(source.startsWith("!eq", current)
+                    && (current + 3 == source.length() || !isIdentPart(source.codePointAt(current + 3))))) {
+            int after = current + (text.equals("copy") && peekNext() == '!' ? 2 : 1);
+            if (after >= source.length() || " \t\r\n\u000b\f".indexOf(source.charAt(after)) < 0) {
+                throw error("E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword");
+            }
+        }
 
         // Both 'nb' and 'select' are already reserved, so this spelling cannot
         // change the meaning of a legal subtraction expression. Critical and
@@ -254,7 +422,7 @@ public final class Lexer {
         if (text.equals("nb") && source.startsWith("-select", current)
                 && (current + 7 == source.length()
                     || (source.charAt(current + 7) != '-'
-                        && !isIdentPart(source.charAt(current + 7))))) {
+                        && !isIdentPart(source.codePointAt(current + 7))))) {
             add(NB);
             advance(); // ASCII hyphen-minus, U+002D
             int keywordColumn = column;
@@ -262,7 +430,17 @@ public final class Lexer {
             tokens.add(new Token(SELECT, "select", line, keywordColumn));
             return;
         }
-        add(KEYWORDS.getOrDefault(text, IDENT));
+        Token.Type type = KEYWORDS.getOrDefault(text, IDENT);
+        // Bang-suffixed exceptional control and the mut alias use existing token kinds.
+        // Preserve != and !eq, and do not consume an unrelated logical-not.
+        if ((type == TRAP || type == THROW || type == RAISE || type == PANIC || type == MUT)
+                && peek() == '!' && peekNext() != '='
+                && !(source.startsWith("!eq", current)
+                    && (current + 3 == source.length()
+                        || !isIdentPart(source.codePointAt(current + 3))))) {
+            advance();
+        }
+        add(type);
     }
 
     private boolean isAtEnd() { return current >= source.length(); }
@@ -276,8 +454,8 @@ public final class Lexer {
     private void newline() { line++; column = 1; }
     private void add(Token.Type type) { tokens.add(new Token(type, source.substring(start, current), line, startColumn)); }
     private boolean isDigit(char c) { return c >= '0' && c <= '9'; }
-    private boolean isIdentStart(char c) { return Character.isLetter(c) || c == '_'; }
-    private boolean isIdentPart(char c) { return isIdentStart(c) || isDigit(c); }
+    private boolean isIdentStart(int c) { return Character.isLetter(c) || c == '_' || c == 0x3007; }
+    private boolean isIdentPart(int c) { return isIdentStart(c) || (c >= '0' && c <= '9'); }
     private IllegalArgumentException error(String message) {
         return new IllegalArgumentException("Oreslang lexer error at " + line + ":" + startColumn + ": " + message);
     }

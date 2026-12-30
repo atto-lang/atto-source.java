@@ -1,0 +1,38 @@
+name: Portable channel width and unwind reference
+on:
+  pull_request:
+    paths:
+      - 'formal/GenericChannelInputWidth.smt2'
+      - 'formal/ProceduralDispatchUnwind.smt2'
+      - '.github/workflows/portable-width-unwind-reference.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Check exact source and complete solver transcripts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          z3 --version
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/GenericChannelInputWidth.smt2)" = 96afbc91b19dbe4cc1987cd22df7959d506d8bb4
+          test "$(git hash-object formal/ProceduralDispatchUnwind.smt2)" = cf8cd0349639fac6895886733fbd67c68c410be1
+          width="$(z3 formal/GenericChannelInputWidth.smt2)"
+          unwind="$(z3 formal/ProceduralDispatchUnwind.smt2)"
+          printf '%s\n%s\n' "$width" "$unwind"
+          test "$width" = "$(printf 'unsat\nunsat\nsat\nsat\nsat')"
+          test "$unwind" = "$(printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nsat')"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"

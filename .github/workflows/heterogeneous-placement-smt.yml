@@ -1,0 +1,40 @@
+name: Heterogeneous placement symbolic reference
+on:
+  pull_request:
+    paths:
+      - 'formal/HeterogeneousPlacement.smt2'
+      - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
+      - '.github/workflows/heterogeneous-placement-smt.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/HeterogeneousPlacement.smt2'
+      - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
+      - '.github/workflows/heterogeneous-placement-smt.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact reference and policy source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/HeterogeneousPlacement.smt2)" = 33e1bf55462fc42c38106360a9870607af9812a2
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java)" = 97b33230441865532199fbd4b73dfb5b648e0fce
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          timeout 60s z3 -smt2 formal/HeterogeneousPlacement.smt2 | tee "$RUNNER_TEMP/placement-proof.txt"
+          test "$(paste -sd ' ' "$RUNNER_TEMP/placement-proof.txt")" = 'unsat unsat unsat unsat unsat unsat sat sat sat'
+          echo 'PLACEMENT_SMT_REFERENCE_PASS unsat=6 sat=3'
+          git diff --exit-code

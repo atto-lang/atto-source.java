@@ -7,6 +7,7 @@ visibility throughout a mirror upload or GitHub-side deletion of old objects.
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -18,6 +19,7 @@ MAX_RESPONSE_BYTES = 131072
 MAX_TOKEN_LENGTH = 4096
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z", re.ASCII)
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+={0,16}\Z", re.ASCII)
+QUARANTINED_DESTINATIONS = frozenset({"zed-pkg-test/java-app"})
 
 
 class MirrorPreflightError(Exception):
@@ -86,15 +88,41 @@ def fetch_metadata(name, token, opener=None):
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         # Never include raw HTTP exception text: it can contain request data.
         raise MirrorPreflightError("repository metadata unavailable") from None
+    # GitHub metadata is a security input, not best-effort JSON. Duplicate
+    # fields (including nested fields) can make two clients choose opposing
+    # visibility, repository-ID or policy values; deny ambiguous records.
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise MirrorPreflightError("duplicate repository metadata field")
+            result[key] = value
+        return result
+
+    def reject_constant(_value):
+        raise MirrorPreflightError("nonfinite repository metadata constant")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise MirrorPreflightError("nonfinite repository metadata number")
+        return number
+
     try:
-        return json.loads(data)
-    except (UnicodeError, json.JSONDecodeError):
+        return json.loads(data, object_pairs_hook=unique_fields,
+                          parse_constant=reject_constant, parse_float=finite_float)
+    except (UnicodeError, json.JSONDecodeError, RecursionError,
+            OverflowError, ValueError):
         raise MirrorPreflightError("invalid repository metadata") from None
 
 
 def verify(source, destination, source_id, destination_id, source_token, destination_token, *, fetch=fetch_metadata):
     validate_repository_name(source)
     validate_repository_name(destination)
+    if destination.casefold() in QUARANTINED_DESTINATIONS:
+        raise MirrorPreflightError(
+            "destination is quarantined by private-source exposure incident policy"
+        )
     if source.lower() == destination.lower():
         raise MirrorPreflightError("source and destination must be distinct repositories")
     # bool is an int subclass in Python; never admit it as a pinned GitHub ID.

@@ -1,0 +1,40 @@
+name: AttoXP shared scalar delivery admission
+on:
+  pull_request:
+    paths: ['contracts/attoxp-delivery-v1/**', '.github/workflows/attoxp-delivery-v1.yml', 'tests/attoxp-delivery-v1.test.mjs', 'src/test/java/dev/oreslang/AttoXPDeliveryGuestTest.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/attoxp-delivery-v1/admission.atto)" = bc8464391d7019722a81f5de32646a8b40d7e7b9
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Execute linked JVM guest and five weakened guard guests
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=AttoXPDeliveryGuestTest -DfailIfNoTests=true test
+          report=target/surefire-reports/TEST-dev.oreslang.AttoXPDeliveryGuestTest.xml
+          test -s "$report"
+          grep -F 'name="exactScalarDeliveryAndMutants"' "$report"
+          grep -F 'tests="1"' "$report"
+          grep -F 'skipped="0"' "$report"
+          grep -F 'failures="0"' "$report"
+          grep -F 'errors="0"' "$report"
+          echo 'ATTOXP_DELIVERY_JVM_PASS cases=42 mutants=5'

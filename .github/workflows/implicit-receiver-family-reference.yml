@@ -1,0 +1,26 @@
+name: Implicit receiver family finite reference
+on:
+  pull_request:
+    paths:
+      - tests/formal/implicit-receiver-family-priority-v1.mjs
+      - .github/workflows/implicit-receiver-family-reference.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head finite reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          node tests/formal/implicit-receiver-family-priority-v1.mjs

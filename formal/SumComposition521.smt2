@@ -1,0 +1,47 @@
+; Abstract pure, total Option/Result composition, no compiler or ownership proof.
+; Concrete carrier Int is mathematical; arbitrary callback functions are uninterpreted.
+(set-logic ALL)
+(declare-datatypes () ((Opt (none) (some (value Int))) (Res (ok (good Int)) (err (bad Int)))))
+(declare-fun f (Int) Opt)
+(declare-fun g (Int) Opt)
+(declare-fun rf (Int) Res)
+(declare-fun rg (Int) Res)
+(declare-fun transform (Int) Int)
+(declare-fun error-transform (Int) Int)
+(declare-const a Opt)
+(declare-const r Res)
+(declare-const x Int)
+(define-fun bind-f ((o Opt)) Opt (ite ((_ is some) o) (f (value o)) none))
+(define-fun bind-g ((o Opt)) Opt (ite ((_ is some) o) (g (value o)) none))
+(define-fun bind-fg ((o Opt)) Opt (ite ((_ is some) o) (bind-g (f (value o))) none))
+(define-fun bind-unit ((o Opt)) Opt (ite ((_ is some) o) (some (value o)) none))
+(define-fun rbind-f ((s Res)) Res (ite ((_ is ok) s) (rf (good s)) s))
+(define-fun rbind-g ((s Res)) Res (ite ((_ is ok) s) (rg (good s)) s))
+(define-fun rbind-fg ((s Res)) Res (ite ((_ is ok) s) (rbind-g (rf (good s))) s))
+(define-fun rbind-unit ((s Res)) Res (ite ((_ is ok) s) (ok (good s)) s))
+(define-fun omap ((o Opt)) Opt (ite ((_ is some) o) (some (transform (value o))) none))
+(define-fun rmap ((s Res)) Res (ite ((_ is ok) s) (ok (transform (good s))) s))
+(define-fun rmap-err ((s Res)) Res (ite ((_ is err) s) (err (error-transform (bad s))) s))
+(define-fun ocalls ((o Opt)) Int (ite ((_ is some) o) 1 0))
+(define-fun rcalls ((s Res)) Int (ite ((_ is ok) s) 1 0))
+; Identity and associativity: arbitrary payloads and total callbacks.
+(push)(assert (distinct (bind-f (some x)) (f x)))(check-sat)(pop)
+(push)(assert (distinct (bind-unit a) a))(check-sat)(pop)
+(push)(assert (distinct (bind-g (bind-f a)) (bind-fg a)))(check-sat)(pop)
+(push)(assert (distinct (rbind-f (ok x)) (rf x)))(check-sat)(pop)
+(push)(assert (distinct (rbind-unit r) r))(check-sat)(pop)
+(push)(assert (distinct (rbind-g (rbind-f r)) (rbind-fg r)))(check-sat)(pop)
+; Inactive branches preserve the complete original value and skip callback.
+(push)(assert (or (distinct (omap none) none) (distinct (ocalls none) 0)))(check-sat)(pop)
+(push)(assert (or (distinct (rmap (err x)) (err x)) (distinct (rcalls (err x)) 0)))(check-sat)(pop)
+(push)(assert (distinct (rmap-err (ok x)) (ok x)))(check-sat)(pop)
+; Independent success/error transforms commute.
+(push)(assert (distinct (rmap (rmap-err r)) (rmap-err (rmap r))))(check-sat)(pop)
+; Abstract sequential callback-count contract: one invocation per active stage.
+(push)(assert (or (< (+ (ocalls a) (ocalls (bind-f a))) 0) (> (+ (ocalls a) (ocalls (bind-f a))) 2) (and (= a none) (distinct (+ (ocalls a) (ocalls (bind-f a))) 0))))(check-sat)(pop)
+; Mutation controls: eager evaluation of inactive branch; dropping original error.
+(push)(assert (= a none))(assert (distinct (+ 1 (ocalls (bind-f a))) (+ (ocalls a) (ocalls (bind-f a)))))(check-sat)(pop)
+(push)(assert (= r (err x)))(assert (distinct (err 0) (rmap r)))(check-sat)(pop)
+; Reachable two-stage callback chain and reachable first-stage short circuit.
+(push)(assert (= a (some x)))(assert (= (f x) (some x)))(assert (= (+ (ocalls a) (ocalls (bind-f a))) 2))(check-sat)(pop)
+(push)(assert (= a (some x)))(assert (= (f x) none))(assert (= (+ (ocalls a) (ocalls (bind-f a))) 1))(check-sat)(pop)

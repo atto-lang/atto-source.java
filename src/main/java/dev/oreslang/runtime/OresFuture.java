@@ -1,6 +1,7 @@
 package dev.oreslang.runtime;
 
 import java.util.ArrayList;
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -49,6 +50,14 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      */
     public interface Callback<T> {
         void resolve(T value);
+        /**
+         * Atomically publish a resource-bearing result. False means consumer
+         * cancellation won and caller must retire the unpublished resource.
+         */
+        default boolean tryResolve(T value) {
+            resolve(value);
+            return true;
+        }
         void reject(Throwable failure);
         void cancel();
         boolean isDone();
@@ -81,9 +90,16 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      * only prevents this runtime continuation waiter from retaining or being
      * invoked after its owning scheduler/task has been cancelled.</p>
      */
+    @FunctionalInterface
+    interface RuntimeEpochCallback<T> {
+        void accept(long epoch, T value, Throwable failure);
+    }
+
     static final class RuntimeWaiterRegistration<T> {
         private final OresFuture<T> owner;
-        private final BiConsumer<? super T, ? super Throwable> callback;
+        private BiConsumer<? super T, ? super Throwable> callback;
+        private RuntimeEpochCallback<? super T> epochCallback;
+        private final long epoch;
         private final AtomicBoolean claimed = new AtomicBoolean();
 
         private RuntimeWaiterRegistration(
@@ -91,10 +107,39 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
                 BiConsumer<? super T, ? super Throwable> callback) {
             this.owner = Objects.requireNonNull(owner, "owner");
             this.callback = Objects.requireNonNull(callback, "callback");
+            this.epochCallback = null;
+            this.epoch = 0;
+        }
+
+        private RuntimeWaiterRegistration(OresFuture<T> owner, long epoch,
+                RuntimeEpochCallback<? super T> callback) {
+            if (epoch <= 0) throw new IllegalArgumentException("positive wait epoch required");
+            this.owner = Objects.requireNonNull(owner, "owner");
+            this.callback = null;
+            this.epochCallback = Objects.requireNonNull(callback, "callback");
+            this.epoch = epoch;
+        }
+
+        private void deliver(T value, Throwable failure) {
+            // The successful claim exclusively owns both fields. Move them
+            // to this stack before invoking arbitrary runtime callback code.
+            // A retained registration must not pin the continuation.
+            var ordinary = callback;
+            var tagged = epochCallback;
+            clearCallback();
+            if (tagged != null) tagged.accept(epoch, value, failure);
+            else ordinary.accept(value, failure);
+        }
+
+        private void clearCallback() {
+            callback = null;
+            epochCallback = null;
         }
 
         boolean detach() {
             boolean detached = claimed.compareAndSet(false, true);
+            // A losing detach cannot clear the delivery winner's callback.
+            if (detached) clearCallback();
             // A concurrent settlement can have already claimed this waiter.
             // Still remove the registration from the producer queue: claiming
             // callback delivery and reclaiming queue retention are separate
@@ -108,6 +153,32 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     private volatile BooleanSupplier cancelAdmission;
     /** One-shot release after terminal subscribers complete; never retain owners afterwards. */
     private volatile Runnable onNotificationDrained;
+    /**
+     * The owning source task's control authority travels with this Future.
+     * A Future/TaskHandle reference cycle is GC-collectible when neither is
+     * externally reachable; a process-static weak-key map with a strong
+     * TaskHandle value is not (the handle points back to this Future).
+     *
+     * Ordinary I/O/channel/timer Futures never acquire this capability.
+     */
+    private volatile TaskHandle<?> sourceTaskHandle;
+
+    /** Runtime-only, one-shot binding; no guest-visible way to forge authority. */
+    synchronized void bindSourceTaskHandle(TaskHandle<?> handle) {
+        Objects.requireNonNull(handle, "handle");
+        if (handle.result() != this) {
+            throw new IllegalArgumentException("task handle does not own this Future");
+        }
+        if (sourceTaskHandle != null) {
+            throw new IllegalStateException("source task handle already bound");
+        }
+        sourceTaskHandle = handle;
+    }
+
+    /** Null for a borrowed (non-task-created) Future. */
+    TaskHandle<?> sourceTaskHandle() {
+        return sourceTaskHandle;
+    }
     /**
      * Runtime subscribers may finish after the terminal state CAS. Actor arena
      * owners therefore need a receipt for the winning settlement's complete
@@ -201,39 +272,65 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      */
     public static <T> OresFuture<T> fromCallback(
             Consumer<? super Callback<T>> registrar) {
+        return fromCallback(registrar, () -> { });
+    }
+
+    /**
+     * External async operation adapter with an exact-once physical
+     * cancellation hook. A NIO socket operation closes the owning channel
+     * when its future is cancelled, rather than leaving a dangling read/write.
+     * Late completion is ignored by the same single-shot callback gate.
+     */
+    public static <T> OresFuture<T> fromCallback(
+            Consumer<? super Callback<T>> registrar, Runnable cancelHook) {
         Objects.requireNonNull(registrar, "registrar");
-        OresFuture<T> future = new OresFuture<>();
+        Objects.requireNonNull(cancelHook, "cancelHook");
+        OresFuture<T> future = new OresFuture<>(cancelHook);
         AtomicBoolean callbackClaimed = new AtomicBoolean();
 
+        // The registrar may keep this capability forever, even when the
+        // Oreslang observer is cancelled and abandoned. Do not let that
+        // foreign registration pin the Future or its actor/task owner graph.
+        // The caller holding the returned Future keeps it strongly live.
+        WeakReference<OresFuture<T>> observerRef = new WeakReference<>(future);
         Callback<T> completion = new Callback<>() {
-            private boolean claim(String operation) {
+            private OresFuture<T> claim(String operation) {
                 if (!callbackClaimed.compareAndSet(false, true)) {
                     throw new AlreadySettledException(
                             "callback Future already settled; duplicate " + operation);
                 }
 
-                // Consumer cancellation may legitimately win before a foreign
-                // callback arrives. The first late producer callback is then a
-                // no-op rather than an exception escaping onto the producer's
-                // thread. Marking the callback claimed still diagnoses any
-                // subsequent duplicate callback invocation.
-                return !future.isCancelled();
+                // Claim exactly once even if the Future was cancelled or
+                // collected. A first late invocation becomes a no-op, but a
+                // subsequent invocation still fails as a duplicate. Retain
+                // the observer strongly on this stack only while settling.
+                OresFuture<T> observer = observerRef.get();
+                return observer == null || observer.isCancelled() ? null : observer;
             }
 
             @Override
             public void resolve(T value) {
-                if (!claim("resolve")) return;
-                if (!future.completeFromRuntime(value) && !future.isCancelled()) {
+                tryResolve(value);
+            }
+
+            @Override
+            public boolean tryResolve(T value) {
+                OresFuture<T> observer = claim("resolve");
+                if (observer == null) return false;
+                boolean accepted = observer.completeFromRuntime(value);
+                if (!accepted && !observer.isCancelled()) {
                     throw new AlreadySettledException(
                             "callback Future was already settled before resolve");
                 }
+                return accepted;
             }
 
             @Override
             public void reject(Throwable failure) {
                 Objects.requireNonNull(failure, "failure");
-                if (!claim("reject")) return;
-                if (!future.failFromRuntime(failure) && !future.isCancelled()) {
+                OresFuture<T> observer = claim("reject");
+                if (observer == null) return;
+                if (!observer.failFromRuntime(failure) && !observer.isCancelled()) {
                     throw new AlreadySettledException(
                             "callback Future was already settled before reject");
                 }
@@ -241,8 +338,9 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
 
             @Override
             public void cancel() {
-                if (!claim("cancel")) return;
-                if (!future.cancel(false) && !future.isCancelled()) {
+                OresFuture<T> observer = claim("cancel");
+                if (observer == null) return;
+                if (!observer.cancel(false) && !observer.isCancelled()) {
                     throw new AlreadySettledException(
                             "callback Future was already settled before cancel");
                 }
@@ -250,7 +348,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
 
             @Override
             public boolean isDone() {
-                return callbackClaimed.get() || future.isDone();
+                OresFuture<T> observer = observerRef.get();
+                return callbackClaimed.get() || observer == null || observer.isDone();
             }
         };
 
@@ -279,6 +378,80 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         return this;
     }
 
+    /**
+     * Create a distinct, non-owning observation of one existing Future.
+     *
+     * <p>The returned observer may be cancelled independently to detach its
+     * runtime waiter; doing so NEVER cancels the source producer. Unlike
+     * {@link #from(OresFuture)}, this method does not preserve the source
+     * Future's cancellation capability or object identity.</p>
+     *
+     * <p>Actual guest-language projection still requires checked T ownership
+     * (especially affine/move-only T), actor permissions and a separate
+     * physical Task/producer retirement receipt. This host helper does not
+     * grant such proofs. Runtime callbacks only settle observer state; guest
+     * continuations remain scheduler/actor-enqueued.</p>
+     */
+    private record ObservationCompletion<V>(
+            V value, Throwable failure, boolean cancelled) { }
+
+    public static <T> OresFuture<T> observe(OresFuture<T> source) {
+        Objects.requireNonNull(source, "source");
+        AtomicReference<RuntimeWaiterRegistration<T>> subscription =
+                new AtomicReference<>();
+        OresFuture<T> observer = new OresFuture<>(() -> {
+            RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+            if (active != null) active.detach();
+        });
+
+        // Terminal callback may run before subscribe returns a detachable
+        // handle. Stage until registration succeeds: synchronous completion
+        // is never published before we have the authority to unsubscribe.
+        AtomicReference<ObservationCompletion<T>> staged = new AtomicReference<>();
+        AtomicBoolean registrationValid = new AtomicBoolean();
+        Runnable deliver = () -> {
+            if (!registrationValid.get()) return;
+            ObservationCompletion<T> terminal = staged.getAndSet(null);
+            if (terminal == null) return;
+            try {
+                if (terminal.cancelled()) {
+                    observer.cancel(false); // authenticated source cancellation
+                } else if (terminal.failure() != null) {
+                    observer.failFromRuntime(unwrap(terminal.failure()));
+                } else {
+                    observer.completeFromRuntime(terminal.value());
+                }
+            } finally {
+                RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+                if (active != null) active.detach();
+            }
+        };
+        final RuntimeWaiterRegistration<T> registration;
+        try {
+            registration = source.whenCompleteRuntimeCancellable((value, failure) -> {
+                staged.compareAndSet(null, new ObservationCompletion<>(
+                        value, failure, source.isCancelled()));
+                deliver.run();
+            });
+            if (registration == null) {
+                throw new IllegalStateException(
+                        "Future observer registration returned no detach token");
+            }
+        } catch (RuntimeException | Error registrationFailure) {
+            staged.set(null);
+            observer.failFromRuntime(registrationFailure);
+            return observer;
+        }
+        subscription.set(registration);
+        registrationValid.set(true);
+        deliver.run();
+        if (observer.isDone()) {
+            RuntimeWaiterRegistration<T> active = subscription.getAndSet(null);
+            if (active != null) active.detach();
+        }
+        return observer;
+    }
+
     @SuppressWarnings("unchecked")
     public static <T> OresFuture<T> from(OresFuture<? extends T> future) {
         return (OresFuture<T>) Objects.requireNonNull(future, "future");
@@ -290,39 +463,57 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      */
     public static <T> OresFuture<T> from(CompletionStage<? extends T> stage) {
         Objects.requireNonNull(stage, "stage");
-        Runnable cancelHook = stage instanceof Future<?> cancellable
-                ? () -> cancellable.cancel(true)
-                : () -> { };
-        OresFuture<T> result = new OresFuture<>(cancelHook);
+        // CompletionStage is a borrowed producer. Cancelling this adapter
+        // revokes only the observer, never the host stage or its own consumers.
+        // An explicitly owned Task/operation must cancel through its separate
+        // owner capability; observing a CompletionStage grants no authority.
+        OresFuture<T> result = new OresFuture<>();
+        // A foreign CompletionStage has no general unsubscribe API.
+        // Some host stages retain completion callbacks indefinitely while
+        // pending. Capture this observer weakly so cancelling/dropping the
+        // adapted Future cannot pin its actor/task state through the host.
+        WeakReference<OresFuture<T>> observerRef = new WeakReference<>(result);
         try {
             stage.whenComplete((value, failure) -> {
+                OresFuture<T> observer = observerRef.get();
+                if (observer == null || observer.isDone()) return;
                 if (failure == null) {
-                    result.completeFromRuntime(value);
+                    observer.completeFromRuntime(value);
                     return;
                 }
 
                 Throwable terminalFailure = unwrap(failure);
                 final boolean cancelled;
                 try {
-                    // A host may convey cancellation through the terminal
-                    // error even when its Future.isCancelled() flag is false.
-                    // Conversely, an inconsistent host may throw from its
-                    // cancellation probe. Neither may strand this adapter.
-                    cancelled = terminalFailure instanceof CancellationException
-                            || (stage instanceof Future<?> hostFuture
-                                    && hostFuture.isCancelled());
+                    // Always consult the host's cancellation probe so an
+                    // inconsistent host that throws from it fails this
+                    // adapter instead of stranding it (main's contract).
+                    // A CancellationException delivered directly as this
+                    // stage's own outcome is cancellation, even when the
+                    // host flag is inconsistent. A CancellationException
+                    // merely propagated from a dependency (wrapped in a
+                    // CompletionException) counts only if the host also
+                    // reports cancellation, and a spurious host flag never
+                    // turns an ordinary failure into cancellation. This is
+                    // still only a HOST signal, not an Oreslang-owned
+                    // cancellation capability.
+                    boolean hostCancelled = stage instanceof Future<?> hostFuture
+                            && hostFuture.isCancelled();
+                    cancelled = failure instanceof CancellationException
+                            || (hostCancelled
+                                    && terminalFailure instanceof CancellationException);
                 } catch (Throwable observationFailure) {
                     if (observationFailure instanceof VirtualMachineError fatal) throw fatal;
                     if (observationFailure instanceof ThreadDeath fatal) throw fatal;
                     if (observationFailure instanceof LinkageError fatal) throw fatal;
-                    result.failFromRuntime(unwrap(observationFailure));
+                    observer.failFromRuntime(unwrap(observationFailure));
                     return;
                 }
 
                 if (cancelled) {
-                    result.cancel(false);
+                    observer.cancel(false);
                 } else {
-                    result.failFromRuntime(terminalFailure);
+                    observer.failFromRuntime(terminalFailure);
                 }
             });
         } catch (Throwable failure) {
@@ -482,8 +673,21 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     RuntimeWaiterRegistration<T> whenCompleteRuntimeCancellable(
             BiConsumer<? super T, ? super Throwable> callback) {
         Objects.requireNonNull(callback, "callback");
-        RuntimeWaiterRegistration<T> waiter =
-                new RuntimeWaiterRegistration<>(this, callback);
+        return registerRuntimeWaiter(new RuntimeWaiterRegistration<>(this, callback));
+    }
+
+    /** Opt-in immutable epoch delivery for a reusable scheduler callback.
+     * The registration carries the epoch; no extra captured lambda is needed.
+     * Detach does not fence a callback which already won delivery. The consumer
+     * must atomically validate the epoch at the actual payload publication.
+     * This overload does not change scheduler admission or cancellation.
+     */
+    RuntimeWaiterRegistration<T> whenCompleteRuntimeCancellable(long epoch,
+            RuntimeEpochCallback<? super T> callback) {
+        return registerRuntimeWaiter(new RuntimeWaiterRegistration<>(this, epoch, callback));
+    }
+
+    private RuntimeWaiterRegistration<T> registerRuntimeWaiter(RuntimeWaiterRegistration<T> waiter) {
         waiters.add(waiter);
 
         Object observed = state.get();
@@ -819,11 +1023,11 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         if (!waiter.claimed.compareAndSet(false, true)) return;
         try {
             if (terminal instanceof Success<?> success) {
-                waiter.callback.accept((T) success.value(), null);
+                waiter.deliver((T) success.value(), null);
             } else if (terminal instanceof Failure failed) {
-                waiter.callback.accept(null, failed.failure());
+                waiter.deliver(null, failed.failure());
             } else if (terminal instanceof Cancelled cancelled) {
-                waiter.callback.accept(null, cancelled.failure());
+                waiter.deliver(null, cancelled.failure());
             } else {
                 throw new IllegalStateException("attempted to notify waiter from pending Future");
             }
@@ -863,9 +1067,11 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     }
 
     private static void requireBlockingAllowed() {
-        if (ActorRuntime.inActorExecution()) {
+        if (ActorRuntime.inActorExecution() || OresScheduler.current() != null
+                || OresScheduler.isSchedulerCarrierThread()) {
             throw new IllegalStateException(
-                    "await would block an actor dispatcher carrier; actor continuation lowering must suspend/resume the mailbox turn");
+                    "await would block an actor dispatcher carrier or scheduler/CONTROL carrier; "
+                    + "actor continuation lowering must suspend/resume the mailbox turn");
         }
     }
 

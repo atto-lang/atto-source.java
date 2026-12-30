@@ -1,0 +1,29 @@
+name: Scalar interface codec parity (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'tests/host/ScalarInterfaceCodecV1.java'
+      - '.github/workflows/scalar-interface-codec-host.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  codec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute independent codec
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD HEAD^{tree}
+          test "$(git hash-object tests/host/ScalarInterfaceCodecV1.java)" = ef8b96964bc5d1863beacb87d13b0ea51a5f2e90
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" tests/host/ScalarInterfaceCodecV1.java
+          java -cp "$RUNNER_TEMP" ScalarInterfaceCodecV1

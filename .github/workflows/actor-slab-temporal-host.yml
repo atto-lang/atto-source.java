@@ -1,0 +1,34 @@
+name: Actual temporal slab host qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorSlabHeap.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorSlabTemporalHeap.java'
+      - 'tools/formal-standalone/ActorSlabTemporalHeapProbe.java'
+      - '.github/workflows/actor-slab-temporal-host.yml'
+permissions:
+  contents: read
+jobs:
+  temporal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual slab and temporal lease scenarios
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          if test -n "${JAVA_HOME_21_X64:-}"; then export PATH="$JAVA_HOME_21_X64/bin:$PATH"; fi
+          javac -version
+          mkdir "$RUNNER_TEMP/temporal"
+          javac --release 21 -d "$RUNNER_TEMP/temporal" src/main/java/dev/oreslang/runtime/{ActorSlabHeap,ActorSlabTemporalHeap}.java tools/formal-standalone/ActorSlabTemporalHeapProbe.java
+          timeout 180 java -cp "$RUNNER_TEMP/temporal" dev.oreslang.runtime.ActorSlabTemporalHeapProbe
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

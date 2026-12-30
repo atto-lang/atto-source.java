@@ -200,18 +200,18 @@ final class ImplicitSelfMethodCallTest {
     }
 
     @Test
-    void pkgQualifierCanReifyAnEligibleFileRootFunctionWithoutBindingSelf() throws Exception {
-        assertEquals("42", run("""
-                fnc roodles(int x): int { return x + 1; }
-                define class Foo as
-                  pub roodles(int x): int { return x + 100; }
-                  pub park_it(): int {
-                    val r = pkg::roodles;
-                    return r(41);
-                  }
-                end
-                pub routine main(): void { val foo = new Foo(); stdio.stdout.write(foo.park_it()); }
-                """));
+    void pkgQualifierValueExtractionIsRejectedUntilCheckedCallableABISupport() {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        fnc roodles(int x): int { return x + 1; }
+                        define class Foo as
+                          pub park_it(): void {
+                            val r = pkg::roodles;
+                            return;
+                          }
+                        end
+                        """)));
+        assertTrue(failure.getMessage().contains("direct-call-only"), failure::getMessage);
     }
 
     @Test

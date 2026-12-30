@@ -1,0 +1,43 @@
+name: Actor-local cell lifecycle model
+on:
+  pull_request:
+    paths:
+      - 'verification/actor-local-cell-model-565.js'
+      - '.github/workflows/actor-local-cell-model-565.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact finite lifecycle model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object verification/actor-local-cell-model-565.js)" = 1ec7e6d759a8a5d128da86f10e5dc7463f809a6f
+          node --version
+          node verification/actor-local-cell-model-565.js > "$RUNNER_TEMP/cell-model.actual"
+          cat > "$RUNNER_TEMP/cell-model.expected" <<'JSON'
+          {
+            "states": 13,
+            "transitions": 884,
+            "accepted": 76,
+            "rejected": 808,
+            "upgrades": 16,
+            "emptyUpgrades": 8,
+            "crossDomainRejects": 384,
+            "staleRejects": 256,
+            "exhaustedRejects": 8,
+            "migrations": 884
+          }
+          JSON
+          diff -u "$RUNNER_TEMP/cell-model.expected" "$RUNNER_TEMP/cell-model.actual"
+          test -z "$(git status --porcelain --untracked-files=all)"

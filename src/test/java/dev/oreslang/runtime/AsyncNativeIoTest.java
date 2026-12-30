@@ -24,20 +24,40 @@ class AsyncNativeIoTest {
         return output.toString();
     }
 
+    @Test void retirementHooksCannotJoinTheirOwnWorkerOrCloseTheContext() throws Exception {
+        try (var io = new AsyncNativeIo(2)) {
+            for (boolean control : new boolean[]{false, true}) {
+                var observed = new CompletableFuture<Throwable>();
+                Runnable hook = () -> {
+                    try { io.close(); observed.complete(null); }
+                    catch (Throwable failure) { observed.complete(failure); }
+                };
+                var work = control
+                        ? io.submitControlWithRetirementHook("control-tail", () -> 7, hook)
+                        : io.submitWithRetirementHook("data-tail", () -> 7, hook);
+                assertEquals(7, work.get(5, TimeUnit.SECONDS));
+                var failure = assertInstanceOf(IllegalStateException.class,
+                        observed.get(5, TimeUnit.SECONDS));
+                assertTrue(failure.getMessage().contains("worker cannot join its own physical retirement"));
+                assertEquals(42, io.submit("still-open", () -> 42).get(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     @Test void filesystemAwaitsReturnValuesAndPropagatePermissionFailures() throws Exception {
         String path = root.resolve("item.txt").toString();
         String output = run("""
             pub async routine main(): void {
-              await fs.mkdir_all_async("%s/sub");
-              await fs.write_text_async("%s", "hello");
-              await fs.append_text_async("%s", " world");
-              stdio.println(await fs.exists_async("%s"));
-              stdio.println(await fs.read_text_async("%s"));
-              await fs.remove_async("%s");
-              stdio.println(await fs.exists_async("%s"));
-              try { await fs.read_text_async("%s"); }
+              await fs.mkdir_all("%s/sub");
+              await fs.write_text("%s", "hello");
+              await fs.append_text("%s", " world");
+              stdio.println(await fs.exists("%s"));
+              stdio.println(await fs.read_text("%s"));
+              await fs.remove("%s");
+              stdio.println(await fs.exists("%s"));
+              try { await fs.read_text("%s"); }
               catch (failure) { stdio.println("missing-caught"); }
-              try { await fs.write_text_async("/tmp/ores-async-denied.txt", "blocked"); }
+              try { await fs.write_text("/tmp/ores-async-denied.txt", "blocked"); }
               catch (failure) { stdio.println("denied-caught"); }
               return;
             }
@@ -54,7 +74,7 @@ class AsyncNativeIoTest {
             define untrusted actor Worker as
               receive(ActorMail<String> mail): void {
                 try {
-                  val operation = fs.write_text_async(mail.value, "escaped");
+                  val operation = fs.write_text(mail.value, "escaped");
                   self.send("unexpected-admission");
                 } catch (failure) { self.send("denied"); }
                 self.end(); return;
@@ -78,7 +98,7 @@ class AsyncNativeIoTest {
         Files.createSymbolicLink(permitted.resolve("escape"), outside);
         String output = run("""
             pub async routine main(): void {
-              try { await fs.write_text_async("%s/escape/secret.txt", "escaped"); }
+              try { await fs.write_text("%s/escape/secret.txt", "escaped"); }
               catch (failure) { stdio.println("denied"); }
               return;
             }
@@ -319,6 +339,167 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void executorQueueOverflowRefundsExactPrivateActorLoanAndPhysicalWorkStillPinsMemory()
+            throws Exception {
+        // Three admission slots, but only one physical worker and one queued
+        // work slot. The third operation reaches the real executor rejection
+        // path after the actor loan has already been reserved.
+        try (var io = new AsyncNativeIo(3, 1, 1);
+             var runtime = new ActorRuntime()) {
+            runtime.setNativeIoLoanRetirementGate(io::actorPhysicallyRetired);
+            io.setActorLoanRetiredListener(runtime::onNativeIoLoanRetired);
+            CountDownLatch firstEntered = new CountDownLatch(1);
+            CountDownLatch releaseFirst = new CountDownLatch(1);
+            CountDownLatch secondEntered = new CountDownLatch(1);
+            CountDownLatch releaseSecond = new CountDownLatch(1);
+            CountDownLatch submissionsFinished = new CountDownLatch(1);
+            var rejected = new java.util.concurrent.atomic.AtomicReference<OresFuture<Integer>>();
+            var actor = runtime.<String>spawnPrivateTrusted(factory -> (mail, turn) -> {
+                if ("first".equals(mail)) {
+                    io.submit("physical-first", () -> {
+                        firstEntered.countDown();
+                        releaseFirst.await();
+                        return 1;
+                    });
+                } else if ("second".equals(mail)) {
+                    // This separate actor message is sent only AFTER the
+                    // physical first worker enters. The second operation is
+                    // deterministically queued and the third must reject.
+                    io.submit("queued-second", () -> {
+                        secondEntered.countDown();
+                        releaseSecond.await();
+                        return 2;
+                    });
+                    rejected.set(io.submit("reject-overflow", () -> {
+                        throw new AssertionError("rejected native work started");
+                    }));
+                    submissionsFinished.countDown();
+                }
+            });
+            try {
+                actor.ready().get(3, TimeUnit.SECONDS);
+                actor.send("first");
+                assertTrue(firstEntered.await(3, TimeUnit.SECONDS),
+                        "worker must own the physical first slot before overflow admission");
+                actor.send("second");
+                assertTrue(submissionsFinished.await(3, TimeUnit.SECONDS));
+                assertInstanceOf(RejectedExecutionException.class,
+                        assertThrows(ExecutionException.class,
+                                () -> rejected.get().get(3, TimeUnit.SECONDS)).getCause());
+                assertEquals(2, io.outstandingActorOperations(actor.id()),
+                        "only physically admitted/queued work may retain private actor state");
+                assertEquals(1L, secondEntered.getCount(),
+                        "queued second native I/O must not start while first worker is blocked");
+                actor.cancel();
+                assertFalse(actor.done().isDone(),
+                        "executor rejection must not prematurely reclaim actor memory");
+                releaseFirst.countDown();
+                assertTrue(secondEntered.await(3, TimeUnit.SECONDS));
+                assertFalse(actor.done().isDone(),
+                        "the queued native operation remains a physical owner");
+                releaseSecond.countDown();
+                assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+                assertEquals(0, io.outstandingActorOperations(actor.id()));
+                assertTrue(io.actorPhysicallyRetired(actor.id()));
+            } finally {
+                releaseFirst.countDown();
+                releaseSecond.countDown();
+            }
+        }
+    }
+
+    @Test void privateActorFinalizationRequiresBothPhysicalCarrierAndNativeIoRetirement()
+            throws Exception {
+        for (boolean nativeFinishesFirst : new boolean[] { true, false }) {
+            CountDownLatch carrierInsideExecutor = new CountDownLatch(1);
+            CountDownLatch releaseCarrier = new CountDownLatch(1);
+            CountDownLatch nativeInsideWorker = new CountDownLatch(1);
+            CountDownLatch releaseNative = new CountDownLatch(1);
+            CountDownLatch nativeRetired = new CountDownLatch(1);
+            CountDownLatch admittedNative = new CountDownLatch(1);
+            // TurnExecutor runs synchronously on the same physical carrier
+            // as the guest turn. Tag that exact turn, not a global "next"
+            // flag that a READY/control/housekeeping turn could consume.
+            ThreadLocal<Boolean> nativeAdmittingTurn = new ThreadLocal<>();
+            var heldTurns = new java.util.concurrent.atomic.AtomicInteger();
+            ActorRuntime.TurnExecutor turnExecutor = turn -> {
+                try {
+                    turn.run();
+                } finally {
+                    boolean hold = Boolean.TRUE.equals(nativeAdmittingTurn.get());
+                    nativeAdmittingTurn.remove();
+                    if (hold) {
+                        heldTurns.incrementAndGet();
+                        carrierInsideExecutor.countDown();
+                        try {
+                            assertTrue(releaseCarrier.await(5, TimeUnit.SECONDS),
+                                    "physical carrier release never arrived");
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(interrupted);
+                        }
+                    }
+                }
+            };
+            try (var io = new AsyncNativeIo(2);
+                 var runtime = new ActorRuntime(
+                         IsolatePolicy.developer(),
+                         new ActorRuntime.DispatcherConfig(1, 1, 8, 64),
+                         turnExecutor)) {
+                runtime.setNativeIoLoanRetirementGate(io::actorPhysicallyRetired);
+                io.setActorLoanRetiredListener(id -> {
+                    runtime.onNativeIoLoanRetired(id);
+                    nativeRetired.countDown();
+                });
+                var actor = runtime.<String>spawnPrivateTrusted(
+                        factory -> (message, context) -> {
+                            io.submit("native-held-for-physical-join", () -> {
+                                nativeInsideWorker.countDown();
+                                releaseNative.await();
+                                return 17;
+                            });
+                            nativeAdmittingTurn.set(Boolean.TRUE);
+                            admittedNative.countDown();
+                        });
+                try {
+                    actor.ready().get(3, TimeUnit.SECONDS);
+                    actor.send("run");
+                    assertTrue(admittedNative.await(3, TimeUnit.SECONDS));
+                    assertTrue(nativeInsideWorker.await(3, TimeUnit.SECONDS));
+                    assertTrue(carrierInsideExecutor.await(3, TimeUnit.SECONDS));
+                    assertEquals(1, io.outstandingActorOperations(actor.id()));
+                    actor.cancel();
+                    assertFalse(actor.done().isDone(),
+                            "STOP must not reclaim a private actor with two physical owners");
+                    if (nativeFinishesFirst) {
+                        releaseNative.countDown();
+                        // Wait for the exact native actor-loan retirement
+                        // callback, not an unrelated CONTROL worker probe.
+                        assertTrue(nativeRetired.await(3, TimeUnit.SECONDS));
+                        assertEquals(0, io.outstandingActorOperations(actor.id()));
+                        assertFalse(actor.done().isDone(),
+                                "native I/O completion must not bypass the occupied carrier");
+                        releaseCarrier.countDown();
+                    } else {
+                        releaseCarrier.countDown();
+                        assertFalse(actor.done().isDone(),
+                                "carrier exit must not bypass an outstanding native I/O loan");
+                        releaseNative.countDown();
+                    }
+                    assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS),
+                            "actor DONE must follow BOTH physical completions");
+                    assertEquals(0, io.outstandingActorOperations(actor.id()));
+                    assertTrue(io.actorPhysicallyRetired(actor.id()));
+                    assertEquals(1, heldTurns.get(),
+                            "only the I/O-admitting physical actor turn may be held");
+                } finally {
+                    releaseCarrier.countDown();
+                    releaseNative.countDown();
+                }
+            }
+        }
+    }
+
     @Test void equalButDistinctNativeResourcesRetireIndependently()
             throws Exception {
         var io = new AsyncNativeIo(2);
@@ -392,6 +573,38 @@ class AsyncNativeIoTest {
         } finally {
             try { io.close(); } catch (IllegalStateException quarantined) { }
         }
+    }
+
+    @Test void exhaustedLoanIdentityRejectsBeforeAccountingAndDoesNotPinRetirement()
+            throws Exception {
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        AutoCloseable resource = closed::incrementAndGet;
+        try (var io = new AsyncNativeIo(1)) {
+            io.register(resource);
+            var field = AsyncNativeIo.class.getDeclaredField("nextLoanGeneration");
+            field.setAccessible(true);
+            var counter = (java.util.concurrent.atomic.AtomicLong) field.get(io);
+            counter.set(Long.MAX_VALUE - 1);
+            try (var last = io.borrow(resource)) {
+                assertEquals(Long.MAX_VALUE, last.identity().loanGeneration());
+                var exhausted = assertThrows(RejectedExecutionException.class, () -> {
+                    // Release any unexpectedly admitted loan even on a mutant.
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertTrue(exhausted.getMessage().contains("generation exhausted"));
+                assertEquals(Long.MAX_VALUE, counter.get());
+                assertThrows(RejectedExecutionException.class, () -> {
+                    try (var unexpected = io.borrow(resource)) {
+                        assertNotNull(unexpected);
+                    }
+                });
+                assertEquals(0, closed.get());
+            }
+        }
+        assertEquals(1, closed.get(),
+                "rejected admissions must not strand an unreceipted physical loan");
     }
 
     @Test void retiredResourceHandleCannotBeReusedUnderStaleGeneration()
@@ -654,6 +867,39 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void discardedSubscriberCannotJoinItsOwnNotification() throws Exception {
+        var io = new AsyncNativeIo(2, 1, 1);
+        var started = new CountDownLatch(1);
+        var result = new CompletableFuture<Throwable>();
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            io.register(closed::incrementAndGet);
+            var running = io.submit("held-for-discard", () -> {
+                started.countDown();
+                new CountDownLatch(1).await();
+                return 1;
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            var queued = io.submit("discarded", () -> {
+                throw new AssertionError("queued work executed");
+            });
+            queued.whenCompleteRuntime((value, failure) -> {
+                try { io.close(); result.complete(null); }
+                catch (Throwable problem) { result.complete(problem); }
+            });
+            io.requestShutdown();
+            var problem = assertInstanceOf(IllegalStateException.class,
+                    result.get(5, TimeUnit.SECONDS));
+            assertTrue(problem.getMessage().contains("worker cannot join its own physical retirement"));
+            assertEquals(0, closed.get());
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class, () -> queued.get(2, TimeUnit.SECONDS)).getCause());
+            assertThrows(ExecutionException.class, () -> running.get(2, TimeUnit.SECONDS));
+            io.close();
+            assertEquals(1, closed.get());
+        } finally { io.close(); }
+    }
+
     @Test void resourceRegisteredAfterVerifiedRetirementRemainsCallerOwned()
             throws Exception {
         var io = new AsyncNativeIo(1);
@@ -797,17 +1043,64 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void terminalFutureDoesNotReleaseAdmissionUntilSubscribersDrain() throws Exception {
+        var entered = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var callbackEntered = new CountDownLatch(1);
+        var releaseCallback = new CountDownLatch(1);
+        var retired = new CountDownLatch(1);
+        var retirementCount = new java.util.concurrent.atomic.AtomicInteger();
+        var io = new AsyncNativeIo(1);
+        try {
+            var result = io.submitWithRetirementHook("first", () -> {
+                entered.countDown();
+                finish.await();
+                return 41;
+            }, () -> {
+                retirementCount.incrementAndGet();
+                retired.countDown();
+            });
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            result.whenCompleteRuntime((value, failure) -> {
+                callbackEntered.countDown();
+                try {
+                    releaseCallback.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            finish.countDown();
+            assertTrue(callbackEntered.await(2, TimeUnit.SECONDS));
+            assertEquals(41, result.get(2, TimeUnit.SECONDS));
+            assertEquals(1L, retired.getCount());
+            var rejected = io.submit("during-drain", () -> fail("must not execute"));
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class,
+                            () -> rejected.get(2, TimeUnit.SECONDS)).getCause());
+            releaseCallback.countDown();
+            assertTrue(retired.await(2, TimeUnit.SECONDS));
+            assertEquals(1, retirementCount.get());
+            assertEquals(42, io.submit("after-drain", () -> 42).get(2, TimeUnit.SECONDS));
+        } finally {
+            finish.countDown();
+            releaseCallback.countDown();
+            io.close();
+        }
+    }
+
     @Test void coreNumericLoggingDoesNotChangeIoFailuresOrLeakGuestExceptionText() throws Exception {
         CoreLog.configure(CoreLog.Level.OFF);
         CoreLog.configure(CoreLog.Level.WARN);
         var started = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var io = new AsyncNativeIo(1)) {
-            var blocked = io.submit("slow", () -> {
+            var blockedRetired = new CountDownLatch(1);
+            var failedRetired = new CountDownLatch(1);
+            var blocked = io.submitWithRetirementHook("slow", () -> {
                 started.countDown();
                 release.await();
                 return 19;
-            });
+            }, blockedRetired::countDown);
             assertTrue(started.await(2, TimeUnit.SECONDS));
             var rejected = io.submit("private-operation-name", () -> fail("must not run"));
             assertInstanceOf(RejectedExecutionException.class,
@@ -815,13 +1108,17 @@ class AsyncNativeIoTest {
                             () -> rejected.get(2, TimeUnit.SECONDS)).getCause());
             release.countDown();
             assertEquals(19, blocked.get(2, TimeUnit.SECONDS));
+            assertTrue(blockedRetired.await(2, TimeUnit.SECONDS),
+                    "logical completion is not a physical admission receipt");
 
-            var failed = io.submit("another-secret-operation", () -> {
+            var failed = io.submitWithRetirementHook("another-secret-operation", () -> {
                 throw new IllegalStateException("PRIVATE-GUEST-EXCEPTION-TEXT");
-            });
+            }, failedRetired::countDown);
             assertInstanceOf(IllegalStateException.class,
                     assertThrows(ExecutionException.class,
                             () -> failed.get(2, TimeUnit.SECONDS)).getCause());
+            assertTrue(failedRetired.await(2, TimeUnit.SECONDS),
+                    "failed work also needs a physical admission receipt");
             assertEquals(7, io.submit("normal", () -> 7).get(2, TimeUnit.SECONDS),
                     "diagnostic publication must not change later admissions");
 
@@ -872,14 +1169,14 @@ class AsyncNativeIoTest {
                 end
                 define actor Reader as
                   receive(ActorMail<String> mail): void {
-                    val socket = await network.connect_async("127.0.0.1", %d);
-                    val reading = socket.read_line_async();
+                    val socket = await network.connect("127.0.0.1", %d);
+                    val reading = socket.read_line();
                     self.send("reading");
                     val line = await reading;
                     stdio.println(line);
-                    stdio.println(await socket.read_line_async());
-                    await socket.write_text_async("ack\\n");
-                    await socket.close_async();
+                    stdio.println(await socket.read_line());
+                    await socket.write_text("ack\\n");
+                    await socket.close();
                     self.end(); return;
                   }
                 end
@@ -919,9 +1216,9 @@ class AsyncNativeIoTest {
             String url = "http://127.0.0.1:" + server.getAddress().getPort();
             String output = run("""
                 pub async routine main(): void {
-                  stdio.println(await http.get_text_async("%s/"));
-                  stdio.println(await http.post_text_async("%s/", "posted"));
-                  await http.get_text_async("%s/redirect");
+                  stdio.println(await http.get_text("%s/"));
+                  stdio.println(await http.post_text("%s/", "posted"));
+                  await http.get_text("%s/redirect");
                   stdio.println("redirect-not-followed");
                   return;
                 }
@@ -930,4 +1227,46 @@ class AsyncNativeIoTest {
             assertEquals("hello\nposted\nredirect-not-followed\n", output.replace("\r", ""));
         } finally { server.stop(0); }
     }
+    @Test void blockingSuffixIsStillAwaitableAndLegacyAsyncSuffixIsRejected() throws Exception {
+        String path = root.resolve("blocking.txt").toString();
+        String output = run("""
+            pub async routine main(): void {
+              await fs.write_text_blocking("%s", "blocking");
+              stdio.println(await fs.read_text_blocking("%s"));
+              return;
+            }
+            """.formatted(path, path),
+            RuntimePermissions.denyAll()
+                .withAllowed(RuntimePermissions.Permission.READ, root.toString())
+                .withAllowed(RuntimePermissions.Permission.WRITE, root.toString()),
+            new ByteArrayOutputStream());
+        assertEquals("blocking\n", output.replace("\r", ""));
+
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> run("""
+            pub async routine main(): void {
+              await fs.read_text_async("%s");
+              return;
+            }
+            """.formatted(path),
+            RuntimePermissions.denyAll()
+                .withAllowed(RuntimePermissions.Permission.READ, root.toString()),
+            new ByteArrayOutputStream()));
+        assertTrue(String.valueOf(failure).contains("read_text_async"), String.valueOf(failure));
+
+        RuntimeException missingAwait = assertThrows(RuntimeException.class, () -> run("""
+            pub routine main(): void {
+              if fs.exists("%s"); then
+                stdio.println("unexpected");
+              fi
+              return;
+            }
+            """.formatted(path),
+            RuntimePermissions.denyAll()
+                .withAllowed(RuntimePermissions.Permission.READ, root.toString()),
+            new ByteArrayOutputStream()));
+        assertTrue(String.valueOf(missingAwait).contains("Future")
+                        || String.valueOf(missingAwait).contains("bool"),
+                String.valueOf(missingAwait));
+    }
+
 }

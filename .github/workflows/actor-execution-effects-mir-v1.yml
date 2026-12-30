@@ -1,0 +1,38 @@
+name: Actor execution effect MIR reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1.java'
+      - 'src/test/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1Check.java'
+      - '.github/workflows/actor-execution-effects-mir-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-compiler-verifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and compile standalone verifier
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          main=src/main/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1.java
+          testsrc=src/test/java/dev/oreslang/compiler/ActorExecutionEffectsMirV1Check.java
+          test "$(git hash-object --no-filters -- "$main")" = "$(git rev-parse "HEAD:$main")"
+          test "$(git hash-object --no-filters -- "$testsrc")" = "$(git rev-parse "HEAD:$testsrc")"
+          java -version
+          javac -version
+          mkdir -p "$RUNNER_TEMP/effects"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/effects" "$main" "$testsrc"
+          java -cp "$RUNNER_TEMP/effects" dev.oreslang.compiler.ActorExecutionEffectsMirV1Check
+          java -Xint -cp "$RUNNER_TEMP/effects" dev.oreslang.compiler.ActorExecutionEffectsMirV1Check
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"

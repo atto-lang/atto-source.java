@@ -1,0 +1,36 @@
+name: Sequence index frame reference
+on:
+  pull_request:
+    paths:
+      - 'formal/SequenceIndexFrameReference.smt2'
+      - 'formal/IndexNarrowingReference.smt2'
+      - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - '.github/workflows/sequence-index-frame-reference.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute abstract frame proof and controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          z3 -smt2 formal/SequenceIndexFrameReference.smt2 | tee "$RUNNER_TEMP/frame.out"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat > "$RUNNER_TEMP/frame.expected"
+          diff -u "$RUNNER_TEMP/frame.expected" "$RUNNER_TEMP/frame.out"
+          git diff --exit-code HEAD
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          echo 'SEQUENCE_INDEX_FRAME_REFERENCE_PASS unsat=7 sat=4 implementation_refinement=false'

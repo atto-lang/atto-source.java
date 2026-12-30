@@ -1,0 +1,34 @@
+name: Named range finite predicate and dispatch reference
+on:
+  pull_request:
+    paths: ['ci/formal/named-range-residual-reference.mjs', '.github/workflows/named-range-residual-reference-current.yml']
+  push:
+    branches: [main]
+    paths: ['ci/formal/named-range-residual-reference.mjs', '.github/workflows/named-range-residual-reference-current.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute finite independent oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object ci/formal/named-range-residual-reference.mjs)" = f787a2151eca5016b5dafd3b48f91445780f4c12
+          timeout 60s node ci/formal/named-range-residual-reference.mjs > "$RUNNER_TEMP/range.out"
+          printf '%s\n' '{"templates":104,"templateChecks":832,"admissions":21840,"accepted":2006,"dispatches":16048,"i64StrictBoundaryChecks":98,"mutationWitnesses":{"strictInclusive":16,"overlapAllowed":3544,"gapAllowed":1865,"unreachableFallbackAllowed":141}}' | diff - "$RUNNER_TEMP/range.out"
+          cat "$RUNNER_TEMP/range.out"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          echo NAMED_RANGE_FINITE_REFERENCE_PASS

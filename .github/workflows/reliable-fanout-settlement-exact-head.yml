@@ -1,0 +1,68 @@
+name: RELIABLE owned fanout exact-head settlement
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorEventBus.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFuture.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFutures.java'
+      - 'src/test/java/dev/oreslang/runtime/ReliableFanoutSettlementTest.java'
+      - '.github/workflows/reliable-fanout-settlement-exact-head.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-fanout-settlement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Bind evidence to exact source
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo "EXACT_HEAD=$(git rev-parse HEAD)"
+          echo "EXACT_TREE=$(git rev-parse 'HEAD^{tree}')"
+          for path in src/main/java/dev/oreslang/runtime/{ActorEventBus,OresFuture,OresFutures}.java src/test/java/dev/oreslang/runtime/ReliableFanoutSettlementTest.java; do
+            test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
+          done
+      - name: GraalVM JDK 25
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Execute host bounded settlement cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          report=target/surefire-reports/TEST-dev.oreslang.runtime.ReliableFanoutSettlementTest.xml
+          rm -f "$report"
+          mvn -B -ntp -Dtest=ReliableFanoutSettlementTest -DfailIfNoTests=true test
+          test -s "$report"
+          jshell --feedback silent <<'EOF' | tee /tmp/atto-fanout-receipt.txt
+          import javax.xml.parsers.*;
+          import java.nio.file.*;
+          import java.util.*;
+          var f = DocumentBuilderFactory.newInstance();
+          f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+          var root = f.newDocumentBuilder().parse(Path.of("target/surefire-reports/TEST-dev.oreslang.runtime.ReliableFanoutSettlementTest.xml").toFile()).getDocumentElement();
+          var expected = Set.of("failureRevokesEveryPendingSiblingBeforeReceiptAndNeverRecallsCommittedWrites", "callerCancellationRevokesOnlyPendingChildrenForEveryCommitPrefix", "successNeverCancelsChildrenInAnySettlementOrder", "prefailedChildRevokesOtherWritesBeforeCombineReturns", "failureWaitsForIndependentlyClaimedRevocation", "callerCancellationWaitsForIndependentlyClaimedRevocation", "throwingRevokerIsNotReportedAsCleanCancellationOrFailure", "cancellationAdmissionFailureCannotArriveAfterCleanReceipt");
+          var seen = new HashSet<String>();
+          var cases = root.getElementsByTagName("testcase");
+          for(int i=0;i<cases.getLength();i++) { var c=(org.w3c.dom.Element)cases.item(i); if(!c.getAttribute("classname").equals("dev.oreslang.runtime.ReliableFanoutSettlementTest") || !seen.add(c.getAttribute("name"))) throw new IllegalStateException("wrong or duplicate case"); }
+          if(root.getTagName().equals("testsuite") && root.getAttribute("tests").equals("8") && root.getAttribute("failures").equals("0") && root.getAttribute("errors").equals("0") && root.getAttribute("skipped").equals("0") && root.getElementsByTagName("failure").getLength()==0 && root.getElementsByTagName("error").getLength()==0 && root.getElementsByTagName("skipped").getLength()==0 && cases.getLength()==8 && seen.equals(expected)) System.out.println("ATTO_HOST_RELIABLE_FANOUT_JUNIT_8_PASS");
+          /exit
+          EOF
+          grep -q 'ATTO_HOST_RELIABLE_FANOUT_JUNIT_8_PASS' /tmp/atto-fanout-receipt.txt
+          echo 'COMPILED_GUEST_AND_NATIVE_AOT_NOT_CERTIFIED'

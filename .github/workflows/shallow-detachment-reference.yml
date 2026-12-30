@@ -1,0 +1,33 @@
+name: Shallow snapshot detachment reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ShallowDetachmentReference.mjs'
+      - '.github/workflows/shallow-detachment-reference.yml'
+      - 'src/main/java/dev/oreslang/types/GuestClassSlots.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify source and execute exact bounded reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/types/GuestClassSlots.java)" = 8c6d9f25d5f5a54cfd2e02de1a458435261a69ca
+          test "$(git hash-object formal/ShallowDetachmentReference.mjs)" = 01fd638667b423d8f9685ef120ef25e0f1a69bc2
+          actual="$(node formal/ShallowDetachmentReference.mjs)"
+          test "$actual" = '{"graphCases":16384,"transactions":2097152,"denied":2097152,"retired":475136,"conservative":475136,"diamond":3072,"controls":{"dropReachable":1179648,"dropOther":1363968,"ignoreConservative":475136,"duplicateSlot":294912}}'
+          printf '%s\n' "$actual"
+          git diff --exit-code HEAD --
+          echo 'SHALLOW_DETACHMENT_REFERENCE_PASS implementation_refinement=false'

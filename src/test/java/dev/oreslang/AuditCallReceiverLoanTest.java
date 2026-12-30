@@ -34,6 +34,9 @@ final class AuditCallReceiverLoanTest {
             fnc take(borrow mut Counter p, int value) -> int {
               return value;
             }
+            fnc read_pair(borrow Counter p, int value) -> int {
+              return p.count + value;
+            }
             """;
 
     private static void mustReject(String program) {
@@ -64,7 +67,7 @@ final class AuditCallReceiverLoanTest {
         mustReject("""
                 fnc invalid() -> int {
                   val Counter p = new Counter();
-                  return p.take_borrow(rt borrow mut p);
+                  return p.take_borrow(rt mut borrow p);
                 }
                 """);
     }
@@ -74,7 +77,7 @@ final class AuditCallReceiverLoanTest {
         mustReject("""
                 fnc invalid() -> int {
                   val Counter p = new Counter();
-                  return p.inspect(rt borrow mut p);
+                  return p.inspect(rt mut borrow p);
                 }
                 """);
     }
@@ -105,7 +108,7 @@ final class AuditCallReceiverLoanTest {
                 fnc valid() -> int {
                   val Counter p = new Counter();
                   val Counter q = new Counter();
-                  return p.inspect(rt borrow mut q);
+                  return p.inspect(rt mut borrow q);
                 }
                 """)));
     }
@@ -126,7 +129,38 @@ final class AuditCallReceiverLoanTest {
                 fnc valid() -> int {
                   val Counter p = new Counter();
                   val Counter q = new Counter();
-                  return p.take_borrow(rt borrow mut q);
+                  return p.take_borrow(rt mut borrow q);
+                }
+                """)));
+    }
+    @Test
+    void implicitReadLoanFreezesOwnerUntilLaterArgumentsFinish() {
+        mustReject("""
+                fnc invalid() -> int {
+                  let mut Counter p = new Counter();
+                  return read_pair(p, p.bump());
+                }
+                """);
+    }
+
+    @Test
+    void implicitReadLoanAllowsLaterReadAndReleasesOnReturn() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(BASE + """
+                fnc valid() -> int {
+                  let mut Counter p = new Counter();
+                  val int first = read_pair(p, p.read_count());
+                  return first + p.bump();
+                }
+                """)));
+    }
+
+    @Test
+    void implicitReadLoanDoesNotFreezeIndependentOwner() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(BASE + """
+                fnc valid() -> int {
+                  let mut Counter p = new Counter();
+                  let mut Counter q = new Counter();
+                  return read_pair(p, q.bump());
                 }
                 """)));
     }

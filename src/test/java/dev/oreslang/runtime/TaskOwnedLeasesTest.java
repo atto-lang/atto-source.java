@@ -376,6 +376,10 @@ public class TaskOwnedLeasesTest {
             });
             assertTrue(acquired.await(3, TimeUnit.SECONDS));
             assertTrue(task.cancel("owner revoked"));
+            // A cancellation request during a running resume is cooperative.
+            // Observe actual result cancellation before inspecting its state.
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> task.result().get(4, TimeUnit.SECONDS));
             assertTrue(task.result().isCancelled());
             var physical = assertInstanceOf(TaskHandle.Failed.class,
                     task.getDone().get(4, TimeUnit.SECONDS));
@@ -402,6 +406,44 @@ public class TaskOwnedLeasesTest {
         assertSame(first, registry.releaseOnRetirementAsync());
     }
 
+    @Test void earlyFailedPhysicalReceiptSurvivesRetirementSnapshot() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var receipt = new CompletableFuture<Void>();
+        var failure = new IllegalStateException("early physical handoff failed");
+        registry.trackPhysicalSettlement(receipt);
+        receipt.completeExceptionally(failure);
+        var retirement = registry.releaseOnRetirementAsync();
+        assertEquals(List.of(failure), retirement.get(3, TimeUnit.SECONDS));
+        assertSame(retirement, registry.releaseOnRetirementAsync());
+    }
+
+    @Test void alreadyFailedAndCancelledPhysicalReceiptsAreNotForgotten() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("already failed");
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        var cancelled = new CompletableFuture<Void>();
+        registry.trackPhysicalSettlement(cancelled);
+        cancelled.cancel(false);
+        registry.trackPhysicalSettlement(CompletableFuture.completedFuture(null));
+        var errors = registry.releaseOnRetirementAsync().get(3, TimeUnit.SECONDS);
+        assertEquals(2, errors.size());
+        assertSame(failure, errors.get(0));
+        assertInstanceOf(java.util.concurrent.CancellationException.class, errors.get(1));
+    }
+
+    @Test void receiptFailureIsAccountedExactlyOnceAcrossRetirementRace() throws Exception {
+        for (int i = 0; i < 100; i++) {
+            var registry = new TaskOwnedLeases.Registry();
+            var receipt = new CompletableFuture<Void>();
+            var failure = new IllegalStateException("physical handoff failed");
+            registry.trackPhysicalSettlement(receipt);
+            var release = CompletableFuture.runAsync(() -> receipt.completeExceptionally(failure));
+            var retirement = registry.releaseOnRetirementAsync();
+            release.get(3, TimeUnit.SECONDS);
+            assertEquals(List.of(failure), retirement.get(3, TimeUnit.SECONDS));
+        }
+    }
+
     @Test void failedPhysicalReceiptCannotPublishCleanTaskDone() throws Exception {
         var registered = new CountDownLatch(1);
         var receipt = new CompletableFuture<Void>();
@@ -415,6 +457,11 @@ public class TaskOwnedLeasesTest {
             });
             assertTrue(registered.await(3, TimeUnit.SECONDS));
             assertTrue(task.cancel("test physical receipt failure"));
+            assertTrue(task.isCancellationRequested());
+            // The registration latch may fire before the first resume exits.
+            // Await genuine cancellation, not synchronous cancellation admission.
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> task.result().get(3, TimeUnit.SECONDS));
             assertTrue(task.result().isCancelled());
             assertFalse(task.getDone().isDone());
             receipt.completeExceptionally(physicalFailure);
@@ -426,6 +473,94 @@ public class TaskOwnedLeasesTest {
             assertEquals(List.of(physicalFailure),
                     task.cleanupFailures().get(3, TimeUnit.SECONDS));
             assertInstanceOf(TaskHandle.Cancelled.class, failed.originalOutcome());
+        }
+    }
+
+
+    @Test void earlyFailureLedgerRetainsLimitAndSummarizesOverflow() {
+        var atLimitRegistry = new TaskOwnedLeases.Registry();
+        var atLimitFailures = new ArrayList<Throwable>();
+        for (int i = 0; i < 64; i++) {
+            var failure = new IllegalStateException("early-" + i);
+            atLimitFailures.add(failure);
+            atLimitRegistry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var atLimit = atLimitRegistry.releaseOnRetirement();
+        assertEquals(64, atLimit.size());
+        for (int i = 0; i < 64; i++) assertSame(atLimitFailures.get(i), atLimit.get(i));
+
+        var overflowRegistry = new TaskOwnedLeases.Registry();
+        var overflowFailures = new ArrayList<Throwable>();
+        for (int i = 0; i < 65; i++) {
+            var failure = new IllegalStateException("overflow-" + i);
+            overflowFailures.add(failure);
+            overflowRegistry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var overflow = overflowRegistry.releaseOnRetirement();
+        assertEquals(65, overflow.size());
+        for (int i = 0; i < 64; i++) assertSame(overflowFailures.get(i), overflow.get(i));
+        assertEquals("1 additional early lease release failures", overflow.get(64).getMessage());
+    }
+
+    @Test void earlyFailureSummaryIsConservativeAtSignedSaturation() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("early failure");
+        for (int i = 0; i < 64; i++) {
+            registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        // Seed the otherwise impractical counter boundary in a quiescent registry.
+        var counter = TaskOwnedLeases.Registry.class.getDeclaredField("suppressedEarlyFailures");
+        counter.setAccessible(true);
+        counter.setLong(registry, Long.MAX_VALUE - 1);
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        assertEquals(Long.MAX_VALUE, counter.getLong(registry));
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        assertEquals(Long.MAX_VALUE, counter.getLong(registry));
+        var errors = registry.releaseOnRetirement();
+        assertEquals(65, errors.size());
+        for (int i = 0; i < 64; i++) assertSame(failure, errors.get(i));
+        assertEquals("at least " + Long.MAX_VALUE + " additional early lease release failures",
+                errors.get(64).getMessage());
+        assertEquals(0L, counter.getLong(registry));
+        assertEquals(errors, registry.releaseOnRetirement());
+    }
+
+    @Test void wrappedPhysicalSettlementFailurePreservesCauseIdentity() {
+        var registry = new TaskOwnedLeases.Registry();
+        var cause = new IllegalStateException("wrapped physical settlement failure");
+        registry.trackPhysicalSettlement(CompletableFuture.failedFuture(
+                new java.util.concurrent.CompletionException(cause)));
+        var errors = registry.releaseOnRetirement();
+        assertEquals(1, errors.size());
+        assertSame(cause, errors.get(0));
+    }
+
+    @Test void earlyPhysicalFailuresAreBoundedButNeverSilentlyDiscarded() throws Exception {
+        var registry = new TaskOwnedLeases.Registry();
+        var failure = new IllegalStateException("physical settlement failed");
+        for (int i = 0; i < 80; i++) {
+            registry.trackPhysicalSettlement(CompletableFuture.failedFuture(failure));
+        }
+        var errors = registry.releaseOnRetirementAsync().get(3, TimeUnit.SECONDS);
+        assertEquals(65, errors.size());
+        for (int i = 0; i < 64; i++) assertSame(failure, errors.get(i));
+        assertEquals("16 additional early lease release failures", errors.get(64).getMessage());
+    }
+
+    @Test void earlyFailureBeforeGuestReturnCannotProduceCleanTaskDone() throws Exception {
+        var failure = new IllegalStateException("physical settlement failed before return");
+        try (var scheduler = new OresScheduler(1)) {
+            TaskHandle<Integer> task = scheduler.startTracked(resume -> {
+                TaskHandle.registerPhysicalSettlement(CompletableFuture.failedFuture(failure));
+                return OresScheduler.done(7);
+            });
+            assertEquals(7, task.result().get(3, TimeUnit.SECONDS));
+            var outcome = assertInstanceOf(TaskHandle.Failed.class,
+                    task.getDone().get(3, TimeUnit.SECONDS));
+            var cleanup = assertInstanceOf(TaskOwnedLeases.CleanupFailure.class, outcome.failure());
+            assertEquals(List.of(failure), cleanup.failures());
+            assertEquals(List.of(failure), task.cleanupFailures().get(3, TimeUnit.SECONDS));
+            assertInstanceOf(TaskHandle.Success.class, cleanup.originalOutcome());
         }
     }
 

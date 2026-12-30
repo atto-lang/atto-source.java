@@ -1,0 +1,38 @@
+name: Same-stride field-lane symbolic reference
+on:
+  pull_request:
+    paths:
+      - 'formal/IndexLoanFieldLanesV1.smt2'
+      - 'src/main/java/dev/atto/compiler/lifetime/IndexLoanLayoutV1.java'
+      - 'verification/IndexLoanFieldLanesV1Proof.java'
+      - '.github/workflows/index-loan-field-lanes-symbolic.yml'
+permissions:
+  contents: read
+jobs:
+  symbolic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y z3
+      - name: Prove field-lane geometry and replay Java oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          z3 --version
+          java -version
+          out="$(mktemp -d)"
+          trap 'rm -rf "$out"' EXIT
+          z3 -T:60 formal/IndexLoanFieldLanesV1.smt2 | tee "$out/actual"
+          { for i in {1..6}; do echo unsat; done; for i in {1..4}; do echo sat; done; } > "$out/expected"
+          diff -u "$out/expected" "$out/actual"
+          mkdir "$out/classes"
+          javac --release 17 -Xlint:all -Werror -d "$out/classes" src/main/java/dev/atto/compiler/lifetime/IndexLoanLayoutV1.java verification/IndexLoanFieldLanesV1Proof.java
+          java -cp "$out/classes" IndexLoanFieldLanesV1Proof
+          java -Xint -cp "$out/classes" IndexLoanFieldLanesV1Proof
+          test -z "$(git status --porcelain)"

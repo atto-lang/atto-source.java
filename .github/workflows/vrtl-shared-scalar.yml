@@ -1,0 +1,47 @@
+name: Virtual device shared scalar Java
+on:
+  pull_request:
+    paths:
+      - 'src/test/resources/vrtl/vrtl_admission.atto'
+      - 'src/test/java/dev/oreslang/VirtualDeviceScalarAdmissionTest.java'
+      - '.github/workflows/vrtl-shared-scalar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  hosted-guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and fixture identity
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object src/test/resources/vrtl/vrtl_admission.atto)" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+          echo "EXACT_HEAD=$(git rev-parse HEAD)"
+          echo "EXACT_TREE=$(git rev-parse 'HEAD^{tree}')"
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Execute hosted source fixture
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -Dtest=VirtualDeviceScalarAdmissionTest -DfailIfNoTests=true test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse("target/surefire-reports/TEST-dev.oreslang.VirtualDeviceScalarAdmissionTest.xml").getroot()
+          assert int(root.get("tests","0")) == 1
+          assert all(int(root.get(k,"0")) == 0 for k in ("errors","failures","skipped"))
+          print("VRTL_GUEST_EXECUTED backend=java-hosted result=42")
+          print("NATIVE_AOT_NOT_CERTIFIED")
+          PY

@@ -1,0 +1,31 @@
+name: Independent completion mutation controls
+on:
+  pull_request:
+    paths:
+      - 'formal/IndependentCompletionMutationControls.mjs'
+      - '.github/workflows/completion-mutation-controls.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact bounded model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
+          test "$(git hash-object formal/IndependentCompletionMutationControls.mjs)" = 077f36e2a325fdb5cc500371991f8f05fa71fea5
+          actual="$(timeout 30s node formal/IndependentCompletionMutationControls.mjs)"
+          test "$actual" = '{"checks":3240,"mutants":{"restartTerminal":324,"skipRunning":108,"crossSlot":90,"rewriteFailure":108}}'
+          printf '%s\n' "$actual"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

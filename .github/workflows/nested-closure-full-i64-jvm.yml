@@ -1,0 +1,44 @@
+name: Full-width checked nested closures JVM
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/NestedClosureFullI64GuestTest.java'
+      - '.github/workflows/nested-closure-full-i64-jvm.yml'
+      - 'pom.xml'
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Execute full-width corpus
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/atto-lang/atto-platform-conformance/d61f481a5351fd4411cedb7458aaaf19cf1c2499/fixtures/nested-closure-checked-v1/corpus.mjs -o "$RUNNER_TEMP/nested-corpus.mjs"
+          test "$(git hash-object "$RUNNER_TEMP/nested-corpus.mjs")" = "9a3552939b6311287f1754079b0c69117603afa7"
+          node --input-type=module - "$RUNNER_TEMP/nested-corpus.mjs" <<'JS' > "$RUNNER_TEMP/nested.tsv"
+          import {pathToFileURL} from 'node:url';
+          const {nestedCases,sourceFor}=await import(pathToFileURL(process.argv[2]));
+          for(const row of nestedCases())for(const profile of ['direct-angle','direct-bullet'])console.log([row.id+'-'+profile,row.expected.outcome==='trap'?'trap':row.expected.value,sourceFor(row,profile)].join('\t'));
+          JS
+          mvn -B -ntp -Dmaven.compiler.release=22 -Dmaven.compiler.useIncrementalCompilation=false -Dpolyglot.engine.WarnInterpreterOnly=false -DfailIfNoTests=true -Dtest=NestedClosureFullI64GuestTest -Datto.nested.closure.corpus="$RUNNER_TEMP/nested.tsv" test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('target/surefire-reports/TEST-dev.oreslang.NestedClosureFullI64GuestTest.xml').getroot()
+          assert root.attrib['tests']=='2910'
+          assert len(root.findall('testcase'))==2910
+          assert all(root.attrib[k]=='0' for k in ('errors','failures','skipped'))
+          assert not any(t.find(k) is not None for t in root.findall('testcase') for k in ('error','failure','skipped'))
+          print('JVM_NESTED_FULL_I64_PASS cases=2910 values=1627 traps=1283 invocations=5820')
+          PY
+          git diff --exit-code HEAD --

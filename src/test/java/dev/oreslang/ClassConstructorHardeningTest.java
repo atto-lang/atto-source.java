@@ -1,6 +1,7 @@
 package dev.oreslang;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.runtime.ExecutionProfile;
 import dev.oreslang.runtime.IsolatePolicy;
@@ -80,6 +81,97 @@ final class ClassConstructorHardeningTest {
                 """);
 
         assertEquals("42", output);
+    }
+
+    @Test
+    void constructorConditionalAndValueMatchPrefixGuestsExecuteBothPaths() throws Exception {
+        String output = run("""
+                define class Pair as
+                    val int a;
+                    val int b;
+                    constructor(bool flag) {
+                        if flag then
+                            self.a = 20;
+                        else
+                            self.a = 21;
+                        fi
+                        self.b = match<int> flag over
+                            on true -> ::
+                                val int initialized = self.a;
+                                return initialized + 2;
+                            end
+                            on false -> 21;
+                        end;
+                    }
+                    pub total(): int { return self.a + self.b; }
+                end
+                pub routine main(): void {
+                    val left = new Pair(true);
+                    val right = new Pair(false);
+                    stdio.stdout.write(left.total());
+                    stdio.stdout.write(right.total());
+                    return;
+                }
+                """);
+        assertEquals("4242", output);
+    }
+
+    @Test
+    void abruptConstructorDoesNotReturnObjectAndLaterConstructionSucceeds() throws Exception {
+        String output = run("""
+                define class Box as
+                    val int value;
+                    constructor(bool fail) {
+                        if fail then
+                            throw new Error("construction failed");
+                        fi
+                        self.value = 42;
+                    }
+                    pub get():int { return self.value; }
+                end
+                pub routine main():void {
+                    try {
+                        val broken = new Box(true);
+                        stdio.stdout.write("unexpected|");
+                    } catch (err) {
+                        stdio.stdout.write("caught|");
+                    }
+                    val good = new Box(false);
+                    stdio.stdout.write(good.get());
+                    return;
+                }
+                """);
+        assertEquals("caught|42", output);
+    }
+
+    @Test
+    void constructorFailureRunsRegisteredDefersExactlyOnceInReverseOrder() throws Exception {
+        String output = run("""
+                define class Box as
+                    val int value;
+                    constructor(bool fail) {
+                        self.value = 42;
+                        defer stdio.stdout.write("first|");
+                        defer stdio.stdout.write("second|");
+                        if fail then
+                            throw new Error("construction failed");
+                        fi
+                    }
+                    pub get():int { return self.value; }
+                end
+                pub routine main():void {
+                    try {
+                        val broken = new Box(true);
+                        stdio.stdout.write("unexpected|");
+                    } catch (err) {
+                        stdio.stdout.write("caught|");
+                    }
+                    val good = new Box(false);
+                    stdio.stdout.write(good.get());
+                    return;
+                }
+                """);
+        assertEquals("second|first|caught|second|first|42", output);
     }
 
     @Test
@@ -332,6 +424,131 @@ final class ClassConstructorHardeningTest {
                 || privateClass.getMessage().contains("export")
                 || (privateClass.getCause() != null
                     && String.valueOf(privateClass.getCause().getMessage()).contains("export")));
+    }
+
+    @Test
+    void qualifiedModuleImportCanConstructPublicClass() throws Exception {
+        Path library = temp.resolve("module-library.ores");
+        Files.writeString(library, """
+                define module model as
+                  pub define class PublicBox as
+                    val int value;
+                    pub constructor(int value) {
+                      self.value = value;
+                    }
+                    pub get(): int {
+                      return self.value;
+                    }
+                  end
+
+                  pub define class FactoryOnly as
+                    val int value = 1;
+                    private constructor() {
+                      return;
+                    }
+                  end
+
+                  define class HiddenBox as
+                    val int value = 2;
+                  end
+                end
+                """);
+
+        Path publicMain = temp.resolve("qualified-module-public.ores");
+        Files.writeString(publicMain, """
+                import module model from "./module-library.ores";
+
+                pub routine main(): void {
+                  val box = new model.PublicBox(42);
+                  stdio.stdout.write(box.get());
+                  return;
+                }
+                """);
+        assertEquals("42", runLinked(publicMain));
+
+        Path privateConstructorMain = temp.resolve("qualified-module-private-constructor.ores");
+        Files.writeString(privateConstructorMain, """
+                import module model from "./module-library.ores";
+
+                pub routine main(): void {
+                  val box = new model.FactoryOnly();
+                  return;
+                }
+                """);
+        Exception privateConstructor = assertThrows(
+                Exception.class,
+                () -> runLinked(privateConstructorMain));
+        assertTrue(privateConstructor.getMessage().contains("constructor")
+                || (privateConstructor.getCause() != null
+                    && String.valueOf(privateConstructor.getCause().getMessage()).contains("constructor")));
+
+        Path privateClassMain = temp.resolve("qualified-module-private-class.ores");
+        Files.writeString(privateClassMain, """
+                import module model from "./module-library.ores";
+
+                pub routine main(): void {
+                  val box = new model.HiddenBox();
+                  return;
+                }
+                """);
+        Exception privateClass = assertThrows(
+                Exception.class,
+                () -> runLinked(privateClassMain));
+        String privateClassMessage = privateClass.getMessage() + " "
+                + (privateClass.getCause() == null ? "" : privateClass.getCause().getMessage());
+        assertTrue(privateClassMessage.contains("HiddenBox"));
+        assertTrue(privateClassMessage.contains("public")
+                || privateClassMessage.contains("export")
+                || privateClassMessage.contains("unknown type"));
+    }
+
+    @Test
+    void explicitNewableFactoryExecutesOnTheStaticClassPath() throws Exception {
+        String output = run("""
+                define pub class Cart implements Newable[Cart] as
+                  val int quantity = 42;
+
+                  pub fnc new(): Cart {
+                    return new Cart();
+                  }
+
+                  pub get(): int {
+                    return self.quantity;
+                  }
+                end
+
+                pub routine main(): void {
+                  val cart = Cart.new();
+                  stdio.stdout.write(cart.get());
+                  return;
+                }
+                """);
+        assertEquals("42", output);
+    }
+
+    @Test
+    void newableWitnessDoesNotGrantAwaitOrRuntimeInterfaceAdmission() {
+        String declarations = """
+                define pub class Cart implements Newable[Cart] as
+                  val int quantity = 42;
+                  pub fnc new(): Cart { return new Cart(); }
+                end
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(declarations));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(declarations + """
+                        fnc bad(Cart cart): int { return await cart; }
+                        """));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(declarations + """
+                        fnc bad(Newable[Cart] witness): void { return; }
+                        """));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck("""
+                        define pub class Cart implements Newable[Cart] as
+                          val int quantity = 42;
+                        end
+                        """));
     }
 
     @Test

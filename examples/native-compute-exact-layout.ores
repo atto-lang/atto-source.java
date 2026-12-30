@@ -13,32 +13,32 @@ pub routine main(): void {
   val BufferLayout negative = new BufferLayout(8, -1, 8, 1);
   val BufferLayout bad_align = new BufferLayout(8, 3, 0, 24);
 
-  if !valid_exact_buffer_layout(&valid); do
-    rt fail("valid exact size rejected");
+  if !valid_exact_buffer_layout(rt borrow valid); do
+    throw! new Error("valid exact size rejected");
   fi
-  if !valid_buffer_layout(&wrong); do
-    rt fail("legacy structural predicate changed unexpectedly");
+  if !valid_buffer_layout(rt borrow wrong); do
+    throw! new Error("legacy structural predicate changed unexpectedly");
   fi
-  if valid_exact_buffer_layout(&wrong); do
-    rt fail("inconsistent physical size accepted");
+  if valid_exact_buffer_layout(rt borrow wrong); do
+    throw! new Error("inconsistent physical size accepted");
   fi
-  if !valid_exact_buffer_layout(&zero); do
-    rt fail("zero length / zero bytes rejected");
+  if !valid_exact_buffer_layout(rt borrow zero); do
+    throw! new Error("zero length / zero bytes rejected");
   fi
-  if valid_exact_buffer_layout(&bad_zero); do
-    rt fail("zero length / nonzero bytes accepted");
+  if valid_exact_buffer_layout(rt borrow bad_zero); do
+    throw! new Error("zero length / nonzero bytes accepted");
   fi
-  if valid_exact_buffer_layout(&overflow); do
-    rt fail("signed i64 multiplication overflow admitted");
+  if valid_exact_buffer_layout(rt borrow overflow); do
+    throw! new Error("signed i64 multiplication overflow admitted");
   fi
-  if !valid_exact_buffer_layout(&max_bytes); do
-    rt fail("exact i64 max boundary rejected");
+  if !valid_exact_buffer_layout(rt borrow max_bytes); do
+    throw! new Error("exact i64 max boundary rejected");
   fi
-  if valid_exact_buffer_layout(&negative); do
-    rt fail("negative length accepted");
+  if valid_exact_buffer_layout(rt borrow negative); do
+    throw! new Error("negative length accepted");
   fi
-  if valid_exact_buffer_layout(&bad_align); do
-    rt fail("nonpositive alignment accepted");
+  if valid_exact_buffer_layout(rt borrow bad_align); do
+    throw! new Error("nonpositive alignment accepted");
   fi
   stdio.stdout.println("COMPUTE-EXACT-LAYOUT-OK");
   return;

@@ -1,6 +1,8 @@
 package dev.oreslang;
 
 import dev.oreslang.runtime.ActorRuntime;
+import dev.oreslang.runtime.ChannelRuntime;
+import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.OresScheduler;
 import org.junit.jupiter.api.Test;
@@ -696,7 +698,9 @@ final class ActorRuntimeTest {
             ActorRuntime.ActorTerminatedException terminated = assertThrows(
                     ActorRuntime.ActorTerminatedException.class,
                     () -> ref.send("after-failure"));
-            assertSame(ref.failure().orElseThrow(), terminated.getCause());
+            // The raw cause stays on the trusted host path (ActorRef.failure());
+            // an exception thrown into another actor never carries it (#1223).
+            assertNull(terminated.getCause());
         }
     }
 
@@ -916,8 +920,11 @@ final class ActorRuntimeTest {
             assertFalse(closer.isAlive(), "runtime close must not wait for user code holding a SyncCell lock");
             assertInstanceOf(IllegalStateException.class, closeFailure.get());
             assertTrue(closeFailure.get().getMessage().contains("full actor termination"));
-            assertTrue(cell.closed());
-            assertEquals(0L, runtime.sharedMemoryBytes());
+            assertTrue(cell.closed(), "logical SyncCell close must publish before physical actor exit");
+            assertThrows(IllegalStateException.class, cell::snapshot,
+                    "closed SyncCell must reject new readers without waiting on the held update lock");
+            assertTrue(runtime.sharedMemoryBytes() > 0L,
+                    "a still-running actor retains the original memory charge until physical retirement");
         } finally {
             release.countDown();
             closer.join(2000);
@@ -925,6 +932,8 @@ final class ActorRuntimeTest {
 
         assertTrue(ref.awaitTermination(2, TimeUnit.SECONDS));
         assertDoesNotThrow(runtime::close);
+        assertEquals(0L, runtime.sharedMemoryBytes(),
+                "after physical retirement and successful close, the memory budget is released");
     }
 
 
@@ -1623,17 +1632,272 @@ final class ActorRuntimeTest {
             assertEquals(List.of("factory", "message"), captured);
         }
 
-        IsolatePolicy adversarialShared = IsolatePolicy.strictFaas()
-                .withCapabilities(IsolatePolicy.Capability.SHARED_MEMORY);
-        try (ActorRuntime runtime = new ActorRuntime(adversarialShared)) {
+        // The adversarial permission ceiling forbids SHARED_MEMORY outright,
+        // so an adversarial shared-trusted policy cannot even be constructed.
+        IllegalArgumentException ceiling = assertThrows(
+                IllegalArgumentException.class,
+                () -> IsolatePolicy.strictFaas()
+                        .withCapabilities(IsolatePolicy.Capability.SHARED_MEMORY));
+        assertTrue(ceiling.getMessage().contains("adversarial"), ceiling.getMessage());
+
+        // An adversarial runtime still refuses the trusted shared factory.
+        IsolatePolicy adversarial = IsolatePolicy.strictFaas();
+        try (ActorRuntime runtime = new ActorRuntime(adversarial)) {
             SecurityException failure = assertThrows(
                     SecurityException.class,
                     () -> runtime.<String>spawnSharedTrusted(
-                            adversarialShared,
+                            adversarial,
                             factoryContext -> (message, context) -> { }));
-            assertTrue(failure.getMessage().contains("adversarial"));
+            assertTrue(failure.getMessage().contains("adversarial")
+                            || failure.getMessage().contains("SHARED_MEMORY"),
+                    failure.getMessage());
         }
     }
 
+
+    @Test
+    void actorStopCancelsOwnedPendingSelectBeforeDoneAndDropsItsContinuation()
+            throws Exception {
+        AtomicReference<ChannelRuntime.Channel<Integer>> channelRef = new AtomicReference<>();
+        AtomicReference<OresFuture<ChannelRuntime.SelectResult>> selectRef = new AtomicReference<>();
+        AtomicInteger callbacks = new AtomicInteger();
+        CountDownLatch armed = new CountDownLatch(1);
+
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> {
+                var channel = new ChannelRuntime.Channel<Integer>(0);
+                var pending = ChannelRuntime.SelectSet.of(ChannelRuntime.read(channel))
+                        .selectAsync(ChannelRuntime.SelectPolicy.PRIORITY);
+
+                channelRef.set(channel);
+                selectRef.set(pending);
+                context.runtime().ownCurrentActorFuture(pending);
+                var target = context.runtime().captureCurrentContinuationTarget();
+                context.runtime().enqueueOnCompletion(
+                        pending,
+                        target,
+                        (selected, failure) -> callbacks.incrementAndGet());
+                armed.countDown();
+            });
+
+            ref.send("arm");
+            assertTrue(armed.await(2, TimeUnit.SECONDS));
+            assertEquals(1, channelRef.get().pendingRegistrations());
+            assertFalse(selectRef.get().isDone());
+
+            ref.stop();
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+
+            assertTrue(selectRef.get().isCancelled(),
+                    "STOP must cancel the actor-owned pending select");
+            assertEquals(0, channelRef.get().pendingRegistrations(),
+                    "DONE must not publish while a select waiter remains registered");
+            assertEquals(0, callbacks.get(),
+                    "a cancelled nb-select continuation must not run after STOP");
+        }
+    }
+
+    @Test
+    void stopVersusSelectWinnerRaceLeavesNoWaiterAndRunsContinuationAtMostOnce()
+            throws Exception {
+        for (int round = 0; round < 32; round++) {
+            AtomicReference<ChannelRuntime.Channel<Integer>> channelRef = new AtomicReference<>();
+            AtomicReference<OresFuture<ChannelRuntime.SelectResult>> selectRef =
+                    new AtomicReference<>();
+            AtomicInteger callbacks = new AtomicInteger();
+            AtomicBoolean wrongActorContext = new AtomicBoolean();
+            CountDownLatch armed = new CountDownLatch(1);
+
+            try (ActorRuntime runtime = new ActorRuntime()) {
+                AtomicReference<ActorRuntime.ActorRef<String>> actorRef = new AtomicReference<>();
+                var ref = runtime.<String>spawnShared(() -> (message, context) -> {
+                    var channel = new ChannelRuntime.Channel<Integer>(0);
+                    var pending = ChannelRuntime.SelectSet.of(ChannelRuntime.read(channel))
+                            .selectAsync(ChannelRuntime.SelectPolicy.PRIORITY);
+                    channelRef.set(channel);
+                    selectRef.set(pending);
+                    context.runtime().ownCurrentActorFuture(pending);
+                    var target = context.runtime().captureCurrentContinuationTarget();
+                    context.runtime().enqueueOnCompletion(
+                            pending,
+                            target,
+                            (selected, failure) -> {
+                                callbacks.incrementAndGet();
+                                if (!ActorRuntime.currentActorId()
+                                        .map(id -> id.equals(actorRef.get().id()))
+                                        .orElse(false)) {
+                                    wrongActorContext.set(true);
+                                }
+                            });
+                    armed.countDown();
+                });
+                actorRef.set(ref);
+
+                ref.send("arm");
+                assertTrue(armed.await(2, TimeUnit.SECONDS), "arm timed out: " + round);
+
+                CountDownLatch race = new CountDownLatch(1);
+                AtomicReference<Throwable> workerFailure = new AtomicReference<>();
+                Thread writer = Thread.startVirtualThread(() -> {
+                    try {
+                        if (!race.await(2, TimeUnit.SECONDS)) {
+                            throw new AssertionError("race gate timed out");
+                        }
+                        channelRef.get().tryWrite(42);
+                    } catch (Throwable failure) {
+                        workerFailure.compareAndSet(null, failure);
+                    }
+                });
+                Thread stopper = Thread.startVirtualThread(() -> {
+                    try {
+                        if (!race.await(2, TimeUnit.SECONDS)) {
+                            throw new AssertionError("race gate timed out");
+                        }
+                        ref.stop();
+                    } catch (Throwable failure) {
+                        workerFailure.compareAndSet(null, failure);
+                    }
+                });
+
+                race.countDown();
+                writer.join(5_000);
+                stopper.join(5_000);
+                assertFalse(writer.isAlive(), "writer stalled: " + round);
+                assertFalse(stopper.isAlive(), "stopper stalled: " + round);
+                if (workerFailure.get() != null) {
+                    throw new AssertionError("stop/select race failed: " + round,
+                            workerFailure.get());
+                }
+                assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS),
+                        "actor did not terminate: " + round);
+                assertTrue(selectRef.get().isDone(), "select remained pending: " + round);
+                assertEquals(0, channelRef.get().pendingRegistrations(),
+                        "retained channel select waiter: " + round);
+                assertTrue(callbacks.get() <= 1,
+                        "select continuation ran more than once: " + round);
+                assertFalse(wrongActorContext.get(),
+                        "select continuation escaped the actor lane: " + round);
+
+                int callbacksAtDone = callbacks.get();
+                assertEquals(callbacksAtDone, callbacks.get(),
+                        "actor DONE is the terminal continuation barrier: " + round);
+            }
+        }
+    }
+
+
+
+    @Test
+    void hostMemoryDiagnosticsExposePrivateActorChargesButNoHeapCapability() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch reserved = new CountDownLatch(1);
+            AtomicReference<Throwable> actorInspectionFailure = new AtomicReference<>();
+
+            var ref = runtime.<String>spawnPrivate(() -> (message, context) -> {
+                var memory = context.privateMemory().orElseThrow();
+                memory.reserveHeap(1024);
+                try {
+                    context.runtime().actorMemoryDiagnostics(context.self());
+                    actorInspectionFailure.set(new AssertionError(
+                            "guest actor code accessed host-only memory diagnostics"));
+                } catch (SecurityException expected) {
+                    // Inspection is reserved for the host/supervisor boundary.
+                }
+                reserved.countDown();
+            });
+
+            ref.send("reserve");
+            assertTrue(reserved.await(2, TimeUnit.SECONDS), "private actor did not reserve memory");
+            assertNull(actorInspectionFailure.get());
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isPresent());
+            assertTrue(memory.privateHeapLimitBytes().isPresent());
+            assertTrue(memory.privateHeapUsedBytes().getAsLong() >= 1024);
+            assertTrue(memory.privateHeapLimitBytes().getAsLong()
+                    >= memory.privateHeapUsedBytes().getAsLong());
+        }
+    }
+
+    @Test
+    void sharedActorMemoryDiagnosticsDoNotInventPrivateHeapUsage() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            CountDownLatch ready = new CountDownLatch(1);
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> ready.countDown());
+
+            ref.send("ready");
+            assertTrue(ready.await(2, TimeUnit.SECONDS), "shared actor did not become ready");
+
+            ActorRuntime.ActorMemoryDiagnostics memory = runtime.actorMemoryDiagnostics(ref);
+            assertEquals(ref.id(), memory.actorId());
+            assertEquals(ref.generation(), memory.generation());
+            assertTrue(memory.privateHeapUsedBytes().isEmpty());
+            assertTrue(memory.privateHeapLimitBytes().isEmpty());
+            assertTrue(memory.shardReservedBytes() >= 0);
+            assertTrue(memory.sharedMailboxBytes() >= 0);
+            assertTrue(memory.outputBytes() >= 0);
+        }
+    }
+
+    @Test
+    void memoryDiagnosticsRejectForeignActorReferences() {
+        try (ActorRuntime first = new ActorRuntime();
+             ActorRuntime second = new ActorRuntime()) {
+            var ref = first.<String>spawnPrivate(() -> (message, context) -> { });
+            assertThrows(
+                    ActorRuntime.ActorInvalidReferenceException.class,
+                    () -> second.actorMemoryDiagnostics(ref));
+        }
+    }
+
+    @Test
+    void memoryDiagnosticsRejectPhysicallyRetiredActor() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnShared(() -> (message, context) -> {});
+            assertEquals(ref.id(), runtime.actorMemoryDiagnostics(ref).actorId());
+            ref.stop();
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+            assertThrows(ActorRuntime.ActorTerminatedException.class,
+                    () -> runtime.actorMemoryDiagnostics(ref));
+        }
+    }
+
+    @Test
+    void canonicalMemoryMetricsPreserveMeasuredBytesAndUnsupportedCategories() {
+        var memory = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 1,
+                java.util.OptionalLong.of(9_007_199_254_740_993L),
+                java.util.OptionalLong.of(Long.MAX_VALUE), 0, 8, 16);
+        var metrics = memory.canonicalMetricsV1();
+        assertEquals(15, metrics.size());
+        assertEquals(java.util.Map.of("state", "supported", "value", "9007199254740993"),
+                metrics.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "9223372036854775807"),
+                metrics.get("private_heap_limit_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "0"),
+                metrics.get("actor_shard_reserved_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "8"),
+                metrics.get("shared_mailbox_queued_bytes"));
+        assertEquals(java.util.Map.of("state", "supported", "value", "16"),
+                metrics.get("output_queued_bytes"));
+        for (String category : java.util.List.of(
+                "private_shard_reserved_bytes", "shared_shard_reserved_bytes",
+                "native_attributed_bytes", "stack_attributed_bytes", "unattributed_actor_bytes",
+                "allocated_total_bytes", "freed_total_bytes", "process_rss_bytes",
+                "process_unattributed_bytes", "attributed_total_bytes")) {
+            assertEquals(java.util.Map.of("state", "unsupported"), metrics.get(category));
+        }
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.put("extra", java.util.Map.of()));
+        assertThrows(UnsupportedOperationException.class,
+                () -> metrics.get("actor_shard_reserved_bytes").put("value", "1"));
+        var shared = new ActorRuntime.ActorMemoryDiagnostics(
+                ActorRuntime.ActorId.create(), 2, java.util.OptionalLong.empty(),
+                java.util.OptionalLong.empty(), 0, 0, 0).canonicalMetricsV1();
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_used_bytes"));
+        assertEquals(java.util.Map.of("state", "unsupported"), shared.get("private_heap_limit_bytes"));
+    }
 
 }

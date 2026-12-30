@@ -1,0 +1,26 @@
+name: Java production known-parking identity edge bounds
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/types/RuntimeParkingLoanGraph.java','verification/parking-loan-edge-bound.py','.github/workflows/parking-loan-edge-bound.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Exact-head normal and interpreted JVM runs
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          java -version
+          python3 verification/parking-loan-edge-bound.py | tee "$RUNNER_TEMP/bounds"
+          test "$(grep -Ec '^JAVA_LOAN_EDGE_PASS graphs=24578 rows=74752 scans=[0-9]+ max_pops=1024 max_scans=1024 mutation_controls=2$' "$RUNNER_TEMP/bounds")" = 2

@@ -17,7 +17,58 @@ public final class GenerationalReplyRegistryCheck {
             // expected
         }
     }
+    private static void retirementRace() throws Exception {
+        for (int round = 0; round < 128; round++) {
+            try (var registry = new GenerationalReplyRegistry(1)) {
+                var caller = registry.newActorEndpoint();
+                var callee = registry.newActorEndpoint();
+                var ticket = registry.reserve(caller, callee, Integer.class);
+                var result = ticket.result().toCompletableFuture();
+                var gate = new CountDownLatch(1);
+                var error = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                var replied = new java.util.concurrent.atomic.AtomicBoolean();
+                var callbacks = new AtomicInteger();
+                var observed = result.whenComplete((v, e) -> {
+                    check(!Thread.holdsLock(registry));
+                    callbacks.incrementAndGet();
+                });
+                Thread reply = new Thread(() -> {
+                    try { gate.await(); replied.set(ticket.reply(callee, 42)); }
+                    catch (Throwable e) { error.compareAndSet(null, e); }
+                });
+                Thread retire = new Thread(() -> {
+                    try { gate.await(); registry.retire(callee); }
+                    catch (Throwable e) { error.compareAndSet(null, e); }
+                });
+                reply.setDaemon(true); retire.setDaemon(true);
+                reply.start(); retire.start(); gate.countDown();
+                reply.join(5000); retire.join(5000);
+                check(!reply.isAlive() && !retire.isAlive() && error.get() == null);
+                check(result.isDone() && callbacks.get() == 1 && registry.pendingCount() == 0);
+                if (replied.get()) {
+                    check(ticket.state() == GenerationalReplyRegistry.State.REPLIED);
+                    check(observed.join() == 42);
+                } else {
+                    check(ticket.state() == GenerationalReplyRegistry.State.CANCELLED);
+                    check(result.isCompletedExceptionally());
+                    // Check the callback ran successfully rather than silently
+                    // failing before the counter was incremented.
+                    check(observed.isCompletedExceptionally());
+                }
+                var replacement = registry.newActorEndpoint();
+                var fresh = registry.reserve(caller, replacement, Integer.class);
+                check(!ticket.reply(callee, 7));
+                deny(() -> fresh.reply(callee, 7));
+                check(registry.pendingCount() == 1 && !fresh.result().toCompletableFuture().isDone());
+                check(fresh.reply(replacement, 9));
+                check(fresh.result().toCompletableFuture().join() == 9);
+            }
+        }
+        System.out.println("REPLY_RETIREMENT_RACE_PASS rounds=128");
+    }
+
     public static void main(String[] args) throws Exception {
+        retirementRace();
         var registry = new GenerationalReplyRegistry(2048);
         var actor = registry.newActorEndpoint();
         var child = registry.newActorEndpoint();
@@ -38,7 +89,14 @@ public final class GenerationalReplyRegistryCheck {
         check(stale.cancel(actor));
         var next = registry.reserve(actor, child, String.class);
         check(oldHandle != next.localHandle());
+        check((int) oldHandle == (int) next.localHandle());
         check(!stale.reply(child, "late"));
+        check(!stale.cancel(actor));
+        check(!stale.timeout(actor));
+        check(!stale.reject(child, new IllegalStateException("late failure")));
+        check(registry.pendingCount() == 1);
+        check(next.state() == GenerationalReplyRegistry.State.PENDING);
+        check(!next.result().toCompletableFuture().isDone());
         deny(() -> next.reply(supervisor, "forged"));
         deny(() -> next.cancel(child));
         check(next.reply(child, "new"));

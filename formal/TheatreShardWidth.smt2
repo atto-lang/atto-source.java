@@ -1,0 +1,60 @@
+; Fixed-width refinement lemmas for TheatreShardIndexV1.
+; All m in [1,2^31-1], residues r in [0,m-1], octets b in [0,255].
+; The existing mainline Euclidean induction establishes mathematical remainder.
+(set-logic QF_BV)
+(declare-const m (_ BitVec 32))
+(declare-const r (_ BitVec 32))
+(declare-const b (_ BitVec 8))
+(assert (and (bvugt m #x00000000) (bvule m #x7fffffff) (bvult r m)))
+(define-fun rr () (_ BitVec 64) ((_ zero_extend 32) r))
+(define-fun bb () (_ BitVec 64) ((_ zero_extend 56) b))
+(define-fun mm () (_ BitVec 64) ((_ zero_extend 32) m))
+(define-fun x () (_ BitVec 64) (bvadd (bvshl rr #x0000000000000008) bb))
+; Exact unsigned multiply/add fits 39 bits (therefore signed Java long).
+(push)
+(assert (bvugt x #x0000007ffffffeff))
+(check-sat)
+(pop)
+; Upper 25 bits are zero, so 39-bit representation is exact.
+(push)
+(assert (distinct x ((_ zero_extend 25) ((_ extract 38 0) x))))
+(check-sat)
+(pop)
+; For a positive divisor and nonnegative numerator the signed representation is valid.
+(push)
+(assert (or (bvslt x #x0000000000000000) (bvsle mm #x0000000000000000)))
+(check-sat)
+(pop)
+; Return-narrowing lemma: any valid remainder fits signed int.
+(declare-const rem (_ BitVec 64))
+(push)
+(assert (bvult rem mm))
+(assert (distinct rem ((_ sign_extend 32) ((_ extract 31 0) rem))))
+(check-sat)
+(pop)
+; Nonvacuity at max modulus, residue and octet.
+(push)
+(assert (= m #x7fffffff))
+(assert (= r #x7ffffffe))
+(assert (= b #xff))
+(assert (= x #x0000007ffffffeff))
+(check-sat)
+(pop)
+; Mutation: using a 32-bit multiply/add loses the high part.
+(push)
+(assert (distinct x ((_ zero_extend 32) ((_ extract 31 0) x))))
+(check-sat)
+(pop)
+; Mutation: sign-extending octet instead of zero-extending changes numerator.
+(push)
+(assert (distinct x (bvadd (bvshl rr #x0000000000000008) ((_ sign_extend 56) b))))
+(check-sat)
+(pop)
+; Mutation: a little-endian interpretation changes a two-byte prefix modulo 257.
+(push)
+(assert (= m #x00000101))
+(assert (= r #x00000001))
+(assert (= b #x00))
+(assert (distinct (bvurem x mm) (bvurem (bvadd rr (bvshl bb #x0000000000000008)) mm)))
+(check-sat)
+(pop)

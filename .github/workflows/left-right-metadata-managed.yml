@@ -1,0 +1,20 @@
+name: Managed left-right metadata batch (host only)
+on:
+  pull_request:
+    paths: ['experiments/MetadataLeftRightProbe.java', '.github/workflows/left-right-metadata-managed.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          javac -Xlint:all -Werror experiments/MetadataLeftRightProbe.java
+          for mode in -Xint -Xmixed -Xcomp; do timeout 45s java "$mode" -cp experiments MetadataLeftRightProbe; done

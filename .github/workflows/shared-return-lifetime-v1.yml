@@ -1,0 +1,29 @@
+name: Shared-return lifetime Java host proof
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java'
+      - 'src/main/java/dev/atto/compiler/lifetime/SharedReturnLifetimeV1.java'
+      - 'verification/SharedReturnLifetimeV1Proof.java'
+      - '.github/workflows/shared-return-lifetime-v1.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java)" = '08d0265b73ae56750aaab71dbcc353832373d641'
+          test "$(git hash-object src/main/java/dev/atto/compiler/lifetime/SharedReturnLifetimeV1.java)" = 'fe3fd30f534ff9463d7c85754603d6e35fdd4afe'
+          test "$(git hash-object verification/SharedReturnLifetimeV1Proof.java)" = 'a5ebd474bef866c6c1afb427aad09fb7f75c0a38'
+          mkdir -p "$RUNNER_TEMP/lt-classes"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/lt-classes" src/main/java/dev/atto/compiler/lifetime/LifetimeRegionsV1.java src/main/java/dev/atto/compiler/lifetime/SharedReturnLifetimeV1.java verification/SharedReturnLifetimeV1Proof.java
+          actual="$(java -cp "$RUNNER_TEMP/lt-classes" SharedReturnLifetimeV1Proof)"
+          printf '%s\n' "$actual"
+          test "$actual" = 'shared-return cases=497664 accepted=139320 infeasible=215496 unproven=142848 coincident-mask-denials=35712'

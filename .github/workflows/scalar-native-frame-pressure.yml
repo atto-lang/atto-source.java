@@ -1,0 +1,24 @@
+name: Scalar emitted native frame pressure
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java','tools/formal-standalone/Scalar*java','tools/formal-standalone/scalar-native-frame-gate.sh','.github/workflows/scalar-native-frame-pressure.yml']
+  push:
+    branches: [main]
+    paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java','tools/formal-standalone/Scalar*java','tools/formal-standalone/scalar-native-frame-gate.sh','.github/workflows/scalar-native-frame-pressure.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          export PATH="${JAVA_HOME_21_X64:?JDK21 required}/bin:$PATH"
+          bash tools/formal-standalone/scalar-native-frame-gate.sh
+          git diff --exit-code HEAD --

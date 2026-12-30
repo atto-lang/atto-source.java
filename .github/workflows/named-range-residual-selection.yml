@@ -1,0 +1,34 @@
+name: Named range residual selection reference
+on:
+  pull_request:
+    paths:
+      - 'tests/formal/named-range-residual-selection.mjs'
+      - 'ci/formal/named-range-reference.mjs'
+      - '.github/workflows/named-range-residual-selection.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify and execute exact reference
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          echo "HEAD=$EXPECTED TREE=$(git rev-parse 'HEAD^{tree}')"
+          node --version
+          node tests/formal/named-range-residual-selection.mjs | tee "$RUNNER_TEMP/result"
+          grep -Fx '{"cases":813800,"accepted":469,"rejected":813331,"selectionChecks":2345,"mutants":["exclusive","gap","overlap","wildcard"]}' "$RUNNER_TEMP/result"
+          node ci/formal/named-range-reference.mjs | tee "$RUNNER_TEMP/predicate-result"
+          grep -Fx 'NAMED_RANGE_REFERENCE_PASS {"predicateComparisons":327824,"emptyIntervals":2695,"partitionChecks":5497,"mutants":{"wrappedBelow":123,"wrappedAbove":123,"exclusiveBetween":2810,"swapReversed":52723}}' "$RUNNER_TEMP/predicate-result"
+          test -z "$(git status --porcelain)"
+          echo 'SCOPE=REDUCED_DOMAIN_REFERENCE_ONLY'

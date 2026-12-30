@@ -1,0 +1,69 @@
+name: Functional tuple JVM and native host regression
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java'
+      - 'src/test/resources/atto/functional-tuple/**'
+      - 'scripts/functional_tuple_native_host.py'
+      - 'pom.xml'
+      - '.github/workflows/functional-tuple-guest-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/**'
+      - 'src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java'
+      - 'src/test/resources/atto/functional-tuple/**'
+      - 'scripts/functional_tuple_native_host.py'
+      - 'pom.xml'
+      - '.github/workflows/functional-tuple-guest-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and corpus
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object src/test/resources/atto/functional-tuple/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
+          echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
+        run: |
+          set -euo pipefail
+          url=https://gds.oracle.com/download/graal/25i3/archive/graalvm-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.tar.gz" "$url"
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.sha256" "$url.sha256"
+          digest=$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/graal.sha256")
+          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
+          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/graal.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/graal"
+          tar -xzf "$RUNNER_TEMP/graal.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/graal"
+          "$RUNNER_TEMP/graal/bin/java" -version
+          "$RUNNER_TEMP/graal/bin/native-image" --version
+          "$RUNNER_TEMP/graal/bin/java" -version 2>&1 | grep -F '25.0.4.1'
+          echo "JAVA_HOME=$RUNNER_TEMP/graal" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/graal/bin" >> "$GITHUB_PATH"
+      - name: JVM guest regression
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=FunctionalTupleSharedGuestTest,InlineTupleCallTest,AttoCheckedI64ProfileTest,ReverseDirectionalPipelineParityTest clean test | tee "$RUNNER_TEMP/java-tuple.txt"
+          test "$(grep -c '^SHARED_TUPLE_PASS ' "$RUNNER_TEMP/java-tuple.txt")" -eq 23
+      - name: Build actual no-fallback Native Image host and run guests
+        run: |
+          set -euo pipefail
+          native-image --version
+          mvn -B -ntp -DskipTests -Pnative-aot package
+          binary="$(realpath target/ores-aot)"
+          pin="$(sha256sum "$binary" | cut -d' ' -f1)"
+          python3 scripts/functional_tuple_native_host.py "$binary" "$pin" | tee "$RUNNER_TEMP/native-host-tuple.txt"
+          test "$(grep -Ec '^NATIVE_HOST_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [a-f0-9]{64}$' "$RUNNER_TEMP/native-host-tuple.txt")" -eq 23
+          grep -Fx 'NATIVE_HOST_TUPLE_CORPUS_PASS positive=13 negative=8 overflow=2' "$RUNNER_TEMP/native-host-tuple.txt"

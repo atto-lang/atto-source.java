@@ -1,0 +1,25 @@
+name: Java telemetry loss host checks
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/*TraceRecorder.java'
+      - 'src/main/java/dev/oreslang/runtime/SemanticTraceBuffer.java'
+      - 'src/main/java/dev/oreslang/runtime/TelemetryLossCounter.java'
+      - 'src/test/java/dev/oreslang/runtime/TelemetryLossCounterSmoke.java'
+      - '.github/workflows/telemetry-loss-host.yml'
+      - 'formal/telemetry-loss-cas-model.mjs'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          javac -Xlint:all -Werror -d /tmp/loss src/main/java/dev/oreslang/runtime/TelemetryLossCounter.java src/test/java/dev/oreslang/runtime/TelemetryLossCounterSmoke.java
+          java -cp /tmp/loss dev.oreslang.runtime.TelemetryLossCounterSmoke
+          java -Xint -cp /tmp/loss dev.oreslang.runtime.TelemetryLossCounterSmoke
+      - run: node formal/telemetry-loss-cas-model.mjs

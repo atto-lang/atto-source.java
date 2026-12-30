@@ -1,0 +1,9 @@
+# SQLite Java host admission candidate
+
+Companion to [common-source #289](https://github.com/atto-lang/atto-common-source/pull/289), [Rust #1630](https://github.com/atto-lang/atto-source.rs/pull/1630), and [atto-db #45](https://github.com/atto-lang/atto-db/pull/45). Distinct from persistent scalar execution #1523 and event journal #1506/#1514: generic host capability gate, no new persistent actor codec, no SQLite FFI, no guest imports. The caller authenticates the owner, owns provider cleanup and external transport credits, and performs actual receipt verification and atomic settlement. No transaction or network wait in callbacks. Signed-positive host identity domain is a subset of Rust u64; cross-backend full numeric equivalence remains open.
+
+Local JDK21 standalone strict javac compilation and bounded serial trace oracle: 32,768 traces (8 actions, depth 5), 327,685 assertions. This checks actual host code but not concurrent linearizability, generated guests, unbounded proof, or full Maven compilation. The exact source/test blobs are 556772ab7d5fcd0dd604d2139eb412d5762ca434 and 00d6bc1ebb84df0a9d3826ce17684f7635397e13.
+
+## Pinned native provider integration
+
+The Java host binding, native mutation test, independent receipt codec, receipt vectors and key commitment test are imported byte-for-byte from public atto-db #45 at 72a78b82f57f25788572b9ed740622c277ff281b. The provider remains canonical there; source workflow checks provider commit, each Java blob and compares bytes before building JNI and running the JDK21 profile. No new compiler import, guest authorization, native-image support, synchronization dispatch or nonblocking scheduler integration is enabled. Native path and identities must be authorized by trusted runtime; JNI calls can block. This does not replace persistent actor or event journal PRs. Hosted exact compiler-tree qualification remains separate from host file tests.

@@ -11,93 +11,33 @@ import java.util.List;
  * must have string type, and are evaluated once from left to right.
  */
 final class TemplateLiterals {
-    private static final int MAX_NESTING = 32;
-    private static final int MAX_BRACE_NESTING = 256;
     private static final int MAX_INTERPOLATIONS = 1024;
 
     private TemplateLiterals() { }
 
     static int closingBacktick(String source, int from) {
-        return closingBacktick(source, from, 0);
-    }
-
-    private static int closingBacktick(String source, int from, int nesting) {
-        requireDepth(nesting);
-        int at = from;
-        while (at < source.length()) {
-            char c = source.charAt(at);
-            if (c == '\\') {
-                if (at + 1 >= source.length()) throw syntax("unterminated template escape");
-                at += 2;
-            } else if (c == '$' && at + 1 < source.length() && source.charAt(at + 1) == '{') {
-                at = interpolationEnd(source, at + 2, nesting + 1) + 1;
-            } else if (c == 0x60) {
-                return at;
-            } else {
-                at++;
-            }
-        }
-        throw syntax("unterminated template literal");
+        return TemplateBoundaries.backtickEnd(source, from, 0, new TemplateBoundaries.Budget(), false);
     }
 
     private static int interpolationEnd(String source, int from, int nesting) {
-        requireDepth(nesting);
-        int braces = 1;
-        int at = from;
-        while (at < source.length()) {
-            char c = source.charAt(at);
-            if (c == '"' || c == '\'') {
-                at = skipQuoted(source, at + 1, c);
-            } else if (c == 0x60) {
-                at = closingBacktick(source, at + 1, nesting + 1) + 1;
-            } else if (c == '/' && at + 1 < source.length() && source.charAt(at + 1) == '/') {
-                at += 2;
-                while (at < source.length() && source.charAt(at) != '\n') at++;
-            } else if (c == '/' && at + 1 < source.length() && source.charAt(at + 1) == '*') {
-                at = skipBlockComment(source, at + 2);
-            } else if (c == '{') {
-                if (++braces > MAX_BRACE_NESTING) {
-                    throw syntax("template interpolation brace nesting limit exceeded");
-                }
-                at++;
-            } else if (c == '}') {
-                if (--braces == 0) return at;
-                at++;
-            } else {
-                at++;
-            }
-        }
-        throw syntax("unterminated template interpolation");
-    }
-
-    private static int skipQuoted(String source, int from, char quote) {
-        int at = from;
-        while (at < source.length()) {
-            char c = source.charAt(at++);
-            if (c == '\\') {
-                if (at == source.length()) throw syntax("unterminated quoted interpolation escape");
-                at++;
-            } else if (c == quote) {
-                return at;
-            }
-        }
-        throw syntax("unterminated quoted string inside interpolation");
-    }
-
-    private static int skipBlockComment(String source, int from) {
-        int nesting = 1;
-        int at = from;
-        while (at < source.length()) {
-            if (source.startsWith("/*", at)) { nesting++; at += 2; }
-            else if (source.startsWith("*/", at)) {
-                at += 2;
-                if (--nesting == 0) return at;
-            } else at++;
-        }
-        throw syntax("unterminated comment inside interpolation");
+        return TemplateBoundaries.holeEnd(source, from, nesting, new TemplateBoundaries.Budget(), false);
     }
 
     static Ast.Expr lower(String raw) {
+        return lower(raw, Parser::parseInterpolatedExpression);
+    }
+
+    static Ast.Expr lowerStaticKey(String raw) {
+        if (raw.length() > 4096) throw syntax("static template key length limit");
+        return lower(raw, source -> {
+            List<Token> tokens = new Lexer(source).scan();
+            if (tokens.size() != 2 || tokens.getFirst().type() != Token.Type.STRING)
+                throw syntax("static template key requires a single string literal interpolation");
+            return new Ast.LiteralExpr(tokens.getFirst().lexeme());
+        });
+    }
+
+    private static Ast.Expr lower(String raw, java.util.function.Function<String, Ast.Expr> interpolation) {
         List<Ast.Expr> pieces = new ArrayList<>();
         StringBuilder literal = new StringBuilder();
         int interpolations = 0;
@@ -142,7 +82,7 @@ final class TemplateLiterals {
                 int close = interpolationEnd(raw, at + 1, 0);
                 String source = raw.substring(at + 1, close);
                 if (source.isBlank()) throw syntax("empty template interpolation");
-                pieces.add(Parser.parseInterpolatedExpression(source));
+                pieces.add(interpolation.apply(source));
                 at = close + 1;
                 continue;
             }
@@ -168,10 +108,6 @@ final class TemplateLiterals {
                 throw syntax("template contains unpaired Unicode surrogate");
             }
         }
-    }
-
-    private static void requireDepth(int nesting) {
-        if (nesting > MAX_NESTING) throw syntax("template interpolation nesting limit exceeded");
     }
 
     private static IllegalArgumentException syntax(String detail) {

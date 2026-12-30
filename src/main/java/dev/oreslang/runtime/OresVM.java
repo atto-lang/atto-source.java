@@ -2,6 +2,9 @@ package dev.oreslang.runtime;
 
 import java.util.Objects;
 import java.util.List;
+import java.util.Set;
+import java.io.IOException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -23,14 +26,40 @@ import java.util.concurrent.atomic.AtomicInteger;
  * root continuations without lazily creating runtime infrastructure.</p>
  */
 public final class OresVM implements AutoCloseable {
-    private static final int DEFAULT_CONTROL_PARALLELISM =
-            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+    // Two VM-owned CONTROL workers are enough for the cold startup barrier,
+    // independent of the number of host CPUs. Extra idle CONTROL workers do
+    // not improve actor carrier availability, which is managed separately.
+    // Explicit -Dores.runtime.control.parallelism overrides remain supported.
+    // This counts Oreslang CONTROL workers, not all JVM or OS threads.
+    private static final int DEFAULT_CONTROL_PARALLELISM = 2;
+    // Do not allow a malformed/hostile runtime property to request an
+    // unbounded number of eagerly created platform threads.
+    private static final int MAX_CONTROL_PARALLELISM = 128;
     private static final int DEFAULT_QUEUE_CAPACITY = 65_536;
     // Resource revokers may block. They must never occupy the CONTROL pool.
     // One bounded, VM-owned executor serves all actors and supervisors.
     private static final int DEFAULT_PHYSICAL_STOP_PARALLELISM =
             Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors()));
     private static final int DEFAULT_PHYSICAL_STOP_QUEUE_CAPACITY = 16_384;
+
+    /** NIO selector/completion plumbing is host runtime code, never guest execution. */
+    private static final ThreadLocal<Boolean> ON_NIO_WORKER = new ThreadLocal<>();
+
+    static boolean onNioWorker() {
+        return Boolean.TRUE.equals(ON_NIO_WORKER.get());
+    }
+
+    static void runAsNioWorker(Runnable work) {
+        Objects.requireNonNull(work, "work");
+        Boolean previous = ON_NIO_WORKER.get();
+        ON_NIO_WORKER.set(Boolean.TRUE);
+        try {
+            work.run();
+        } finally {
+            if (previous == null) ON_NIO_WORKER.remove();
+            else ON_NIO_WORKER.set(previous);
+        }
+    }
 
     private enum StartupState { NEW, STARTING, STARTED, FAILED, CLOSED }
 
@@ -74,10 +103,31 @@ public final class OresVM implements AutoCloseable {
         }
     }
 
-    private final ThreadPoolExecutor controlExecutor;
+    /** Independent ROOT and CONTROL admission domains. */
+    private final LocalityCarrierPool controlExecutor;
+    private final LocalityCarrierPool rootExecutor;
+    private final OresScheduler controlScheduler;
     private final ThreadPoolExecutor physicalStopExecutor;
     private final OresScheduler rootScheduler;
+    private final NioReadinessGroup nioReadiness;
+    /**
+     * VM-owned NIO2 completion carriers for AsyncNioTcp. Created on first use,
+     * bounded, named and marked as NIO workers: completion handlers only
+     * settle OresFutures, and the continuation resumes through its scheduler.
+     * Without this, NIO2 used the JVM-wide default group, an unbounded pool the
+     * VM neither owned nor shut down.
+     */
+    private final Object nioCompletionLock = new Object();
+    private java.nio.channels.AsynchronousChannelGroup nioCompletionGroup;
+    private static final int DEFAULT_NIO_COMPLETION_THREADS = 2;
+    private static final int MAX_NIO_COMPLETION_THREADS = 64;
+    private final Set<VmNioTcpListener> nioTcpListeners =
+            ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean();
+    // Admission/close claims are serialized briefly, never across physical joins.
+    private boolean closeInProgress;
+    private ActorRuntime ownedActors;
+    private boolean ownedActorsRetired;
     private volatile StartupState startupState = StartupState.NEW;
 
     private OresVM(int controlParallelism, OresScheduler.TurnExecutor turnExecutor,
@@ -93,24 +143,23 @@ public final class OresVM implements AutoCloseable {
             Executor rootAdmission, int physicalParallelism, int physicalQueue) {
         ActorHeapAdmission.requireSupportedJvmMode(
                 System.getProperty("ores.runtime.gc.mode", "hybrid"));
-        if (controlParallelism <= 0) {
-            throw new IllegalArgumentException("control parallelism must be positive");
+        ActorHeapAdmission.requireSupportedTenantIsolationMode(
+                System.getProperty("ores.runtime.tenant.isolation", "trusted-inprocess"));
+        if (controlParallelism < 1 || controlParallelism > MAX_CONTROL_PARALLELISM) {
+            throw new IllegalArgumentException(
+                    "control parallelism must be in [1," + MAX_CONTROL_PARALLELISM + "]");
         }
 
         AtomicInteger carrierId = new AtomicInteger();
         ThreadFactory factory = runnable -> Thread.ofPlatform()
                 .daemon(true)
                 .name("ores-control-plane-" + carrierId.getAndIncrement())
-                .unstarted(runnable);
+                .stackSize(LogicalStackQuota.CARRIER_STACK_BYTES)
+                .unstarted(LogicalStackQuota.carrierBody(
+                        LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
 
-        this.controlExecutor = new ThreadPoolExecutor(
-                controlParallelism,
-                controlParallelism,
-                0L,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(DEFAULT_QUEUE_CAPACITY),
-                factory,
-                new ThreadPoolExecutor.AbortPolicy());
+        this.controlExecutor = new LocalityCarrierPool(
+                controlParallelism, DEFAULT_QUEUE_CAPACITY, factory);
 
         // Limits are fixed at VM startup; no mutable global/test properties
         // may affect physical STOP capacity after admission.
@@ -130,29 +179,74 @@ public final class OresVM implements AutoCloseable {
                 physicalFactory,
                 new ThreadPoolExecutor.AbortPolicy());
 
-        // Scheduler creation itself can fail before startup(). Ensure the
-        // newly allocated physical and CONTROL workers are not leaked.
-        final OresScheduler initializedRoot;
+        // Strict isolates retain their caller-owned admission queue. Ordinary
+        // VMs serialize ROOT turns on one bounded, independent carrier.
+        ThreadFactory rootFactory = runnable -> Thread.ofPlatform()
+                .daemon(true).name("ores-root-process-0")
+                .stackSize(LogicalStackQuota.CARRIER_STACK_BYTES)
+                .unstarted(LogicalStackQuota.carrierBody(
+                        LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
+        this.rootExecutor = rootAdmission == null
+                ? new LocalityCarrierPool(1, DEFAULT_QUEUE_CAPACITY, rootFactory) : null;
+        OresScheduler initializedRoot = null;
+        OresScheduler initializedControl;
         try {
             initializedRoot = OresScheduler.runtimeOwned(
-                    "ores-root-scheduler",
-                    rootAdmission == null ? controlParallelism : 1,
-                    rootAdmission == null ? controlExecutor : rootAdmission,
-                    turnExecutor);
+                    "ores-root-scheduler", 1,
+                    rootAdmission == null ? rootExecutor : rootAdmission, turnExecutor);
+            initializedControl = OresScheduler.runtimeOwned(
+                    "ores-control-scheduler", rootAdmission == null ? controlParallelism : 1,
+                    rootAdmission == null ? controlExecutor : rootAdmission, turnExecutor);
         } catch (RuntimeException | Error failure) {
-            shutdownPhysicalStops();
-            controlExecutor.shutdownNow();
+            try {
+                if (initializedRoot != null) initializedRoot.close();
+            } finally {
+                if (rootExecutor != null) rootExecutor.shutdownNow();
+                controlExecutor.shutdownNow();
+                shutdownPhysicalStops();
+            }
             throw failure;
         }
         this.rootScheduler = initializedRoot;
+        this.controlScheduler = initializedControl;
+        // Construction owns no selector or reactor thread. The first accepted
+        // readiness watch starts the VM-owned reactor lazily.
+        this.nioReadiness = new NioReadinessGroup();
         try {
             startup();
         } catch (RuntimeException | Error failure) {
-            rootScheduler.close();
-            controlExecutor.shutdownNow();
-            shutdownPhysicalStops();
+            try {
+                closeSchedulers();
+            } finally {
+                if (rootExecutor != null) rootExecutor.shutdownNow();
+                controlExecutor.shutdownNow();
+                shutdownPhysicalStops();
+            }
             throw failure;
         }
+    }
+
+    /**
+     * Resolve the process-level override once at VM creation, using a bounded
+     * decimal integer. Unlike Integer.getInteger, malformed overrides must
+     * fail closed rather than silently fall back to the default.
+     */
+    static int configuredControlParallelism(String configured) {
+        if (configured == null) return DEFAULT_CONTROL_PARALLELISM;
+        final int requested;
+        try {
+            requested = Integer.parseInt(configured);
+        } catch (NumberFormatException malformed) {
+            throw new IllegalArgumentException(
+                    "ores.runtime.control.parallelism must be a decimal integer in [1,"
+                            + MAX_CONTROL_PARALLELISM + "]", malformed);
+        }
+        if (requested < 1 || requested > MAX_CONTROL_PARALLELISM) {
+            throw new IllegalArgumentException(
+                    "ores.runtime.control.parallelism must be in [1,"
+                            + MAX_CONTROL_PARALLELISM + "]");
+        }
+        return requested;
     }
 
     static OresVM create(OresScheduler.TurnExecutor turnExecutor) {
@@ -160,21 +254,55 @@ public final class OresVM implements AutoCloseable {
     }
 
     static OresVM create(OresScheduler.TurnExecutor turnExecutor, Executor rootAdmission) {
+        return createConfigured(turnExecutor, rootAdmission,
+                System.getProperty("ores.runtime.control.parallelism"));
+    }
+
+    /**
+     * Shared production factory path, with explicit configuration for
+     * deterministic tests; no test needs to change process-wide properties.
+     */
+    static OresVM createConfigured(OresScheduler.TurnExecutor turnExecutor,
+            Executor rootAdmission, String configuredControl) {
         return new OresVM(
-                Integer.getInteger(
-                        "ores.runtime.control.parallelism",
-                        DEFAULT_CONTROL_PARALLELISM),
-                turnExecutor,
-                rootAdmission);
+                configuredControlParallelism(configuredControl),
+                turnExecutor, rootAdmission);
     }
 
     /** Test-only deterministic executor limits; no global property mutation. */
     static OresVM createWithPhysicalStopLimits(int parallelism, int queueCapacity) {
         return new OresVM(
-                Integer.getInteger("ores.runtime.control.parallelism",
-                        DEFAULT_CONTROL_PARALLELISM),
+                configuredControlParallelism(
+                        System.getProperty("ores.runtime.control.parallelism")),
                 Runnable::run,
                 null, parallelism, queueCapacity);
+    }
+
+    /**
+     * Exactly one actor runtime per context/VM. Its CONTROL and physical STOP
+     * executors are owned here; actor dispatchers must retire before them.
+     */
+    synchronized ActorRuntime createActorRuntime(IsolatePolicy policy,
+            ActorRuntime.DispatcherConfig config, ActorRuntime.TurnExecutor turn) {
+        if (!started() || closed.get() || closeInProgress || ownedActors != null) {
+            throw new IllegalStateException("Oreslang VM cannot admit another actor runtime");
+        }
+        ActorRuntime runtime = new ActorRuntime(
+                Objects.requireNonNull(policy, "policy"),
+                Objects.requireNonNull(config, "config"),
+                Objects.requireNonNull(turn, "turn"),
+                this::executeControl, this::executePhysicalStop);
+        ownedActors = runtime;
+        return runtime;
+    }
+
+    // Context shutdown has already completed the coordinated actor/native-I/O
+    // joins. Record that successful receipt, not merely an admission fence.
+    synchronized void confirmOwnedActorRetirement(ActorRuntime runtime) {
+        if (runtime == null || runtime != ownedActors || closeInProgress || closed.get()) {
+            throw new IllegalStateException("invalid VM actor retirement receipt");
+        }
+        ownedActorsRetired = true;
     }
 
     /**
@@ -196,15 +324,20 @@ public final class OresVM implements AutoCloseable {
         }
 
         try {
-            controlExecutor.allowCoreThreadTimeOut(false);
-            int required = controlExecutor.getCorePoolSize();
-            int newlyStarted = controlExecutor.prestartAllCoreThreads();
-            int live = controlExecutor.getPoolSize();
+            int required = controlExecutor.carrierCount();
+            int newlyStarted = controlExecutor.prestartAll();
+            int live = controlExecutor.liveCarriers();
             if (live != required) {
                 throw new IllegalStateException(
                         "CONTROL dispatcher bootstrap incomplete: required="
                                 + required + ", live=" + live
                                 + ", newlyStarted=" + newlyStarted);
+            }
+            if (rootExecutor != null) {
+                rootExecutor.prestartAll();
+                if (rootExecutor.liveCarriers() != 1) {
+                    throw new IllegalStateException("ROOT dispatcher bootstrap incomplete");
+                }
             }
             startupState = StartupState.STARTED;
         } catch (RuntimeException | Error failure) {
@@ -218,7 +351,107 @@ public final class OresVM implements AutoCloseable {
     }
 
     int controlCarrierCount() {
-        return controlExecutor.getPoolSize();
+        return controlExecutor.liveCarriers();
+    }
+
+    int controlParallelism() {
+        return controlExecutor.carrierCount();
+    }
+
+    int rootCarrierCount() {
+        return rootExecutor == null ? 0 : rootExecutor.liveCarriers();
+    }
+
+    /** Trusted runtime-only shared readiness domain; guest access is permission-gated above it. */
+    NioReadinessGroup nioReadiness() {
+        if (!started()) throw new IllegalStateException("Oreslang VM is not running");
+        return nioReadiness;
+    }
+
+    int nioReactorCount() {
+        return nioReadiness.reactorCount();
+    }
+
+    /** The VM-owned NIO2 channel group, created on first use. */
+    java.nio.channels.AsynchronousChannelGroup nioCompletionGroup() throws java.io.IOException {
+        if (!started()) throw new IllegalStateException("Oreslang VM is not running");
+        synchronized (nioCompletionLock) {
+            if (closed.get()) throw new IllegalStateException("Oreslang VM is closed");
+            if (nioCompletionGroup == null) {
+                int threads = configuredNioCompletionThreads(
+                        System.getProperty("ores.runtime.nio.completion-threads"));
+                AtomicInteger completionId = new AtomicInteger();
+                ThreadFactory completionFactory = runnable -> Thread.ofPlatform()
+                        .daemon(true)
+                        .name("ores-nio-completion-" + completionId.getAndIncrement())
+                        .unstarted(() -> runAsNioWorker(runnable));
+                nioCompletionGroup = java.nio.channels.AsynchronousChannelGroup
+                        .withFixedThreadPool(threads, completionFactory);
+            }
+            return nioCompletionGroup;
+        }
+    }
+
+    static int configuredNioCompletionThreads(String configured) {
+        if (configured == null) return DEFAULT_NIO_COMPLETION_THREADS;
+        final int requested;
+        try {
+            requested = Integer.parseInt(configured.trim());
+        } catch (NumberFormatException malformed) {
+            throw new IllegalArgumentException(
+                    "ores.runtime.nio.completion-threads must be a decimal integer in [1,"
+                            + MAX_NIO_COMPLETION_THREADS + "]", malformed);
+        }
+        if (requested < 1 || requested > MAX_NIO_COMPLETION_THREADS) {
+            throw new IllegalArgumentException(
+                    "ores.runtime.nio.completion-threads must be in [1,"
+                            + MAX_NIO_COMPLETION_THREADS + "]");
+        }
+        return requested;
+    }
+
+    /** True once the completion group exists and has not terminated (tests). */
+    boolean nioCompletionGroupLive() {
+        synchronized (nioCompletionLock) {
+            return nioCompletionGroup != null && !nioCompletionGroup.isTerminated();
+        }
+    }
+
+    /**
+     * Runtime-only descriptor admission after OresContext has checked NET
+     * capability/permission. The close race is fenced without a VM monitor:
+     * a listener created just before CLOSED is observed closes itself again.
+     */
+    VmNioTcpListener openNioTcpLoopback(
+            int port, int backlog, int maxConnections, int maxPending)
+            throws IOException {
+        if (!started() || closed.get()) {
+            throw new RejectedExecutionException("Oreslang VM is not running");
+        }
+        AtomicReference<VmNioTcpListener> owner = new AtomicReference<>();
+        VmNioTcpListener listener = VmNioTcpListener.openOwned(
+                nioReadiness,
+                port,
+                backlog,
+                maxConnections,
+                maxPending,
+                () -> {
+                    VmNioTcpListener terminated = owner.get();
+                    if (terminated != null) nioTcpListeners.remove(terminated);
+                });
+        owner.set(listener);
+        nioTcpListeners.add(listener);
+        if (!started() || closed.get()) {
+            listener.close();
+            nioTcpListeners.remove(listener);
+            throw new RejectedExecutionException(
+                    "Oreslang VM closed during TCP listener admission");
+        }
+        return listener;
+    }
+
+    int nioTcpListenerCount() {
+        return nioTcpListeners.size();
     }
 
     public OresScheduler rootScheduler() {
@@ -230,10 +463,9 @@ public final class OresVM implements AutoCloseable {
     }
 
     /**
-     * Admit runtime CONTROL work through the already-owned root scheduler.
+     * Admit runtime CONTROL work through its own scheduler facade.
      *
-     * Mailmen and other control services share the VM root/CONTROL admission
-     * boundary. In a strict isolate this preserves the isolate's JNI/root-turn
+     * Mailmen and other control services do not queue behind ordinary ROOT work. In a strict isolate this preserves the isolate's JNI/root-turn
      * admission executor rather than hopping guest work onto an unadmitted
      * native carrier.
      */
@@ -243,7 +475,7 @@ public final class OresVM implements AutoCloseable {
             throw new RejectedExecutionException(
                     "Oreslang VM CONTROL dispatcher is not available");
         }
-        return rootScheduler.startSync(() -> {
+        return controlScheduler.startSync(() -> {
             task.run();
             return null;
         });
@@ -303,6 +535,79 @@ public final class OresVM implements AutoCloseable {
         return OresScheduler.current() == rootScheduler;
     }
 
+    /**
+     * Fence readiness admission and prove the selector has physically exited
+     * before actor/root CONTROL teardown. Return the failure so the remaining
+     * VM-owned executors are still retired even when NIO quiescence fails.
+     */
+    private RuntimeException closeNioReadiness() {
+        List<VmNioTcpListener> listeners = List.copyOf(nioTcpListeners);
+        for (VmNioTcpListener listener : listeners) listener.close();
+        nioReadiness.close();
+        // Closing the group closes every channel still open in it, failing
+        // their pending operations; join its carriers like the selector.
+        java.nio.channels.AsynchronousChannelGroup group;
+        synchronized (nioCompletionLock) {
+            group = nioCompletionGroup;
+        }
+        // Recorded, not returned: the selector below must still be joined.
+        RuntimeException groupFailure = null;
+        if (group != null) {
+            try {
+                group.shutdownNow();
+                if (!group.awaitTermination(5, TimeUnit.SECONDS)) {
+                    groupFailure = new IllegalStateException(
+                            "Oreslang VM NIO completion group did not terminate");
+                }
+            } catch (java.io.IOException failure) {
+                groupFailure = new IllegalStateException(
+                        "Oreslang VM NIO completion group close failed", failure);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                groupFailure = new IllegalStateException(
+                        "interrupted closing NIO completion group", interrupted);
+            }
+        }
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        try {
+            long left = deadline - System.nanoTime();
+            if (left <= 0 || !nioReadiness.awaitStopped(
+                    left, TimeUnit.NANOSECONDS)) {
+                return new IllegalStateException(
+                        "Oreslang NIO reactor did not terminate before CONTROL shutdown");
+            }
+            for (VmNioTcpListener listener : listeners) {
+                left = deadline - System.nanoTime();
+                if (left <= 0 || !listener.awaitTerminated(
+                        left, TimeUnit.NANOSECONDS)) {
+                    return new IllegalStateException(
+                            "Oreslang TCP listener did not retire before CONTROL shutdown");
+                }
+            }
+            nioTcpListeners.removeAll(listeners);
+            return groupFailure;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return new IllegalStateException(
+                    "interrupted while closing Oreslang NIO resources", interrupted);
+        }
+    }
+
+    private void closeSchedulers() {
+        try {
+            rootScheduler.close();
+        } catch (RuntimeException | Error failure) {
+            try {
+                controlScheduler.close();
+            } catch (RuntimeException | Error secondary) {
+                failure.addSuppressed(secondary);
+            }
+            throw failure;
+        }
+        controlScheduler.close();
+    }
+
     @Override
     public void close() {
         // A CONTROL/root task cannot wait for its own carrier to leave. Reject
@@ -311,16 +616,40 @@ public final class OresVM implements AutoCloseable {
         // An ordinary actor/Mailman must likewise delegate blocking VM teardown
         // to its supervising host after its turn finishes.
         if (OresScheduler.current() != null
+                || OresScheduler.isSchedulerCarrierThread()
+                || onNioWorker()
                 || ActorRuntime.inActorExecution()
                 || ActorRuntime.inActorGroupMailmanExecution()) {
             throw new IllegalStateException(
                     "OresVM must be closed outside actor, Mailman and scheduler turns");
         }
+        final ActorRuntime actorsToRetire;
         synchronized (this) {
-            if (!closed.compareAndSet(false, true)) return;
-            startupState = StartupState.CLOSED;
+            if (closeInProgress) {
+                throw new IllegalStateException("Oreslang VM close already in progress");
+            }
+            if (closed.get()) return;
+            closeInProgress = true;
+            actorsToRetire = ownedActorsRetired ? null : ownedActors;
+        }
+        try {
+            // Do not hold the VM monitor while callbacks, actor STOPs or
+            // physical revokers execute. CONTROL remains usable until actor
+            // retirement succeeds; failed joins may be retried by the host.
+            if (actorsToRetire != null) actorsToRetire.close();
+            synchronized (this) {
+                ownedActorsRetired = true;
+                startupState = StartupState.CLOSED;
+                closed.set(true);
+            }
+            RuntimeException nioFailure = closeNioReadiness();
             try {
-                rootScheduler.close();
+                try {
+                    closeSchedulers();
+                } catch (RuntimeException | Error failure) {
+                    if (nioFailure != null) failure.addSuppressed(nioFailure);
+                    throw failure;
+                }
             } finally {
                 // ActorRuntime has already requested structured closure. A
                 // failed close may leave an actor quarantined; never assume a
@@ -334,28 +663,42 @@ public final class OresVM implements AutoCloseable {
                     // Even a broken discard observer cannot prevent CONTROL
                     // carrier teardown or poison later shutdown attempts.
                     controlExecutor.shutdownNow();
+                    if (rootExecutor != null) rootExecutor.shutdownNow();
                 }
                 try {
                     boolean physicalDone =
                             physicalStopExecutor.awaitTermination(5, TimeUnit.SECONDS);
                     boolean controlDone =
                             controlExecutor.awaitTermination(5, TimeUnit.SECONDS);
-                    if (!controlDone || !physicalDone) {
+                    boolean rootDone = rootExecutor == null
+                            || rootExecutor.awaitTermination(5, TimeUnit.SECONDS);
+                    if (!controlDone || !physicalDone || !rootDone) {
                         IllegalStateException incomplete = new IllegalStateException(
                                 "Oreslang VM carrier teardown incomplete: control="
-                                        + controlDone + ", physicalStop=" + physicalDone);
+                                        + controlDone + ", physicalStop=" + physicalDone + ", root=" + rootDone);
                         if (physicalShutdownFailure != null) {
                             incomplete.addSuppressed(physicalShutdownFailure);
                         }
+                        if (nioFailure != null) incomplete.addSuppressed(nioFailure);
                         throw incomplete;
                     }
-                    if (physicalShutdownFailure != null) throw physicalShutdownFailure;
+                    if (physicalShutdownFailure != null) {
+                        if (nioFailure != null) physicalShutdownFailure.addSuppressed(nioFailure);
+                        throw physicalShutdownFailure;
+                    }
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    throw new IllegalStateException(
+                    IllegalStateException failure = new IllegalStateException(
                             "interrupted while closing Oreslang CONTROL scheduler",
                             interrupted);
+                    if (nioFailure != null) failure.addSuppressed(nioFailure);
+                    throw failure;
                 }
+            }
+            if (nioFailure != null) throw nioFailure;
+        } finally {
+            synchronized (this) {
+                closeInProgress = false;
             }
         }
     }
