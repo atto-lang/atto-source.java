@@ -150,6 +150,24 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private boolean checkParameterSyntax;
+
+    /** Parse one migration unit. No AST is returned or used for code generation. */
+    public static void checkParameterSyntax(String source) {
+        Parser parser = new Parser(ContextualIntLowering.lower(new Lexer(source).scan()));
+        parser.checkParameterSyntax = true;
+        parser.parseProgram();
+    }
+
+    private void rejectFormalOperator() {
+        if (!checkParameterSyntax || !check(IDENT) || !checkNext(BANG)
+                || !adjacent(peek(), tokens.get(current + 1))) return;
+        switch (peek().lexeme()) {
+            case "borrow", "take", "share", "copy", "move" ->
+                throw error(peek(), "E_OWNERSHIP_FORMAL: " + peek().lexeme()
+                        + "! belongs at the call site; use a plain parameter, mut or rebind");
+        }
+    }
     private final Map<String, VerifiedQuantityUnit> dimensions = new HashMap<>();
     private final Map<String, VerifiedQuantityUnit> units = new HashMap<>();
     private final Set<String> canonicalUnitDimensions = new HashSet<>();
@@ -5212,6 +5230,7 @@ public final class Parser {
     }
 
     private Ast.TypeRef parsePipeParameterType() {
+        rejectFormalOperator();
         Ast.TypeRef first = parsePostfixTypeAtom();
         if (!check(PIPE) || isPipeParameterTerminator(current)) return first;
 
@@ -5365,6 +5384,7 @@ public final class Parser {
 
     /** Consumes an adjacent `take!` marker on a formal parameter. */
     private boolean matchTakeBang() {
+        rejectFormalOperator();
         if (check(IDENT) && peek().lexeme().equals("take") && current + 1 < tokens.size()
                 && tokens.get(current + 1).type() == BANG
                 && adjacent(tokens.get(current), tokens.get(current + 1))) {
@@ -5379,6 +5399,12 @@ public final class Parser {
         if (check(terminator)) return List.of();
         List<Ast.Param> params = new ArrayList<>();
         do {
+            // This syntax-only pass never lowers or infers local assignment rights.
+            if (checkParameterSyntax && loanModifier(tokens, current, "rebind")) {
+                advance();
+                if (loanModifier(tokens, current, "rebind"))
+                    throw error(peek(), "duplicate rebind parameter modifier");
+            }
             if (loanModifier(tokens, current, "byval") ||
                     (loanModifier(tokens, current, "rebind") && loanModifier(tokens, current + 1, "byval"))) {
                 readLoanFormal(tokens, current);
@@ -5543,6 +5569,7 @@ public final class Parser {
     // complement grammar. Do not globally reinterpret complement types or
     // change non-formal borrow type syntax.
     private Ast.TypeRef parseFormalTypeRef() {
+        rejectFormalOperator();
         if (check(IDENT) && peek().lexeme().equals("borrow")
                 && current + 1 < tokens.size()
                 && tokens.get(current + 1).type() == BANG

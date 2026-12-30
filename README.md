@@ -90,3 +90,9 @@ Pinned at atto-common-source `34d0d9dc`: 40 shared units, 27.3% of library code 
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
+
+### Check ownership syntax during migration
+
+Run `--check-parameter-syntax file.atto [more.atto ...]` through the Java launcher before the normal build. The command parses each listed file, stops on the first failure and emits no guest code. Pass all first-party source paths explicitly. Imported packages keep their own migration schedule.
+
+Use plain, `mut`, `rebind` or `rebind mut` parameters. Place ownership operators in expressions such as `write(borrow! box)`. The checker reports `E_OWNERSHIP_FORMAL` for operators in ordinary parameter lists. Local rebinding is checked for syntax only. Continue running type checking and guest tests to verify the actual permissions and lifetimes. Existing compatibility entry points retain their grammar.
