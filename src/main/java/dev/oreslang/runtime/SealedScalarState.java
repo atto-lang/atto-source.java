@@ -46,7 +46,9 @@ public final class SealedScalarState implements AutoCloseable {
                 || !actor.fields().isEmpty() || !actor.parents().isEmpty() || !actor.genericParameters().isEmpty())) {
             throw denied("sealed scalar state requires a trusted concrete actor with no ordinary/inherited fields");
         }
-        if (schema) {
+        if (SealedOwnedState.selected(actor)) {
+            SealedOwnedState.validateDeclaration(actor);
+        } else if (schema) {
             if (actor.sealedStateFields().size() > 64) throw denied("sealed scalar field capacity");
             for (var field : actor.sealedStateFields()) {
                 String type = checkedScalarRef(field.type());

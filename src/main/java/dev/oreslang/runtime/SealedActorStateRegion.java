@@ -56,6 +56,29 @@ final class SealedActorStateRegion
      * critical HIR/MIR access path is still unimplemented.
      */
     static SealedActorStateRegion allocateFromSealedDeclaration(Ast.ClassDecl declaration) {
+        requireAdmittedDeclaration(declaration);
+        Map<String, Object> initialized = new LinkedHashMap<>();
+        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
+        for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
+            if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
+                throw new IllegalArgumentException("sealed initializer must be literal");
+            }
+            Object value = literal.value();
+            boolean typed = (field.type().name().equals("int") && value instanceof Long)
+                    || (field.type().name().equals("bool") && value instanceof Boolean)
+                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s && s.length() <= 65536);
+            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
+                throw new IllegalArgumentException("sealed schema initializer type mismatch");
+            }
+            if (initialized.putIfAbsent(field.name(), value) != null) {
+                throw new IllegalArgumentException("duplicate compiler-sealed state field");
+            }
+            if (!field.rebindable()) immutableFields.add(field.name());
+        }
+        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
+    }
+
+    static void requireAdmittedDeclaration(Ast.ClassDecl declaration) {
         Objects.requireNonNull(declaration, "sealed actor declaration");
         SharedCodeImageStore.CodeImage admitted = ActorRuntime.currentActorCodeImage();
         String admittedType = ActorRuntime.currentSourceActorType();
@@ -87,25 +110,6 @@ final class SealedActorStateRegion
                 || declaration.sealedStateFields().size() > 64) {
             throw new IllegalArgumentException("not a valid compiler-sealed actor schema");
         }
-        Map<String, Object> initialized = new LinkedHashMap<>();
-        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
-        for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
-            if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
-                throw new IllegalArgumentException("sealed initializer must be literal");
-            }
-            Object value = literal.value();
-            boolean typed = (field.type().name().equals("int") && value instanceof Long)
-                    || (field.type().name().equals("bool") && value instanceof Boolean)
-                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s && s.length() <= 65536);
-            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
-                throw new IllegalArgumentException("sealed schema initializer type mismatch");
-            }
-            if (initialized.putIfAbsent(field.name(), value) != null) {
-                throw new IllegalArgumentException("duplicate compiler-sealed state field");
-            }
-            if (!field.rebindable()) immutableFields.add(field.name());
-        }
-        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
     }
 
     static SealedActorStateRegion allocate(Map<String, ?> literalInitializers) {

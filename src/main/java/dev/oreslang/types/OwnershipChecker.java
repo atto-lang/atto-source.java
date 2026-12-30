@@ -674,6 +674,25 @@ public final class OwnershipChecker {
     private Set<String> constructorFixedFieldWrites;
     private int repeatedConstructorExpressionDepth;
 
+    private boolean safeSealedOwner(Ast.TypeRef type, Set<String> visiting) {
+        if (type == null || type.isBorrow() || type.inferArguments() || containsBorrowType(type)
+                || containsMutexGuardType(type)) return false;
+        if (dev.oreslang.runtime.SealedOwnedState.scalar(type)) return isCopyType(type);
+        if (isVerifiedActorReference(type)) return true;
+        if (hasLocalTypeAliasNamed(type.name())) return false;
+        Ast.ClassDecl klass = findClass(type.name());
+        if (klass == null && type.arguments().size() == 1 && List.of("Option", "Array").contains(type.name()))
+            return safeSealedOwner(type.arguments().getFirst(), visiting);
+        if (klass == null || !type.arguments().isEmpty() || klass.actorKind() != Ast.ActorKind.NONE
+                || !klass.parents().isEmpty() || !klass.genericParameters().isEmpty()
+                || !visiting.add(type.name())) return false;
+        try {
+            return klass.fields().stream().allMatch(field -> safeSealedOwner(field.type(), visiting));
+        } finally {
+            visiting.remove(type.name());
+        }
+    }
+
     private void checkClass(Ast.ClassDecl klass) {
         validateCopyPolicyAnnotations(klass.annotations(), "class " + klass.name());
         if (hasCopyPolicy(klass.annotations(), "Copyable")) {
@@ -684,6 +703,12 @@ public final class OwnershipChecker {
             validateCopyPolicyAnnotations(field.annotations(), "field " + klass.name() + "." + field.name());
         }
         rejectBorrowedFields(klass);
+        if (dev.oreslang.runtime.SealedOwnedState.selected(klass)) {
+            for (var field : klass.sealedStateFields()) {
+                if (!safeSealedOwner(field.type(), new HashSet<>()))
+                    throw error(E_UNSUPPORTED, "owned sealed state requires a verified plain owned graph or ActorRef: " + field.name());
+            }
+        }
 
         // An initializer is executable code, not merely a type expression.
         // Historically the checker visited constructors/methods but skipped
@@ -2719,6 +2744,19 @@ public final class OwnershipChecker {
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
             if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) {
+                if (dev.oreslang.runtime.SealedOwnedState.selected(currentInstanceMethodOwner)) {
+                    var plan = dev.oreslang.runtime.SealedOwnedState.plan(currentInstanceMethodOwner, runtime);
+                    for (var assignment : plan.assignments()) {
+                        var capture = assignment.capture();
+                        if (capture == null) continue;
+                        ValueInfo value = checkExpr(capture.expression(), scope, false);
+                        ValueKind expected = capture.moves() ? ValueKind.MOVE_ONLY : ValueKind.COPY;
+                        if (value.kind != expected || value.type == null || isBorrowValue(value)
+                                || containsBorrowType(value.type) || !safeSealedOwner(value.type, new HashSet<>()))
+                            throw error(E_BORROW, "sealed state capture requires a live " + expected + " value");
+                    }
+                    return new ValueInfo(plan.result(), kindOfType(plan.result()), null);
+                }
                 String result = dev.oreslang.runtime.SealedScalarState.resultType(currentInstanceMethodOwner, runtime, name -> {
                     ValueInfo value = checkExpr(new Ast.NameExpr(name), scope, false);
                     if (value.kind != ValueKind.COPY || value.type == null || value.type.isBorrow()) return null;

@@ -3560,27 +3560,31 @@ public final class Parser {
                     else if (match(VAL)) binding = Ast.BindingKind.VAL;
                     else throw error(peek(), "sealed actor state requires private 'let' or 'val' fields");
                     Ast.TypeRef type = parseTypeRef();
-                    if (type.inferArguments() || !type.arguments().isEmpty()
-                            || (!type.name().equals("int") && !type.name().equals("bool") && !type.name().equals("String") && !type.name().equals("string")))
-                        throw error(previous(), "sealed actor state v1 requires scalar int/bool/String fields");
+                    boolean scalar = dev.oreslang.runtime.SealedOwnedState.scalar(type);
+                    if (!scalar && !dev.oreslang.runtime.SealedOwnedState.slotShape(type))
+                        throw error(previous(), "sealed actor state requires scalar int/bool/String fields or checked owned nominal slots");
                     String fieldName = consume(IDENT, "expected sealed actor state field name").lexeme();
                     if (sealedStateFields.stream().anyMatch(x -> x.name().equals(fieldName)))
                         throw error(previous(), "duplicate sealed actor state field '" + fieldName + "'");
-                    if (!match(EQUAL, COLON))
-                        throw error(peek(), "sealed actor state field needs a literal initializer");
-                    Ast.Expr initializer = parseExpression();
-                    if (!(initializer instanceof Ast.LiteralExpr literal))
-                        throw error(previous(), "sealed actor state initializer must be a literal");
-                    // A literal AST node alone is not enough: it could hold
-                    // a String, float or bool in an int slot (or vice versa).
-                    // With the physical state layout still unlowered, enforce
-                    // the exact supported scalar representation at admission.
-                    Object initialValue = literal.value();
-                    if ((type.name().equals("int") && !(initialValue instanceof Long))
-                            || (type.name().equals("bool") && !(initialValue instanceof Boolean))
-                            || ((type.name().equals("String") || type.name().equals("string")) && !(initialValue instanceof String)))
-                        throw error(previous(), "sealed actor state initializer type must match "
-                                + type.name());
+                    Ast.Expr initializer;
+                    if (match(EQUAL, COLON)) {
+                        initializer = parseExpression();
+                        if (scalar) {
+                            if (!(initializer instanceof Ast.LiteralExpr literal))
+                                throw error(previous(), "sealed actor state initializer must be a literal");
+                            Object initialValue = literal.value();
+                            if ((type.name().equals("int") && !(initialValue instanceof Long))
+                                    || (type.name().equals("bool") && !(initialValue instanceof Boolean))
+                                    || ((type.name().equals("String") || type.name().equals("string")) && !(initialValue instanceof String)))
+                                throw error(previous(), "sealed actor state initializer type must match " + type.name());
+                        } else if (!dev.oreslang.runtime.SealedOwnedState.noneInitializer(type, initializer)) {
+                            throw error(previous(), "owned sealed slot requires a checked startup transfer or Option None initializer");
+                        }
+                    } else {
+                        if (scalar && !prefix.serial())
+                            throw error(peek(), "sealed actor state field needs a literal initializer");
+                        initializer = new Ast.LiteralExpr(null);
+                    }
                     // The initializer is one literal, so the next 'let', 'val' or '}'
                     // already ends the field: ';' is optional, as in spec chapter 05.
                     if (!match(SEMICOLON) && !check(LET) && !check(VAL) && !check(RBRACE))
@@ -3588,6 +3592,9 @@ public final class Parser {
                     sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
+                if (sealedStateFields.stream().allMatch(field -> dev.oreslang.runtime.SealedOwnedState.scalar(field.type()))
+                        && sealedStateFields.stream().anyMatch(field -> field.initializer() instanceof Ast.LiteralExpr literal && literal.value() == null))
+                    throw error(previous(), "sealed actor state field needs a literal initializer");
                 if (sealedStateFields.isEmpty() && !inspectMachines)
                     throw error(previous(), "sealed actor state must contain at least one field");
                 continue;

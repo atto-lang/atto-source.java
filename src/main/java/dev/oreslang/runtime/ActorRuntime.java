@@ -3573,6 +3573,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Compiler-sealed source state, inaccessible to guest objects. */
         default SealedScalarState sealedScalarState() { return null; }
+        default SealedOwnedState sealedOwnedState() { return null; }
 
         /**
          * Frees native storage of a state an upgrade replaced or abandoned. Runs
@@ -12874,6 +12875,12 @@ public final class ActorRuntime implements AutoCloseable {
                 catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
                 catch (Throwable failure) { recordFinalizationFailure(failure); }
             }
+            SealedOwnedState owned = state == null ? null : state.sealedOwnedState();
+            if (owned != null) {
+                try { owned.close(); }
+                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            }
             // Output observers, like ready/done, see the snapshot (#1223).
             mintTerminalNoticeIfAbsent();
             try { outputStream.close(observerFailure(ref.terminationCause.get())); }
@@ -14075,6 +14082,7 @@ public final class ActorRuntime implements AutoCloseable {
             boolean scheduleTeardown;
             Runnable failAsyncSendWaiters;
             SealedActorStateRegion sealedRegionToFence;
+            SealedOwnedState ownedStateToFence;
             synchronized (lifecycleLock) {
                 if (finalized) return;
                 if (recordCause && cause != null) {
@@ -14096,6 +14104,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // non-guest STOP fence; do not hold lifecycleLock while
                 // closing the region's loan arbiter.
                 sealedRegionToFence = sealedRegion(codeActorState);
+                ownedStateToFence = codeActorState == null ? null : codeActorState.sealedOwnedState();
                 sealing = true;
                 // STOP invalidates ordinary wake receipts before draining the
                 // queue; already-admitted SourceTask cleanup retains authority.
@@ -14149,6 +14158,11 @@ public final class ActorRuntime implements AutoCloseable {
             // Never take the region/loan monitor under lifecycleLock.
             if (sealedRegionToFence != null) {
                 try { sealedRegionToFence.sealOnStop(); }
+                catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+                catch (Throwable failure) { recordFinalizationFailure(failure); }
+            }
+            if (ownedStateToFence != null) {
+                try { ownedStateToFence.sealOnStop(); }
                 catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
                 catch (Throwable failure) { recordFinalizationFailure(failure); }
             }

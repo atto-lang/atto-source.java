@@ -5433,6 +5433,22 @@ public final class TypeChecker {
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
             if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) {
+                if (dev.oreslang.runtime.SealedOwnedState.selected(currentInstanceMethodOwner)) {
+                    var plan = dev.oreslang.runtime.SealedOwnedState.plan(currentInstanceMethodOwner, runtime);
+                    for (var assignment : plan.assignments()) {
+                        if (assignment.optionNone() && env.lookup("None") != null
+                                || assignment.optionSome() && env.lookup("Some") != null)
+                            throw new IllegalArgumentException("sealed state Option constructor is shadowed");
+                        var capture = assignment.capture();
+                        if (capture == null) continue;
+                        Type expected = resolve(capture.type(), generics, self);
+                        Type actual = typeOf(capture.expression(), env, generics, self);
+                        if (expected == Unknown.INSTANCE || actual == Unknown.INSTANCE)
+                            throw new IllegalArgumentException("sealed state capture requires resolved type");
+                        requireAssignable(actual, expected, "sealed state capture");
+                    }
+                    return resolve(plan.result(), generics, self);
+                }
                 String result = dev.oreslang.runtime.SealedScalarState.resultType(currentInstanceMethodOwner, runtime, name -> {
                     Env.Binding binding = env.lookup(name);
                     if (binding == null) return null;

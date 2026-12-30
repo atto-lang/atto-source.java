@@ -1256,7 +1256,9 @@ public final class OresEvalRootNode extends RootNode {
                     effectiveFields(klass, classVisitSet());
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             OresObject object = new OresObject(this, klass, fields);
-            if (!klass.sealedStateFields().isEmpty()) object.sealed = dev.oreslang.runtime.SealedScalarState.allocate(klass);
+            if (dev.oreslang.runtime.SealedOwnedState.selected(klass)) {
+                object.ownedState = new dev.oreslang.runtime.SealedOwnedState(klass, new OptionValue(false, null));
+            } else if (!klass.sealedStateFields().isEmpty()) object.sealed = dev.oreslang.runtime.SealedScalarState.allocate(klass);
 
             try {
                 // Field initializers are actor-local state construction. They run
@@ -1297,12 +1299,14 @@ public final class OresEvalRootNode extends RootNode {
                     }
                 }
 
+                if (object.ownedState != null) object.ownedState.requireInitialized();
                 return new SourceActorState(
                         actorContext.self().id(),
                         actorTypeName,
                         object);
             } catch (RuntimeException | Error failure) {
                 if (object.sealed != null) object.sealed.close();
+                if (object.ownedState != null) object.ownedState.close();
                 throw failure;
             }
         }
@@ -7349,10 +7353,29 @@ public final class OresEvalRootNode extends RootNode {
                     });
         }
 
+        private boolean validOwnedStateValue(Ast.TypeRef type, Object value) {
+            if (dev.oreslang.runtime.SealedOwnedState.scalar(type))
+                return dev.oreslang.runtime.SealedOwnedState.scalarValue(type, value);
+            if (type.name().equals("ActorRef")) return value instanceof ActorRuntime.ActorRef<?>;
+            if (type.name().equals("Option"))
+                return value instanceof OptionValue option && (!option.present()
+                        || validOwnedStateValue(type.arguments().getFirst(), option.value()));
+            if (!(value instanceof OresObject object) || !object.inAllocationDomain(context)) return false;
+            Ast.ClassDecl expected = findClass(type.name());
+            if (expected == null) {
+                ClassFacade facade = importedConstructibleClass(type.name());
+                if (facade != null) expected = facade.klass();
+            }
+            return expected != null && object.klass == expected;
+        }
+
         private Object evalSealedState(Ast.RuntimeCallExpr runtime, Env env) {
             Object receiver = env.lookup("self");
-            if (!(receiver instanceof OresObject object) || object.sealed == null)
+            if (!(receiver instanceof OresObject object) || object.sealed == null && object.ownedState == null)
                 throw new SecurityException("state guard requires the current owning sealed actor");
+            if (object.ownedState != null)
+                return object.ownedState.execute(runtime, env::lookup, this::validOwnedStateValue,
+                        value -> new OptionValue(true, value), new OptionValue(false, null));
             return object.sealed.execute(runtime, env::lookup);
         }
 
@@ -17308,8 +17331,10 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         @Override public dev.oreslang.runtime.SealedScalarState sealedScalarState() { return object.sealed; }
+        @Override public dev.oreslang.runtime.SealedOwnedState sealedOwnedState() { return object.ownedState; }
         @Override public void releaseState() {
             if (object.sealed != null) object.sealed.close();
+            if (object.ownedState != null) object.ownedState.close();
             if (object.fields instanceof dev.oreslang.runtime.AttoActorStateFields words) words.close();
         }
     }
@@ -17326,6 +17351,7 @@ public final class OresEvalRootNode extends RootNode {
         private final Ast.ClassDecl klass;
         private final Map<String,Object> fields;
         private dev.oreslang.runtime.SealedScalarState sealed;
+        private dev.oreslang.runtime.SealedOwnedState ownedState;
         /** Minted only by HttpDispatchSnapshot after recursively freezing configuration. */
         private final boolean httpDispatchSnapshot;
         private OresObject(Evaluator owner, Ast.ClassDecl klass, Map<String,Object> fields) {
