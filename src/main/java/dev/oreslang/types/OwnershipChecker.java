@@ -7784,6 +7784,40 @@ public final class OwnershipChecker {
         return null;
     }
 
+    /**
+     * Array.get preserves ownership of a non-Copy element. Its immediate
+     * scalar field read can participate in an independent arithmetic Copy
+     * result without reclassifying the element or its owning projections.
+     */
+    private Ast.TypeRef provenCollectionScalarProjection(Ast.MemberExpr member, Scope scope, int depth) {
+        if (!(member.receiver() instanceof Ast.CallExpr call)
+                || !(call.callee() instanceof Ast.MemberExpr getter) || !getter.member().equals("get")
+                || call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                || call.arguments().size() != 1) return null;
+        // A stable collection place and scalar index were checked by
+        // checkExpr; an arbitrary callable cannot mint this Copy witness.
+        Ast.Expr collection = getter.receiver();
+        if (!(collection instanceof Ast.NameExpr || collection instanceof Ast.MemberExpr)) return null;
+        Ast.Expr index = call.arguments().getFirst();
+        if (!(index instanceof Ast.LiteralExpr || index instanceof Ast.NameExpr || index instanceof Ast.MemberExpr)
+                || !Ast.TypeRef.simple("int").equals(provenComputedCopyType(index, scope, depth + 1))) return null;
+        Ast.TypeRef sequence = receiverType(collection, scope);
+        if (sequence == null || !Set.of("Array", "List").contains(sequence.name())
+                || sequence.arguments().size() != 1 || sequence.inferArguments()
+                || findClass(sequence.name()) != null || hasLocalTypeAliasNamed(sequence.name())) return null;
+        Ast.TypeRef element = sequence.arguments().getFirst();
+        if (element.isBorrow() || element.inferArguments() || hasLocalTypeAliasNamed(element.name())) return null;
+        Ast.ClassDecl klass = findClass(element.name());
+        if (klass == null || klass.actorKind() != Ast.ActorKind.NONE
+                || hasCopyPolicy(klass.annotations(), "NoCopy")) return null;
+        ResolvedField field = findFieldTarget(klass, element, member.member(), new LinkedHashSet<>());
+        if (field == null || linkedClassLayouts.contains(klass) && field.field().visibility() != Ast.Visibility.PUBLIC
+                || hasCopyPolicy(field.field().annotations(), "NoCopy")) return null;
+        Ast.TypeRef type = substituteType(ownershipFieldType(field.field()),
+                genericBindings(field.owner().genericParameters(), field.ownerType().arguments()));
+        return isPrimitiveCopyType(type) && isCopyType(type) ? type : null;
+    }
+
     // This deliberately small proof cannot turn an inferred placeholder or
     // an alias into a Copy witness. checkExpr already checks all live reads.
     private Ast.TypeRef provenComputedCopyType(Ast.Expr expr, Scope scope, int depth) {
@@ -7793,6 +7827,8 @@ public final class OwnershipChecker {
             return isPrimitiveCopyType(type) && isCopyType(type) ? type : null;
         }
         if (expr instanceof Ast.MemberExpr member) {
+            Ast.TypeRef scalarProjection = provenCollectionScalarProjection(member, scope, depth);
+            if (scalarProjection != null) return scalarProjection;
             Ast.TypeRef receiver = receiverType(member.receiver(), scope);
             if (receiver != null && member.member().equals("size")
                     && Set.of("Array", "List", "Vector", "Map").contains(receiver.name())
