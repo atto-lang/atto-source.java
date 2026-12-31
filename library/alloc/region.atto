@@ -6,8 +6,8 @@ define module region as
   // Every counter comes from trusted native/compiled provenance.
   pub fnc quiescent(int turns, int loans, int continuations,
                     int io_leases, int producers, int children): bool {
-    if turns < 0 || loans < 0 || continuations < 0 then return false; fi
-    if io_leases < 0 || producers < 0 || children < 0 then return false; fi
+    if turns < 0 || loans < 0 || continuations < 0 do return false; fi
+    if io_leases < 0 || producers < 0 || children < 0 do return false; fi
     return turns == 0 && loans == 0 && continuations == 0 &&
            io_leases == 0 && producers == 0 && children == 0;
   }
@@ -21,14 +21,14 @@ define module region as
 
   pub fnc same_owner(int origin_owner, int origin_incarnation,
                      int expected_owner, int expected_incarnation): bool {
-    if origin_owner <= 0 || origin_incarnation <= 0 then return false; fi
+    if origin_owner <= 0 || origin_incarnation <= 0 do return false; fi
     return origin_owner == expected_owner &&
            origin_incarnation == expected_incarnation;
   }
 
   // Epoch recycling is forbidden on wrap, to prevent stale-offset ABA.
   pub fnc next_epoch(int epoch, int maximum): int {
-    if epoch < 1 || maximum < 2 || epoch >= maximum then return -1; fi
+    if epoch < 1 || maximum < 2 || epoch >= maximum do return -1; fi
     return epoch + 1;
   }
 
@@ -43,7 +43,7 @@ define module region as
     let mut bool reclaimed = false;
 
     pub constructor(int owner_id, int owner_generation) {
-      if owner_id <= 0 || owner_generation <= 0 then
+      if owner_id <= 0 || owner_generation <= 0 do
         throw! new Error("alloc/region: invalid owner");
       fi
       self.owner = owner_id;
@@ -61,14 +61,14 @@ define module region as
     }
 
     pub request_retire(mut self)(): bool {
-      if self.sealed || self.reclaimed then return false; fi
+      if self.sealed || self.reclaimed do return false; fi
       self.sealed = true;
       return true;
     }
 
     // Only the compiler-generated reverse-drop completion path calls this.
     pub mark_drops_complete(mut self)(): bool {
-      if !self.sealed || self.drops_complete || self.reclaimed then return false; fi
+      if !self.sealed || self.drops_complete || self.reclaimed do return false; fi
       self.drops_complete = true;
       return true;
     }
@@ -78,9 +78,9 @@ define module region as
     pub try_mark_reclaimed(mut self)(int turns, int loans, int continuations,
                                      int io_leases, int producers,
                                      int children): bool {
-      if self.reclaimed then return false; fi
+      if self.reclaimed do return false; fi
       if !can_reclaim(self.sealed, self.drops_complete, turns, loans,
-                      continuations, io_leases, producers, children) then
+                      continuations, io_leases, producers, children) do
         return false;
       fi
       self.reclaimed = true;

@@ -27,7 +27,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresScheduler.java)" = fe0eb37f8b467c518711cd40b87fa76256588e8a
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresScheduler.java)" = 99cb34c6476a8d0d818de7ce07ff212d25644563
           test "$(git hash-object formal/SchedulerDeadlineRetirement.smt2)" = 6d9b848785bd372c146bab3fa5dfcdff5aae19a4
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3

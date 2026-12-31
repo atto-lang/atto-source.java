@@ -27,6 +27,15 @@ public final class SealedActorState {
 
     private static String hiddenField(String field) { return PREFIX + field; }
 
+    /**
+     * The name the source gives a field, sealed or not. Upgrade identities and
+     * checkpoints use it, so they match other backends and the hidden name never
+     * reaches a user.
+     */
+    public static String sourceName(String field) {
+        return field.startsWith(PREFIX) ? field.substring(PREFIX.length()) : field;
+    }
+
     /** Whether {@code field} is part of the sealed state of a lowered {@code actor}. */
     public static boolean seals(Ast.ClassDecl actor, String field) {
         return actor != null && actor.fields().stream().anyMatch(f -> f.name().equals(hiddenField(field)));
