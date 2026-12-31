@@ -194,6 +194,21 @@ public final class OresMain {
             } finally {Files.deleteIfExists(temp);}
             return 0;
         }
+        if (args.length > 0 && args[0].equals("--check-parameter-syntax")) {
+            if (args.length == 1) throw new UsageException("--check-parameter-syntax requires .atto files");
+            for (int i = 1; i < args.length; i++) {
+                if (!args[i].endsWith(".atto") || args[i].startsWith("-"))
+                    throw new UsageException("--check-parameter-syntax accepts only .atto files");
+                Path path = Path.of(args[i]);
+                try {
+                    dev.oreslang.parser.Parser.checkParameterSyntax(readBoundedOresSource(path));
+                } catch (IllegalArgumentException failure) {
+                    System.err.println(formatCheckDiagnostic(path, failure));
+                    return 1;
+                }
+            }
+            return 0;
+        }
         if (args.length > 0 && args[0].equals("--verify=strict")) {
             boolean onlyCheck = args.length == 3 && args[1].equals("--check");
             boolean printValue = args.length == 3 && args[1].equals("--print-i64");
