@@ -1,0 +1,40 @@
+name: Typed guest Error carrier actual JVM
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/GuestErrorValue.java'
+      - 'src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java'
+      - 'tools/formal-standalone/VerifyTypedGuestErrorCarrier.java'
+      - '.github/workflows/typed-guest-error-carrier.yml'
+permissions:
+  contents: read
+jobs:
+  actual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile production carriers and execute identity contract
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 missing}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          javac -version
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          git hash-object src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java
+          javac --release 21 -Xlint:all,-serial -Werror -d "$temp" src/main/java/dev/oreslang/runtime/GuestErrorValue.java src/main/java/dev/oreslang/runtime/GuestOrdinaryThrow.java tools/formal-standalone/VerifyTypedGuestErrorCarrier.java
+          java -Xmx256m -cp "$temp" VerifyTypedGuestErrorCarrier | tee "$temp/result.txt"
+          grep -Fx 'TYPED_GUEST_ERROR_CARRIER_PASS transfers=81920 kinds=5 message_lengths=4097 rejects=4' "$temp/result.txt"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
