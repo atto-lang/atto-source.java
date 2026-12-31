@@ -7579,7 +7579,7 @@ public final class OwnershipChecker {
                     "Fnc", "Function",
                     "ActorMail", "ActorOutput", "ActorOutputStream",
                     "TcpConnection", "HttpExchange", "HttpServer",
-                    "HttpHandler", "HttpResponse", "HttpResponseDraft",
+                    "HttpHandler", "HttpRequest", "HttpResponse", "HttpResponseDraft",
                     "SelectCase", "SelectSet", "SelectResult",
                     "Iterator", "AsyncIterator" -> true;
             default -> false;

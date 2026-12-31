@@ -1215,7 +1215,9 @@ public final class OresEvalRootNode extends RootNode {
             }
 
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
-            requireSupportedActorExecutionPolicy(klass);
+            if (!(klass.actorMessageContract().unaryReceive()
+                    && klass.actorConcurrency().transport() == Ast.ActorTransport.HTTP))
+                requireSupportedActorExecutionPolicy(klass);
             ActorRuntime.ActorKind expectedKind = switch (klass.actorKind()) {
                 case NONE -> throw new IllegalArgumentException(
                         "source spawn target '" + actorTypeName + "' is not an actor");
@@ -1304,6 +1306,22 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalStateException(
                         "actor '" + state.object().klass.name()
                                 + "' has no receive(ActorMail<T>) handler");
+            }
+            if (state.object().klass.actorMessageContract().unaryReceive()) {
+                NativeHttp.UnaryRequest request = context.http().claimUnaryRequest(mail, actorContext);
+                var unaryMail = new ActorRuntime.ActorInboxMail<Object>(mail.recipient(), mail.sender(),
+                        mail.sequence(), request);
+                // The normal actor Task owns the receive frame. Its successful
+                // return alone admits the one-shot response; failure or STOP
+                // prevents this continuation and retires the request authority.
+                OresFuture<Object> response = chainFuture(
+                        startSourceMethodTask(receive, state.object(), List.of(unaryMail)),
+                        args -> request.commitReturnedResponse(args.getFirst()), true, false);
+                OresFuture<Object> retired = request.freshActor()
+                        ? chainFuture(response, args -> { context.actors().endCurrentActor(); return null; }, false, false)
+                        : response;
+                context.actors().suspendCurrentUserMailboxUntil(retired);
+                return;
             }
             if (methodContainsPotentialSuspension(receive)
                     || receive.body().stream().anyMatch(this::containsSourceLoop)) {
@@ -12347,6 +12365,18 @@ public final class OresEvalRootNode extends RootNode {
                         return server.shutdown(((Number) args.get(0)).intValue());
                     };
                     default -> throw new IllegalArgumentException("unknown HTTP server member " + name);
+                };
+            }
+            if (receiver instanceof NativeHttp.UnaryRequest request) {
+                return switch (name) {
+                    case "method" -> request.method();
+                    case "target" -> request.target();
+                    case "request_id" -> request.requestId();
+                    case "header" -> (Invokable) args -> request.header(requireStringArg(args, "header"));
+                    case "query" -> (Invokable) args -> request.query(requireStringArg(args, "query"));
+                    case "param" -> (Invokable) args -> request.param(requireStringArg(args, "param"));
+                    case "body_text" -> (Invokable) args -> { requireZero(args, "body_text"); return request.bodyText(); };
+                    default -> throw new IllegalArgumentException("unknown unary HTTP request member " + name);
                 };
             }
             if (receiver instanceof NativeHttp.Exchange exchange) {

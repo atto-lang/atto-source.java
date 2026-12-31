@@ -680,11 +680,14 @@ public final class Ast {
      * omitted, NOT that it permits arbitrary messages. Supervisor CONTROL
      * messages are outside both contracts.
      */
-    public record ActorMessageContract(TypeRef receives, TypeRef sends) {
+    public record ActorMessageContract(TypeRef receives, TypeRef sends, boolean unaryReceive) {
+        public ActorMessageContract(TypeRef receives, TypeRef sends) {
+            this(receives, sends, false);
+        }
         public static ActorMessageContract unspecified() {
             return new ActorMessageContract(null, null);
         }
-        public boolean declared() { return receives != null || sends != null; }
+        public boolean declared() { return receives != null || sends != null || unaryReceive; }
     }
 
     public record ClassDecl(

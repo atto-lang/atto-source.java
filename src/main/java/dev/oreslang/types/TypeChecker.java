@@ -59,7 +59,7 @@ public final class TypeChecker {
     // trusted ActorMail/ActorOutput metadata or its instances as ActorRef.
     private static final Set<String> SEALED_ACTOR_PROTOCOL_TYPES = Set.of(
             "ActorMail", "ActorOutput", "ActorOutputStream",
-            "ActorRef", "ActorId", "ActorKind");
+            "ActorRef", "ActorId", "ActorKind", "HttpRequest");
 
     /** Strict source-profile flag is local to this checker; never process-global. */
     private boolean strictAttoEquality;
@@ -1129,7 +1129,7 @@ public final class TypeChecker {
                 "Box", "Arc", "Weak", "Rc", "RefCell", "Mutex", "RwLock", "ByteBuffer",
                 "SharedMutex", "Atomic", "ShardedCounter", "Channel", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
                 "Object", "List", "Option", "Result", "Future",
-                "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "TcpConnection",
+                "HttpServer", "HttpExchange", "HttpHandler", "HttpRequest", "HttpResponse", "TcpConnection",
                 "HttpClientResponse", "HttpClientBody",
                 "ChildProcess", "ExitStatus", "ProcessOutput", "ProcessError",
                 "ActorMail", "ActorOutput", "ActorOutputStream", "ActorId", "ActorKind", "ActorGroup", "Topic", "Subscription", "ActorStream", "StreamOperator",
@@ -2346,6 +2346,17 @@ public final class TypeChecker {
                     + klass.name() + "' requires compiler-sealed state ownership "
                     + "and handle_state lowering; not yet enabled");
         Ast.ActorMessageContract protocol = klass.actorMessageContract();
+        if (protocol.unaryReceive()) {
+            // Explicit compiler-owned adapter metadata binds this exact
+            // request to HttpResponse; general nominal UnaryRequest<R> is separate.
+            if (klass.actorKind() == Ast.ActorKind.NONE
+                    || klass.actorConcurrency().transport() != Ast.ActorTransport.HTTP
+                    || !Ast.TypeRef.simple("HttpRequest").equals(protocol.receives())
+                    || !klass.genericParameters().isEmpty() || !klass.parents().isEmpty())
+                throw new IllegalArgumentException("E_UNARY_ACTOR: unary HTTP requires receives HttpRequest and a concrete actor");
+        } else if (Ast.TypeRef.simple("HttpRequest").equals(protocol.receives())) {
+            throw new IllegalArgumentException("E_UNARY_ACTOR: HttpRequest requires the unary HTTP adapter");
+        }
         if (protocol.sends() != null && !provablySendsNothing(klass)) {
             // Direct calls are already checked against the receiver's
             // ActorRef<ActorClass>, but a complete sends effect must also
@@ -3120,11 +3131,16 @@ public final class TypeChecker {
                                 "actor mailbox handler '" + klass.name()
                                         + ".receive' parameter must be ActorMail<T>");
                     }
-                    validateActorCallableBoundaryType(
-                            mail.arguments().getFirst(),
-                            klass.actorKind(),
-                            false,
-                            "mailbox payload of actor '" + klass.name() + ".receive'");
+                    if (klass.actorMessageContract().unaryReceive()) {
+                        if (!mail.arguments().getFirst().equals(new Named("HttpRequest", List.of())))
+                            throw new IllegalArgumentException("E_UNARY_ACTOR: receive must accept ActorMail<HttpRequest>");
+                    } else {
+                        validateActorCallableBoundaryType(
+                                mail.arguments().getFirst(),
+                                klass.actorKind(),
+                                false,
+                                "mailbox payload of actor '" + klass.name() + ".receive'");
+                    }
                 }
                 env.define(param.name(), parameterType, param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
                 if (strictAttoEquality) env.defineStrictSourceType(param.name(), param.type());
@@ -3136,9 +3152,14 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "actor lifecycle hook '" + klass.name() + ".on_start' must return void");
             }
-            if (actorReceiveHook && returns != Primitive.VOID) {
-                throw new IllegalArgumentException(
-                        "actor mailbox handler '" + klass.name() + ".receive' must return void");
+            if (actorReceiveHook) {
+                if (klass.actorMessageContract().unaryReceive()) {
+                    if (!returns.equals(new Named("HttpResponse", List.of())))
+                        throw new IllegalArgumentException("E_UNARY_ACTOR: unary HTTP receive must return HttpResponse");
+                } else if (returns != Primitive.VOID) {
+                    throw new IllegalArgumentException(
+                            "actor mailbox handler '" + klass.name() + ".receive' must return void");
+                }
             }
             if (method.async()) {
                 validateAsyncBoundaryType(
@@ -10692,6 +10713,12 @@ public final class TypeChecker {
                 default -> throw new IllegalArgumentException(
                         "unknown HttpClientBody member " + name);
             };
+            case "HttpRequest" -> switch (name) {
+                case "method", "target", "request_id" -> Primitive.STRING;
+                case "header", "query", "param" -> new Function(List.of(Primitive.STRING), Primitive.STRING);
+                case "body_text" -> new Function(List.of(), new Named("Future", List.of(Primitive.STRING)));
+                default -> throw new IllegalArgumentException("unknown unary HTTP request member " + name);
+            };
             case "HttpExchange" -> switch (name) {
                 case "can_respond" -> Primitive.BOOL;
                 case "method", "target", "request_id", "operation_id", "server_timing",
@@ -10904,7 +10931,7 @@ public final class TypeChecker {
         }
 
         if (named.name().equals("UdpSocket") || named.name().equals("UdpPacket")
-                || named.name().equals("TcpConnection") || named.name().equals("HttpExchange") || named.name().equals("HttpServer") || named.name().equals("HttpHandler") || named.name().equals("HttpResponse") || named.name().equals("HttpResponseDraft")
+                || named.name().equals("TcpConnection") || named.name().equals("HttpExchange") || named.name().equals("HttpServer") || named.name().equals("HttpHandler") || named.name().equals("HttpRequest") || named.name().equals("HttpResponse") || named.name().equals("HttpResponseDraft")
                 || named.name().equals("HttpClientResponse") || named.name().equals("HttpClientBody")
                 || named.name().equals("Box") || named.name().equals("Arc")
                 || named.name().equals("Weak") || named.name().equals("Rc")

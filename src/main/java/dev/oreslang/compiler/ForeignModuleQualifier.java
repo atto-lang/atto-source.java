@@ -273,7 +273,7 @@ final class ForeignModuleQualifier {
         if (receives == node.receives()
                 && sends == node.sends()) return node;
         return new Ast.ActorMessageContract(receives,
-                sends);
+                sends, node.unaryReceive());
     }
 
     private Ast.ClassDecl rewriteClassDecl(Ast.ClassDecl node, Set<String> outer) {

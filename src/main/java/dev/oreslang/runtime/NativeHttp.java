@@ -586,6 +586,45 @@ public final class NativeHttp implements AutoCloseable {
         }
     }
 
+    /** A reply-correlated, read-only HTTP request view, minted from the exact
+     * authenticated mailbox transfer. Only the checked unary receive adapter
+     * can commit its single returned response. */
+    public final class UnaryRequest {
+        private final Exchange exchange;
+        private final boolean freshActor;
+        private boolean returned;
+        private UnaryRequest(Exchange exchange) {
+            this.exchange = exchange;
+            synchronized (exchange.state) { freshActor = exchange.state.ownsActorLifetime; }
+        }
+        private void requireLive() {
+            if (returned) throw new IllegalStateException("unary HTTP request already returned a response");
+        }
+        public String method() { requireLive(); return exchange.method(); }
+        public String target() { requireLive(); return exchange.target(); }
+        public String requestId() { requireLive(); return exchange.requestId(); }
+        public String header(String name) { requireLive(); return exchange.header(name); }
+        public String query(String name) { requireLive(); return exchange.query(name); }
+        public String param(String name) { requireLive(); return exchange.param(name); }
+        public OresFuture<Object> bodyText() { requireLive(); return exchange.bodyText(); }
+        public boolean freshActor() { return freshActor; }
+        public OresFuture<Object> commitReturnedResponse(Object value) {
+            requireLive();
+            if (!(value instanceof HttpResponseDraft draft))
+                throw new IllegalStateException("unary HTTP receive did not return HttpResponse");
+            returned = true;
+            return exchange.respond(draft);
+        }
+    }
+
+    public UnaryRequest claimUnaryRequest(ActorRuntime.ActorInboxMail<Object> mail,
+                                          ActorRuntime.ActorContext<Object> actor) {
+        if (actor.currentMail().orElse(null) != mail || !actor.self().id().equals(mail.recipient())
+                || !(mail.value() instanceof String ticket))
+            throw new SecurityException("unary HTTP request must originate from the exact authenticated HTTP mailbox transfer");
+        return new UnaryRequest(claim(ticket));
+    }
+
     private Object owner() {
         if (ActorRuntime.inActorExecution()) {
             if (ActorRuntime.currentActorRuntime() != actors()) throw new SecurityException("foreign actor runtime");
