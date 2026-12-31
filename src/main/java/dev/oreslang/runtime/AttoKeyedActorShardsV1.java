@@ -15,9 +15,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * One actor per key, placed by shard, with shards that can move between actor
@@ -46,9 +46,14 @@ import java.util.concurrent.TimeUnit;
  *
  * <p>Messages are {@code Long}, {@code Double}, {@code Boolean} or
  * {@code String}: other values may be tied to one runtime. Outputs reach the
- * sink in order per key, on one output thread and under the shard's monitor, so
- * the epoch check and the delivery are one step. The sink must be short and
- * must not wait for another thread that uses this table.</p>
+ * sink in order per key, one at a time and under the shard's monitor, so the
+ * epoch check and the delivery are one step. The sink must be short and must
+ * not wait for another thread that uses this table.</p>
+ *
+ * <p><b>Threads.</b> The table has none of its own. Moves and output delivery
+ * run as short turns on the VM's CONTROL pool, which may have a single carrier.
+ * Each kind keeps its own order, and they take turns, so a busy shard cannot
+ * hold up a move.</p>
  *
  * <p>Not provided: owners in other processes, failure detection, consensus on
  * placement, durable state, moving actors that own child actors, and shard
@@ -56,7 +61,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class AttoKeyedActorShardsV1 implements AutoCloseable {
     public static final int MAX_SHARDS = 65_536;
-    /** Outputs of one actor forwarded before the output thread turns to others. */
+    /** Outputs of one actor forwarded in one CONTROL turn. */
     private static final int OUTPUT_BATCH = 256;
     private static final Duration DEFAULT_DRAIN_DEADLINE = Duration.ofSeconds(30);
 
@@ -158,9 +163,10 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
     private final OutputSink sink;
     private final Map<String, Node> nodes = new HashMap<>();
     private final Shard[] shards;
+    private final ActorRuntime.ControlDispatcher dispatcher;
     /** Steps of moves. Separate from outputs, so a busy shard cannot hold up a move. */
-    private final ScheduledExecutorService control = worker("atto-shard-moves");
-    private final ScheduledExecutorService outputs = worker("atto-shard-outputs");
+    private final Lane moves = new Lane();
+    private final Lane outputs = new Lane();
     private final java.util.concurrent.atomic.AtomicLong staleOutputs = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong undeliverable = new java.util.concurrent.atomic.AtomicLong();
     private volatile boolean closed;
@@ -169,18 +175,21 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
      * Shards start spread over {@code nodes} in order, at epoch 1. Every node
      * must run the same code for {@code actorType}.
      *
+     * @param control        the host VM's CONTROL pool; it must outlive the table
      * @param domain         namespace of the keys, part of their identity
      * @param parkedCapacity most messages accepted per shard while it moves
      */
-    public AttoKeyedActorShardsV1(String domain, String actorType, ActorRuntime.ActorKind kind,
-                                  IsolatePolicy policy, int shardCount, int parkedCapacity,
-                                  List<Node> nodes, OutputSink sink) {
-        this(domain, actorType, kind, policy, shardCount, parkedCapacity, nodes, sink, DEFAULT_DRAIN_DEADLINE);
+    public AttoKeyedActorShardsV1(ActorRuntime.ControlDispatcher control, String domain, String actorType,
+                                  ActorRuntime.ActorKind kind, IsolatePolicy policy, int shardCount,
+                                  int parkedCapacity, List<Node> nodes, OutputSink sink) {
+        this(control, domain, actorType, kind, policy, shardCount, parkedCapacity, nodes, sink,
+                DEFAULT_DRAIN_DEADLINE);
     }
 
-    public AttoKeyedActorShardsV1(String domain, String actorType, ActorRuntime.ActorKind kind,
+    public AttoKeyedActorShardsV1(ActorRuntime.ControlDispatcher control, String domain, String actorType, ActorRuntime.ActorKind kind,
                                   IsolatePolicy policy, int shardCount, int parkedCapacity,
                                   List<Node> nodes, OutputSink sink, Duration drainDeadline) {
+        this.dispatcher = Objects.requireNonNull(control, "control");
         this.domain = Objects.requireNonNull(domain, "domain");
         this.actorType = Objects.requireNonNull(actorType, "actorType");
         this.kind = Objects.requireNonNull(kind, "kind");
@@ -202,12 +211,63 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
         for (int i = 0; i < shardCount; i++) shards[i] = new Shard(i, nodes.get(i % nodes.size()));
     }
 
-    private static ScheduledExecutorService worker(String name) {
-        return Executors.newSingleThreadScheduledExecutor(task -> {
-            Thread thread = new Thread(task, name);
-            thread.setDaemon(true);
-            return thread;
-        });
+    /** Steps run one at a time, in order, each as one turn on the CONTROL pool. */
+    private final class Lane {
+        private static final long MAX_RETRY_MILLIS = 1000;
+        /** Guarded by itself, as is {@link #scheduled}. */
+        private final Deque<Runnable> steps = new ArrayDeque<>();
+        private boolean scheduled;
+
+        void execute(Runnable step) {
+            synchronized (steps) {
+                if (closed) return; // placement is final and outputs are no longer forwarded
+                steps.add(step);
+                if (scheduled) return;
+                scheduled = true;
+            }
+            dispatch(1);
+        }
+
+        /** A full CONTROL pool delays the lane; it never loses a step. */
+        private void dispatch(long retryMillis) {
+            AtomicBoolean entered = new AtomicBoolean();
+            OresFuture<Void> admitted;
+            try {
+                admitted = dispatcher.execute(() -> {
+                    if (entered.compareAndSet(false, true)) turn();
+                });
+            } catch (RejectedExecutionException full) {
+                retry(retryMillis);
+                return;
+            }
+            admitted.whenCompleteRuntime((ignored, failure) -> {
+                if (failure != null && entered.compareAndSet(false, true)) retry(retryMillis);
+            });
+        }
+
+        private void retry(long millis) {
+            if (!closed) ActorUpgrade.TIMERS.schedule(
+                    () -> dispatch(Math.min(millis * 2, MAX_RETRY_MILLIS)), millis, TimeUnit.MILLISECONDS);
+        }
+
+        private void turn() {
+            Runnable step;
+            synchronized (steps) { step = steps.poll(); }
+            try {
+                if (step != null) step.run();
+            } catch (Throwable failure) { // e.g. the host's sink; later steps still run
+                Thread thread = Thread.currentThread();
+                thread.getUncaughtExceptionHandler().uncaughtException(thread, failure);
+            } finally {
+                boolean more;
+                synchronized (steps) { more = scheduled = !steps.isEmpty(); }
+                if (more) dispatch(1);
+            }
+        }
+
+        void clear() {
+            synchronized (steps) { steps.clear(); }
+        }
     }
 
     /** The key's shard. Throws IllegalArgumentException for a key that is not a canonical identity. */
@@ -292,7 +352,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
     private Activation start(Activation activation) {
         activation.ref = activation.node.actors().spawnCodeActor(
                 kind, policy, activation.node.executor(), actorType);
-        run(outputs, () -> pump(activation));
+        outputs.execute(() -> pump(activation));
         return activation;
     }
 
@@ -303,7 +363,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
      */
     private void pump(Activation activation) {
         ActorRuntime.ActorOutputStream<Object> stream = activation.ref.outputs();
-        stream.next().whenCompleteRuntime((step, failure) -> run(outputs, () -> {
+        stream.next().whenCompleteRuntime((step, failure) -> outputs.execute(() -> {
             if (failure != null || step.done()) {
                 synchronized (activation.shard) {
                     if (!activation.retiring) crashed(activation.shard, activation);
@@ -553,12 +613,12 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
             if (status == Status.BACKPRESSURE) {
                 if (!s.flushScheduled && !closed) {
                     s.flushScheduled = true;
-                    control.schedule(() -> {
+                    ActorUpgrade.TIMERS.schedule(() -> control(() -> {
                         synchronized (s) {
                             s.flushScheduled = false;
                             if (!closed && !s.moving) flush(s);
                         }
-                    }, 1, TimeUnit.MILLISECONDS);
+                    }), 1, TimeUnit.MILLISECONDS);
                 }
                 return;
             }
@@ -575,15 +635,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
         }
     }
 
-    private void control(Runnable step) { run(control, step); }
-
-    private static void run(ScheduledExecutorService worker, Runnable step) {
-        try {
-            worker.execute(step);
-        } catch (java.util.concurrent.RejectedExecutionException shuttingDown) {
-            // Closed: placement is final and outputs are no longer forwarded.
-        }
-    }
+    private void control(Runnable step) { moves.execute(step); }
 
     /**
      * Stop accepting messages and stop every actor. Outputs not yet forwarded
@@ -608,28 +660,13 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
                 s.active.clear();
             }
         }
-        control.shutdownNow();
-        outputs.shutdownNow();
+        moves.clear();
+        outputs.clear();
         live.forEach(this::stop);
     }
 
-    /** Same code and state as {@code delegate}; subclasses change how an incarnation begins or ends. */
-    private abstract static class DelegatingExecutor implements ActorRuntime.ActorCodeExecutor {
-        final ActorRuntime.ActorCodeExecutor delegate;
-
-        DelegatingExecutor(ActorRuntime.ActorCodeExecutor delegate) { this.delegate = delegate; }
-
-        @Override public SharedCodeImageStore.CodeImage codeImage() { return delegate.codeImage(); }
-        @Override public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String type) {
-            return delegate.upgradeIdentity(type);
-        }
-        @Override public ActorRuntime.CrossBackendImageIds crossBackendImageIds(String type) {
-            return delegate.crossBackendImageIds(type);
-        }
-    }
-
     /** An actor that begins from a checkpoint instead of its initializer and {@code on_start}. */
-    private static final class RestoredExecutor extends DelegatingExecutor {
+    private static final class RestoredExecutor extends AttoDelegatingActorExecutorV1 {
         private byte[] checkpoint;
         /** False until the move commits: an actor that never owned its key must not run guest teardown. */
         volatile boolean owning;
@@ -645,32 +682,16 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
             checkpoint = null;
             return delegate.restoreActorState(type, Objects.requireNonNull(once, "checkpoint already used"), context);
         }
-        @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
-                                           ActorRuntime.ActorInboxMail<Object> mail,
-                                           ActorRuntime.ActorContext<Object> context) throws Exception {
-            delegate.receiveActor(type, state, mail, context);
+
+        /** The checkpoint replaces startup, so its fields are not read again. */
+        @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                String type, ActorRuntime.ActorContext<Object> context,
+                Map<String, Long> startup) throws Exception {
+            return initializeActor(type, context);
         }
         @Override public void tearDownActor(String type, ActorRuntime.ActorOwnedGuestState state,
                                             ActorRuntime.ActorContext<Object> context) throws Exception {
             if (owning) delegate.tearDownActor(type, state, context);
-        }
-        @Override public void onChildFailure(String type, ActorRuntime.ActorOwnedGuestState state,
-                                             ActorRuntime.ActorFailureNotice notice,
-                                             ActorRuntime.ActorContext<Object> context) throws Exception {
-            delegate.onChildFailure(type, state, notice, context);
-        }
-        @Override public byte[] snapshotActorState(String type, ActorRuntime.ActorOwnedGuestState state,
-                                                   ActorRuntime.ActorContext<Object> context) throws Exception {
-            return delegate.snapshotActorState(type, state, context);
-        }
-        @Override public ActorRuntime.ActorOwnedGuestState restoreActorState(
-                String type, byte[] snapshot, ActorRuntime.ActorContext<Object> context) throws Exception {
-            return delegate.restoreActorState(type, snapshot, context);
-        }
-        @Override public ActorRuntime.ActorOwnedGuestState migrateActorState(
-                String type, String fromStateDescriptor, byte[] snapshot,
-                ActorRuntime.ActorContext<Object> context) throws Exception {
-            return delegate.migrateActorState(type, fromStateDescriptor, snapshot, context);
         }
     }
 
@@ -679,7 +700,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
      * it keeps the checkpoint for the table and runs no guest code, teardown
      * included.
      */
-    private static final class HandedOffExecutor extends DelegatingExecutor {
+    private static final class HandedOffExecutor extends AttoDelegatingActorExecutorV1 {
         private record Moved(ActorRuntime.ActorId ownerActorId) implements ActorRuntime.ActorOwnedGuestState { }
 
         private final Handoff handoff;
@@ -702,6 +723,17 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
                                            ActorRuntime.ActorInboxMail<Object> mail,
                                            ActorRuntime.ActorContext<Object> context) {
             throw new IllegalStateException("actor has moved; the table is its only sender");
+        }
+        @Override public void tearDownActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                                            ActorRuntime.ActorContext<Object> context) { }
+        @Override public void onChildFailure(String type, ActorRuntime.ActorOwnedGuestState state,
+                                             ActorRuntime.ActorFailureNotice notice,
+                                             ActorRuntime.ActorContext<Object> context) {
+            throw new IllegalStateException("a handed-off actor has no children");
+        }
+        @Override public byte[] snapshotActorState(String type, ActorRuntime.ActorOwnedGuestState state,
+                                                   ActorRuntime.ActorContext<Object> context) {
+            throw new IllegalStateException("a handed-off actor has no state");
         }
     }
 }

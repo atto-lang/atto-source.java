@@ -11,6 +11,8 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
 
     @Override public SharedCodeImageStore.CodeImage codeImage() { return delegate.codeImage(); }
 
+    @Override public boolean servesUnaryHttp(String type) { return delegate.servesUnaryHttp(type); }
+
     @Override public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String type) {
         return delegate.upgradeIdentity(type);
     }
@@ -22,6 +24,14 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
     @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
             String type, ActorRuntime.ActorContext<Object> context) throws Exception {
         return delegate.initializeActor(type, context);
+    }
+
+    /** Without startup fields the shorter form runs, so a subclass overriding only that one still sees it. */
+    @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+            String type, ActorRuntime.ActorContext<Object> context,
+            java.util.Map<String, Long> startup) throws Exception {
+        return startup.isEmpty() ? initializeActor(type, context)
+                : delegate.initializeActor(type, context, startup);
     }
 
     @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,

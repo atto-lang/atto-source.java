@@ -50,26 +50,27 @@ test("borrow fixtures are explicitly unexecuted semantic candidates",()=>{
   }
 });
 
-test("decimal formatter uses scalar powers and bounded signed arithmetic (host model only)",()=>{
+test("decimal formatter extracts digits by bounded negative subtraction (host model only)",()=>{
   const code=stripComments(source("stdlib/alloc/text_fmt.atto"));
   const decimal=code.slice(code.indexOf("pub fnc format_int("),code.indexOf("pub fnc format_hex_byte("));
-  assert.doesNotMatch(decimal,/\b(?:val|let)\s+powers\s*=\s*arr/);
-  assert.match(decimal,/while power < 0/);
-  assert.match(decimal,/remaining \/ power/);
-  assert.match(decimal,/remaining = remaining - power \* digit/);
-  assert.match(decimal,/power = power \/ 10/);
+  const powers=decimal.match(/val powers = arr\[([^\]]*)\]/)[1].split(",").map(p=>BigInt(p.trim()));
+  assert.deepEqual(powers,Array.from({length:19},(_,i)=>-(10n**BigInt(18-i))));
+  const steps=[...decimal.matchAll(/if remaining <= power(?: \* (\d))?; do\s+remaining = remaining - power(?: \* (\d))?;\s+digit = digit \+ (\d);/g)];
+  assert.deepEqual(steps.map(m=>[m[1]??"1",m[2]??"1",m[3]]),[8,4,2,1].map(n=>Array(3).fill(String(n))));
   const min=-(1n<<63n),max=(1n<<63n)-1n;
   const model=value=>{
     if(value===0n)return "0";
-    let remaining=value>0n?-value:value,power=-1000000000000000000n,result="";
-    while(power<0n){
-      const digit=remaining/power,product=power*digit;
+    let remaining=value>0n?-value:value,result="";
+    for(const power of powers){
+      let digit=0n;
+      if(remaining<=power)for(const step of [8n,4n,2n,1n]){
+        const product=power*step;
+        assert.ok(product>=min&&product<=max);
+        if(remaining<=product){remaining-=product;digit+=step;}
+      }
       assert.ok(digit>=0n&&digit<=9n);
-      assert.ok(product>=min&&product<=max);
-      remaining-=product;
-      assert.ok(remaining>=min&&remaining<=max);
+      assert.ok(remaining>=min&&remaining<=0n);
       if(digit>0n||result!=="")result+=String(digit);
-      power/=10n;
     }
     return value<0n?"-"+result:result;
   };

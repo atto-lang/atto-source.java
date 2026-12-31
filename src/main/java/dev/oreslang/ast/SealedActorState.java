@@ -165,6 +165,12 @@ public final class SealedActorState {
                 : program;
     }
 
+    private static boolean declaresStateAuthority(Ast.ClassDecl actor) {
+        return actor.methods().stream().flatMap(method -> method.annotations().stream()).anyMatch(a ->
+                a.name().equals(dev.oreslang.runtime.SealedScalarState.READ_AUTHORITY)
+                        || a.name().equals(dev.oreslang.runtime.SealedScalarState.WRITE_AUTHORITY));
+    }
+
     public static Ast.ClassDecl lower(Ast.ClassDecl actor) {
         boolean lowered = actor.fields().stream().anyMatch(field -> field.name().startsWith(PREFIX));
         if (actor.sealedStateFields().isEmpty()) {
@@ -172,6 +178,13 @@ public final class SealedActorState {
                 throw refused("'" + actor.name() + "' uses handle_state but declares no state { ... }");
             }
             return actor;
+        }
+        if (declaresStateAuthority(actor)) {
+            if (usesGuard(actor.methods(), false)) {
+                throw refused("every method of '" + actor.name()
+                        + "' that uses handle_state must declare 'using state.read' or 'using state.write'");
+            }
+            return actor; // admitted and run by SealedScalarState
         }
         if (actor.actorKind() == Ast.ActorKind.NONE || !actor.fields().isEmpty()) {
             throw refused("'" + actor.name() + "' is not an actor whose only fields are its sealed state");

@@ -161,6 +161,57 @@ final class SourceActorCodeExecutorTest {
     }
 
     @Test
+    void reentrantSourceReceivesRetainTheirMailAndBoundOutOfOrderDrain() throws Exception {
+        Ast.Program program = Parser.parse("pub routine main(): void { return; }");
+        OresFuture<Void> firstGate = new OresFuture<>();
+        var laterCompleted = new java.util.concurrent.CountDownLatch(31);
+        var beyondWindow = new java.util.concurrent.CountDownLatch(1);
+        var completionCount = new java.util.concurrent.atomic.AtomicInteger();
+        try (SharedCodeImageStore store = new SharedCodeImageStore();
+             ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var image = store.publish("app/concurrent.atto", program);
+            ActorRuntime.ActorCodeExecutor executor = new ActorRuntime.ActorCodeExecutor() {
+                @Override public SharedCodeImageStore.CodeImage codeImage() { return image; }
+                @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                        String type, ActorRuntime.ActorContext<Object> context) {
+                    return new ActorRuntime.ActorOwnedGuestState() {
+                        @Override public ActorRuntime.ActorId ownerActorId() { return context.self().id(); }
+                        @Override public boolean reentrantSourceReceive() { return true; }
+                    };
+                }
+                @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> context) {
+                    assertSame(mail, context.currentMail().orElseThrow());
+                    var result = context.runtime().startActorReceiveTask(resume -> {
+                        assertSame(mail, context.currentMail().orElseThrow());
+                        if (mail.sequence() == 0 && resume.initial()) return OresScheduler.await(firstGate);
+                        completionCount.incrementAndGet();
+                        if (mail.sequence() > 0 && mail.sequence() < 32) laterCompleted.countDown();
+                        if (mail.sequence() == 32) beyondWindow.countDown();
+                        return OresScheduler.done(null);
+                    });
+                    context.runtime().suspendCurrentUserMailboxUntil(result);
+                }
+            };
+            var ref = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(),
+                    executor, "ConcurrentWorker");
+            ref.ready().join();
+            for (int i = 0; i < 64; ++i) ref.send((long) i);
+            var drained = ref.drain();
+            assertTrue(laterCompleted.await(3, TimeUnit.SECONDS));
+            assertFalse(drained.isDone(), "the first unresolved receive must fence contiguous drain");
+            assertFalse(beyondWindow.await(200, TimeUnit.MILLISECONDS),
+                    "out-of-order retirement cannot grow an unbounded sequence window");
+            assertTrue(firstGate.completeFromRuntime(null));
+            assertTrue(beyondWindow.await(3, TimeUnit.SECONDS));
+            drained.get(3, TimeUnit.SECONDS);
+            assertEquals(64, completionCount.get());
+            ref.gracefulStop().join();
+            assertTrue(ref.failure().isEmpty());
+        }
+    }
+
+    @Test
     void sourceActorReadyFailsWhenInitializedStateClaimsWrongOwner()
             throws Exception {
         Ast.Program program =

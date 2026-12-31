@@ -86,7 +86,7 @@ class BorrowReportV1Test {
     @Test
     void outsideTheProfileFailsClosedWithAReason() {
         String report = BorrowReportV1.report(CLASS
-                + "pub fnc main(): int { val int n = 3; loop { val c = new C(); break; } return n; }\n", "p.atto", SHA);
+                + "pub fnc main(): int { let C c = new C(); c.x = 2; return c.x; }\n", "p.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("\"mirUnavailable\":"), main);
         assertFalse(main.contains("\"mir\":{"), main);
@@ -135,5 +135,44 @@ class BorrowReportV1Test {
                 "noloop.atto", SHA);
         assertTrue(line(report, "forever").contains("mirUnavailable"), report);
         assertTrue(line(report, "rebind").contains("mirUnavailable"), report);
+    }
+
+    @Test
+    void breakAndContinueEndTheScopesTheyLeave() {
+        String report = BorrowReportV1.report(CLASS
+                + "fnc get(C c): int { return c.x; }\n"
+                + "pub fnc once(): int { val int n = 3; loop { val c = new C(); break; } return n; }\n"
+                + "pub fnc skip(int n): int { let int s = 0; for (let int i = 0; i < n; i = i + 1) {"
+                + " val c = new C(); if i > 2 then continue; fi s = s + get(c); } return s; }\n"
+                + "pub fnc stop(): int { let int k = 0; while true { val c = new C();"
+                + " if k > 3 then break; fi k = k + get(c); } return k; }\n",
+                "jump.atto", SHA);
+        for (String fn : new String[] {"once", "skip", "stop"}) {
+            String record = line(report, fn);
+            assertTrue(record.contains("\"mir\":{"), record);
+            assertFalse(record.contains("mirUnavailable"), record);
+        }
+        // once: the loop-scoped owner is dropped on the break edge.
+        String once = line(report, "once");
+        assertTrue(once.contains("{\"op\":\"Init\",\"owner\":2,\"copy\":false,\"send\":false}},"
+                + "{\"instructionId\":3,\"sourceNodeId\":3,\"effect\":\"Ownership\",\"op\":{\"op\":\"Drop\",\"owner\":2}}"),
+                once);
+        // Each move-only loop owner is dropped exactly once per path: on the jump and at the body end.
+        for (String fn : new String[] {"skip", "stop"}) {
+            String record = line(report, fn);
+            int drops = record.split("\\{\"op\":\"Drop\",\"owner\":", -1).length - 1;
+            assertTrue(drops >= 2, record);
+            assertFalse(record.contains("DropIfOwned"), record);
+        }
+        // skip: continue and the body end both reach a shared update block.
+        assertTrue(line(report, "skip").contains("\"op\":\"Write\""), line(report, "skip"));
+    }
+
+    @Test
+    void jumpsOutsideTheProfileFailClosed() {
+        String report = BorrowReportV1.report(CLASS
+                + "pub fnc spin(): int { let int k = 0; loop { k = k + 1; } return k; }\n",
+                "spin.atto", SHA);
+        assertTrue(line(report, "spin").contains("mirUnavailable"), report);
     }
 }

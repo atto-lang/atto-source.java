@@ -14,6 +14,29 @@ final class ActorTransportConcurrencyContractTest {
         return (Ast.ClassDecl) parsed.modules().getFirst().declarations().getFirst();
     }
 
+    @Test void unaryHttpReceiveHasTypedTransportOnlyContract() {
+        String example = """
+                define unary http actor Echo receives HttpRequest sends HttpResponse as
+                  susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+                    val text = await mail.value.body_text();
+                    return http.response(200, "text/plain", text);
+                  }
+                end
+                """;
+        assertTrue(actor(example).actorConcurrency().unaryHttp());
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(example)));
+        for (String invalid : new String[]{
+                example.replace("receives HttpRequest", "receives String"),
+                example.replace("sends HttpResponse", "sends String"),
+                example.replace("ActorMail<HttpRequest>", "ActorMail<String>"),
+                example.replace("return http.response(200, \"text/plain\", text);", "return;"),
+                example + "pub fnc main(): void { val ref = spawn Echo(); return; }",
+                example.replace("return http.response(200, \"text/plain\", text);", "self.send(text); return http.response(200, \"text/plain\", text);")
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(invalid)), invalid);
+        }
+    }
+
     @Test void serialQualifierIsNotEquivalentToExplicitOneOneCapacity() {
         Ast.ClassDecl alias = actor("""
                 define serial http actor CriticalSectionActor as

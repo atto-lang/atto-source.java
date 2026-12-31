@@ -167,7 +167,7 @@ public final class OresProjectConfig {
         if (schemaVersion == null
                 && ATTO_MANIFEST_NAME.equals(absoluteManifest.getFileName().toString())) {
             String packageName = toml.getString("package.name");
-            if (packageName == null || !packageName.matches("[a-z0-9][a-z0-9-]*")) {
+            if (packageName == null || !PackageGraph.validName(packageName)) {
                 throw new IllegalArgumentException(
                         ATTO_MANIFEST_NAME + " requires schema_version = \"1\" or validated [package].name");
             }
@@ -301,7 +301,7 @@ public final class OresProjectConfig {
                 throw new IllegalArgumentException("absolute import paths are not portable; "
                         + "use a relative ./ or ../ path or a project-root + path");
             }
-            Optional<Path> selected = existingSource(raw);
+            Optional<Path> selected = existingSource(importer, raw);
             {
                 // Env-derived absolute paths are NOT unrestricted reads.
                 // The source must be owned by the importing project, or by an
@@ -321,7 +321,7 @@ public final class OresProjectConfig {
             if (expanded.indexOf('\\') >= 0) {
                 throw new IllegalArgumentException("import paths use '/', not '\\'");
             }
-            Optional<Path> selected = existingSource(parent.resolve(raw).normalize());
+            Optional<Path> selected = existingSource(importer, parent.resolve(raw).normalize());
             if (selected.isPresent()) {
                 requireExactSpelling(parent, unix, selected.get());
                 requireSamePackage(importer, selected.get());
@@ -336,7 +336,7 @@ public final class OresProjectConfig {
                 throw new IllegalArgumentException(
                         "bare import '" + importPath + "' escapes configured search root '" + normalizedRoot + "'");
             }
-            Optional<Path> resolved = existingSource(candidate);
+            Optional<Path> resolved = existingSource(importer, candidate);
             if (resolved.isPresent()) return resolved;
         }
         if (importPath.contains("${")) {
@@ -369,7 +369,7 @@ public final class OresProjectConfig {
         if (!spelled.normalize().startsWith(projectRoot)) {
             throw new IllegalArgumentException("project-root import escapes selected root");
         }
-        Optional<Path> found = existingSource(spelled);
+        Optional<Path> found = existingSource(importer, spelled);
         if (found.isEmpty()) throw new IllegalArgumentException("project-root import source not found");
         requireExactSpelling(projectRoot, suffix, found.get());
         Path target = checkedPhysicalSource(found.get());
@@ -501,7 +501,7 @@ public final class OresProjectConfig {
         }
     }
 
-    private static Optional<Path> existingSource(Path candidate) {
+    private static Optional<Path> existingSource(Path importer, Path candidate) {
         Path normalized = candidate.toAbsolutePath().normalize();
         String filename = normalized.getFileName().toString();
         String lowerFilename = filename.toLowerCase(Locale.ROOT);
@@ -518,9 +518,9 @@ public final class OresProjectConfig {
         }
         if (filename.contains(".")) return Optional.empty();
 
-        // Canonical extension wins over legacy sources when both exist.
-        // An explicitly suffixed import can still select the legacy file.
-        for (String extension : List.of(".atto", ".ores", ".java")) {
+        // Canonical importers resolve only .atto for extensionless paths.
+        // Legacy importers retain their existing migration policy.
+        for (String extension : ImportRules.sourceSuffixes(importer.getFileName().toString())) {
             Path source = Path.of(normalized.toString() + extension);
             // Inspect the canonical .atto path without following links. Even a
             // dangling symlink or directory occupies the canonical name and

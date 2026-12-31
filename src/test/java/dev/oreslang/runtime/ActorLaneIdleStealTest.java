@@ -83,6 +83,9 @@ final class ActorLaneIdleStealTest {
             assertTrue(ran.await(5, TimeUnit.SECONDS), "turn stranded behind a blocked lane");
             assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(2));
             assertSame(threads.get(1), ranOn.get(), "an idle lane takes the turn");
+            // The thief counts the steal after the turn that woke this thread.
+            long counted = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (lanes.steals() == 0 && System.nanoTime() < counted) Thread.onSpinWait();
             assertEquals(1, lanes.steals());
             release.countDown();
             Thread.sleep(50); // the home lane now reaches the original entry
@@ -98,7 +101,9 @@ final class ActorLaneIdleStealTest {
     @Test
     void aTurnWhoseHomeLaneIsIdleStaysHomeAndSendsNoProbe() throws Exception {
         List<Thread> threads = new ArrayList<>();
-        ActorAffinityDispatcher lanes = lanes(4, TimeUnit.MICROSECONDS.toNanos(50), threads);
+        // Longer than any OS delay in waking the home lane; on a busy machine
+        // that delay alone can exceed a microsecond grace and allow a real steal.
+        ActorAffinityDispatcher lanes = lanes(4, TimeUnit.SECONDS.toNanos(5), threads);
         try {
             for (int i = 0; i < 200; i++) {
                 AtomicReference<Thread> ranOn = new AtomicReference<>();

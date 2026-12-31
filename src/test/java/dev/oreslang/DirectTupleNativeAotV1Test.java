@@ -9,6 +9,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class DirectTupleNativeAotV1Test {
+    private static final boolean MAC=System.getProperty("os.name").startsWith("Mac");
     @TempDir Path dir;
     private static final String PREFIX =
         "pub fnc foo(int v, Tuple[int,int,int] g): int { return v*1000+g[0]*100+g[1]*10+g[2]; } ";
@@ -30,6 +31,7 @@ final class DirectTupleNativeAotV1Test {
             extern int atto_entry(int64_t *);
             static volatile unsigned n;
             extern void allocator_control(void);
+            #ifndef __APPLE__ /* the macOS linker has no --wrap */
             void *__real_malloc(size_t);
             void *__real_calloc(size_t,size_t);
             void *__real_realloc(void*,size_t);
@@ -40,6 +42,7 @@ final class DirectTupleNativeAotV1Test {
             void *__wrap_realloc(void*p,size_t s){++n;return __real_realloc(p,s);}
             void *__wrap_aligned_alloc(size_t a,size_t b){++n;return __real_aligned_alloc(a,b);}
             void __wrap_free(void*p){++n;__real_free(p);}
+            #endif
             int main(void){
                 for(unsigned i=0;i<100;i++){
                     int64_t out=123456;
@@ -52,7 +55,9 @@ final class DirectTupleNativeAotV1Test {
                 // translation unit so the optimizer cannot infer allocator
                 // identity before --wrap rewrites the relocations.
                 allocator_control();
+                #ifndef __APPLE__
                 assert(n==7);
+                #endif
                 return 0;
             }
             """.formatted(status,status==0?expected:123456));
@@ -77,11 +82,17 @@ final class DirectTupleNativeAotV1Test {
             // runtime dependencies; deny every other undefined symbol.
             assertTrue(external.lines().filter(l->!l.isBlank())
                 .map(String::strip)
+                // macOS nm -u omits the kind, and Mach-O adds an underscore.
+                .map(l->MAC?l.replaceFirst("^_","U "):l)
                 .allMatch(l->l.equals("U __stack_chk_fail")
                     // arm64 reads the canary through a global symbol.
                     ||l.equals("U __stack_chk_guard")),external);
-            run(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o","control.o",
-                "-Wl,--wrap=malloc","-Wl,--wrap=calloc","-Wl,--wrap=realloc","-Wl,--wrap=aligned_alloc","-Wl,--wrap=free","-o","guest"));
+            var link=new java.util.ArrayList<>(List.of("cc",opt,"-std=c11","-Wall","-Wextra","-Werror","-fno-builtin","host.c","guest.o","control.o"));
+            // The symbol check above already proves the guest cannot allocate;
+            // counting intercepted calls is a second proof where ld supports it.
+            if(!MAC)link.addAll(List.of("-Wl,--wrap=malloc","-Wl,--wrap=calloc","-Wl,--wrap=realloc","-Wl,--wrap=aligned_alloc","-Wl,--wrap=free"));
+            link.addAll(List.of("-o","guest"));
+            run(link);
             run(List.of("./guest"));
         }
     }

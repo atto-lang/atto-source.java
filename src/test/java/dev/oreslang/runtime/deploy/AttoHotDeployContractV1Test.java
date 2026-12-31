@@ -49,7 +49,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(3, checked);
+        assertEquals(4, checked);
     }
 
     @Test
@@ -77,6 +77,26 @@ final class AttoHotDeployContractV1Test {
         }
         assertEquals(4608, byAction[0] + byAction[1] + byAction[2]);
         assertTrue(byAction[0] > 0 && byAction[1] > 0 && byAction[2] > 0, "every action occurs");
+    }
+
+    @Test
+    void receiptRulesMatchNormativeVectors() throws Exception {
+        java.util.Map<String, Integer> rows = new java.util.TreeMap<>();
+        for (String line : text("receipt-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] words = line.trim().split("\\s+");
+            long[] f = java.util.Arrays.stream(words).skip(1).mapToLong(Long::parseLong).toArray();
+            long got = switch (words[0]) {
+                case "admit" -> AttoDeployReceiptV1.admit(f[0] != 0, f[1], f[2], f[3], f[4] != 0, f[5] != 0);
+                case "issue" -> AttoDeployReceiptV1.issue(f[0]);
+                case "slot" -> AttoDeployReceiptV1.slot(f[0], f[1]);
+                default -> throw new AssertionError("unknown rule " + line);
+            };
+            assertEquals(f[f.length - 1], got, line);
+            rows.merge(words[0], 1, Integer::sum);
+        }
+        assertEquals(java.util.Set.of("admit", "issue", "slot"), rows.keySet());
+        assertEquals(610, rows.values().stream().mapToInt(Integer::intValue).sum());
     }
 
     @Test

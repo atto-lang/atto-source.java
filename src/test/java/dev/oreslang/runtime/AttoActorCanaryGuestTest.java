@@ -292,6 +292,64 @@ final class AttoActorCanaryGuestTest {
         }
     }
 
+    /** Dead before traffic reached it: neither its crash nor the restart that replaces it is the candidate's. */
+    @Test
+    void deadBeforeRoutingIsNotTheCandidatesFailure() throws Exception {
+        try (Host host = new Host()) {
+            var v1 = host.link("counter-crash-7.atto", V2_CRASHES_ON_7);
+            var v2 = host.link("counter-v2.atto", V2);
+            long early = keysIn(0, 5000, 1).get(0), late = keysIn(5000, 10_000, 1).get(0);
+            long other = keysIn(0, 5000, 2).get(1);
+            for (boolean published : new boolean[]{true, false}) {
+                AttoActorCohortV1 cohort = host.open(v1);
+                for (long key : List.of(early, late, other)) host.add(cohort, key);
+                var first = cohort.member(early).ref();
+                var second = cohort.member(late).ref();
+                assertEquals(OK, cohort.stage(v2));
+                var start = policy(1, 100, 0, null, 5000, 10_000);
+                if (published) {
+                    first.send(7L);
+                    await("crash published", () -> cohort.member(early).terminated());
+                    assertEquals(OK, cohort.startCanary(start, 0, 1).status());
+                } else {
+                    synchronized (cohort) { // the cohort cannot hear of the crash before it routes the actor
+                        first.send(7L);
+                        // Deregistered, so routing it takes no actor lock, which the dying actor now holds.
+                        await("crash", () -> host.actors.codeImageFor(first).isEmpty());
+                        assertFalse(cohort.member(early).terminated());
+                        assertEquals(OK, cohort.startCanary(start, 0, 1).status());
+                    }
+                }
+                await("crash published", () -> cohort.member(early).terminated());
+                assertEquals(0, cohort.tickCanary(1).failures(), "dead at the first step");
+                assertEquals(OK, restart(host, cohort, early, first));
+                CanaryReport report = cohort.tickCanary(2);
+                assertEquals(CanaryPhase.RUNNING, report.phase());
+                assertEquals(0, report.failures(), "nor is its restart");
+
+                second.send(7L);
+                assertTrue(second.awaitTermination(30, TimeUnit.SECONDS));
+                await("crash published", () -> cohort.member(late).terminated());
+                assertEquals(OK, cohort.send(other, 1L));
+                assertEquals(2L, nextOutput(cohort.member(other).ref()));
+                await("next step", () -> cohort.tickCanary(3).step() == 1);
+                assertEquals(OK, restart(host, cohort, late, second));
+                assertEquals(0, cohort.tickCanary(4).failures(), "dead at a later step");
+                assertEquals(OK, cohort.send(late, 1L));
+                assertEquals(2L, nextOutput(cohort.member(late).ref()), "the replacement runs the candidate");
+                assertEquals(0, tickUntil(cohort, 5, CanaryPhase.PROMOTED).failures());
+            }
+        }
+    }
+
+    private static int restart(Host host, AttoActorCohortV1 cohort, long key, ActorRuntime.ActorRef<Object> failed)
+            throws Exception {
+        AttoActorCohortV1.Restart[] result = new AttoActorCohortV1.Restart[1];
+        await("restart", () -> (result[0] = cohort.restartMember(key, failed)).status() != BUSY);
+        if (result[0].replacement() != null) host.spawned.add(result[0].replacement());
+        return result[0].status();
+    }
+
     /** A receive that is waiting has not succeeded. */
     @Test
     void suspendedTurnCountsOnlyWhenItFinishes() throws Exception {

@@ -45,6 +45,15 @@ final class ForeignModuleQualifier {
         return Set.copyOf(names);
     }
 
+    /** True when a signature of {@code module} names one of {@code nominals}. */
+    static boolean mentions(Ast.ModuleDecl module, Set<String> nominals) {
+        ForeignModuleQualifier probe = new ForeignModuleQualifier("$", nominals);
+        for (Ast.Decl declaration : module.declarations()) {
+            if (!probe.rewriteDecl(declaration, Set.of()).equals(declaration)) return true;
+        }
+        return false;
+    }
+
     static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module) {
         ForeignModuleQualifier qualifier = new ForeignModuleQualifier(alias, nominalNames(module));
         List<Ast.Decl> declarations = new ArrayList<>(module.declarations().size());

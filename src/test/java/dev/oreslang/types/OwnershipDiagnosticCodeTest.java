@@ -59,6 +59,16 @@ final class OwnershipDiagnosticCodeTest {
     }
 
     @Test
+    void plainOwnerAtWritableFormalRequiresAnExplicitLoan() {
+        String message = reject("""
+                define class Cell as pub let int value = 0; end
+                fnc update(mut Cell cell): void { set cell.value <- 42; return; }
+                pub fnc main(): int { val cell = new Cell(); update(cell); return cell.value; }
+                """);
+        assertCode(OwnershipDiagnosticCode.E_BORROW_MUT_REQUIRED, message, "borrow! cell");
+    }
+
+    @Test
     void readOnlyParameterMutationIsTaggedMutability() {
         String message = reject("""
                 define class Bar as

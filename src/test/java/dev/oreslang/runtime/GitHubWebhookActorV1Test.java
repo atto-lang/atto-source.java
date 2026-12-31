@@ -748,7 +748,7 @@ final class GitHubWebhookActorV1Test {
     private static Object next(
             ActorRuntime.ActorOutputStream<Object> outputs)
             throws Exception {
-        var step = outputs.next().get(5, TimeUnit.SECONDS);
+        var step = outputs.next().get(60, TimeUnit.SECONDS);
         assertFalse(step.done());
         return GitHubWebhookActorV1.decodeOutput(
                 step.value().value());

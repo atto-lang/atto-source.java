@@ -64,6 +64,74 @@ class NativeHttpTest {
         }
     }
 
+    @Test void typedUnaryReceiveReturnsOneResponseAndSurvivesMalformedPeer() throws Exception {
+        run("""
+            define unary http actor Echo receives HttpRequest sends HttpResponse as
+              susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+                val body = await mail.value.body_text();
+                return http.response(200, "text/plain; charset=utf-8", body);
+              }
+            end
+            pub susp fnc main(): void {
+              val server = http.listen("127.0.0.1", 0, 16, 4096, 5000);
+              val handler = http.handler("Echo").pooled(1);
+              stdio.println(server.port);
+              loop {
+                val request = await server.accept();
+                if request.target eq "/stop" do
+                  await request.respond(200, "text/plain", "stop");
+                  break;
+                fi
+                handler.dispatch(borrow! request);
+              }
+              await server.shutdown(1000);
+              return;
+            }
+            """, port -> {
+                try (HttpClient client = HttpClient.newHttpClient()) {
+                    var uri = URI.create("http://127.0.0.1:" + port + "/echo");
+                    var replies = new java.util.ArrayList<CompletableFuture<HttpResponse<String>>>();
+                    for (int i = 0; i < 8; i++) {
+                        replies.add(client.sendAsync(HttpRequest.newBuilder(uri)
+                                .POST(HttpRequest.BodyPublishers.ofString("echo café 😀 " + i)).build(),
+                                HttpResponse.BodyHandlers.ofString()));
+                    }
+                    for (int i = 0; i < replies.size(); ++i) {
+                        var reply = replies.get(i).get(8, TimeUnit.SECONDS);
+                        assertEquals(200, reply.statusCode());
+                        assertEquals("echo café 😀 " + i, reply.body());
+                    }
+                    assertEquals(400, client.send(HttpRequest.newBuilder(uri)
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[]{(byte) 0xff})).build(),
+                            HttpResponse.BodyHandlers.ofString()).statusCode());
+                    assertEquals("again", request(port, "POST", "/echo", "again").body());
+                }
+                assertEquals("stop", request(port, "GET", "/stop", "").body());
+            });
+    }
+
+    @Test void suspendingDispatcherDoesNotAuthorizeOrdinaryReceiverLoan() {
+        String actor = """
+                define class Dispatcher as
+                  pub susp dispatch(take! HttpExchange mut request): void {
+                    await request.respond(200, "text/plain", "ok");
+                    return;
+                  }
+                end
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(actor));
+        var failure = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(actor + """
+                pub susp fnc main(): void {
+                  val server = http.listen("127.0.0.1", 0, 1, 1024, 1000);
+                  val request = await server.accept();
+                  val dispatcher = new Dispatcher();
+                  dispatcher.dispatch(take! request);
+                  return;
+                }
+                """));
+        assertTrue(failure.getMessage().contains("E_LOAN_SUSPEND"), failure::getMessage);
+    }
+
     @Test void guestDispatchSharesAReadonlyConfigurationSnapshot() throws Exception {
         run("""
             pub define class Dispatcher as
@@ -73,13 +141,13 @@ class NativeHttpTest {
                 self.server = server;
                 self.responses = arr["original"];
               }
-              pub dispatch(self, take! HttpExchange mut request) -> void {
+              pub susp dispatch(take! HttpExchange mut request) -> void {
                 if request.target == "/stop" do
-                  request.respond(200, "text/plain", "stop");
-                  self.server.shutdown(1000);
+                  await request.respond(200, "text/plain", "stop");
+                  await self.server.shutdown(1000);
                   return;
                 fi
-                request.respond(200, "text/plain", self.responses.get(0));
+                await request.respond(200, "text/plain", self.responses.get(0));
                 return;
               }
               pub update(mut self) -> void { self.responses.set(0, "changed"); return; }
@@ -99,6 +167,58 @@ class NativeHttpTest {
             }
             """, port -> {
                 assertEquals("original", request(port, "GET", "/", "").body());
+                assertEquals("stop", request(port, "GET", "/stop", "").body());
+            });
+    }
+
+    @Test void guestDispatchRetainsFrozenSharedGenerationWitness() throws Exception {
+        run("""
+            define class Witness as
+              pub final int value = 42;
+            end
+            pub define class Dispatcher as
+              val HttpServer server;
+              val Shared<Witness> original;
+              val Shared<Witness> retained;
+              val Shared<Witness> distinct;
+              pub dispatch(self, take! HttpExchange mut request) -> void {
+                if request.target eq "/stop" do
+                  request.respond(200, "text/plain", "stop");
+                  self.server.shutdown(1000);
+                  return;
+                fi
+                if self.original is self.retained && !(self.original is self.distinct)
+                    && self.original.value eq 42 do
+                  request.respond(200, "text/plain", "same-generation");
+                else
+                  request.respond(500, "text/plain", "wrong-generation");
+                fi
+                return;
+              }
+              pub start(self) -> Future<void> { return self.server.serve(self, "dispatch", 2); }
+              pub port(self) -> int { return self.server.port; }
+              pub drain(self) -> Future<void> { return self.server.shutdown(1000); }
+            end
+            pub susp fnc main() -> void {
+              val server = http.listen("127.0.0.1", 0, 16, 1024, 5000);
+              val Shared<Witness> original = share! new Witness();
+              val Shared<Witness> distinct = share! new Witness();
+              val dispatcher = new Dispatcher(server, share! original, share! original, share! distinct);
+              val serving = dispatcher.start();
+              stdio.println(dispatcher.port());
+              await serving;
+              await dispatcher.drain();
+              return;
+            }
+            """, port -> {
+                try (var client = HttpClient.newHttpClient()) {
+                    var uri = java.net.URI.create("http://127.0.0.1:" + port + "/");
+                    var req = HttpRequest.newBuilder(uri).GET().build();
+                    var first = client.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+                    var second = client.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+                    assertEquals("same-generation", first.get(5, TimeUnit.SECONDS).body());
+                    assertEquals("same-generation", second.get(5, TimeUnit.SECONDS).body());
+                }
                 assertEquals("stop", request(port, "GET", "/stop", "").body());
             });
     }

@@ -3,8 +3,11 @@ package dev.oreslang.runtime;
 import dev.oreslang.runtime.deploy.AttoCanaryControlV1;
 import dev.oreslang.runtime.deploy.AttoCodeImageLedgerV1;
 import dev.oreslang.runtime.deploy.AttoCohortRoutingV1;
+import dev.oreslang.runtime.deploy.AttoDeployReceiptV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
 
+import java.lang.ref.WeakReference;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,6 +24,9 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.INVALID_ARGUMENT;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.NO_CANDIDATE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.NO_ELIGIBLE_ROUTE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OK;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OPERATION_CONFLICT;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.OUTCOME_UNKNOWN;
+import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.RECEIPT_EXPIRED;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.RESOURCE_LIMIT;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.ROLLBACK_UNAVAILABLE;
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
@@ -61,6 +67,11 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
  * with its own time. Until it ends, {@link #setTraffic}, {@link #promote} and
  * {@link #abort} return BUSY. Messages sent through {@link #send} never reach
  * a candidate the controller has given up on.</p>
+ *
+ * <p><b>Operation receipts.</b> A controller that may lose a reply gets an ID
+ * from {@link #issueOperation}, passes it to {@link #submit}, and on doubt
+ * submits the same request under the same ID again: it runs at most once
+ * (shared contract {@code stdlib/core/deploy_receipt.atto}).</p>
  *
  * <p>Not provided: durable state (a rollout does not survive the process), and
  * unlinking a retired code unit from its context. Ledgers are per cohort, so
@@ -133,6 +144,66 @@ public final class AttoActorCohortV1 {
 
     public static final int MAX_CANARY_STEPS = 16;
 
+    /** Receipts kept: each until this many later IDs have been issued, at least. */
+    public static final int RECEIPT_CAPACITY = 32;
+
+    /** Belongs to one cohort in one process. {@code namespace} is random, never 0; sequences are 1, 2, 3, ... */
+    public record OperationId(long namespace, long sequence) { }
+
+    /** A deployment operation for {@link #submit}. Requests are the same when all their fields are. */
+    public sealed interface Request {
+        /** {@link #stage}, refused as STALE_EPOCH unless the epoch matches. */
+        record Stage(ActorRuntime.ActorCodeExecutor candidate, long expectedEpoch) implements Request {
+            public Stage { Objects.requireNonNull(candidate, "candidate"); }
+        }
+        record SetTraffic(long bps, long expectedEpoch) implements Request { }
+        record Promote(long expectedEpoch) implements Request { }
+        record Abort(long expectedEpoch) implements Request { }
+        record StartCanary(CanaryPolicy policy, long now, long expectedEpoch) implements Request {
+            public StartCanary { Objects.requireNonNull(policy, "policy"); }
+        }
+        /** Always applies, so it carries no epoch. */
+        record CancelCanary() implements Request { }
+    }
+
+    /**
+     * What an operation did. Routing figures are from right after it ran.
+     *
+     * @param operation   null when there is no receipt: nothing ran, and {@code status} says why
+     * @param status      the operation's own status, the same on every replay
+     * @param onCandidate members routed to the candidate
+     * @param replayed    nothing ran this time
+     */
+    public record OperationReceipt(OperationId operation, int status, long routingEpoch, long candidateBps,
+                                   int members, int onCandidate, boolean replayed) { }
+
+    /** A finished operation. It must not keep a retired image's code alive, so the candidate is held weakly. */
+    private static final class Kept {
+        final OperationReceipt receipt;
+        private final Request request;
+        private final WeakReference<ActorRuntime.ActorCodeExecutor> candidate;
+        private final long stageEpoch;
+
+        Kept(Request request, OperationReceipt receipt) {
+            this.receipt = receipt;
+            if (request instanceof Request.Stage stage) {
+                this.request = null;
+                this.candidate = new WeakReference<>(stage.candidate());
+                this.stageEpoch = stage.expectedEpoch();
+            } else {
+                this.request = request;
+                this.candidate = null;
+                this.stageEpoch = 0;
+            }
+        }
+
+        boolean isFor(Request other) {
+            return candidate == null ? request.equals(other)
+                    : other instanceof Request.Stage stage && candidate.refersTo(stage.candidate())
+                            && stageEpoch == stage.expectedEpoch();
+        }
+    }
+
     /** One automatic rollout. Guarded by the cohort monitor. */
     private static final class Canary {
         final CanaryPolicy policy;
@@ -174,6 +245,13 @@ public final class AttoActorCohortV1 {
                 String type, ActorRuntime.ActorContext<Object> context) throws Exception {
             adopted = true; // a failing start is this image's failure
             return super.initializeActor(type, context);
+        }
+
+        @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                String type, ActorRuntime.ActorContext<Object> context,
+                Map<String, Long> startup) throws Exception {
+            adopted = true;
+            return super.initializeActor(type, context, startup);
         }
 
         @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
@@ -239,6 +317,11 @@ public final class AttoActorCohortV1 {
     private long nextImageId = 1;
     /** The latest automatic rollout of the current candidate, or null. */
     private Canary canary;
+    private final long operationNamespace = newNamespace();
+    private long operationsIssued;
+    /** Highest sequence run. It outlives the receipts, so an evicted ID can never run again. */
+    private long operationsHigh;
+    private final Kept[] receipts = new Kept[RECEIPT_CAPACITY];
 
     private AttoActorCohortV1(ActorRuntime actors, ActorRuntime.ActorKind kind, IsolatePolicy policy,
                               String actorType, long salt, ActorRuntime.ActorCodeExecutor stable,
@@ -265,6 +348,13 @@ public final class AttoActorCohortV1 {
                                          IsolatePolicy policy, String actorType, long salt,
                                          ActorRuntime.ActorCodeExecutor stable, Duration drainDeadline) {
         return new AttoActorCohortV1(actors, kind, policy, actorType, salt, stable, drainDeadline);
+    }
+
+    private static long newNamespace() {
+        SecureRandom random = new SecureRandom();
+        long namespace;
+        do namespace = random.nextLong(); while (namespace == 0);
+        return namespace;
     }
 
     private Image register(ActorRuntime.ActorCodeExecutor executor) {
@@ -371,9 +461,13 @@ public final class AttoActorCohortV1 {
     /** Route {@code bps} basis points of keys to the candidate, by compare-and-swap on the epoch. */
     public int setTraffic(long bps, long expectedEpoch) {
         int status;
-        synchronized (this) { status = canaryOwnsRouting() ? BUSY : routing.setTraffic(bps, expectedEpoch); }
+        synchronized (this) { status = setTrafficLocked(bps, expectedEpoch); }
         if (status == OK) routeAll();
         return status;
+    }
+
+    private int setTrafficLocked(long bps, long expectedEpoch) {
+        return canaryOwnsRouting() ? BUSY : routing.setTraffic(bps, expectedEpoch);
     }
 
     /** Make a fully rolled-out candidate stable. The old stable image stays until unleased. */
@@ -446,6 +540,8 @@ public final class AttoActorCohortV1 {
                             failure != null ? null : result.outcome(),
                             failure != null ? failure.toString() : result.outcome() + " " + result.failureType()));
         } catch (ActorRuntime.ActorTerminatedException ended) {
+            // Dead before the image reached it: neither this death nor the restart is the candidate's.
+            synchronized (this) { slot.faultCounted |= canary != null && target.id == canary.image; }
             settled(slot, target, ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED, ended.toString());
         } catch (RuntimeException refused) {
             settled(slot, target, null, refused.toString());
@@ -549,28 +645,30 @@ public final class AttoActorCohortV1 {
      */
     public CanaryReport startCanary(CanaryPolicy policy, long now, long expectedEpoch) {
         CanaryReport report;
-        synchronized (this) {
-            if (now < 0 || !policy.valid()) return report(INVALID_ARGUMENT);
-            if (canaryOwnsRouting()) return report(BUSY);
-            if (expectedEpoch != routing.routingEpoch()) return report(STALE_EPOCH);
-            if (routing.candidate() == 0) return report(NO_CANDIDATE);
-            long image = routing.candidate();
-            if (routing.trafficBps() != 0 || images.get(image).ledger.leaseCount() != 0) return report(BUSY);
-            int status = routing.setTraffic(policy.stepsBps().get(0), expectedEpoch);
-            if (status != OK) return report(status);
-            canary = new Canary(policy, image, now);
-            for (Slot slot : members.values()) {
-                if (slot == null) continue;
-                slot.probe = null;
-                slot.turnsSeen = 0;
-                slot.faultCounted = false;
-                slot.refused = 0;
-            }
-            excuseTheDead(0);
-            report = report(OK);
-        }
-        routeAll();
+        synchronized (this) { report = report(startCanaryLocked(policy, now, expectedEpoch)); }
+        if (report.status() == OK) routeAll();
         return report;
+    }
+
+    private int startCanaryLocked(CanaryPolicy policy, long now, long expectedEpoch) {
+        if (now < 0 || !policy.valid()) return INVALID_ARGUMENT;
+        if (canaryOwnsRouting()) return BUSY;
+        if (expectedEpoch != routing.routingEpoch()) return STALE_EPOCH;
+        if (routing.candidate() == 0) return NO_CANDIDATE;
+        long image = routing.candidate();
+        if (routing.trafficBps() != 0 || images.get(image).ledger.leaseCount() != 0) return BUSY;
+        int status = routing.setTraffic(policy.stepsBps().get(0), expectedEpoch);
+        if (status != OK) return status;
+        canary = new Canary(policy, image, now);
+        for (Slot slot : members.values()) {
+            if (slot == null) continue;
+            slot.probe = null;
+            slot.turnsSeen = 0;
+            slot.faultCounted = false;
+            slot.refused = 0;
+        }
+        excuseTheDead(0);
+        return OK;
     }
 
     /** Holds the monitor. A member already dead when traffic reaches it did not fail on the candidate. */
@@ -725,6 +823,98 @@ public final class AttoActorCohortV1 {
         }
         routeAll();
         return report;
+    }
+
+    /** A new operation ID, or null when this cohort has none left. */
+    public synchronized OperationId issueOperation() {
+        long next = AttoDeployReceiptV1.issue(operationsIssued);
+        if (next == 0) return null;
+        operationsIssued = next;
+        return new OperationId(operationNamespace, next);
+    }
+
+    /**
+     * Run {@code request} under {@code id}, at most once. Submitting the same
+     * request again returns the first receipt and changes nothing. A refusal
+     * is an outcome too: after fixing its cause, use a new ID.
+     *
+     * <p>Without a receipt, status is OPERATION_CONFLICT (the ID belongs to
+     * another request), RECEIPT_EXPIRED (it ran and its receipt is gone, or a
+     * later ID ran first), OUTCOME_UNKNOWN (another cohort or process issued
+     * it: inspect the current state before resending) or INVALID_ARGUMENT
+     * (never issued).</p>
+     */
+    public OperationReceipt submit(OperationId id, Request request) {
+        Objects.requireNonNull(request, "request");
+        OperationReceipt receipt;
+        synchronized (this) {
+            int admitted = admit(id, request);
+            if (admitted == AttoDeployReceiptV1.REPLAY) return replayed(id);
+            if (admitted != AttoDeployReceiptV1.RUN) return noReceipt(refusal(admitted));
+            operationsHigh = id.sequence(); // first: if the operation throws, its ID is still used up
+            int status = run(request);
+            int on = 0;
+            for (Slot slot : members.values())
+                if (slot != null && routing.candidate() != 0
+                        && routing.memberImage(slot.bucket) == routing.candidate()) on++;
+            receipt = new OperationReceipt(id, status, routing.routingEpoch(), routing.trafficBps(),
+                    members.size(), on, false);
+            receipts[slotOf(id)] = new Kept(request, receipt);
+        }
+        routeAll();
+        return receipt;
+    }
+
+    /** The receipt for {@code id}. OUTCOME_UNKNOWN, without a receipt, also when it was not submitted yet. */
+    public synchronized OperationReceipt operationStatus(OperationId id) {
+        int admitted = admit(id, null);
+        if (admitted == AttoDeployReceiptV1.REPLAY) return replayed(id);
+        return noReceipt(admitted == AttoDeployReceiptV1.RUN ? OUTCOME_UNKNOWN : refusal(admitted));
+    }
+
+    /** Holds the monitor. A null request matches any. */
+    private int admit(OperationId id, Request request) {
+        int slot = slotOf(id);
+        Kept kept = slot < 0 ? null : receipts[slot];
+        boolean retained = kept != null && kept.receipt.operation().sequence() == id.sequence();
+        return AttoDeployReceiptV1.admit(id.namespace() == operationNamespace, id.sequence(), operationsIssued,
+                operationsHigh, retained, retained && (request == null || kept.isFor(request)));
+    }
+
+    private static int slotOf(OperationId id) {
+        return (int) AttoDeployReceiptV1.slot(id.sequence(), RECEIPT_CAPACITY);
+    }
+
+    private OperationReceipt replayed(OperationId id) {
+        OperationReceipt first = receipts[slotOf(id)].receipt;
+        return new OperationReceipt(first.operation(), first.status(), first.routingEpoch(), first.candidateBps(),
+                first.members(), first.onCandidate(), true);
+    }
+
+    private static OperationReceipt noReceipt(int status) {
+        return new OperationReceipt(null, status, 0, 0, 0, 0, false);
+    }
+
+    private static int refusal(int admitted) {
+        return switch (admitted) {
+            case AttoDeployReceiptV1.CONFLICT -> OPERATION_CONFLICT;
+            case AttoDeployReceiptV1.EXPIRED -> RECEIPT_EXPIRED;
+            case AttoDeployReceiptV1.UNKNOWN -> OUTCOME_UNKNOWN;
+            default -> INVALID_ARGUMENT;
+        };
+    }
+
+    /** Holds the monitor. The caller routes members afterwards. */
+    private int run(Request request) {
+        return switch (request) {
+            case Request.Stage q -> canaryOwnsRouting() ? BUSY
+                    : q.expectedEpoch() != routing.routingEpoch() ? STALE_EPOCH : stage(q.candidate());
+            case Request.SetTraffic q -> setTrafficLocked(q.bps(), q.expectedEpoch());
+            case Request.Promote q -> promote(q.expectedEpoch());
+            case Request.Abort q -> abort(q.expectedEpoch());
+            case Request.StartCanary q -> startCanaryLocked(q.policy(), q.now(), q.expectedEpoch());
+            case Request.CancelCanary q -> canaryOwnsRouting() ? rollBack() : NO_CANDIDATE;
+        };
     }
 
     /**

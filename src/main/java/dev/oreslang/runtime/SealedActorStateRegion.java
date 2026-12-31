@@ -39,7 +39,8 @@ final class SealedActorStateRegion
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(initial, "initial");
             if ((type != Long.class || !(initial instanceof Long))
-                    && (type != Boolean.class || !(initial instanceof Boolean))) {
+                    && (type != Boolean.class || !(initial instanceof Boolean))
+                    && (type != String.class || !(initial instanceof String s) || s.length() > 65536)) {
                 throw new IllegalArgumentException("sealed slot must be typed int/bool");
             }
         }
@@ -94,7 +95,8 @@ final class SealedActorStateRegion
             }
             Object value = literal.value();
             boolean typed = (field.type().name().equals("int") && value instanceof Long)
-                    || (field.type().name().equals("bool") && value instanceof Boolean);
+                    || (field.type().name().equals("bool") && value instanceof Boolean)
+                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s && s.length() <= 65536);
             if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
                 throw new IllegalArgumentException("sealed schema initializer type mismatch");
             }
@@ -146,6 +148,7 @@ final class SealedActorStateRegion
             boolean rebindable = !immutableFields.contains(name);
             if (initial instanceof Long) slots.put(name, new Slot(Long.class, initial, rebindable));
             else if (initial instanceof Boolean) slots.put(name, new Slot(Boolean.class, initial, rebindable));
+            else if (initial instanceof String) slots.put(name, new Slot(String.class, initial, rebindable));
             else throw new IllegalArgumentException("sealed field must initialize int/bool only");
         }
         values = slots.values().stream().map(Slot::initial).toArray();
@@ -227,6 +230,35 @@ final class SealedActorStateRegion
         boolean readBool(String field) {
             synchronized (lock) {
                 return (Boolean) values[index(field, Boolean.class, false)];
+            }
+        }
+
+        String readString(String field) {
+            synchronized (lock) { return (String) values[index(field, String.class, false)]; }
+        }
+
+        void writeString(String field, String value) {
+            Objects.requireNonNull(value, "sealed string");
+            if (value.length() > 65536) throw new IllegalArgumentException("sealed String exceeds scalar slot bound");
+            synchronized (lock) { values[index(field, String.class, true)] = value; }
+        }
+
+        /** Validate every staged scalar write under one physical loan lock,
+         * then publish all of them together. A racing STOP wins before any
+         * mutation or after the complete commit. */
+        void commitScalars(Map<String, Object> staged) {
+            synchronized (lock) {
+                int[] indices = new int[staged.size()];
+                Object[] next = new Object[staged.size()];
+                int cursor = 0;
+                for (var entry : staged.entrySet()) {
+                    Object value = Objects.requireNonNull(entry.getValue());
+                    if (!(value instanceof Long || value instanceof Boolean || value instanceof String text && text.length() <= 65536))
+                        throw new IllegalArgumentException("invalid staged sealed scalar");
+                    indices[cursor] = index(entry.getKey(), value.getClass(), true);
+                    next[cursor++] = value;
+                }
+                for (int i = 0; i < indices.length; i++) values[indices[i]] = next[i];
             }
         }
 

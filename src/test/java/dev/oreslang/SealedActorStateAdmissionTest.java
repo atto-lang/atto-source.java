@@ -23,6 +23,38 @@ final class SealedActorStateAdmissionTest {
                 """, "arena isolation and sealed state-loan lowering");
     }
 
+    @Test void statelessCanonicalIsolatedActorUsesPrivateExecution() throws Exception {
+        String source = """
+                define isolated actor Worker as
+                  receive(ActorMail<int> mail): void {
+                    self.send(mail.value + 1);
+                    self.end();
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val worker = spawn Worker();
+                  await worker.get_ready();
+                  worker.send(41);
+                  val output = (await worker.outputs.next()).value.unwrap();
+                  stdio.stdout.write(output.value);
+                  await worker.get_done();
+                  return;
+                }
+                """;
+        var actor = (dev.oreslang.ast.Ast.ClassDecl) Parser.parse(source).modules().getFirst()
+                .declarations().getFirst();
+        assertEquals(dev.oreslang.ast.Ast.ActorKind.PRIVATE, actor.actorKind());
+        var output = new java.io.ByteArrayOutputStream();
+        try (var context = org.graalvm.polyglot.Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(output).build()) {
+            context.eval(org.graalvm.polyglot.Source.newBuilder(OresLanguage.ID, source, "stateless-isolated.atto").build());
+        }
+        assertEquals("42", output.toString(java.nio.charset.StandardCharsets.UTF_8));
+        rejected(source.replace("receive(ActorMail", "let int hidden = 0; receive(ActorMail"),
+                "arena isolation and sealed state-loan lowering");
+    }
+
     @Test void typedStateSchemaDoesNotBecomeAnOrdinaryActorField() {
         var program = Parser.parse("""
                 define actor Ledger as
@@ -92,7 +124,7 @@ final class SealedActorStateAdmissionTest {
                 define actor Ledger as
                   state { let Map<int,int> x = 1; }
                 end
-                """, "requires scalar int/bool fields");
+                """, "requires scalar int/bool/String fields");
         rejected("""
                 define actor Ledger as
                   state {}

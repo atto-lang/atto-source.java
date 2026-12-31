@@ -686,17 +686,24 @@ public final class Ast {
      */
     public record ActorConcurrency(
             ActorTransport transport, int requestConcurrency, int messageConcurrency,
-            boolean serialReceive) {
+            boolean serialReceive, boolean unaryHttp) {
         public ActorConcurrency {
             java.util.Objects.requireNonNull(transport, "actor transport");
             if (requestConcurrency < 1 || messageConcurrency < 1) {
                 throw new IllegalArgumentException(
                         "actor concurrency limits must be positive");
             }
+            if (unaryHttp && transport != ActorTransport.HTTP)
+                throw new IllegalArgumentException("unary HTTP mode requires HTTP transport");
             if (serialReceive && (requestConcurrency != 1 || messageConcurrency != 1)) {
                 throw new IllegalArgumentException(
                         "serial receive requires one request and message lane");
             }
+        }
+
+        public ActorConcurrency(ActorTransport transport, int requestConcurrency,
+                                int messageConcurrency, boolean serialReceive) {
+            this(transport, requestConcurrency, messageConcurrency, serialReceive, false);
         }
 
         /** Three-argument legacy callers now mean concurrent-by-default. */

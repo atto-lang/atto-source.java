@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/test/java/dev/oreslang/IncrementalCompilerHistoryTest.java)" = 8b3e6d3bb163e7e6c55bea47fa049ad22acd2219
-          test "$(git hash-object src/test/java/dev/oreslang/ProjectManifestImportTest.java)" = a6b7a56c7b5d95fc81f99c8f2c5f7fd84aa34ed0
+          test "$(git hash-object src/test/java/dev/oreslang/ProjectManifestImportTest.java)" = 382be3274c028b2c1ce869fbeaca2fe44eab4604
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mvn -B -ntp -DfailIfNoTests=true '-Dtest=IncrementalCompilerHistoryTest,IncrementalCacheClearRaceTest,IncrementalCacheResetTest,StrictImportGraphRefinementTest,StrictImportCacheLifecycleTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest' test | tee "$RUNNER_TEMP/history.log"
           grep -F 'Tests run: 29, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/history.log"

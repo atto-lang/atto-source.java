@@ -36,7 +36,7 @@ jobs:
           test "$(git hash-object formal/CheckedI32ReturnFlow.smt2)" = 4345290730db03f360b7e45202507a0b5fe93e1c
           test "$(git hash-object formal/CheckedI32UnitStrideLoop.smt2)" = 2fa32b730bda8f1299d39dbfea35473fc7631c23
           test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = 50ded4ab9daf217638c7b40a5a4a7a1833af3ffe
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = 7051b4a5e3cb8c830bfc1b1087b524ed2354fdc1
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = bff8076a6dc4a02416fa6dd81f5b173b96c6a3e1
           test "$(git hash-object src/test/java/dev/oreslang/RealtimePrimitiveValueMatchTest.java)" = 7bba75e1c3c5fbb1635e1daadce94c07adcfcbcf
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CallSummaryTest.java)" = 7528dc795577220447d5179a8c5c1c4e0c19540b

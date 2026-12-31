@@ -157,7 +157,7 @@ final class PointerlessFncOwnershipTest {
                           return;
                         }
                         """)));
-        assertTrue(shared.getMessage().contains("rt share"), shared.getMessage());
+        assertTrue(shared.getMessage().contains("E_SHARE_ALIAS"), shared.getMessage());
     }
 
     @Test

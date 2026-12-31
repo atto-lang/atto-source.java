@@ -94,18 +94,27 @@ final class WebSocketActorMailboxDeliveryTest {
         var rejectNextTurn = new java.util.concurrent.atomic.AtomicBoolean();
         var cleanup = new AtomicInteger();
         var invoked = new AtomicInteger();
+        var activeTurns = new AtomicInteger();
         ActorRuntime.TurnExecutor turns = turn -> {
             if (rejectNextTurn.getAndSet(false)) {
                 throw new java.util.concurrent.RejectedExecutionException(
                         "injected actor-turn host rejection");
             }
-            turn.run();
+            activeTurns.incrementAndGet();
+            try {
+                turn.run();
+            } finally {
+                activeTurns.decrementAndGet();
+            }
         };
         try (var runtime = new ActorRuntime(IsolatePolicy.developer(),
                 ActorRuntime.DispatcherConfig.defaults(), turns)) {
             ActorRuntime.ActorRef<String> actor = runtime.spawnPrivateTrusted(
                     ctx -> (mail, context) -> { });
             actor.ready().get(3, TimeUnit.SECONDS);
+            // ready settles inside the first turn, which could still take the
+            // delivery itself; the refusal must meet a turn of its own.
+            while (activeTurns.get() != 0) Thread.sleep(1);
             rejectNextTurn.set(true);
             assertTrue(runtime.enqueueHostActorDelivery(actor,
                     invoked::incrementAndGet, cleanup::incrementAndGet));

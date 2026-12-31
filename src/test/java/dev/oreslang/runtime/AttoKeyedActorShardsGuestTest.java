@@ -70,12 +70,16 @@ final class AttoKeyedActorShardsGuestTest {
             """;
 
     private static final class Cluster implements AutoCloseable {
+        /** The first node's CONTROL pool, which runs the table's own work. */
+        ActorRuntime.ControlDispatcher control;
         final List<Context> contexts = new ArrayList<>();
         final List<Node> nodes = new ArrayList<>();
         /** Outputs per key, in order, and the epochs they carried. */
         final Map<String, List<Long>> outputs = new ConcurrentHashMap<>();
         final Map<String, List<Long>> epochs = new ConcurrentHashMap<>();
-        /** Outputs for this key wait here, which holds up the table's output thread. */
+        /** Threads that ran the table's work. */
+        final java.util.Set<String> deliveredOn = ConcurrentHashMap.newKeySet();
+        /** Outputs for this key wait here, which holds up the table's outputs. */
         volatile String heldKey;
         final CountDownLatch held = new CountDownLatch(1), release = new CountDownLatch(1);
         final AttoKeyedActorShardsV1 table;
@@ -84,8 +88,9 @@ final class AttoKeyedActorShardsGuestTest {
 
         Cluster(String source, int parkedCapacity, Duration drain) {
             for (String name : List.of("a", "b")) nodes.add(link(name, source));
-            table = new AttoKeyedActorShardsV1("test", "Counter", ActorRuntime.ActorKind.SHARED,
+            table = new AttoKeyedActorShardsV1(control, "test", "Counter", ActorRuntime.ActorKind.SHARED,
                     IsolatePolicy.developer(), SHARDS, parkedCapacity, nodes, (key, epoch, value) -> {
+                deliveredOn.add(Thread.currentThread().getName());
                 if (key.equals(heldKey)) {
                     held.countDown();
                     assertDoesNotThrow(() -> release.await(60, TimeUnit.SECONDS));
@@ -102,6 +107,7 @@ final class AttoKeyedActorShardsGuestTest {
             context.enter();
             try {
                 OresContext runtime = OresContext.get(null);
+                if (control == null) control = runtime.vm()::executeControl;
                 return new Node(name, runtime.actors(), runtime.sourceActorExecutor("counter.atto"));
             } finally {
                 context.leave();
@@ -333,6 +339,71 @@ final class AttoKeyedActorShardsGuestTest {
         }
     }
 
+    /**
+     * The smallest runtime: one CONTROL carrier per VM. Moves must finish while
+     * outputs keep coming, and the table must not start threads of its own.
+     */
+    @Test
+    void worksOnASingleControlCarrierAndStartsNoThreads() throws Exception {
+        String property = "ores.runtime.control.parallelism", before = System.getProperty(property);
+        System.setProperty(property, "1");
+        var known = Thread.getAllStackTraces().keySet();
+        try (Cluster c = new Cluster(1024, Duration.ofSeconds(60))) {
+            List<String> keys = keys(32);
+            for (String key : keys) assertEquals(Status.OK, c.table.tell(key, 1L));
+            for (String key : keys) await(key, () -> c.out(key).size() == 1);
+            for (int round = 2; round <= 200; round++) {
+                for (String key : keys) {
+                    Status status;
+                    while ((status = c.table.tell(key, 1L)) == Status.BACKPRESSURE) Thread.sleep(1);
+                    assertEquals(Status.OK, status);
+                }
+                if (round % 20 == 0) {
+                    int shard = c.table.shardOf(keys.get(round / 20));
+                    assertEquals(Status.OK, c.move(shard, c.other(shard)).status());
+                }
+            }
+            for (String key : keys) {
+                await(key, () -> c.out(key).size() == 200);
+                assertEquals(upTo(200), c.out(key), key);
+            }
+            // The runtime starts its own carriers lazily, and stops actors on JDK virtual threads.
+            List<String> started = Thread.getAllStackTraces().keySet().stream()
+                    .filter(thread -> !known.contains(thread)).map(Thread::getName)
+                    .filter(name -> !name.matches("(ores-|ForkJoinPool-\\d+-worker-|VirtualThread-unblocker).*")).toList();
+            assertEquals(List.of(), started, "threads the table started");
+            assertEquals(java.util.Set.of("ores-control-plane-0"), c.deliveredOn, "the one CONTROL carrier");
+        } finally {
+            if (before == null) System.clearProperty(property);
+            else System.setProperty(property, before);
+        }
+    }
+
+    /** A full CONTROL pool delays the table's work and loses none of it. */
+    @Test
+    void refusedControlTurnsAreRetried() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        try (Cluster c = new Cluster(1024, Duration.ofSeconds(60))) {
+            var pool = c.control;
+            Map<String, List<Long>> seen = new ConcurrentHashMap<>();
+            try (var table = new AttoKeyedActorShardsV1(turn -> switch (calls.incrementAndGet() % 3) {
+                case 0 -> throw new java.util.concurrent.RejectedExecutionException("full");
+                case 1 -> OresFuture.failed(new java.util.concurrent.RejectedExecutionException("full, reported later"));
+                default -> pool.execute(turn);
+            }, "test", "Counter", ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), 1, 1024, c.nodes,
+                    (key, epoch, value) -> seen.computeIfAbsent(key,
+                            k -> Collections.synchronizedList(new ArrayList<>())).add((Long) value))) {
+                for (int i = 1; i <= 20; i++) {
+                    assertEquals(Status.OK, table.tell("k", 1L));
+                    if (i % 10 == 0) assertEquals(Status.OK, table.move(0, i == 10 ? "b" : "a", i / 10)
+                            .get(60, TimeUnit.SECONDS).status());
+                }
+                await("outputs", () -> seen.getOrDefault("k", List.of()).size() == 20);
+                assertEquals(upTo(20), seen.get("k"));
+            }
+        }
+    }
+
     @Test
     void refusesWrongRequestsAndUnequalNodes() throws Exception {
         try (Cluster c = new Cluster(1, Duration.ofSeconds(60))) {
@@ -343,7 +414,7 @@ final class AttoKeyedActorShardsGuestTest {
             assertEquals(Status.OK, c.table.move(0, "a", 1).get().status());
             assertEquals(1, c.table.placement(0).epoch(), "already there: nothing changed");
             Node different = c.link("c", COUNTER.replace("+ 1;", "+ 2;"));
-            assertThrows(IllegalArgumentException.class, () -> new AttoKeyedActorShardsV1("test", "Counter",
+            assertThrows(IllegalArgumentException.class, () -> new AttoKeyedActorShardsV1(c.control, "test", "Counter",
                     ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), 1, 1,
                     List.of(c.nodes.get(0), different), (k, e, v) -> { }));
         }

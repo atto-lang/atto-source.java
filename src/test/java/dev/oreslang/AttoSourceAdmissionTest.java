@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class AttoSourceAdmissionTest {
@@ -142,10 +143,11 @@ final class AttoSourceAdmissionTest {
     }
 
     @Test
-    void explicitLegacyImportRemainsOptInEvenWhenCanonicalAttoExists() throws Exception {
+    void explicitLegacyImportIsRefusedForAttoAndOptInForOres() throws Exception {
         Path modern = temp.resolve("value.atto");
         Path legacy = temp.resolve("value.ores");
-        Path entry = temp.resolve("main.atto");
+        Path entry = temp.resolve("main.ores");
+        Path checked = temp.resolve("main.atto");
         Files.writeString(modern, "pub fnc answer(): int { return 7; }");
         Files.writeString(legacy, "pub fnc answer(): int { return 42; }");
         Files.writeString(entry, """
@@ -155,6 +157,13 @@ final class AttoSourceAdmissionTest {
                   return;
                 }
                 """);
+        Files.copy(entry, checked);
+        // .ores arithmetic wraps, so a checked .atto caller must not reach it.
+        var refused = assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.run(
+                checked, IsolatePolicy.developer(), ExecutionProfile.serverJit(), Set.of(), Map.of(),
+                new ByteArrayOutputStream(), new ByteArrayOutputStream()));
+        assertTrue(refused.getMessage().contains("ATTO_CHECKED_I64_IMPORT_GRAPH_UNSUPPORTED"),
+                refused::getMessage);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         var executed = LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
                 ExecutionProfile.serverJit(), Set.of(), Map.of(),

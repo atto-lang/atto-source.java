@@ -29,6 +29,12 @@ public final class AttoDeployRouteV1 {
     public static final int ROLLBACK_UNAVAILABLE = 9;
     /** The member may not take new work: stopped, or on a fenced or failed candidate. */
     public static final int NO_ELIGIBLE_ROUTE = 10;
+    /** The operation ID already belongs to a different request. */
+    public static final int OPERATION_CONFLICT = 11;
+    /** The operation ID was used up and its receipt is gone; it will not run. */
+    public static final int RECEIPT_EXPIRED = 12;
+    /** No record of the operation here, e.g. its ID predates a restart. Inspect before resending. */
+    public static final int OUTCOME_UNKNOWN = 13;
 
     public static final int BUCKETS = 10_000;
 

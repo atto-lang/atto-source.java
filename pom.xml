@@ -107,7 +107,6 @@
           <include>string.atto</include>
           <include>text_convert.atto</include>
           <include>text_fmt.atto</include>
-          <include>budget_growth_v2.atto</include>
         </includes>
       </resource>
       <!-- Spin pure scalar units use the closed layered registry. -->
@@ -116,6 +115,8 @@
         <targetPath>dev/oreslang/lib/core</targetPath>
         <includes>
           <include>utf8_width_v1.atto</include>
+          <include>budget_growth_v2.atto</include>
+          <include>html_text_width_v1.atto</include>
           <include>borrow_ranges.atto</include>
           <include>byte_budget.atto</include>
         </includes>
@@ -134,7 +135,6 @@
         <directory>stdlib/std</directory>
         <targetPath>dev/oreslang/lib/std</targetPath>
         <includes>
-          <include>html_text_width_v1.atto</include>
           <include>fs_text_policy.atto</include>
           <include>stream_watermarks.atto</include>
         </includes>

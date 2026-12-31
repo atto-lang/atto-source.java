@@ -83,6 +83,10 @@ final class ImportGraph {
             return normalizedResolved;
         }
 
+        if (ImportRules.packageSelector(imported.path()) != null) {
+            throw ImportRules.unlinkedPackage(imported.path());
+        }
+
         String raw = imported.path().replace('\\', '/');
         Path parent = Path.of(unitId).getParent();
         Path candidatePath = raw.startsWith(".")
@@ -90,12 +94,7 @@ final class ImportGraph {
                 : Path.of(raw).normalize();
         String candidate = normalizeUnitId(candidatePath.toString());
         ImportRules.requireGuestSafePath(candidate);
-        if (!available.contains(candidate) && !candidate.endsWith(".atto")
-                && !candidate.endsWith(".ores") && !candidate.endsWith(".java")) {
-            if (available.contains(candidate + ".atto")) candidate += ".atto";
-            else if (available.contains(candidate + ".ores")) candidate += ".ores";
-            else if (available.contains(candidate + ".java")) candidate += ".java";
-        }
+        candidate = ImportRules.selectSourceUnit(normalizedUnitId, candidate, available::contains);
         rejectSelfImport(normalizedUnitId, imported.path(), candidate);
         if (available.contains(candidate)) return candidate;
         if (raw.startsWith(".")) {
@@ -137,6 +136,7 @@ final class ImportGraph {
         Set<String> available = programs.keySet();
         for (Map.Entry<String, Ast.Program> entry : programs.entrySet()) {
             String importer = entry.getKey();
+            Reexports.validate(importer, entry.getValue());
             for (Ast.ImportDecl imported : entry.getValue().imports()) {
                 String targetId = resolveImportUnitId(importer, imported, available, importResolutions);
                 if (targetId == null) continue; // package resolver owns unresolved non-relative imports.
@@ -144,6 +144,8 @@ final class ImportGraph {
                 if (imported.wildcard()) continue;
                 for (String name : imported.names()) {
                     int matches = exportedMatches(target, imported.kind(), name);
+                    if (matches == 0 && Reexports.find(
+                            targetId, imported.kind(), name, programs, importResolutions) != null) matches = 1;
                     if (matches == 0) {
                         throw new IllegalArgumentException("import " + imported.kind().name().toLowerCase()
                                 + " '" + name + "' from '" + imported.path() + "' in '" + importer
@@ -159,7 +161,7 @@ final class ImportGraph {
         }
     }
 
-    private static int exportedMatches(Ast.Program program, Ast.ImportKind kind, String name) {
+    static int exportedMatches(Ast.Program program, Ast.ImportKind kind, String name) {
         int matches = 0;
         for (Ast.ModuleDecl module : program.modules()) {
             if (kind == Ast.ImportKind.MODULE) {

@@ -43,10 +43,13 @@ public final class CapabilityChecker {
         this.permissionCheckMode = permissionCheckMode;
         for (Ast.ImportDecl imported : program.imports()) {
             ImportRules.validate(imported);
+            if (ImportRules.isReexport(imported)) continue; // binds no name in this file
             if (imported.wildcard()) {
                 importedRoots.add(imported.namespace());
             } else {
                 importedRoots.addAll(imported.names());
+                // Code calls an aliased import by its local name.
+                for (String name : imported.names()) importedRoots.add(ImportRules.localName(imported, name));
             }
             if (!ImportRules.isJavaPath(imported.path())) continue;
             String className = ImportRules.javaClassName(imported.path());
@@ -467,6 +470,7 @@ public final class CapabilityChecker {
             if (referenced != null) checkReferencedFunction(referenced, policy);
         }
         else if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (SealedScalarState.isGuard(runtime.operation())) return; // checked scalar-only, no host capabilities
             if (runtime.operation().equals("spawn")) {
                 // Parser-only encoding for source `spawn Actor()`. There is no
                 // guest-visible `rt spawn` spelling: admission is the actor
@@ -499,7 +503,7 @@ public final class CapabilityChecker {
                 checkExpr(runtime.arguments().getFirst(), policy);
                 return;
             }
-            if (!Set.of("copy", "copy!!", "set_copy", "take", "borrow", "share", "cooperate", "fail",
+            if (!Set.of("copy", "copy!!", "$binding_transfer", "take", "borrow", "share", "cooperate", "fail",
                     "throw", "raise", "panic", "recover", "typeof", "detach", "propagate", Ast.VerifiedI64.CHECK_REFINEMENT).contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");

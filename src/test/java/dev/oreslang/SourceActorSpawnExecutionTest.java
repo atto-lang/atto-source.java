@@ -139,6 +139,31 @@ final class SourceActorSpawnExecutionTest {
     }
 
     @Test
+    void childOutputTypeProofIsIndependentOfDeclarationOrder() throws Exception {
+        String program = resource("/parity/actorref-child-capability-v1.ores");
+        int producer = program.indexOf("define actor Producer");
+        int entry = program.indexOf("pub async routine main");
+        assertTrue(producer > 0 && entry > producer);
+        String reordered = program.substring(producer, entry) + program.substring(0, producer)
+                + program.substring(entry);
+        assertEquals("42", run(reordered, "actorref-child-capability-forward.ores"));
+    }
+
+    @Test
+    void childOutputTypeProofRejectsMixedOrExternallyExtensibleProducer() throws Exception {
+        String program = resource("/parity/actorref-child-capability-v1.ores");
+        for (String invalid : new String[]{
+                program.replace("self.send(mail.value + 1);", "self.send(\"mixed\"); self.send(mail.value + 1);"),
+                program.replace("define actor Consumer", "define pub actor Consumer")
+        }) {
+            var failure = assertThrows(PolyglotException.class,
+                    () -> run(invalid, "actorref-child-capability-unproven.ores"));
+            assertTrue(failure.getMessage().contains("self.send outbound value must be a concrete owned/sendable data type"),
+                    failure::getMessage);
+        }
+    }
+
+    @Test
     void readyFailsWhenOnStartLeavesActorStateUninitialized() throws Exception {
         String program = """
                 define actor Worker as

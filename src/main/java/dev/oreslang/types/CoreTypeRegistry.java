@@ -260,6 +260,11 @@ public final class CoreTypeRegistry {
         add(out, "Box", "alloc/box", Scope.ALLOC, Kind.TYPE, 1, 1,
                 Ownership.OWNED, Allocation.ALLOCATOR_REQUIRED, DropPolicy.OWNED_STORAGE,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);
+        // A typed owner produced by the explicit share! intrinsic. This does
+        // not add a general shared library namespace to the automatic prelude.
+        add(out, "Shared", "alloc/shared", Scope.EXPLICIT, Kind.TYPE, 1, 1,
+                Ownership.OWNED, Allocation.ALLOCATOR_REQUIRED, DropPolicy.OWNED_STORAGE,
+                SendPolicy.PROOF_REQUIRED, LoweringStatus.JAVA_INTRINSIC);
         add(out, "HashMap", "alloc/hash_map", Scope.EXPLICIT, Kind.TYPE, 2, 2,
                 Ownership.OWNED, Allocation.ALLOCATOR_REQUIRED, DropPolicy.OWNED_STORAGE,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);

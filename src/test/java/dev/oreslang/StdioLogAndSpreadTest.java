@@ -44,11 +44,27 @@ final class StdioLogAndSpreadTest {
     }
 
     @Test
-    void consoleRejectsUnboundedAndEmptyArgumentLists() {
-        for (String arguments : java.util.List.of("", String.join(",", java.util.Collections.nCopies(33, "1")))) {
+    void consoleLogSeparatesValuesByPositionAndPreservesTheOwner() throws Exception {
+        assertEquals("A  42 true\n42\n\n\n", run("""
+                pub routine main(): void {
+                  val number = 42;
+                  stdio.log("A", "", number, true);
+                  stdio.println(number);
+                  stdio.print();
+                  stdio.log();
+                  stdio.println();
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void boundedConsoleRejectsExcessArgumentsBeforeEvaluation() {
+        String arguments = String.join(",", java.util.Collections.nCopies(33, "1"));
+        for (String name : java.util.List.of("print", "println", "log")) {
             var failure = assertThrows(IllegalArgumentException.class,
-                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio.println(" + arguments + ");return;}"));
-            assertTrue(failure.getMessage().contains("1 to 32"));
+                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio." + name + "(" + arguments + ");return;}"));
+            assertTrue(failure.getMessage().contains("at most 32"));
         }
     }
 

@@ -244,9 +244,12 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         // compatibility over every source unit and pinned compiled interface.
         // Compiler-owned core/alloc/std units and explicit .atto files are
         // themselves checked-i64 .atto units, so the call graph stays in one
-        // profile; anything else (legacy .ores, Java, packages) still fails.
+        // profile. A java: host class holds no Atto arithmetic and is governed
+        // by the host-interop capability and member manifest. Anything else
+        // (legacy .ores, Java source islands, packages) still fails.
         if (checkedI64 && !verifiedLinkedImports && program.imports().stream().anyMatch(imported ->
                 !dev.oreslang.stdlib.CoreLibrarySources.isCompilerOwnedAttoImport(imported.path())
+                        && !imported.path().startsWith("java:")
                         && !imported.path().endsWith(".atto"))) {
             throw new IllegalArgumentException(
                     "ATTO_CHECKED_I64_IMPORT_GRAPH_UNSUPPORTED: imports require profile-checked linking");

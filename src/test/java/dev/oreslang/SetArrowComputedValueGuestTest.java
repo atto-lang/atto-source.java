@@ -25,6 +25,7 @@ final class SetArrowComputedValueGuestTest {
                 // alloc/text_fmt.atto: string concatenation
                 "let string s = \"a\"; set s <- s + \"bc\"; return s eq \"abc\" ? 42 : 1;",
                 "let string s = \"a\"; set s <- \"b\"; return s eq \"b\" ? 42 : 1;",
+                "let string s = \"a\"; let string t = \"b\"; set s <- t; return s eq \"b\" ? 42 : 1;",
                 "let int x = 42; set x <- -x; set x <- -x; return x;",
                 // alloc/set.atto guest: sealed Integer functions return plain integers
                 "let int x = 85; set x <- Integer.rem(x, 43); return x;",
@@ -44,7 +45,6 @@ final class SetArrowComputedValueGuestTest {
     @Test
     void uncheckedTransfersAndInvalidTargetsStillFail() {
         for (String body : new String[]{
-                "let string s = \"a\"; let string t = \"b\"; set s <- t; return 0;",
                 "let Cell a = new Cell(); let Cell b = new Cell(); set a <- b; return b.value;",
                 "let int x = 1; set x <- x > 0; return 0;",
                 "let int x = 1; set x <- \"b\"; return 0;",
@@ -64,6 +64,7 @@ final class SetArrowComputedValueGuestTest {
               let mut Array<int> next = new Array<int>();
               let mut Array<bool> live = new Array<bool>();
               let mut Array<string> names = new Array<string>();
+              let mut Array<Look> looks = new Array<Look>();
               let Look look = new Look();
               pub constructor() {
                 self.next.add(1); self.next.add(2); self.next.add(42);
@@ -104,7 +105,9 @@ final class SetArrowComputedValueGuestTest {
 
     @Test
     void nonPrimitiveElementReadsStillNeedAProof() {
-        String method = "pub bad(): int { let string s = \"\"; set s <- self.names.get(0); return 0; }";
+        assertNotNull(OresCompiler.parseAndTypeCheck(CHAIN.formatted(
+                "pub name(): string { let string s = \"\"; set s <- self.names.get(0); return s; }")));
+        String method = "pub bad(): int { let Look look = new Look(); set look <- self.looks.get(0); return 0; }";
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> OresCompiler.parseAndTypeCheck(CHAIN.formatted(method)));
         assertTrue(String.valueOf(failure.getMessage()).contains("E_COPY_GRAPH_UNPROVEN"), failure.getMessage());

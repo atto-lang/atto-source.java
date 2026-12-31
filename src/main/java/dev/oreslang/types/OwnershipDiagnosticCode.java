@@ -39,6 +39,11 @@ public enum OwnershipDiagnosticCode {
     /** Sharing a move-only value without the owning shared convergence. */
     E_SHARE_ALIAS(true),
 
+    // ---- Separate shared-ownership contract; not in the legacy L2/L3 registry.
+    E_SHARED_MUTATION(false),
+    /** A caller must explicitly loan an owned place to a writable parameter. */
+    E_BORROW_MUT_REQUIRED(false),
+
     // ---- Java-local (not canonical ownership families) --------------------
     /** MutexGuard linearity: must be bound once, released, never discarded or formatted. */
     E_GUARD(false),

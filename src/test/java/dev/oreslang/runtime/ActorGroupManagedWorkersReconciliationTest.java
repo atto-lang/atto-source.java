@@ -382,8 +382,12 @@ final class ActorGroupManagedWorkersReconciliationTest {
                 exit.countDown();
                 assertThrows(java.util.concurrent.ExecutionException.class,
                         () -> group.closedDone().get(5, TimeUnit.SECONDS));
-                assertTrue(observed.get().isDone());
-                assertTrue(group.workersDone().isDone());
+                // Both are combined from the closed workers' Futures, which notify
+                // the combiners separately from the waiter woken above.
+                assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> observed.get().get(5, TimeUnit.SECONDS));
+                assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> group.workersDone().get(5, TimeUnit.SECONDS));
             } finally {
                 start.countDown();
                 exit.countDown();

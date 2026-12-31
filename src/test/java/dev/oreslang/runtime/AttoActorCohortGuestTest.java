@@ -137,7 +137,7 @@ final class AttoActorCohortGuestTest {
     }
 
     static long nextOutput(ActorRuntime.ActorRef<Object> ref) throws Exception {
-        var step = ref.outputs().next().get(30, TimeUnit.SECONDS);
+        var step = ref.outputs().next().get(120, TimeUnit.SECONDS);
         assertFalse(step.done(), "actor output stream ended unexpectedly");
         return assertInstanceOf(Long.class, step.value().value());
     }

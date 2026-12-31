@@ -32,6 +32,7 @@ final class OwnershipBangGuestTest {
             "mut-compact", "cda26b6eb8fac755e0da6fbdd5e80907d82c413f",
             "mut-rt-tail", "466b7edb6dceeda25fc1f2f0b7de4c192104fcf4",
             "scalar-mut-canonical", "f40e432ab3a873cfa8bbdabb0b17e829b5bec14f",
+            "scalar-mut-directed", "a039a39a77dd4a2cedfd9af61f5d74740838012d",
             "scalar-mut-compatible", "fb3d328269119c4dd22b316c9a8eef846dbd7233");
 
     private static String shaOfGitBlob(byte[] bytes) throws Exception {
@@ -108,6 +109,7 @@ final class OwnershipBangGuestTest {
     @Test
     void scalarMutableBorrowCompatibilityCallAndTake() throws Exception {
         assertFixture("scalar-mut-compatible");
+        assertFixture("scalar-mut-directed");
     }
 
     private static void assertFixture(String variant) throws Exception {
@@ -140,6 +142,16 @@ final class OwnershipBangGuestTest {
             var rejection = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheck(text), variant);
             assertTrue(rejection.getMessage().contains("E_BANG_KEYWORD_WHITESPACE"), variant);
+            return;
+        }
+        // Preserve the compatibility fixture's exact historical bytes.
+        // The paired directed fixture changes only the argument operator
+        // and still exercises the legacy take operation and immutable owner.
+        if (variant.equals("scalar-mut-compatible")) {
+            var rejection = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(text), variant);
+            assertTrue(rejection.getMessage().contains("E_CALLSITE_MUT_REQUIRES_BORROW"),
+                    rejection::getMessage);
             return;
         }
         if (variant.startsWith("scalar-mut-")) {

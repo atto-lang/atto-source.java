@@ -36,11 +36,11 @@
     },
     {
       "module": "dev.oreslang",
-      "glob": "dev/oreslang/lib/alloc/budget_growth_v2.atto"
+      "glob": "dev/oreslang/lib/core/budget_growth_v2.atto"
     },
     {
       "module": "dev.oreslang",
-      "glob": "dev/oreslang/lib/std/html_text_width_v1.atto"
+      "glob": "dev/oreslang/lib/core/html_text_width_v1.atto"
     },
     {
       "module": "dev.oreslang",
@@ -80,11 +80,11 @@
     },
     {
       "module": "dev.oreslang",
-      "glob": "dev/oreslang/lib/alloc/budget_growth_v2.atto"
+      "glob": "dev/oreslang/lib/core/budget_growth_v2.atto"
     },
     {
       "module": "dev.oreslang",
-      "glob": "dev/oreslang/lib/std/html_text_width_v1.atto"
+      "glob": "dev/oreslang/lib/core/html_text_width_v1.atto"
     }
   ]
 }

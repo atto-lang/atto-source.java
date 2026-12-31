@@ -107,12 +107,19 @@ final class AttoMqGuardedActorAdmissionTest {
 
     @Test
     void sealedStateMustUseTheSupportedScalarTypes() {
+        var valid = Parser.parse("""
+                define serial actor GuardedPartitionOwner as
+                  state { let String ticket = "bounded scalar"; }
+                end
+                """);
+        var actor = (Ast.ClassDecl) valid.modules().getFirst().declarations().getFirst();
+        assertEquals("String", actor.sealedStateFields().getFirst().type().name());
         var rejected = assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define serial actor GuardedPartitionOwner as
-                  state { let String ticket = "untrusted"; }
+                  state { let Array<int> tickets = Array.of(1); }
                 end
                 """));
-        assertTrue(rejected.getMessage().contains("scalar int/bool fields"));
+        assertTrue(rejected.getMessage().contains("scalar int/bool/String fields"));
     }
 
     @Test
