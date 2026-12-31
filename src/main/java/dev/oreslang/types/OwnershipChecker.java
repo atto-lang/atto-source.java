@@ -2358,6 +2358,47 @@ public final class OwnershipChecker {
         return result;
     }
 
+    // The bounded parser admits only scalar elements and synchronous, pure clauses.
+    // Keep each source loan live through every dependent clause. A first-source
+    // take precedes the loop snapshot, while a move in a repeated body is illegal.
+    private ValueInfo checkListClause(Ast.CompBody body, int index, Scope scope) {
+        if (index == body.qualifiers().size()) {
+            ValueInfo item = checkExpr(body.projection().value(), scope, true);
+            requireOwnedDispatchResult(item, "list projection");
+            if (item.kind != ValueKind.COPY || containsMutexGuardType(item.type))
+                throw error(E_LIFETIME, "list projection requires an owned scalar");
+            return new ValueInfo(new Ast.TypeRef("List", List.of(item.type), false),
+                    ValueKind.MOVE_ONLY, null);
+        }
+        Ast.CompQualifier clause = body.qualifiers().get(index);
+        if (clause instanceof Ast.CompWhen guard) {
+            checkExpr(guard.predicate(), scope, false);
+            return checkListClause(body, index + 1, scope);
+        }
+        Ast.CompFor generator = (Ast.CompFor) clause;
+        ValueInfo iterable = checkExpr(generator.source(), scope, false);
+        Ast.TypeRef type = iterable.type.isBorrow() ? iterable.type.borrowedTarget() : iterable.type;
+        if (iterable.kind == ValueKind.MUT_BORROW || type.arguments().size() != 1
+                || !(type.name().equals("List") || type.name().equals("Array")))
+            throw error(E_UNSUPPORTED, "list generator requires a list or shared list loan");
+        VarState owner = generator.source() instanceof Ast.NameExpr name
+                ? scope.lookup(name.name()) : iterable.borrowSource;
+        Scope bodyScope = new Scope(scope);
+        Map<VarState,Boolean> before = movedSnapshot(scope);
+        if (owner != null) beginPersistentBorrow(owner, false);
+        try {
+            Ast.TypeRef element = iterableElementType(type, false);
+            bodyScope.define(generator.binder(), new VarState(element, false, false,
+                    kindOfType(element), Origin.LOCAL));
+            ValueInfo result = checkListClause(body, index + 1, bodyScope);
+            rejectLoopMoves(before, scope);
+            return result;
+        } finally {
+            bodyScope.close();
+            if (owner != null) ownershipRoot(owner).immutableBorrows--;
+        }
+    }
+
     private ValueInfo checkExpr(Ast.Expr expr, Scope scope, boolean consuming) {
         if (expr instanceof Ast.MatchExpr match) {
             Ast.TypeRef scrutineeType = syntacticType(match.subject(), scope);
@@ -3439,6 +3480,8 @@ public final class OwnershipChecker {
             };
             return new ValueInfo(result, kindOfType(result), null);
         }
+        if (expr instanceof Ast.ComprehensionExpr comprehension)
+            return checkListClause(comprehension.body(), 0, scope);
         if (expr instanceof Ast.ListExpr list) {
             Ast.TypeRef elementType = null;
             for (Ast.Expr item : list.elements()) {
@@ -6732,6 +6775,18 @@ public final class OwnershipChecker {
         }
         else if (expr instanceof Ast.SelectExpr e) {
             scanStatements(List.of(e.asStatement()), locals, outer, recursiveBinding, captures);
+        }
+        else if (expr instanceof Ast.ComprehensionExpr comprehension) {
+            Set<String> inner = new HashSet<>(locals);
+            for (Ast.CompQualifier clause : comprehension.body().qualifiers()) {
+                if (clause instanceof Ast.CompFor generator) {
+                    scanExpr(generator.source(), inner, outer, recursiveBinding, captures, false);
+                    inner.add(generator.binder());
+                } else if (clause instanceof Ast.CompWhen guard) {
+                    scanExpr(guard.predicate(), inner, outer, recursiveBinding, captures, false);
+                }
+            }
+            scanExpr(comprehension.body().projection().value(), inner, outer, recursiveBinding, captures, false);
         }
         else if (expr instanceof Ast.ListExpr e) for (Ast.Expr item : e.elements()) scanExpr(item, locals, outer, recursiveBinding, captures, false);
         else if (expr instanceof Ast.TupleExpr e) for (Ast.Expr item : e.elements()) scanExpr(item, locals, outer, recursiveBinding, captures, false);

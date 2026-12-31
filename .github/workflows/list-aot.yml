@@ -1,0 +1,33 @@
+name: Bounded list guest native execution
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/launcher/OresMain.java'
+      - 'src/main/java/dev/oreslang/launcher/ListBuildCommand.java'
+      - 'src/test/java/dev/oreslang/launcher/ListBuildCommandTest.java'
+      - 'src/main/java/dev/oreslang/ast/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/imports/**'
+      - 'src/main/java/dev/oreslang/runtime/OresSymbol.java'
+      - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
+      - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/test/java/dev/oreslang/parser/List*'
+      - 'ci/list-aot/**'
+      - '.github/workflows/list-aot.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+      - run: bash ci/list-aot/test.sh

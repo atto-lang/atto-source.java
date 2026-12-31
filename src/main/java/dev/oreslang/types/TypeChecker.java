@@ -8891,6 +8891,33 @@ public final class TypeChecker {
                 case NONBLOCKING -> new Named("Future", List.of(optional));
             };
         }
+        if (expr instanceof Ast.ComprehensionExpr comprehension) {
+            Env current = env;
+            for (Ast.CompQualifier clause : comprehension.body().qualifiers()) {
+                if (clause instanceof Ast.CompFor generator) {
+                    // The source sees the previous binding, including when shadowed.
+                    Type source = typeOf(generator.source(), current, generics, self);
+                    if (source instanceof Borrow loan && !loan.mutable()) source = loan.target();
+                    if (!(source instanceof ListType list))
+                        throw new IllegalArgumentException("E_LIST_ITERABLE");
+                    Type element = list.element();
+                    if (element == Unknown.INSTANCE && generator.source() instanceof Ast.ListExpr lit
+                            && lit.elements().isEmpty()) element = Primitive.INT;
+                    if (element != Primitive.INT && element != Primitive.BOOL)
+                        throw new IllegalArgumentException("E_LIST_ELEMENT");
+                    current = new Env(current);
+                    current.define(generator.binder(), element, Ast.BindingKind.CONST);
+                } else if (clause instanceof Ast.CompWhen guard) {
+                    requireAssignable(typeOf(guard.predicate(), current, generics, self),
+                            Primitive.BOOL, "E_LIST_GUARD");
+                }
+            }
+            Type item = widenCollectionElement(typeOf(comprehension.body().projection().value(),
+                    current, generics, self));
+            if (item != Primitive.INT && item != Primitive.BOOL)
+                throw new IllegalArgumentException("E_LIST_PROJECTION");
+            return new ListType(item);
+        }
         if (expr instanceof Ast.ListExpr list) {
             if (list.elements().isEmpty()) return new ListType(Unknown.INSTANCE);
             Type element = widenCollectionElement(typeOf(list.elements().getFirst(), env, generics, self));

@@ -1703,7 +1703,7 @@ public final class Ast {
     public sealed interface Expr permits LiteralExpr, NameExpr, BinaryExpr, UnaryExpr, AssignExpr, ConditionalExpr, WithExpr, ClosedRecurExpr,
             MatchExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
             CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr, SelectExpr,
-            ListExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
+            ListExpr, ComprehensionExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
             TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr { }
 
     /** Statically named local aggregate constructor; not a dynamic object allocation.
@@ -2859,6 +2859,34 @@ public final class Ast {
             Expr cases) implements Expr {
         public DynamicSelectExpr {
             if (cases == null) throw new IllegalArgumentException("dynamic select requires a case collection");
+        }
+    }
+
+    // A body is syntax owned by the comprehension, never a free-standing
+    // expression or an argument list. Only the clause operands are expressions.
+    public sealed interface CompQualifier permits CompFor, CompWhen {}
+    public record CompFor(String binder, Expr source) implements CompQualifier {}
+    public record CompWhen(Expr predicate) implements CompQualifier {}
+    public record CompProjection(Expr value) {}
+    public record CompBody(List<CompQualifier> qualifiers, CompProjection projection) {
+        public CompBody {
+            qualifiers = List.copyOf(qualifiers);
+            if (qualifiers.isEmpty() || !(qualifiers.getFirst() instanceof CompFor))
+                throw new IllegalArgumentException("comprehension requires an initial generator");
+            java.util.Objects.requireNonNull(projection);
+        }
+    }
+
+
+    public enum ComprehensionForm { LIST_BANG, QUALIFIED_BANG, QUALIFIED_CALL }
+
+    /** Coordinates refer to the initial list or std token. */
+    public record ComprehensionExpr(ComprehensionForm form, CompBody body,
+                                    int line, int column) implements Expr {
+        public ComprehensionExpr {
+            java.util.Objects.requireNonNull(form);
+            java.util.Objects.requireNonNull(body);
+            if (line < 1 || column < 1) throw new IllegalArgumentException("invalid comprehension location");
         }
     }
 

@@ -1,0 +1,11 @@
+pub fnc main(): int {
+    val List<int> xs = [3, 1];
+    val List<int> ys = [2, 1];
+    val List<int> products = list!
+        for x in xs,
+        for y in ys,
+        when x > y,
+        -> x * y;
+    val List<int> expected = [3, 6];
+    return if products eq expected then 42 else 1 fi;
+}
