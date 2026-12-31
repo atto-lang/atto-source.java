@@ -135,6 +135,8 @@ public final class BorrowReportV1 {
         /** Owners consumed (moved or dropped) on every / on some path to this point. */
         private final Set<Integer> must = new HashSet<>();
         private final Set<Integer> may = new HashSet<>();
+        /** Copy owners whose lexical scope already ended (a Drop was emitted). */
+        private final Set<Integer> copyScopeEnded = new HashSet<>();
         private int nextOwner = 1;
         private int nextLoan = 1;
         private boolean returnsCopy;
@@ -215,6 +217,11 @@ public final class BorrowReportV1 {
                     // A discarded owned result is a temporary owner, dropped at scope end.
                     if (result != null && !result.isBorrow()
                             && !isCopy.test(result)) define("$discarded" + nextOwner, false);
+                } else if (stmt instanceof Ast.ExprStmt expression
+                        && expression.expression() instanceof Ast.AssignExpr assign) {
+                    assignment(assign);
+                } else if (stmt instanceof Ast.ForStmt loop) {
+                    forStatement(loop);
                 } else if (stmt instanceof Ast.IfStmt conditional) {
                     if (ifStatement(conditional)) {
                         if (i != stmts.size() - 1) throw new Unsupported("unreachable statements after return");
@@ -224,13 +231,20 @@ public final class BorrowReportV1 {
                     throw new Unsupported(stmt.getClass().getSimpleName() + " outside " + PROFILE);
                 }
                 for (String name : loans.keySet()) if (!before.contains(name)) ownLoans.add(name);
-                for (int o = ownersBefore; o < nextOwner; o++) if (!copy.get(o)) ownOwners.add(o);
+                for (int o = ownersBefore; o < nextOwner; o++) ownOwners.add(o);
                 endLoansLastUsedAt(i, lastUse, ownLoans);
             }
             endLoansLastUsedAt(Integer.MAX_VALUE, Map.of(), ownLoans);
             if (scoped) {
                 for (int k = ownOwners.size() - 1; k >= 0; k--) {
                     int o = ownOwners.get(k);
+                    if (copy.get(o)) {
+                        // A Copy local frees nothing, but its scope still ends: a loop
+                        // body re-introduces it on the next iteration. Owner ids are
+                        // unique per definition, so the innermost scope ends it once.
+                        if (copyScopeEnded.add(o)) emit("{\"op\":\"Drop\",\"owner\":" + o + "}");
+                        continue;
+                    }
                     if (must.contains(o)) continue;
                     emit("{\"op\":\"" + (may.contains(o) ? "DropIfOwned" : "Drop") + "\",\"owner\":" + o + "}");
                     must.add(o);
@@ -295,6 +309,76 @@ public final class BorrowReportV1 {
             }
             current = join;
             return false;
+        }
+
+        /** `x = expr` on a Copy local: read the operands, then write the owner. */
+        private void assignment(Ast.AssignExpr assign) {
+            if (!(assign.target() instanceof Ast.NameExpr target) || loans.containsKey(target.name())) {
+                throw new Unsupported("assignment to a field, element or borrow local");
+            }
+            int owner = owner(target.name());
+            if (!copy.get(owner)) throw new Unsupported("reassignment of a move-only local");
+            copyOperands(assign.value(), true);
+            emit("{\"op\":\"Write\",\"owner\":" + owner + "}");
+        }
+
+        /**
+         * `for (init; cond; update) { body }` and `while cond { body }` (parsed as a
+         * ForStmt without init/update) as a loop CFG: entry -> head(cond) -> body
+         * -> update -> head, and head -> exit. The initializer must bind a Copy
+         * value. Loops without an exit test need `break`, which is outside the
+         * profile, so they are not exported.
+         */
+        private void forStatement(Ast.ForStmt loop) {
+            if (loop.condition() == null
+                    || loop.condition() instanceof Ast.LiteralExpr literal && Boolean.TRUE.equals(literal.value())) {
+                throw new Unsupported("loop without an exit test (needs break)");
+            }
+            Map<String, Integer> savedOwners = new HashMap<>(owners);
+            Map<String, int[]> savedLoans = new LinkedHashMap<>(loans);
+            if (loop.initializer() != null) {
+                if (!(loop.initializer() instanceof Ast.BindingStmt init)) {
+                    throw new Unsupported("non-binding loop initializer");
+                }
+                int ownersBefore = nextOwner;
+                binding(init);
+                for (int o = ownersBefore; o < nextOwner; o++) {
+                    if (!copy.get(o)) throw new Unsupported("move-only loop variable");
+                }
+                if (!loans.keySet().equals(savedLoans.keySet())) throw new Unsupported("borrow loop variable");
+            }
+            int entry = current;
+            int head = newBlock();
+            successors.get(entry).add(head);
+            copyOperands(loop.condition(), true);
+            int body = newBlock();
+            int exit = newBlock();
+            successors.get(head).add(body);
+            successors.get(head).add(exit);
+            Set<Integer> mustAtHead = new HashSet<>(must);
+            Set<Integer> mayAtHead = new HashSet<>(may);
+            current = body;
+            if (!lowerList(loop.body(), new HashSet<>(), true)) {
+                if (loop.update() != null) {
+                    if (!(loop.update() instanceof Ast.AssignExpr update)) {
+                        throw new Unsupported("non-assignment loop update");
+                    }
+                    assignment(update);
+                }
+                successors.get(current).add(head);
+                // A later iteration may see the body's effects; zero iterations may not.
+                mustAtHead.retainAll(must);
+                mayAtHead.addAll(may);
+            }
+            owners.clear();
+            owners.putAll(savedOwners);
+            loans.clear();
+            loans.putAll(savedLoans);
+            must.clear();
+            must.addAll(mustAtHead);
+            may.clear();
+            may.addAll(mayAtHead);
+            current = exit;
         }
 
         private int newBlock() {

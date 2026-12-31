@@ -69,8 +69,8 @@ is fixed and never a setter parameter.
 
 ```ores
 define http actor HttpWorker as
-  receive_http(HttpMessage message): void {
-    val response = message.get_response();
+  receive_http(ActorMail<HttpMessage> message): void {
+    val response = message.value.get_response();
     // ...
   }
 end
