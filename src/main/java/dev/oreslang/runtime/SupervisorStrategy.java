@@ -2,13 +2,17 @@ package dev.oreslang.runtime;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
@@ -27,9 +31,11 @@ import java.util.function.LongSupplier;
  *
  * <p>Each replacement is a <b>new incarnation</b> (spec chapter 27, section 4):
  * a new ActorId, a new heap and new stacks. Refs to the old incarnation stay
- * fenced. Siblings being replaced are cancelled (non-blocking, structured)
- * in reverse declaration order, then all replacements start in declaration
- * order. Notices from incarnations the supervisor already replaced are stale
+ * fenced. Siblings being replaced are cancelled in reverse declaration order.
+ * Once every one of them has finished its cleanup, all replacements start in
+ * declaration order, so two incarnations of a child never run at once. If a
+ * sibling does not finish within the sibling stop timeout, the supervisor fails
+ * with a cause-free {@link SiblingStopTimeoutException} and escalates. Notices from incarnations the supervisor already replaced are stale
  * and ignored, so cancelling a sibling never triggers a second restart.</p>
  *
  * <p>Whether a terminated child is replaced at all depends on its
@@ -42,8 +48,9 @@ import java.util.function.LongSupplier;
  * {@link RestartIntensityExceededException}, which escalates to its own parent
  * through the same CONTROL lane.</p>
  *
- * <p>All decisions run on the supervisor's own serialized turn; nothing here
- * blocks a carrier or waits for a child to terminate.</p>
+ * <p>All decisions run on the supervisor's own serialized turn. Waiting for
+ * siblings never blocks a carrier: the supervisor stays in its
+ * {@code Replacing} phase until their completions arrive as turns.</p>
  */
 public final class SupervisorStrategy {
 
@@ -93,6 +100,22 @@ public final class SupervisorStrategy {
         public String child() { return child; }
         public int maxRestarts() { return maxRestarts; }
     }
+
+    /** Supervisor failure when a sibling being replaced does not finish in time. Cause-free by design. */
+    public static final class SiblingStopTimeoutException extends RuntimeException {
+        private final List<String> siblings;
+
+        SiblingStopTimeoutException(List<String> siblings, Duration timeout) {
+            super("siblings " + siblings + " did not stop within " + timeout
+                    + "; replacements were not started", null, false, false);
+            this.siblings = List.copyOf(siblings);
+        }
+
+        public List<String> siblings() { return siblings; }
+    }
+
+    /** How long a group restart waits for old siblings unless told otherwise. */
+    static final Duration DEFAULT_SIBLING_STOP_TIMEOUT = Duration.ofSeconds(5);
 
     /** Supervisor failure when a child dies HOST_FATAL. Cause-free by design. */
     public static final class FatalChildFailureException extends RuntimeException {
@@ -156,7 +179,19 @@ public final class SupervisorStrategy {
             Duration window,
             List<ChildSpec<?>> specs,
             Children children) {
-        return supervisor(mode, maxRestarts, window, specs, System::nanoTime, children);
+        return supervisor(mode, maxRestarts, window, specs, children, DEFAULT_SIBLING_STOP_TIMEOUT);
+    }
+
+    /** As above, with an explicit limit on waiting for siblings being replaced. */
+    public static <M> SupervisorFactory<M> supervisor(
+            Mode mode,
+            int maxRestarts,
+            Duration window,
+            List<ChildSpec<?>> specs,
+            Children children,
+            Duration siblingStopTimeout) {
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, System::nanoTime, children,
+                siblingStopTimeout);
     }
 
     /** Test seam: an explicit monotonic clock. */
@@ -167,7 +202,8 @@ public final class SupervisorStrategy {
             List<ChildSpec<?>> specs,
             LongSupplier clock,
             Children children) {
-        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children);
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children,
+                DEFAULT_SIBLING_STOP_TIMEOUT);
     }
 
     /**
@@ -182,9 +218,15 @@ public final class SupervisorStrategy {
         private final List<ChildSpec<?>> specs;
         private final LongSupplier clock;
         private final Children children;
+        private final Duration siblingStopTimeout;
 
         private SupervisorFactory(Mode mode, int maxRestarts, Duration window,
-                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children) {
+                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children,
+                                  Duration siblingStopTimeout) {
+            this.siblingStopTimeout = Objects.requireNonNull(siblingStopTimeout, "siblingStopTimeout");
+            if (siblingStopTimeout.isNegative() || siblingStopTimeout.isZero()) {
+                throw new IllegalArgumentException("sibling stop timeout must be positive");
+            }
             this.mode = Objects.requireNonNull(mode, "mode");
             this.window = Objects.requireNonNull(window, "window");
             this.clock = Objects.requireNonNull(clock, "clock");
@@ -216,7 +258,8 @@ public final class SupervisorStrategy {
         @Override
         public ActorRuntime.Behavior<M> create(ActorRuntime.ActorContext<M> context) {
             Supervisor<M> supervisor = new Supervisor<>(mode, specs,
-                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children);
+                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children,
+                    siblingStopTimeout);
             supervisor.startAll(context);
             return supervisor;
         }
@@ -231,10 +274,23 @@ public final class SupervisorStrategy {
         private final Children children;
         /** Live handle per declaration index; null when not running. */
         private final ActorRuntime.ActorHandle<?>[] live;
+        private final Duration siblingStopTimeout;
+        private Phase phase = new Phase.Steady();
+
+        /** What the supervisor is doing. Read and written only on its own turn. */
+        private sealed interface Phase {
+            /** Every child that should run is running. */
+            record Steady() implements Phase { }
+
+            /** Old siblings are finishing; {@code toStart} begins once {@code stopping} is empty. */
+            record Replacing(Map<Integer, ActorRuntime.ActorHandle<?>> stopping, TreeSet<Integer> toStart,
+                             ScheduledFuture<?> deadline) implements Phase { }
+        }
 
         Supervisor(Mode mode, List<ChildSpec<?>> specs,
                    SupervisorRestartWindow intensity, Duration window, LongSupplier clock,
-                   Children children) {
+                   Children children, Duration siblingStopTimeout) {
+            this.siblingStopTimeout = siblingStopTimeout;
             this.mode = mode;
             this.specs = specs;
             this.intensity = intensity;
@@ -260,12 +316,75 @@ public final class SupervisorStrategy {
             handle.ref().ready();
         }
 
-        private void retire(int index) {
+        /** Cancel a running sibling and return it, or null if it is not running. */
+        private ActorRuntime.ActorHandle<?> retire(int index) {
             ActorRuntime.ActorHandle<?> handle = live[index];
-            if (handle == null) return;
+            if (handle == null) return null;
             live[index] = null; // its notices are stale from here on
             children.current.remove(specs.get(index).name(), handle.ref());
             handle.cancel();
+            return handle;
+        }
+
+        /**
+         * Stop the given siblings and start replacements once all have finished.
+         * A further failure while already replacing joins the same group and
+         * gives everything still stopping a fresh time limit.
+         */
+        private void replace(List<Integer> stop, List<Integer> start, ActorRuntime.ActorContext<M> context) {
+            Map<Integer, ActorRuntime.ActorHandle<?>> stopping = new HashMap<>();
+            TreeSet<Integer> toStart = new TreeSet<>(start);
+            if (phase instanceof Phase.Replacing current) {
+                current.deadline().cancel(false);
+                stopping.putAll(current.stopping());
+                toStart.addAll(current.toStart());
+            }
+            Map<Integer, ActorRuntime.ActorHandle<?>> added = new HashMap<>();
+            for (int index : stop) {
+                ActorRuntime.ActorHandle<?> handle = retire(index);
+                if (handle != null) added.put(index, handle);
+            }
+            stopping.putAll(added);
+            if (stopping.isEmpty()) {
+                startAll(toStart, context);
+                return;
+            }
+            ActorRuntime runtime = context.runtime();
+            ActorRuntime.ActorRef<M> self = context.self();
+            ScheduledFuture<?> deadline = ActorUpgrade.TIMERS.schedule(
+                    () -> runtime.enqueueOnTurn(self, () -> onStopTimeout(stopping)),
+                    siblingStopTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            phase = new Phase.Replacing(stopping, toStart, deadline);
+            // done() settles only after the old incarnation's cleanup has finished.
+            added.forEach((index, handle) -> handle.ref().done().whenCompleteRuntime((ignored, failure) ->
+                    runtime.enqueueOnTurn(self, () -> onSiblingDone(index, handle, context))));
+        }
+
+        private void onSiblingDone(int index, ActorRuntime.ActorHandle<?> handle,
+                                   ActorRuntime.ActorContext<M> context) {
+            if (!(phase instanceof Phase.Replacing current)
+                    || !current.stopping().remove(index, handle)
+                    || !current.stopping().isEmpty()) {
+                return;
+            }
+            current.deadline().cancel(false);
+            startAll(current.toStart(), context);
+        }
+
+        private void onStopTimeout(Map<Integer, ActorRuntime.ActorHandle<?>> expected) {
+            // A timer that lost the race with completion or a newer group does nothing.
+            if (!(phase instanceof Phase.Replacing current) || current.stopping() != expected
+                    || expected.isEmpty()) {
+                return;
+            }
+            throw new SiblingStopTimeoutException(
+                    expected.keySet().stream().sorted().map(i -> specs.get(i).name()).toList(),
+                    siblingStopTimeout);
+        }
+
+        private void startAll(TreeSet<Integer> indexes, ActorRuntime.ActorContext<M> context) {
+            phase = new Phase.Steady();
+            for (int index : indexes) start(index, context);
         }
 
         private int indexOf(ActorRuntime.ActorFailureNotice notice) {
@@ -311,18 +430,13 @@ public final class SupervisorStrategy {
             }
             children.restartEvents.incrementAndGet();
             List<Integer> affected = affected(failed);
-            // Stop the siblings being replaced in reverse declaration order...
-            for (int k = affected.size() - 1; k >= 0; k--) {
-                int index = affected.get(k);
-                if (index != failed) retire(index);
-            }
-            // ...then start every replacement in declaration order. A TEMPORARY
-            // sibling that was running is stopped but not started again.
-            for (int index : affected) {
-                if (index == failed || specs.get(index).restart() != Restart.TEMPORARY) {
-                    start(index, context);
-                }
-            }
+            // Stop siblings in reverse declaration order. A TEMPORARY sibling that
+            // was running is stopped but not started again.
+            List<Integer> stop = new ArrayList<>(affected.reversed());
+            stop.remove(Integer.valueOf(failed));
+            replace(stop, affected.stream()
+                    .filter(i -> i == failed || specs.get(i).restart() != Restart.TEMPORARY)
+                    .toList(), context);
         }
 
         private List<Integer> affected(int failed) {

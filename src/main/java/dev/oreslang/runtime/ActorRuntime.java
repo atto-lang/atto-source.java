@@ -4488,6 +4488,15 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Run a task on this actor's own serialized turn. False if the actor is no
+     * longer running. A task that throws fails the actor, like any other turn.
+     */
+    boolean enqueueOnTurn(ActorRef<?> ref, Runnable task) {
+        ActorCell<?> cell = actors.get(ref.id());
+        return cell != null && cell.ref == ref && enqueueContinuation(cell, task);
+    }
+
     private boolean enqueueContinuation(ActorCell<?> cell, Runnable continuation) {
         return enqueueContinuation(cell, cell.codeGeneration, continuation);
     }

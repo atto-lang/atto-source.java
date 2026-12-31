@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,6 +58,16 @@ final class SupervisorStrategyTest {
             switch (message) {
                 case "fail" -> throw new IllegalStateException("injected worker failure");
                 case "quit" -> turn.self().cancel();
+                case "stop" -> turn.self().stop();
+                case "hold" -> {
+                    holdEntered.countDown();
+                    // Ignores cancellation on purpose, like stuck native work.
+                    boolean released = false;
+                    while (!released) {
+                        try { holdRelease.await(); released = true; }
+                        catch (InterruptedException retry) { }
+                    }
+                }
                 default -> { }
             }
         };
@@ -164,6 +176,87 @@ final class SupervisorStrategyTest {
     @Test
     void restForOneReplacesTheFailedChildAndThoseDeclaredAfterIt() throws Exception {
         checkStrategy(Mode.REST_FOR_ONE, Map.of("a", 1L, "b", 2L, "c", 2L));
+    }
+
+    private static volatile CountDownLatch holdEntered;
+    private static volatile CountDownLatch holdRelease;
+
+    /** Fail {@code b} while {@code a} is stuck in a turn, so {@code a} cannot finish yet. */
+    private static ActorRuntime.ActorRef<String> failWhileSiblingIsBusy(Children children) throws Exception {
+        holdEntered = new CountDownLatch(1);
+        holdRelease = new CountDownLatch(1);
+        ActorRuntime.ActorRef<String> a = ref(children, "a");
+        a.send("hold");
+        assertTrue(holdEntered.await(5, TimeUnit.SECONDS), "a is inside a turn");
+        ref(children, "b").send("fail");
+        await(() -> children.restartEvents() == 1, "failure of b admitted");
+        return a;
+    }
+
+    @Test
+    void replacementsWaitUntilEveryOldSiblingHasFinished() throws Exception {
+        Children children = new Children();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            ActorRuntime.ActorRef<String> supervisor = spawnSupervisor(runtime, Mode.ONE_FOR_ALL, 10,
+                    Duration.ofMinutes(1), abc(Restart.PERMANENT), new LongSupplierClock(), children);
+            await(() -> children.starts("c") == 1, "children started");
+            ActorRuntime.ActorRef<String> oldA = failWhileSiblingIsBusy(children);
+            try {
+                Thread.sleep(150);
+                for (String name : List.of("a", "b", "c")) {
+                    assertEquals(1, children.starts(name), name + " must not start while old a still runs");
+                    assertTrue(children.current(name).isEmpty(), name + " is not running during the wait");
+                }
+                assertFalse(oldA.done().isDone());
+            } finally {
+                holdRelease.countDown();
+            }
+            for (String name : List.of("a", "b", "c")) {
+                await(() -> children.starts(name) == 2, name + " replaced");
+            }
+            assertTrue(oldA.done().isDone(), "old a finished before its replacement started");
+            assertEquals(1, children.restartEvents());
+            assertTrue(supervisor.isAlive());
+        }
+    }
+
+    @Test
+    void aSiblingThatNeverFinishesFailsTheSupervisorInsteadOfOverlapping() throws Exception {
+        Children children = new Children();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            ActorRuntime.ActorRef<String> supervisor = runtime.spawnShared(SupervisorStrategy.<String>supervisor(
+                    Mode.ONE_FOR_ALL, 10, Duration.ofMinutes(1), abc(Restart.PERMANENT), children,
+                    Duration.ofMillis(200)));
+            supervisor.ready();
+            await(() -> children.starts("c") == 1, "children started");
+            failWhileSiblingIsBusy(children);
+            try {
+                await(() -> supervisor.failure().isPresent(), "supervisor gives up");
+                var timeout = assertInstanceOf(SupervisorStrategy.SiblingStopTimeoutException.class,
+                        supervisor.failure().orElseThrow());
+                assertEquals(List.of("a"), timeout.siblings());
+                assertEquals(1, children.starts("a"), "no second incarnation of a");
+            } finally {
+                holdRelease.countDown();
+            }
+        }
+    }
+
+    @Test
+    void aSiblingThatAlreadyEndedNormallyDoesNotHoldUpTheRestart() throws Exception {
+        Children children = new Children();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            spawnSupervisor(runtime, Mode.ONE_FOR_ALL, 10, Duration.ofMinutes(1),
+                    abc(Restart.PERMANENT), new LongSupplierClock(), children);
+            await(() -> children.starts("c") == 1, "children started");
+            ActorRuntime.ActorRef<String> c = ref(children, "c");
+            c.send("stop");
+            assertTrue(c.awaitTermination(5, TimeUnit.SECONDS));
+            Thread.sleep(50); // let any restart of c itself settle
+            long before = children.starts("a");
+            ref(children, "b").send("fail");
+            await(() -> children.starts("a") == before + 1, "a replaced promptly");
+        }
     }
 
     @Test
