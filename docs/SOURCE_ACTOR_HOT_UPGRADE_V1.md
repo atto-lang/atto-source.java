@@ -75,10 +75,9 @@ incarnations using the committed image and the normal actor initializer.
 
 ## Follow-up scope
 
-- **Schema-changing upgrades.** These need the shared field migrator
-  (Carry / Initialize / Drop / NeedsHandler, atto-borrow-checker #106, status
-  codes 0–6) between snapshot and restore. Until it lands, a schema change
-  is refused.
+- **Wider schema changes.** `AttoActorStateMigratorV1` carries fields with the same
+  name and type, and fills new fields from literal initializers. Removing, renaming
+  or retyping a field is still refused.
 - **Canary routing and rollout controls.** The current source slot tracks the
   committed executor within one Director incarnation. A traffic rollout needs
   per-key assignments and committed operation receipts.
@@ -90,8 +89,8 @@ incarnations using the committed image and the normal actor initializer.
 - `SourceActorHotUpgradeTest`: host executors, covering commit, queued mail,
   rollbacks and refusals.
 - `SourceActorHotUpgradeGuestTest`: a real `.atto` Counter v1 → v2 with its
-  state kept (8 + 3 + 100 = 111, not v2's initializer), plus a refused schema
-  change with v1 still serving.
+  state kept (8 + 3 + 100 = 111, not v2's initializer), plus migrated and
+  refused schema changes.
 - `SourceActorCheckpointCodecV1Test`: the checkpoint codec.
 - `DirectorInventoryTest`: linked source versions under a nested Director,
   authenticated inventory, same-incarnation rollback, and restart after a
