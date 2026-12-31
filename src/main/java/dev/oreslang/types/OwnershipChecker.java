@@ -2714,7 +2714,7 @@ public final class OwnershipChecker {
                     }
                     yield taken;
                 }
-                case "copy", "copy!!" -> {
+                case "copy", "copy!!", "set_copy" -> {
                     ValueInfo source = checkExpr(argument, scope, false);
                     CopyPolicyProjection projected = copyProjectionPolicy(argument, scope);
                     if (projected != null && projected.noCopy()) {
@@ -2758,7 +2758,7 @@ public final class OwnershipChecker {
                             }
                             copied = new ValueInfo(proven, ValueKind.COPY, null);
                         }
-                    } else if (runtime.operation().equals("copy!!")) {
+                    } else if (runtime.operation().equals("copy!!") || runtime.operation().equals("set_copy")) {
                         throw error(E_COPY_GRAPH_UNPROVEN, "copy!! requires a proven independent value");
                     } else if (source.type != null && withCopyEligibleClass(source.type)
                             && source.kind != ValueKind.MUT_BORROW

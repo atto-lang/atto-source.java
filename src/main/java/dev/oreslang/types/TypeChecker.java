@@ -5526,6 +5526,14 @@ public final class TypeChecker {
                     }
                     yield operand;
                 }
+                case "set_copy" -> {
+                    if (operand != Primitive.INT && operand != Primitive.BOOL
+                            && !(operand instanceof Types.BoolLiteral)) {
+                        throw new IllegalArgumentException(
+                                "E_COPY_GRAPH_UNPROVEN: set <- from a named source requires an int or bool value");
+                    }
+                    yield operand;
+                }
                 case "copy!!" -> {
                     if (operand != Primitive.INT && operand != Primitive.BOOL
                             && !isStringLike(operand) && !(operand instanceof Types.BoolLiteral)) {
