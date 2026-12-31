@@ -4,8 +4,9 @@
 
 The fixture at `src/test/resources/atto/liveview/counter_live.atto` is
 byte-for-byte identical to `liveview/guest/counter_live.atto` in the Phoenix
-repository after its `receive(ActorMail<Increment> message)` update. Git blob:
-`86d9e0b497a1c640877ec51e0442f4f585bd319e`.
+repository. Its message, `Increment`, is an enum named in the actor's
+`receives`, because actor mail cannot carry a class instance. Git blob:
+`13637f96c26feeea5398a883820b9c43c44248d7`.
 
 `CounterLiveAttoCompilerGateTest` exercises the **real** Java backend's
 `LinkedProgramRunner.validate` API and the real `OresMain --check` CLI path. A valid result must identify the exact
@@ -26,8 +27,9 @@ mvn -B -ntp -Dtest=dev.oreslang.launcher.CounterLiveAttoCompilerGateTest test
 
 ## Limits and next promotion gates
 
-The above is **compiler validation only**. It does not execute the guest or
-prove WebSocket authority, actor state transitions, supervision, a network
+The above is compiler validation, plus one run on the JVM that checks the
+count after each message. It does not
+prove WebSocket authority, supervision, a network
 listener, five-backend parity, GraalVM Native Image, or successful hosted CI.
 It must not be substituted with the existing Java `CounterLiveTurnModel`,
 Node.js host reference, synthetic provenance receipts, or a zero-step CI job.

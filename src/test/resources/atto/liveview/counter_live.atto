@@ -2,20 +2,24 @@
 // Source syntax follows draft AttoLang spec/05-actors-and-state.md.
 // No host sockets, Node objects or privileges are exposed to this actor.
 // The future typed LiveView adapter must map an authenticated increment
-// event to Increment and render read_count() through the shared protocol.
-define class Increment as
-  int amount: 1
+// event to Increment.By(amount) and render read_count() through the shared protocol.
+define enum Increment as
+  By: int = 1
 end
 
-define actor CounterLive as
+define actor CounterLive receives Increment as
   state {
     let int count: 0
   }
 
   receive(ActorMail<Increment> message) -> void ::
-    self.handle_state(critical-write |s| -> {
-      s.count = s.count + message.value.amount
-    })
+    match message.value over
+      on Increment.By(amount) -> {
+        self.handle_state(critical-write |s| -> {
+          s.count = s.count + amount
+        });
+      }
+    end
   end
 
   read_count() -> int ::
