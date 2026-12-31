@@ -588,6 +588,8 @@ final class AsyncStdioLogsTest {
             assertTrue(entered.await(2, TimeUnit.SECONDS));
             var queued = logs.logAsync("queued");
             var barrier = logs.flushAsync();
+            assertEquals(14, logs.retainedAcceptedBytes());
+            assertEquals(2, logs.retainedAcceptedRecords());
             // A worker owns the sink lock. close() must report incomplete
             // shutdown within its deadline without entering that monitor.
             IllegalStateException timeout = assertThrows(IllegalStateException.class, logs::close);
@@ -597,8 +599,12 @@ final class AsyncStdioLogsTest {
                         () -> receipt.get(1, TimeUnit.SECONDS));
                 assertSame(timeout, error.getCause());
             }
+            assertEquals(8, logs.retainedAcceptedBytes());
+            assertEquals(1, logs.retainedAcceptedRecords());
             release.countDown();
             assertThrows(IllegalStateException.class, logs::close);
+            assertEquals(0, logs.retainedAcceptedBytes());
+            assertEquals(0, logs.retainedAcceptedRecords());
             assertThrows(ExecutionException.class, () -> inFlight.get(1, TimeUnit.SECONDS));
         } finally {
             release.countDown();
@@ -824,6 +830,102 @@ final class AsyncStdioLogsTest {
                 assertEquals("accepted\n", backing.toString());
             } finally {
                 release.countDown();
+            }
+        }
+    }
+
+    @Test
+    void zeroByteActiveRecordKeepsPhysicalItemChargeAfterLogicalDeadline() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        Writer blocked = new Writer() {
+            @Override public void write(char[] chars, int off, int length) { }
+            @Override public void flush() throws IOException {
+                entered.countDown();
+                try {
+                    if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt(); throw new IOException(e);
+                }
+            }
+            @Override public void close() { }
+        };
+        AsyncStdioLogs logs = new AsyncStdioLogs(new PrintWriter(blocked));
+        try {
+            var active = logs.logAsync("");
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            var queued = logs.logAsync("é");
+            assertEquals(2, logs.retainedAcceptedBytes());
+            assertEquals(2, logs.retainedAcceptedRecords());
+            logs.beginClose();
+            var timeout = assertThrows(IllegalStateException.class,
+                    () -> logs.awaitCloseUntil(System.nanoTime() - 1));
+            assertTrue(timeout.getMessage().contains("shutdown deadline"));
+            assertSame(timeout, assertThrows(ExecutionException.class,
+                    () -> active.get(1, TimeUnit.SECONDS)).getCause());
+            assertSame(timeout, assertThrows(ExecutionException.class,
+                    () -> queued.get(1, TimeUnit.SECONDS)).getCause());
+            assertEquals(0, logs.retainedAcceptedBytes());
+            assertEquals(1, logs.retainedAcceptedRecords());
+            release.countDown();
+            assertThrows(IllegalStateException.class, logs::close);
+            assertEquals(0, logs.retainedAcceptedBytes());
+            assertEquals(0, logs.retainedAcceptedRecords());
+        } finally { release.countDown(); }
+    }
+
+    @Test
+    void threeOutputLanesRetainPhysicalChargeAndDrainPeersIndependently() throws Exception {
+        for (int blockedLane = 0; blockedLane < 3; blockedLane++) {
+            CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+            Writer stalled = new Writer() {
+                @Override public void write(char[] chars, int off, int length) throws IOException {
+                    entered.countDown();
+                    try {
+                        if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("gate timeout");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt(); throw new IOException(e);
+                    }
+                }
+                @Override public void flush() { }
+                @Override public void close() { }
+            };
+            var captured = new java.io.StringWriter[]{new java.io.StringWriter(), new java.io.StringWriter(), new java.io.StringWriter()};
+            var lanes = new AsyncStdioLogs[3];
+            for (int i = 0; i < 3; i++) lanes[i] = new AsyncStdioLogs(new PrintWriter(i == blockedLane ? stalled : captured[i]));
+            var blocked = lanes[blockedLane];
+            try {
+                var active = blocked.logAsync("😀");
+                assertTrue(entered.await(2, TimeUnit.SECONDS));
+                for (int i = 0; i < 3; i++) if (i != blockedLane) {
+                    lanes[i].logAsync("peer" + i).get(2, TimeUnit.SECONDS);
+                    lanes[i].flushAsync().get(2, TimeUnit.SECONDS);
+                    assertEquals("peer" + i, captured[i].toString());
+                }
+                assertEquals(4, blocked.retainedAcceptedBytes());
+                assertEquals(1, blocked.retainedAcceptedRecords());
+                blocked.beginClose();
+                var failure = assertThrows(IllegalStateException.class,
+                        () -> blocked.awaitCloseUntil(System.nanoTime() - 1));
+                assertSame(failure, assertThrows(ExecutionException.class,
+                        () -> active.get(1, TimeUnit.SECONDS)).getCause());
+                assertEquals(4, blocked.retainedAcceptedBytes());
+                assertEquals(1, blocked.retainedAcceptedRecords());
+                release.countDown();
+                assertThrows(IllegalStateException.class, blocked::close);
+                assertEquals(0, blocked.retainedAcceptedBytes());
+                assertEquals(0, blocked.retainedAcceptedRecords());
+                for (int i = 0; i < 3; i++) if (i != blockedLane) {
+                    lanes[i].logAsync("after").get(2, TimeUnit.SECONDS);
+                    lanes[i].flushAsync().get(2, TimeUnit.SECONDS);
+                    assertEquals("peer" + i + "after", captured[i].toString());
+                }
+            } finally {
+                release.countDown();
+                for (int i = 0; i < 3; i++) {
+                    if (i == blockedLane) {
+                        try { lanes[i].close(); } catch (IllegalStateException expected) { }
+                    } else lanes[i].close();
+                }
             }
         }
     }

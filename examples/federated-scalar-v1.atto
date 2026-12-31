@@ -1,0 +1,22 @@
+// Synthetic arithmetic parity guest; not production federated training.
+fnc verify(bool condition, String label): void {
+  if !condition; do
+    rt fail("FED-SCALAR-FAIL|" + label);
+  fi
+  stdio.stdout.println("FED-SCALAR-PASS|" + label);
+}
+pub routine main(): void {
+  val int a = 1;
+  val int b = 3;
+  val int c = 2;
+  val int x = 4;
+  val int y = -4;
+  val int z = 2;
+  val int numerator = a * x + b * y + c * z;
+  verify(numerator == -4, "weighted");
+  verify(a + b + c == 6, "denominator");
+  verify(c * z + a * x + b * y == numerator, "permutation");
+  verify(3 * 16 * 32767 == 1572816, "upper-bound");
+  verify(3 * 16 * -32767 == -1572816, "lower-bound");
+  return;
+}

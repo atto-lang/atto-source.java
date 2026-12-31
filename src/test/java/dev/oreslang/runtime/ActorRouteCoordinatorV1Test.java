@@ -369,6 +369,34 @@ final class ActorRouteCoordinatorV1Test {
         }
     }
 
+    @Test void protectedRouteUnclaimedCompletionCannotReleaseDebtOrUpgrade() {
+        Object seal = new Object(), domain = new Object();
+        var old = new AttestedHostPhysical(domain, true);
+        try (var authority = new ActorRouteCoordinatorV1<>(
+                91, seal, image('a'), state(0), old, 2, 32, 64)) {
+            var saved = new AtomicReference<ActorRouteCoordinatorV1<AttestedHostPhysical>.PhysicalCompletion>();
+            authority.logicalRef().send(new byte[]{1});
+            assertTrue(authority.dispatchNext(seal, (route, mail, receipt) -> {
+                saved.set(receipt);
+                var before = authority.snapshot();
+                assertThrows(SecurityException.class, receipt::acknowledge);
+                assertEquals(before, authority.snapshot());
+                assertThrows(SecurityException.class, () -> receipt.claimPhysicalAdmission(new Object()));
+                receipt.claimPhysicalAdmission(route);
+            }));
+            var stage = authority.stage(seal, image('b'));
+            assertFalse(stage.quiescent(seal));
+            assertEquals(1, authority.snapshot().physicalSubmissions());
+            assertEquals(1, authority.snapshot().mailbox().retainedMessages());
+            saved.get().acknowledge();
+            assertTrue(stage.quiescent(seal));
+            assertEquals(0, authority.snapshot().physicalSubmissions());
+            assertEquals(0, authority.snapshot().mailbox().retainedMessages());
+            assertTrue(stage.publish(seal, state(0), new AttestedHostPhysical(domain, true)));
+            assertThrows(IllegalStateException.class, saved.get()::acknowledge);
+        }
+    }
+
     private static final class AttestedHostPhysical
             implements ActorRouteCoordinatorV1.PhysicalRouteWitness {
         private final Object domain;

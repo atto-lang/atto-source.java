@@ -105,6 +105,64 @@ public final class ActorContinuationLedgerRefinement {
         same(fail ? 1 : 0, ledger.snapshot().running(), "physical debt after unwind");
         require(ledger.retirementReady() == !fail, "release retirement");
     }
+    // A rejected admission must leave its resource with the caller. Two
+    // producers contend for a single remaining ledger credit while an actual
+    // callback is physically releasing its resource.
+    private static void competingAdmission() throws Exception {
+        for (int round = 0; round < 128; round++) {
+            var ledger = new ActorContinuationLedger(2);
+            var releasing = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var failure = new AtomicReference<Throwable>();
+            var first = ledger.admit(ORDINARY, () -> {}, () -> {
+                releasing.countDown(); await(release);
+            });
+            var worker = new Thread(() -> {
+                try { first.run(); } catch (Throwable e) { failure.set(e); }
+            });
+            worker.setDaemon(true);
+            worker.start();
+            var start = new CountDownLatch(1);
+            var winners = new java.util.concurrent.atomic.AtomicInteger();
+            var drops = new java.util.concurrent.atomic.AtomicInteger();
+            var receipt = new AtomicReference<ActorContinuationLedger.Admission>();
+            Runnable compete = () -> {
+                await(start);
+                AutoCloseable resource = drops::incrementAndGet;
+                try {
+                    var admitted = ledger.admit(ORDINARY, () -> {}, resource);
+                    receipt.set(admitted);
+                    winners.incrementAndGet();
+                } catch (IllegalStateException expected) {
+                    try { resource.close(); }
+                    catch (Exception unexpected) { failure.set(unexpected); }
+                }
+            };
+            var a = new Thread(compete);
+            var b = new Thread(compete);
+            a.setDaemon(true);
+            b.setDaemon(true);
+            try {
+                await(releasing);
+                a.start(); b.start(); start.countDown();
+                a.join(5000); b.join(5000);
+                require(!a.isAlive() && !b.isAlive(), "admission contenders stranded");
+                same(1, winners.get(), "one remaining credit");
+                same(1, drops.get(), "rejected resource remains caller-owned");
+                same(1, ledger.snapshot().queued(), "queued winner");
+                same(1, ledger.snapshot().running(), "physical release still charged");
+                ledger.sealAll();
+                receipt.get().close();
+                same(2, drops.get(), "accepted resource released once");
+                require(!ledger.retirementReady(), "early retirement while release is blocked");
+            } finally {
+                start.countDown(); release.countDown(); worker.join(5000);
+            }
+            require(!worker.isAlive() && failure.get() == null, "release failure");
+            require(ledger.retirementReady(), "retirement after physical release");
+        }
+        System.out.println("JAVA_LEDGER_CONTENTION_PASS races=128");
+    }
     public static void main(String[] args) throws Exception {
         long histories=0, operations=0, admissions=0, denied=0, failures=0, replays=0;
         for (int mask=0; mask<4; mask++) {
@@ -147,6 +205,7 @@ public final class ActorContinuationLedgerRefinement {
         same(62208,admissions+denied,"admission probes");
         require(failures>0 && replays>0 && admissions>0 && denied>0,"nonvacuity");
         blockedRelease(false); blockedRelease(true);
+        competingAdmission();
         System.out.printf("JAVA_LEDGER_REFINEMENT_PASS histories=%d operations=%d admission_probes=%d accepted=%d denied=%d failures=%d replays=%d release_races=2%n",
                 histories,operations,admissions+denied,admissions,denied,failures,replays);
     }

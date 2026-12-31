@@ -6,6 +6,8 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java'
       - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
       - 'tests/PoolRetirementRegistryV1Smoke.java'
+      - 'tests/PoolPhysicalTailV1Smoke.java'
+      - 'tests/PoolHeapFailureV1Smoke.java'
       - '.github/workflows/pool-retirement-registry-v1.yml'
   workflow_dispatch:
 permissions:
@@ -28,8 +30,11 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_21_X64:?}"
           export PATH="$JAVA_HOME/bin:$PATH"
           mkdir -p "$RUNNER_TEMP/pooled"
-          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/{ActorRetirementLedgerV1,ActorPooledIoV1,PoolRetirementRegistryV1}.java tests/{PoolRetirementRegistryV1Smoke,ActorPooledAssociationSmoke,ActorPooledCompositionSmoke,ActorPooledIoV1Smoke}.java
-          for test in PoolRetirementRegistryV1Smoke ActorPooledAssociationSmoke ActorPooledCompositionSmoke ActorPooledIoV1Smoke; do
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/{ActorRetirementLedgerV1,ActorPooledIoV1,PoolRetirementRegistryV1}.java tests/{PoolPhysicalTailV1Smoke,PoolRetirementRegistryV1Smoke,ActorPooledAssociationSmoke,ActorPooledCompositionSmoke,ActorPooledIoV1Smoke,PoolHeapFailureV1Smoke}.java
+          for test in PoolPhysicalTailV1Smoke PoolRetirementRegistryV1Smoke ActorPooledAssociationSmoke ActorPooledCompositionSmoke ActorPooledIoV1Smoke; do
             timeout 90 java -cp "$RUNNER_TEMP/pooled" "dev.oreslang.runtime.$test"
           done
           timeout 90 java -Xint -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolRetirementRegistryV1Smoke
+          timeout 90 java -Xint -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolPhysicalTailV1Smoke
+          timeout 90 java -Xmx64m -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolHeapFailureV1Smoke | grep -Fx 'JAVA_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'
+          timeout 90 java -Xint -Xmx64m -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolHeapFailureV1Smoke | grep -Fx 'JAVA_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'

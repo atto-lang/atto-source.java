@@ -1,0 +1,40 @@
+name: Finite ontology IR v1 (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ontology/**'
+      - 'verification/ontology/**'
+      - '.github/workflows/ontology-finite-ir-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact finite ontology data fixture corpus
+        run: |
+          set -euo pipefail
+          javac -version
+          python3 verification/ontology/ontology_finite_ir_vectors.py > "$RUNNER_TEMP/ontology-vectors.tsv"
+          echo "aee5344ca2f4c155775ff6f7e8c28ecfdf4e4199cd8972d355e96a85958acd1e  $RUNNER_TEMP/ontology-vectors.tsv" | sha256sum -c -
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java verification/ontology/FiniteOntologyIrTest.java
+          java -cp "$RUNNER_TEMP/classes" FiniteOntologyIrTest < "$RUNNER_TEMP/ontology-vectors.tsv"
+      - name: Execute exact finite grounding and limit controls
+        run: |
+          set -euo pipefail
+          python3 verification/ontology/ontology_finite_ir_grounding_v1.py > "$RUNNER_TEMP/grounding.tsv"
+          echo "c22fee23382cd61de374384231dbcbc946c62e544d0e98bdbc1713f5c9500218  $RUNNER_TEMP/grounding.tsv" | sha256sum -c -
+          test "$(wc -l < "$RUNNER_TEMP/grounding.tsv")" -eq 516
+          java -cp "$RUNNER_TEMP/classes" FiniteOntologyIrTest < "$RUNNER_TEMP/grounding.tsv"
+      - name: Execute finite inference refinement
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/inference-classes" src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyIr.java src/main/java/dev/oreslang/runtime/ontology/FiniteOntologyInference.java verification/ontology/FiniteOntologyInferenceTest.java verification/ontology/FiniteOntologyLeastnessTest.java
+          java -cp "$RUNNER_TEMP/inference-classes" FiniteOntologyInferenceTest
+          java -cp "$RUNNER_TEMP/inference-classes" FiniteOntologyLeastnessTest

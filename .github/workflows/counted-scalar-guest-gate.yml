@@ -1,0 +1,37 @@
+name: Counted scalar guest regression gate
+on:
+  pull_request:
+    paths: ["src/main/java/dev/oreslang/parser/**","src/main/java/dev/oreslang/runtime/**","src/main/java/dev/oreslang/ast/**","src/test/java/dev/oreslang/Counted*GuestTest.java","tests/fixtures/counted-parse-depth-v1.json","tests/fixtures/counted-dynamic-overflow-v1.json","tests/fixtures/counted-generated-overflow-v1.json",".github/workflows/counted-scalar-guest-gate.yml"]
+  push:
+    branches: [main]
+    paths: ["src/main/java/dev/oreslang/parser/**","src/main/java/dev/oreslang/runtime/**","src/main/java/dev/oreslang/ast/**","src/test/java/dev/oreslang/Counted*GuestTest.java","tests/fixtures/counted-parse-depth-v1.json","tests/fixtures/counted-dynamic-overflow-v1.json","tests/fixtures/counted-generated-overflow-v1.json",".github/workflows/counted-scalar-guest-gate.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+      - name: Exact shared corpus guest regression
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD^{tree}
+          test "$(git hash-object tests/fixtures/counted-parse-depth-v1.json)" = f9aa4c8cbb41f331b335eb2e6b630e3952a3d0bf
+          test "$(git hash-object tests/fixtures/counted-dynamic-overflow-v1.json)" = 1f73cb02e43689242e33a44667e499cf862fea8f
+          test "$(git hash-object tests/fixtures/counted-generated-overflow-v1.json)" = 6339ea7778ae00e1ff3e43e5f163750310f5ec74
+          mvn -B -ntp '-Dtest=CountedParseDepthGuestTest,CountedDynamicOverflowGuestTest,CountedGeneratedOverflowGuestTest' -Dsurefire.failIfNoSpecifiedTests=true test | tee "$RUNNER_TEMP/out"
+          for pair in COUNTED_PARSE_DEPTH_PASS:6 COUNTED_DYNAMIC_OVERFLOW_PASS:11 COUNTED_GENERATED_OVERFLOW_PASS:6; do
+            test "$(grep -c "^${pair%:*} " "$RUNNER_TEMP/out")" = "${pair#*:}"
+          done

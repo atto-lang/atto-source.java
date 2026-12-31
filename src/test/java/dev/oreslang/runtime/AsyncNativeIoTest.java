@@ -24,6 +24,26 @@ class AsyncNativeIoTest {
         return output.toString();
     }
 
+    @Test void retirementHooksCannotJoinTheirOwnWorkerOrCloseTheContext() throws Exception {
+        try (var io = new AsyncNativeIo(2)) {
+            for (boolean control : new boolean[]{false, true}) {
+                var observed = new CompletableFuture<Throwable>();
+                Runnable hook = () -> {
+                    try { io.close(); observed.complete(null); }
+                    catch (Throwable failure) { observed.complete(failure); }
+                };
+                var work = control
+                        ? io.submitControlWithRetirementHook("control-tail", () -> 7, hook)
+                        : io.submitWithRetirementHook("data-tail", () -> 7, hook);
+                assertEquals(7, work.get(5, TimeUnit.SECONDS));
+                var failure = assertInstanceOf(IllegalStateException.class,
+                        observed.get(5, TimeUnit.SECONDS));
+                assertTrue(failure.getMessage().contains("worker cannot join its own physical retirement"));
+                assertEquals(42, io.submit("still-open", () -> 42).get(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     @Test void filesystemAwaitsReturnValuesAndPropagatePermissionFailures() throws Exception {
         String path = root.resolve("item.txt").toString();
         String output = run("""
@@ -845,6 +865,39 @@ class AsyncNativeIoTest {
             releaseSubscriber.countDown();
             io.close();
         }
+    }
+
+    @Test void discardedSubscriberCannotJoinItsOwnNotification() throws Exception {
+        var io = new AsyncNativeIo(2, 1, 1);
+        var started = new CountDownLatch(1);
+        var result = new CompletableFuture<Throwable>();
+        var closed = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            io.register(closed::incrementAndGet);
+            var running = io.submit("held-for-discard", () -> {
+                started.countDown();
+                new CountDownLatch(1).await();
+                return 1;
+            });
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            var queued = io.submit("discarded", () -> {
+                throw new AssertionError("queued work executed");
+            });
+            queued.whenCompleteRuntime((value, failure) -> {
+                try { io.close(); result.complete(null); }
+                catch (Throwable problem) { result.complete(problem); }
+            });
+            io.requestShutdown();
+            var problem = assertInstanceOf(IllegalStateException.class,
+                    result.get(5, TimeUnit.SECONDS));
+            assertTrue(problem.getMessage().contains("worker cannot join its own physical retirement"));
+            assertEquals(0, closed.get());
+            assertInstanceOf(RejectedExecutionException.class,
+                    assertThrows(ExecutionException.class, () -> queued.get(2, TimeUnit.SECONDS)).getCause());
+            assertThrows(ExecutionException.class, () -> running.get(2, TimeUnit.SECONDS));
+            io.close();
+            assertEquals(1, closed.get());
+        } finally { io.close(); }
     }
 
     @Test void resourceRegisteredAfterVerifiedRetirementRemainsCallerOwned()
