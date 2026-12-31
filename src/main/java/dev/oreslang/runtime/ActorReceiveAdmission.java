@@ -74,6 +74,35 @@ public final class ActorReceiveAdmission implements AutoCloseable {
      * a transient carrier unwind. Call only after terminal physical retirement.
      */
     public final class Permit implements AutoCloseable {
+        private Wake pending;
+        private boolean claimed;
+
+        Wake suspend(long generation, long sequence) {
+            synchronized (ActorReceiveAdmission.this) {
+                if (retired || pending != null) throw new IllegalStateException("invalid receive suspension");
+                claimed = false;
+                return pending = new Wake(generation, sequence);
+            }
+        }
+
+        // Claim before reserving a continuation slot. Consume again on the
+        // owning carrier so a queued callback cannot settle replacement mail.
+        boolean claim(Wake wake) {
+            synchronized (ActorReceiveAdmission.this) {
+                if (retired || pending == null || pending != wake || claimed) return false;
+                claimed = true;
+                return true;
+            }
+        }
+
+        boolean consume(Wake wake) {
+            synchronized (ActorReceiveAdmission.this) {
+                if (retired || pending == null || pending != wake || !claimed) return false;
+                pending = null;
+                return true;
+            }
+        }
+
         private final long ticket;
         private boolean retired;
 
@@ -89,8 +118,20 @@ public final class ActorReceiveAdmission implements AutoCloseable {
             synchronized (ActorReceiveAdmission.this) {
                 if (retired) return;
                 retired = true;
+                pending = null;
                 active.remove(this);
             }
+        }
+    }
+
+    // Identity comparison is intentional. A borrowed producer must never
+    // retain the permit, actor, admission ledger or heap through this token.
+    static final class Wake {
+        final long generation;
+        final long sequence;
+        private Wake(long generation, long sequence) {
+            this.generation = generation;
+            this.sequence = sequence;
         }
     }
 

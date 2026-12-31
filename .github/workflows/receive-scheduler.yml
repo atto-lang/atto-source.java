@@ -1,0 +1,32 @@
+name: Receive scheduler and mailbox integration
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorReceiveAdmission.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/ReceiveFrames.java'
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - 'src/test/java/dev/oreslang/runtime/ReceiveSchedulerTest.java'
+      - '.github/workflows/receive-scheduler.yml'
+permissions:
+  contents: read
+jobs:
+  scheduler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run against the complete runtime
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mvn -B -ntp -Dtest=dev.oreslang.runtime.ReceiveSchedulerTest -DfailIfNoTests=true test
+          report=target/surefire-reports/dev.oreslang.runtime.ReceiveSchedulerTest.txt
+          grep -E 'Tests run: [1-9][0-9]+, Failures: 0, Errors: 0, Skipped: 0' "$report"
