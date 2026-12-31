@@ -115,4 +115,16 @@ class OwnedBindingUpdateTest {
                 }
                 """));
     }
+
+    @Test void anElementReadDoesNotHandOverTheStoredObject() {
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(BOX + """
+                pub fnc main(): int {
+                  val boxes = new Array<Box>();
+                  boxes.push(make(1));
+                  let Box box = make(0);
+                  set box <- boxes.get(0);
+                  return box.value;
+                }
+                """));
+    }
 }
