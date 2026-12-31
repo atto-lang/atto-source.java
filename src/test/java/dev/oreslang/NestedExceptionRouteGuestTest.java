@@ -144,6 +144,36 @@ final class NestedExceptionRouteGuestTest {
         }
     }
 
+    @Test
+    void explicitlyRethrownTypedUnwrapErrorSettlesAsyncTrapAfterCleanup() throws Exception {
+        String program = """
+                async fnc ready(): int { rt cooperate; return 1; }
+                async trap fnc reroute(bool pause): int {
+                  defer stdio.stdout.write("D|");
+                  if pause then
+                    val n = await ready();
+                  fi
+                  try {
+                    val Option<int> missing = None;
+                    return missing.unwrap();
+                  } catch (err) {
+                    val Error typed = err as Error;
+                    stdio.stdout.write("C|");
+                    throw typed;
+                  }
+                }
+                pub async fnc main(): void {
+                  val Result<int, Error> first = await reroute(false);
+                  stdio.stdout.write(first.is_err());
+                  stdio.stdout.write("|");
+                  val Result<int, Error> second = await reroute(true);
+                  stdio.stdout.write(second.is_err());
+                  return;
+                }
+                """;
+        assertEquals("C|D|true|C|D|true", run(program));
+    }
+
     private static String run(String program) throws Exception {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program));
         ByteArrayOutputStream output = new ByteArrayOutputStream();
