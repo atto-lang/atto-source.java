@@ -8,6 +8,7 @@ on:
       - 'src/main/java/dev/oreslang/ast/Ast.java'
       - 'src/test/java/dev/oreslang/NamespaceActorHeaderAdmissionTest.java'
       - 'src/test/java/dev/oreslang/CrossFileActorReceiverBindingTest.java'
+      - 'src/test/java/dev/oreslang/NamespaceActorReceiverSecurityTest.java'
       - 'src/test/java/dev/oreslang/ActorReceiverBinderTest.java'
       - 'src/test/java/dev/oreslang/ExternalActorReceiverAstAdmissionTest.java'
       - 'contracts/cross-file-actor-mtd-v1/**'
@@ -63,7 +64,7 @@ jobs:
           set -euo pipefail
           java -version
           mvn -version
-          mvn -B -ntp -Dtest=NamespaceActorHeaderAdmissionTest,CrossFileActorReceiverBindingTest,ActorReceiverBinderTest,ExternalActorReceiverAstAdmissionTest -DfailIfNoTests=true test
+          mvn -B -ntp -Dtest=NamespaceActorHeaderAdmissionTest,CrossFileActorReceiverBindingTest,NamespaceActorReceiverSecurityTest,ActorReceiverBinderTest,ExternalActorReceiverAstAdmissionTest -DfailIfNoTests=true test
 
       - name: Verify real unskipped Surefire evidence
         shell: bash
@@ -72,6 +73,7 @@ jobs:
           for suite in \
               NamespaceActorHeaderAdmissionTest \
               CrossFileActorReceiverBindingTest \
+              NamespaceActorReceiverSecurityTest \
               ActorReceiverBinderTest \
               ExternalActorReceiverAstAdmissionTest; do
             report="target/surefire-reports/TEST-dev.oreslang.${suite}.xml"
