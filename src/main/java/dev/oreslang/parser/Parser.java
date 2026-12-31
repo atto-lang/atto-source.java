@@ -3403,6 +3403,7 @@ public final class Parser {
         // state-loan capability. SealedActorState lowers it at admission.
         List<Ast.ProtectedStateField> sealedStateFields = new ArrayList<>();
         boolean declaredSealedState = false;
+        List<String> initInts = new ArrayList<>();
         Token machineStart = null;
         FlatActorMachine machine = null;
         int requestConcurrency = 1;
@@ -3429,6 +3430,27 @@ public final class Parser {
                     throw error(peek(), "E_MACHINE_GRAPH: duplicate state machine");
                 machineStart = peek();
                 machine = parseFlatActorMachine();
+                continue;
+            }
+            if (isContextualIdentifier("init") && checkNext(LBRACE)) {
+                if (!initInts.isEmpty() || !annotations.isEmpty() || mods.visibilitySeen || mods.async
+                        || mods.suspends || mods.generator || mods.isStatic || mods.isAbstract
+                        || mods.shared || mods.untrusted || mods.structural || mods.nonLexical || mods.trapped)
+                    throw error(peek(), "E_INIT_SCHEMA: duplicate or modified init schema");
+                advance();
+                consume(LBRACE, "expected '{' after init");
+                while (!check(RBRACE) && !check(EOF)) {
+                    if (initInts.size() >= 256) throw error(peek(), "E_SPAWN_OPTION_LIMIT");
+                    if (!isContextualIdentifier("int"))
+                        throw error(peek(), "E_INIT_TYPE: only int startup fields are supported");
+                    advance();
+                    String field = consume(IDENT, "expected init field").lexeme();
+                    if (initInts.contains(field)) throw error(previous(), "E_INIT_DUPLICATE: " + field);
+                    initInts.add(field);
+                    consume(SEMICOLON, "expected ';' after init field");
+                }
+                consume(RBRACE, "unterminated init schema");
+                if (initInts.isEmpty()) throw error(previous(), "E_INIT_SCHEMA: empty declaration");
                 continue;
             }
             if (isContextualIdentifier("state") && checkNext(LBRACE)) {
@@ -3688,6 +3710,15 @@ public final class Parser {
         consume(terminator, braceStyle
                 ? "expected '}' to close actor " + name
                 : "expected 'end' to close actor " + name);
+        if (methods.stream().anyMatch(m -> m.name().equals("take_init")))
+            throw error(previous(), "E_INIT_TAKE: take_init is reserved for actor startup");
+        if (!initInts.isEmpty()) {
+            if (!parents.isEmpty() || !generics.isEmpty() || prefix.transport() != Ast.ActorTransport.GENERIC
+                    || actorKind == Ast.ActorKind.UNTRUSTED)
+                throw error(previous(), "E_INIT_SCHEMA: unsupported actor profile");
+            if (methods.stream().filter(m -> m.name().equals("on_start")).count() != 1)
+                throw error(previous(), "E_INIT_SCHEMA: expected one on_start");
+        }
         if (prefix.serial() && (requestConcurrency != 1 || messageConcurrency != 1)) {
             throw error(previous(), "serial actors require requestConcurrency = 1 and messageConcurrency = 1");
         }
@@ -3703,7 +3734,7 @@ public final class Parser {
                 name, visibility, isAbstract, actorKind, generics, parents, interfaces, fields, null, methods,
                 new Ast.ActorConcurrency(prefix.transport(), requestConcurrency, messageConcurrency,
                         prefix.serial()),
-                sealedStateFields, new Ast.ActorMessageContract(receives, sends));
+                sealedStateFields, new Ast.ActorMessageContract(receives, sends, initInts));
     }
 
     private void validateActorFieldModifiers(Modifiers modifiers) {
@@ -13374,8 +13405,18 @@ public final class Parser {
             if (isContextualIdentifier("with") && checkNext(LBRACE)) {
                 Token site = peek();
                 var options = parseGroupedSpawnOptions();
-                if (options.groups().stream().anyMatch(group -> !group.entries().isEmpty())) {
-                    throw error(site, "E_SPAWN_OPTIONS_UNSUPPORTED: grouped actor spawn requires typed initialization, resource admission and runtime lowering");
+                List<Ast.ObjectField> fields = new ArrayList<>();
+                for (var group : options.groups()) {
+                    for (var entry : group.entries()) {
+                        if (!(entry instanceof GroupedSpawnOptions.InitEntry<Ast.Expr> init))
+                            throw error(site, "E_SPAWN_OPTIONS_UNSUPPORTED: scheduling and resources require admission");
+                        fields.add(new Ast.ObjectField(init.field(), init.expression(), false));
+                    }
+                }
+                if (!fields.isEmpty()) {
+                    if (!args.isEmpty()) throw error(site, "E_INIT_SCHEMA: positional and named startup data");
+                    return new Ast.RuntimeCallExpr("spawn", List.of(new Ast.NewExpr(type, args),
+                            new Ast.ObjectExpr(fields, Ast.ObjectKind.RECORD, List.of())));
                 }
             }
             // Keep actor creation semantically distinct from ordinary class construction.

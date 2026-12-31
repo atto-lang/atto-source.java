@@ -971,6 +971,8 @@ public final class OresEvalRootNode extends RootNode {
             String protocol = canonicalProtocol(actorTypeName, receive);
             String control = canonicalSharedControl(actorTypeName)
                     + "|java.kind=" + klass.actorKind()
+                    + (klass.actorMessageContract().initInts().isEmpty() ? ""
+                            : "|java.initInts=" + klass.actorMessageContract().initInts())
                     + (klass.actorConcurrency().serialReceive() ? "|java.serial" : "")
                     + (teardown != null ? "|java.tear_down" : "");
             String descriptor = canonicalStateDescriptor(actorTypeName, klass);
@@ -987,6 +989,8 @@ public final class OresEvalRootNode extends RootNode {
         @Override
         public ActorRuntime.CrossBackendImageIds crossBackendImageIds(String actorTypeName) {
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            if (!klass.actorMessageContract().initInts().isEmpty())
+                throw new UnsupportedOperationException("cross-backend startup schema ABI is not defined");
             Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
             if (receive == null || receive.parameters().size() != 1) {
                 throw new IllegalStateException("source actor '" + actorTypeName
@@ -1201,6 +1205,13 @@ public final class OresEvalRootNode extends RootNode {
         public ActorRuntime.ActorOwnedGuestState initializeActor(
                 String actorTypeName,
                 ActorRuntime.ActorContext<Object> actorContext) {
+            return initializeActor(actorTypeName, actorContext, Map.of());
+        }
+
+        @Override
+        public ActorRuntime.ActorOwnedGuestState initializeActor(
+                String actorTypeName, ActorRuntime.ActorContext<Object> actorContext,
+                Map<String, Long> inputs) {
             Objects.requireNonNull(actorContext, "actorContext");
             SharedCodeImageStore.CodeImage image =
                     actorContext.codeImage().orElseThrow(
@@ -1213,6 +1224,8 @@ public final class OresEvalRootNode extends RootNode {
 
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
             requireSupportedActorExecutionPolicy(klass);
+            if (!inputs.keySet().equals(java.util.Set.copyOf(klass.actorMessageContract().initInts())))
+                throw new IllegalArgumentException("E_INIT_SCHEMA: startup fields do not match actor");
             ActorRuntime.ActorKind expectedKind = switch (klass.actorKind()) {
                 case NONE -> throw new IllegalArgumentException(
                         "source spawn target '" + actorTypeName + "' is not an actor");
@@ -1257,7 +1270,7 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalStateException(
                             "actor on_start cannot suspend; startup must finish before ready settles");
                 }
-                executeActorStartup(object, startup);
+                executeActorLifecycleMethod(object, startup, "on_start", inputs);
             }
 
             for (Map.Entry<String, Object> field : fields.entrySet()) {
@@ -1356,7 +1369,7 @@ public final class OresEvalRootNode extends RootNode {
             // Deliberately bypass ordinary method lookup/call: actor tear_down
             // is not callable by guest source and can only enter from the
             // runtime's once-only lifecycle turn.
-            executeActorLifecycleMethod(state.object(), teardown, "tear_down");
+            executeActorLifecycleMethod(state.object(), teardown, "tear_down", Map.of());
         }
 
         /**
@@ -1396,18 +1409,23 @@ public final class OresEvalRootNode extends RootNode {
             return klass;
         }
 
-        private void executeActorStartup(OresObject object, Ast.MethodDecl startup) {
-            executeActorLifecycleMethod(object, startup, "on_start");
-        }
-
         private void executeActorLifecycleMethod(
-                OresObject object, Ast.MethodDecl method, String hook) {
+                OresObject object, Ast.MethodDecl method, String hook, Map<String, Long> inputs) {
             Env env = new Env(null, false, declaringClass(method), object);
             env.instanceMethodOwner = declaringClass(method);
             env.define("self", object, Ast.BindingKind.VAL);
             bindCallableArguments(env, method.parameters(), List.of(), "actor " + hook);
+            List<Ast.Stmt> body = method.body();
+            if (!inputs.isEmpty()) {
+                Ast.BindingStmt take = Ast.ActorMessageContract.startupBinding(method);
+                var fields = new LinkedHashMap<String, Object>();
+                for (String key : declaringClass(method).actorMessageContract().initInts())
+                    fields.put(key, inputs.get(key));
+                env.define(take.name(), new ReadonlyRecordValue(fields), take.kind());
+                body = body.subList(1, body.size());
+            }
             try {
-                executeBlock(method.body(), env);
+                executeBlock(body, env);
             } catch (ReturnSignal signal) {
                 if (signal.value != null) {
                     throw new IllegalStateException(
@@ -11519,7 +11537,7 @@ public final class OresEvalRootNode extends RootNode {
                     return checkedRefinement(runtime, eval(runtime.arguments().getFirst(), env));
                 }
                 if (runtime.operation().equals("spawn")) {
-                    if (runtime.arguments().size() != 1
+                    if (runtime.arguments().isEmpty() || runtime.arguments().size() > 2
                             || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
                         throw new IllegalStateException(
                                 "internal spawn intrinsic requires exactly one actor target");
@@ -11539,6 +11557,24 @@ public final class OresEvalRootNode extends RootNode {
                                 case SHARED -> ActorRuntime.ActorKind.SHARED;
                                 case UNTRUSTED -> ActorRuntime.ActorKind.UNTRUSTED;
                             };
+                    var schema = actorClass.actorMessageContract().initInts();
+                    if (runtime.arguments().size() == 2) {
+                        if (!(runtime.arguments().getLast() instanceof Ast.ObjectExpr init)
+                                || !init.structuralRecord() || schema.size() != init.fields().size())
+                            throw new IllegalArgumentException("E_INIT_SCHEMA: invalid payload");
+                        Map<String, Long> inputs = new LinkedHashMap<>();
+                        for (Ast.ObjectField field : init.fields()) {
+                            if (field.spread() || !schema.contains(field.name()))
+                                throw new IllegalArgumentException("E_INIT_UNKNOWN: " + field.name());
+                            Object value = eval(field.value(), env);
+                            if (!(value instanceof Long || value instanceof Integer))
+                                throw new IllegalArgumentException("E_INIT_TYPE: " + field.name());
+                            inputs.put(field.name(), ((Number) value).longValue());
+                        }
+                        return context.actors().spawnInitializedActor(
+                                runtimeKind, this, created.type().name(), inputs);
+                    }
+                    if (!schema.isEmpty()) throw new IllegalArgumentException("E_INIT_MISSING: " + schema);
                     return context.actors().spawnCodeActor(
                             runtimeKind,
                             this,

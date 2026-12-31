@@ -2587,12 +2587,22 @@ public final class OwnershipChecker {
                 return new ValueInfo(Ast.TypeRef.simple("int"), ValueKind.COPY, null);
             }
             if (runtime.operation().equals("spawn")) {
-                if (runtime.arguments().size() != 1
+                if (runtime.arguments().isEmpty() || runtime.arguments().size() > 2
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
                     throw error(E_ARITY, "internal spawn intrinsic requires exactly one actor target");
                 }
                 if (!created.arguments().isEmpty()) {
                     throw error(E_UNSUPPORTED, "actor spawn arguments are not enabled; initialize actor-local state with fields and on_start()");
+                }
+                if (runtime.arguments().size() == 2) {
+                    checkSuspensionBorrows(scope, "spawn with init");
+                    if (!(runtime.arguments().getLast() instanceof Ast.ObjectExpr init))
+                        throw error(E_UNSUPPORTED, "expected typed spawn init");
+                    for (Ast.ObjectField field : init.fields()) {
+                        ValueInfo value = checkExpr(field.value(), scope, false);
+                        if (isBorrowValue(value) || containsMutexGuardType(value.type))
+                            throw error(E_BORROW, "startup data cannot carry a borrow or guard");
+                    }
                 }
                 return new ValueInfo(
                         new Ast.TypeRef(
