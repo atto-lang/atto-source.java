@@ -46,6 +46,7 @@ public final class ChannelRuntime {
     static final int MAX_PENDING_SELECT_ARM_REGISTRATIONS = 4_096;
     /** Global retained descriptor count. Only accessed under COORDINATOR. */
     private static int activeArmRegistrations;
+    private static final java.util.Map<SelectRegistration,Exception> createdAt = new java.util.IdentityHashMap<>();
     private static long nextTicket;
 
     /** Runtime-only, single-operation, thread-confined publication owner.
@@ -1907,6 +1908,10 @@ public final class ChannelRuntime {
         // invocations observe all earlier committed rotations.
         selection.order = selection.set.initialOrder(selection.policy);
         selection.registered = true;
+        if (selection.set.cases.size() == 256 && !ACTIVE.isEmpty() && ACTIVE.size() < 4) {
+            for(var old : ACTIVE) if (old.set.cases.size() < 256) createdAt.get(old).printStackTrace();
+        }
+        createdAt.put(selection, new Exception("QUOTA_CREATOR " + selection.set.cases.size()));
         ACTIVE.add(selection);
 
         for (int index : selection.order) {
@@ -1928,6 +1933,7 @@ public final class ChannelRuntime {
             SelectRegistration selection, List<Runnable> completions) {
         if (!selection.registered) return;
         selection.registered = false;
+        createdAt.remove(selection);
         ACTIVE.remove(selection);
         if (activeArmRegistrations < selection.registrations.size()) {
             throw new IllegalStateException("select arm registration accounting underflow");

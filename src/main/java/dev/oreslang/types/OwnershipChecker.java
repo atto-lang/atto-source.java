@@ -904,15 +904,6 @@ public final class OwnershipChecker {
         scope.define("arguments", arguments);
     }
 
-    /**
-     * Implicit argument borrowing (atto-spec implicit-argument-borrow-v1):
-     * an ordinary, non-Copy class-typed function/method parameter `Foo f` is
-     * non-owning. It is checked as an exclusive incoming loan, so the callee
-     * may read and mutate the referent but cannot move, return or retain it,
-     * and the caller's owner stays valid after the call. Constructors, actor
-     * types, generics, structural and already-borrowed parameters keep their
-     * declared ownership.
-     */
     /** A dispatcher may use a checked inferred read-only self or explicit read-only self. */
     static boolean readonlyDispatcherReceiver(Ast.MethodDecl method) {
         return !AnnotationExpander.isGeneratedFromJsonSetter(method)
@@ -1050,20 +1041,6 @@ public final class OwnershipChecker {
             implicitBorrowDeclared.put(candidate.getKey(), candidate.getKey());
             implicitBorrow(candidate.getKey(), candidate.getValue());
         }
-        // Fixed point: a parameter passed on to an owned formal is itself
-        // consumed, so it is owned too. Demotion is monotone, so this ends.
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (Map.Entry<Ast.Param, List<Ast.Stmt>> candidate : candidates) {
-                Ast.Param param = candidate.getKey();
-                if (implicitBorrowParams.containsKey(param)
-                        && passesToOwnedFormal(candidate.getValue(), param.name())) {
-                    implicitBorrowParams.remove(param);
-                    changed = true;
-                }
-            }
-        }
         // Install only exact formal identities mapped by the linker. Do not
         // let unrelated equal-looking local signatures opt into this proof.
         for (var klass : linkedClassLayouts) {
@@ -1131,47 +1108,10 @@ public final class OwnershipChecker {
         return found;
     }
 
-    /** True when local {@code name} is passed directly to an owned formal of a known function. */
-    private boolean passesToOwnedFormal(Object node, String name) {
-        if (node instanceof Ast.CallExpr call && call.callee() instanceof Ast.NameExpr callee) {
-            Ast.FunctionDecl fn = findFunction(callee.name(), call.arguments().size());
-            if (fn != null) {
-                for (int i = 0; i < call.arguments().size() && i < fn.parameters().size(); i++) {
-                    if (!isName(call.arguments().get(i), name)) continue;
-                    Ast.Param formal = fn.parameters().get(i);
-                    if (formal.consuming()) return true;
-                    Ast.TypeRef type = formal.type();
-                    if (type != null && !type.isBorrow() && !formal.structural()
-                            && findClass(type.name()) != null && !isCopyType(type)
-                            && !implicitBorrowParams.containsKey(formal)) return true;
-                }
-            }
-        }
-        if (node instanceof Ast.LambdaExpr) return false;
-        if (node instanceof java.util.Collection<?> items) {
-            for (Object item : items) if (passesToOwnedFormal(item, name)) return true;
-            return false;
-        }
-        if (node instanceof Record record) {
-            for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
-                Class<?> type = component.getType();
-                if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
-                try {
-                    if (passesToOwnedFormal(component.getAccessor().invoke(record), name)) return true;
-                } catch (ReflectiveOperationException ignored) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     /**
-     * Implicit argument borrowing (atto-spec implicit-argument-borrow-v1): an
-     * ordinary non-Copy class formal `Foo f` of a synchronous fnc/method is a
-     * non-owning loan. It is exclusive only when the body writes through `f`
-     * (or calls a field-mutating method on it); otherwise shared. The callee
-     * cannot move, return or retain it; `take! Foo f` declares an owned formal.
+     * Ordinary synchronous class formals are read loans. A transfer or
+     * write in the body must be checked against that declared authority.
+     * Only explicit consuming formals grant ownership to the callee.
      */
     private void implicitBorrow(Ast.Param param, List<Ast.Stmt> body) {
         Ast.TypeRef type = param.type();
@@ -1188,16 +1128,8 @@ public final class OwnershipChecker {
                 || type.isTupleType() || type.inferArguments()) return;
         Ast.ClassDecl klass = findClass(type.name());
         if (klass == null || klass.actorKind() != Ast.ActorKind.NONE || isCopyType(type)) return;
-        // A loan cannot be held across a suspension point: a body that awaits,
-        // selects or performs channel I/O keeps its formals owned.
-        if (containsSuspension(body)) return;
-        // A body that explicitly takes ownership (take!/rt take, return, store,
-        // destructure, aggregate element) declares an owned formal.
-        if (consumesName(body, param.name())) return;
-        boolean mutable = mutatesThrough(body, param.name(), klass);
-        // Keyed by declaration identity; see effectiveParam for re-created Params.
         implicitBorrowParams.put(param,
-                new Ast.Param(Ast.TypeRef.borrowed(type, mutable), param.name(), false, false));
+                new Ast.Param(Ast.TypeRef.borrowed(type, false), param.name(), false, false));
     }
 
     private boolean isReadOnlyArrayFormal(Ast.TypeRef type, String name, List<Ast.Stmt> body) {
@@ -1278,118 +1210,8 @@ public final class OwnershipChecker {
         return false;
     }
 
-    /** True when {@code node} explicitly transfers ownership of local {@code name}. */
-    private static boolean consumesName(Object node, String name) {
-        if (node instanceof Ast.RuntimeCallExpr runtime
-                && (runtime.operation().equals("take") || runtime.operation().equals("share")
-                        || runtime.operation().equals("copy"))
-                && runtime.arguments().size() == 1 && isName(runtime.arguments().getFirst(), name)) return true;
-        if (node instanceof Ast.ReturnStmt returned && isName(returned.value(), name)) return true;
-        // Returning a loan of the parameter needs a lifetime proof: keep it owned so
-        // the existing "borrow cannot outlive its owner" rule applies.
-        if (node instanceof Ast.ReturnStmt returned
-                && ((returned.value() instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow")
-                        && loan.arguments().size() == 1 && isName(loan.arguments().getFirst(), name))
-                    || (returned.value() instanceof Ast.UnaryExpr unary && unary.operator().startsWith("&")
-                        && isName(unary.operand(), name)))) return true;
-        if (node instanceof Ast.YieldStmt yielded && isName(yielded.value(), name)) return true;
-        // A constructor stores its arguments: passing the parameter to `new T(...)` consumes it.
-        if (node instanceof Ast.NewExpr created && created.arguments().stream().anyMatch(a -> isName(a, name))) return true;
-        // A checked cast produces an owned value of the target type: keep the parameter owned.
-        if (node instanceof Ast.CastExpr cast && isName(cast.value(), name)) return true;
-        // Pattern binders over the parameter create aliases whose lifetime cannot be
-        // related to an incoming loan yet: keep such parameters owned.
-        if (node instanceof Ast.TypeTestExpr test && test.binding() != null && isName(test.value(), name)) return true;
-        if (node instanceof Ast.PatternTestExpr test && isName(test.value(), name)) return true;
-        if (node instanceof Ast.MatchStmt matched && isName(matched.subject(), name)
-                && matched.arms().stream().anyMatch(arm -> bindsName(arm.pattern()))) return true;
-        if (node instanceof Ast.MatchExpr matched && isName(matched.subject(), name)
-                && matched.arms().stream().anyMatch(arm -> bindsName(arm.pattern()))) return true;
-        if (node instanceof Ast.BindingStmt binding && isName(binding.initializer(), name)) return true;
-        if (node instanceof Ast.AssignExpr assign && isName(assign.value(), name)) return true;
-        if (node instanceof Ast.DestructureStmt) {
-            for (java.lang.reflect.RecordComponent component : node.getClass().getRecordComponents()) {
-                try {
-                    if (isName(component.getAccessor().invoke(node), name)) return true;
-                } catch (ReflectiveOperationException ignored) {
-                    return true;
-                }
-            }
-        }
-        if (node instanceof Ast.TupleExpr tuple && tuple.elements().stream().anyMatch(e -> isName(e, name))) return true;
-        if (node instanceof Ast.ListExpr array && array.elements().stream().anyMatch(e -> isName(e, name))) return true;
-        if (node instanceof Ast.ObjectExpr object
-                && object.fields().stream().anyMatch(f -> isName(f.value(), name))) return true;
-        if (node instanceof Ast.LambdaExpr) return false;
-        if (node instanceof java.util.Collection<?> items) {
-            for (Object item : items) if (consumesName(item, name)) return true;
-            return false;
-        }
-        if (node instanceof Record record) {
-            for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
-                Class<?> type = component.getType();
-                if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
-                try {
-                    if (consumesName(component.getAccessor().invoke(record), name)) return true;
-                } catch (ReflectiveOperationException ignored) {
-                    return true; // unknown shape: keep the declared (owned) formal
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean bindsName(Ast.Pattern pattern) {
-        if (pattern instanceof Ast.WildcardPattern || pattern instanceof Ast.LiteralPattern) return false;
-        if (pattern instanceof Ast.TypePattern typed) return typed.binding() != null;
-        if (pattern instanceof Ast.ConstructorPattern constructor) {
-            return constructor.arguments().stream().anyMatch(OwnershipChecker::bindsName);
-        }
-        return true; // binding, structural, tuple, record and sequence patterns bind
-    }
-
     private static boolean isName(Object expression, String name) {
         return expression instanceof Ast.NameExpr reference && reference.name().equals(name);
-    }
-
-    /** True when {@code node} writes through local {@code name} of class {@code klass}. */
-    private static boolean mutatesThrough(Object node, String name, Ast.ClassDecl klass) {
-        if (node instanceof Ast.AssignExpr assign && rootedAt(assign.target(), name)
-                && !(assign.target() instanceof Ast.NameExpr)) return true;
-        if (node instanceof Ast.UnaryExpr unary && unary.operator().equals("&mut")
-                && rootedAt(unary.operand(), name)) return true;
-        if (node instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
-                && member.receiver() instanceof Ast.NameExpr receiver && receiver.name().equals(name)) {
-            for (Ast.MethodDecl method : klass.methods()) {
-                if (method.name().equals(member.member()) && assignsSelfField(method.body())) return true;
-            }
-        }
-        if (node instanceof java.util.Collection<?> items) {
-            for (Object item : items) if (mutatesThrough(item, name, klass)) return true;
-            return false;
-        }
-        if (node instanceof Record record) {
-            for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
-                Class<?> type = component.getType();
-                if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
-                try {
-                    if (mutatesThrough(component.getAccessor().invoke(record), name, klass)) return true;
-                } catch (ReflectiveOperationException ignored) {
-                    return true; // unknown shape: fail closed toward the exclusive loan
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean rootedAt(Ast.Expr place, String name) {
-        Ast.Expr current = place;
-        while (true) {
-            if (current instanceof Ast.NameExpr root) return root.name().equals(name);
-            if (current instanceof Ast.MemberExpr member) current = member.receiver();
-            else if (current instanceof Ast.IndexExpr index) current = index.receiver();
-            else return false;
-        }
     }
 
     private VarState stateForParam(Ast.Param param) {
@@ -1841,6 +1663,10 @@ public final class OwnershipChecker {
                 if (returned.type != null && !returned.type.isBorrow()
                         && containsBorrowType(returned.type)) {
                     throw error(E_LIFETIME, "cannot return a nested borrowed reference without an explicit container lifetime");
+                }
+                if (isBorrowValue(returned) && returnType != null && !returnType.isBorrow()
+                        && returned.borrowSource != null && isIncomingBorrow(ownershipRoot(returned.borrowSource))) {
+                    throw error(E_BORROW, "cannot return an incoming loan as an owned result");
                 }
                 validateReturnedBorrow(ret.value(), returned);
                 if (loanV3 != null && loanV3.active()) {

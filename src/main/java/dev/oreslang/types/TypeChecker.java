@@ -4485,6 +4485,11 @@ public final class TypeChecker {
                 throw new IllegalArgumentException("lexical telemetry span cannot escape via return");
             }
             requireReadonlyCapabilityPreserved(actual, expectedReturn, "return value");
+            if (actual instanceof Borrow loan && loan.target().equals(expectedReturn)
+                    && !assignable(actual, expectedReturn)) {
+                throw new IllegalArgumentException(
+                        "Atto ownership error: E_BORROW: cannot return a borrowed value as an owned result");
+            }
             requireAssignable(actual, expectedReturn, "return value");
             if (strictAttoEquality && ret.value() != null && strictCallableReturnSource != null) {
                 requireStrictNumericSourceAssignment(

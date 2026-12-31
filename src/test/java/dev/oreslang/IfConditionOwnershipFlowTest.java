@@ -40,8 +40,8 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void consumingPredicatePoisonsItsElseSuccessor() {
         rejectsMoved("""
-                fnc broken(Resource resource): int {
-                  if consuming_predicate(resource) then
+                fnc broken(take! Resource resource): int {
+                  if consuming_predicate(take! resource) then
                     return 1;
                   else
                     return resource.id;
@@ -53,8 +53,8 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void consumingPredicatePoisonsImplicitFalseSuccessor() {
         rejectsMoved("""
-                fnc broken(Resource resource): int {
-                  if consuming_predicate(resource) then
+                fnc broken(take! Resource resource): int {
+                  if consuming_predicate(take! resource) then
                     return 1;
                   fi
                   return resource.id;
@@ -65,8 +65,8 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void consumingPredicateCannotBeRecoveredByNestedElseIf() {
         rejectsMoved("""
-                fnc broken(Resource resource, bool condition): int {
-                  if consuming_predicate(resource) then
+                fnc broken(take! Resource resource, bool condition): int {
+                  if consuming_predicate(take! resource) then
                     return 1;
                   else
                     if condition then
@@ -82,7 +82,7 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void immutableBorrowingPredicateDoesNotConsumeOwner() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(DEFINITIONS + """
-                fnc safe(Resource resource): int {
+                fnc safe(take! Resource resource): int {
                   if borrowing_predicate(rt borrow resource) then
                     return resource.id;
                   fi
@@ -94,9 +94,9 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void returningTrueArmMoveDoesNotPoisonIndependentFalseArm() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(DEFINITIONS + """
-                fnc safe(Resource resource, bool early): int {
+                fnc safe(take! Resource resource, bool early): int {
                   if early then
-                    let bool result = consuming_predicate(resource);
+                    let bool result = consuming_predicate(take! resource);
                     return 1;
                   fi
                   return resource.id;
@@ -107,8 +107,8 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void repeatingForPredicateMayNotConsumeAnOuterOwner() {
         String source = DEFINITIONS + """
-                fnc broken(Resource resource): void {
-                  for (const int counter = 0; consuming_predicate(resource); ) {
+                fnc broken(take! Resource resource): void {
+                  for (const int counter = 0; consuming_predicate(take! resource); ) {
                     stdio.println("next iteration");
                   }
                   return;
@@ -127,8 +127,8 @@ final class IfConditionOwnershipFlowTest {
     @Test
     void forInitializerCanTransferOuterOwnerExactlyOnce() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(DEFINITIONS + """
-                fnc safe(Resource resource): void {
-                  for (val Resource local = resource; false; ) {
+                fnc safe(take! Resource resource): void {
+                  for (val Resource local = take! resource; false; ) {
                     stdio.println("unreachable");
                   }
                   return;

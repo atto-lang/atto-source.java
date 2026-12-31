@@ -61,13 +61,13 @@ class BorrowReportV1Test {
     }
 
     @Test
-    void inferredOwnedPlainFormalReportsTheSameConsumptionAsTheChecker() {
+    void declaredConsumingFormalReportsTheSameConsumptionAsTheChecker() {
         String report = BorrowReportV1.report(CLASS
                 + "fnc consume(take! C x): int { return x.x; }\n"
-                + "fnc forward(C x): int { return consume(take! x); }\n"
-                + "fnc forwardAgain(C x): int { return forward(x); }\n"
-                + "pub fnc main(): int { val x = new C(); return forwardAgain(x) + x.x; }\n",
-                "inferred-owned.atto", SHA);
+                + "fnc forward(take! C x): int { return consume(take! x); }\n"
+                + "fnc forwardAgain(take! C x): int { return forward(take! x); }\n"
+                + "pub fnc main(): int { val x = new C(); return forwardAgain(take! x) + x.x; }\n",
+                "declared-owned.atto", SHA);
         for (String function : new String[] {"forward", "forwardAgain"}) {
             String forwarding = line(report, function);
             assertTrue(forwarding.contains("\"local\":{\"verdict\":\"accept\",\"code\":null}"), forwarding);
@@ -83,12 +83,12 @@ class BorrowReportV1Test {
     }
 
     @Test
-    void sameSpelledPlainFormalsKeepTheirOwnEffectiveOwnershipContracts() {
+    void sameNamedFormalsKeepTheirOwnDeclaredOwnershipContracts() {
         String report = BorrowReportV1.report(CLASS
                 + "fnc consume(take! C x): int { return x.x; }\n"
-                + "fnc forward(C x): int { return consume(take! x); }\n"
+                + "fnc forward(take! C x): int { return consume(take! x); }\n"
                 + "fnc read(C x): int { return x.x; }\n"
-                + "pub fnc main(): int { val x = new C(); val n = read(x); return n + forward(x); }\n",
+                + "pub fnc main(): int { val x = new C(); val n = read(x); return n + forward(take! x); }\n",
                 "mixed-formals.atto", SHA);
         String read = line(report, "read");
         assertTrue(read.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), read);

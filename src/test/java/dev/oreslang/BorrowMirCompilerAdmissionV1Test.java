@@ -61,7 +61,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc echo(Resource x): Resource { return x; }
+                fnc echo(take! Resource x): Resource { return x; }
                 """;
         var affineReport = OresCompiler.analyzeAffineReturnMirV2(affine);
         assertEquals(new BorrowMirAffineReturnReplayV2.Result(1, 0, 0, 1),
@@ -214,7 +214,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc bad(Resource resource): int {
+                fnc bad(take! Resource resource): int {
                   let Resource moved = rt take resource;
                   return resource.id;
                 }

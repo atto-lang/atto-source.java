@@ -19,7 +19,7 @@ final class BorrowSamePassShadowV0Test {
             define class Resource as
               pub val int id = 7;
             end
-            fnc good(Resource resource): int {
+            fnc good(take! Resource resource): int {
               let Resource moved = rt take resource;
               return moved.id;
             }
@@ -56,7 +56,7 @@ final class BorrowSamePassShadowV0Test {
     @Test
     void laterFunctionFailureDoesNotPublishEarlierSuccessfulMove() {
         String invalid = SIMPLE + """
-                fnc bad(Resource resource): int {
+                fnc bad(take! Resource resource): int {
                   let Resource moved = rt take resource;
                   return resource.id;
                 }
@@ -74,7 +74,7 @@ final class BorrowSamePassShadowV0Test {
     @Test
     void successfulCompleteProgramPublishesSamePassMoves() {
         String accepted = SIMPLE + """
-                fnc also_good(Resource resource): int {
+                fnc also_good(take! Resource resource): int {
                   let Resource moved = rt take resource;
                   return moved.id;
                 }

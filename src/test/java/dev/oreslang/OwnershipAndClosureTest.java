@@ -43,7 +43,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc change(Bar b): void {
+                fnc change(mut Bar b): void {
                   b.foo = "foobar";
                   return;
                 }
@@ -61,12 +61,12 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+    void declaredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
         String declarations = """
                 define class ParityCell as
                   pub let int value = 0;
                 end
-                fnc change(ParityCell cell): void {
+                fnc change(mut ParityCell cell): void {
                   cell.value = 42;
                   return;
                 }
@@ -86,7 +86,7 @@ final class OwnershipAndClosureTest {
                 () -> TypeChecker.check(Parser.parse(bare)));
         assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
                 denied::getMessage);
-        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        assertEquals("42", run(bare.replace("change(cell);", "change(borrow! cell);")));
         String readOnly = declarations + """
                 pub routine main(): void {
                   let ParityCell cell = new ParityCell();
@@ -509,7 +509,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(Bar b): borrow Bar {
+                        fnc bad(take! Bar b): borrow Bar {
                           return rt borrow b;
                         }
                         """)));
