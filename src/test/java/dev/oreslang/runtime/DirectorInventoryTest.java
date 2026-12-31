@@ -117,7 +117,7 @@ final class DirectorInventoryTest {
                 SupervisorStrategy.Restart.PERMANENT, context -> (message, actor) -> { });
     }
 
-    private static Source counterSource(String name, int multiplier) {
+    static Source counterSource(String name, int multiplier) {
         return Source.newBuilder(OresLanguage.ID, """
                 define actor Counter as
                   let int total;

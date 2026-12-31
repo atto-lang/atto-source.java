@@ -12571,14 +12571,7 @@ public final class OresEvalRootNode extends RootNode {
                         return dev.oreslang.runtime.AsyncNioTcp.listenAsync(
                                 context, host, port.intValue());
                     };
-                    case "connect", "connect_blocking" -> (Invokable) args -> {
-                        requireTwo(args, "network." + name);
-                        String host = requireString(args.get(0), "host");
-                        if (!(args.get(1) instanceof Number port)) throw new IllegalArgumentException("port must be an integer");
-                        List<Object> values = List.of(host, port.intValue());
-                        return context.nativeIo().submit(context, dev.oreslang.runtime.RuntimePermissions.Permission.NET,
-                                "network." + name, () -> network.connect(values));
-                    };
+                    case "connect", "connect_blocking" -> (Invokable) network::connect;
                     default -> {
                         network.context().requireCapability(dev.oreslang.runtime.IsolatePolicy.Capability.NETWORK, "network." + name);
                         throw new IllegalArgumentException("unknown network member " + name);
@@ -12789,25 +12782,17 @@ public final class OresEvalRootNode extends RootNode {
                     default -> throw new IllegalArgumentException("unknown async NIO socket member " + name);
                 };
             }
-            if (receiver instanceof NativeIo.TcpConnection socket) {
+            if (receiver instanceof dev.oreslang.runtime.NioLineSocket socket) {
                 return switch (name) {
                     case "read_line", "read_line_blocking" -> (Invokable) args -> {
                         requireZero(args, "socket." + name);
-                        return context.nativeIo().submit(context, dev.oreslang.runtime.RuntimePermissions.Permission.NET,
-                                "socket." + name, () -> {
-                                    String value = socket.readLine();
-                                    return new OptionValue(value != null, value);
-                                });
+                        return socket.readLine(value -> new OptionValue(value != null, value));
                     };
-                    case "write_text", "write_text_blocking" -> (Invokable) args -> {
-                        String value = requireStringArg(args, "socket." + name);
-                        return context.nativeIo().submit(context, dev.oreslang.runtime.RuntimePermissions.Permission.NET,
-                                "socket." + name, () -> { socket.writeText(value); return null; });
-                    };
+                    case "write_text", "write_text_blocking" -> (Invokable) args ->
+                            socket.writeText(requireStringArg(args, "socket." + name));
                     case "close", "close_blocking" -> (Invokable) args -> {
                         requireZero(args, "socket." + name);
-                        return context.nativeIo().submitClose(
-                                context, "socket." + name, () -> { socket.close(); return null; });
+                        return socket.closeAsync();
                     };
                     default -> throw new IllegalArgumentException("unknown network socket member " + name);
                 };
@@ -17945,8 +17930,11 @@ public final class OresEvalRootNode extends RootNode {
             requireTwo(args, "network.connect");
             String host = requireString(args.get(0), "network.connect host");
             Object portValue = args.get(1);
-            if (!(portValue instanceof Number number)) {
-                throw new IllegalArgumentException("network.connect port must be an integer");
+            if (!(portValue instanceof Number number)
+                    || !(number instanceof Long || number instanceof Integer
+                         || number instanceof Short || number instanceof Byte)
+                    || number.longValue() < 1 || number.longValue() > 65535) {
+                throw new IllegalArgumentException("network.connect port must be an integer 1..65535");
             }
             return NativeIo.connect(context, host, number.intValue());
         }
