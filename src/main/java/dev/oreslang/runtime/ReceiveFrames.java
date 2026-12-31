@@ -209,8 +209,10 @@ final class ReceiveFrames<M> {
 
     void retire(long sequence) {
         var frame = live.get(sequence);
-        if (frame == null || !frame.accounted || frame.permit.isRetired())
+        if (frame == null || !frame.accounted)
             throw new IllegalStateException("unaccounted DATA retirement");
+        if (frame.permit.isRetired())
+            throw new IllegalStateException("actor receive completed without a live admission permit");
         frame.permit.close();
         live.remove(sequence);
         if (checkpoint != null && checkpoint.sequence == sequence) clearCheckpoint();

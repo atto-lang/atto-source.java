@@ -7552,10 +7552,11 @@ public final class Parser {
                 // A literal or an operator result is already a fresh value, so
                 // there is no source binding to retire and the ordinary
                 // assignment checks own it. Every other source goes through the
-                // proven independent-value copy!! lane (int/bool only); no
-                // affine or nominal transfer is granted here.
+                // implicit scalar copy lane (int/bool only). It is separate from
+                // a written copy!!, which also accepts immutable strings: no
+                // string, affine or nominal transfer is implied by the arrow.
                 value = isFreshUpdateValue(rhs)
-                        ? rhs : new Ast.RuntimeCallExpr("copy!!", List.of(rhs));
+                        ? rhs : new Ast.RuntimeCallExpr("set_copy", List.of(rhs));
             }
         } else {
             consume(EQUAL, "expected '=' or explicit update operator");
