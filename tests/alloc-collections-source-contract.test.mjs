@@ -42,7 +42,7 @@ test('String stages writes and admits only valid UTF-8 scalars',()=>{
  const s=source('string');
  assert.match(s,/fnc append_encoded_scalar_unchecked\(/);
  assert.doesNotMatch(s,/pub fnc append_encoded_scalar_unchecked/);
- assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(self\.bytes\)/);
+ assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(borrow! self\.bytes\)/);
  assert.match(s,/n > 9223372036854775807 - width/);
  const a=s.indexOf('let mut Array<int> staged = new Array<int>()');
  const b=s.indexOf('append_encoded_scalar_unchecked(borrow! mut staged, scalar)');

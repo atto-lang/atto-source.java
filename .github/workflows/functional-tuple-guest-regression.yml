@@ -36,12 +36,17 @@ jobs:
           test -z "$(git status --porcelain)"
           test "$(git hash-object src/test/resources/atto/functional-tuple/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
           echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
-      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
-        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
           version: '25.3'
           java-version: '25'
-          distribution: 'graalvm'
+          distribution: graalvm
+          cache: maven
+      - name: Verify JDK and Native Image match Truffle
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | grep -F '25.0.4.1'
+          native-image --version | grep -F 'Oracle GraalVM 25.3.4.1'
       - name: JVM guest regression
         run: |
           set -euo pipefail

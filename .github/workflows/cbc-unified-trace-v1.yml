@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/compiler/Cbc*MirV1.java'
       - 'src/test/java/dev/oreslang/compiler/CbcUnifiedTraceV1Probe.java'
+      - 'verification/CbcTreeParityV1.java'
       - '.github/workflows/cbc-unified-trace-v1.yml'
 permissions:
   contents: read
@@ -27,4 +28,12 @@ jobs:
           java -Xmx256m -cp "$RUNNER_TEMP/cbc-trace" dev.oreslang.compiler.CbcUnifiedTraceV1Probe > "$RUNNER_TEMP/cbc.tsv"
           test "$(wc -l < "$RUNNER_TEMP/cbc.tsv")" -eq 5112
           printf '%s  %s\n' 5455f815286f1fb33ef4daf1281502160423df8bcd3f2418b6db3a0e36d32520 "$RUNNER_TEMP/cbc.tsv" | sha256sum -c -
+          git diff --exit-code HEAD --
+      - name: Execute independent tree accounting reference
+        run: |
+          set -euo pipefail
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/tree-parity" verification/CbcTreeParityV1.java
+          timeout 60 java -Xmx256m -cp "$RUNNER_TEMP/tree-parity" CbcTreeParityV1 > "$RUNNER_TEMP/tree-parity.tsv" 2> "$RUNNER_TEMP/tree-parity.log"
+          grep -Fx 'CBC_TREE_PARITY_PASS histories=104976 operations=419904 accepted=133524 denied=286380' "$RUNNER_TEMP/tree-parity.log"
+          printf '%s  %s\n' 15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913 "$RUNNER_TEMP/tree-parity.tsv" | sha256sum -c -
           git diff --exit-code HEAD --

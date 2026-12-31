@@ -16,8 +16,15 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class QueueLeasePortableBoundaryGuestTest {
-    @Test void portableBoundaries() throws Exception {
+    @Test void portableBoundaries(@org.junit.jupiter.api.io.TempDir Path temp) throws Exception {
         Path directory = Path.of("target", "queue-lease-portable");
+        if (!Files.exists(directory)) {
+            directory = temp.resolve("queue-lease-portable");
+            var node = new ProcessBuilder("node", "contracts/queue-delivery-v1/materialize-boundaries.mjs",
+                    directory.toString()).redirectErrorStream(true).start();
+            String log = new String(node.getInputStream().readAllBytes());
+            assertEquals(0, node.waitFor(), log);
+        }
         var rows = Files.readAllLines(directory.resolve("expected.tsv"));
         assertEquals(24, rows.size());
         Set<String> names = new HashSet<>();

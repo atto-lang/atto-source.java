@@ -17,16 +17,27 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
       - name: Real NIO selector and peer progress regression
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
           git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends openjdk-21-jdk-headless maven
-          export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
-          export PATH="$JAVA_HOME/bin:$PATH"
-          mvn -B -Dmaven.compiler.enablePreview=true -DargLine=--enable-preview -Dtest=NioReadinessGroupTest test | tee "$RUNNER_TEMP/nio"
+          for attempt in 1 2 3; do
+            if mvn -B -ntp -U -Dtest=NioReadinessGroupTest test 2>&1 | tee "$RUNNER_TEMP/nio"; then
+              break
+            fi
+            # Retry only Maven Central HTTP 429 responses before test execution.
+            if (( attempt == 3 )) || grep -Fq '[INFO] Running ' "$RUNNER_TEMP/nio" ||
+               ! grep -Ei 'repo.maven.apache.org.*status[^0-9]*429' "$RUNNER_TEMP/nio"; then
+              exit 1
+            fi
+            sleep "$((attempt * 30))"
+          done
           grep -F 'JAVA_NIO_STALLED_PEER_REARM_PASS peers=128 profiles=2' "$RUNNER_TEMP/nio"
           python3 - <<'PY'
           import xml.etree.ElementTree as ET

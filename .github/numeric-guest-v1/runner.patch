@@ -1,0 +1,140 @@
+diff --git a/tests/java-rust-differential.test.mjs b/tests/java-rust-differential.test.mjs
+index 2264aa1..0935ee4 100644
+--- a/tests/java-rust-differential.test.mjs
++++ b/tests/java-rust-differential.test.mjs
+@@ -5,7 +5,7 @@ import {join} from 'node:path';
+ import {tmpdir} from 'node:os';
+ import {spawnSync} from 'node:child_process';
+ import {fileURLToPath} from 'node:url';
+-import {loadManifest,audit,parseArgs} from '../tools/run-java-rust-differential.mjs';
++import {loadManifest,audit,parseArgs,compareNumeric,numericOutcome} from '../tools/run-java-rust-differential.mjs';
+ 
+ const root=fileURLToPath(new URL('../',import.meta.url));
+ const runner=join(root,'tools/run-java-rust-differential.mjs');
+@@ -73,3 +73,20 @@ test('all semantic-decision cases are observation-only, never normative passes',
+   assert.equal(m.cases.filter(c=>c.kind==='trap').length,1);
+   assert.equal(m.cases.filter(c=>c.kind==='reject').length,2);
+ });
++
++test('numeric agreement is independent of the expected outcome',()=>{
++  const wrong={kind:'value',value:'41'};
++  const result=compareNumeric({kind:'value',value:'42'},wrong,wrong);
++  assert.equal(result.parity,'MATCH');
++  assert.deepEqual(result.conformance,{java:'FAIL',cranelift:'FAIL'});
++});
++
++test('an exit code alone cannot establish a typed negative',()=>{
++  const p={exit_code:1,stdout:'',stderr:'unknown error'};
++  const unknown=numericOutcome('java',p);
++  const expected={kind:'error',code:'division_by_zero'};
++  assert.equal(compareNumeric(expected,unknown,unknown).parity,'UNDETERMINED');
++  assert.deepEqual(numericOutcome('cranelift',{...p,stderr:'orescranelift: integer divisor zero\n'}),expected);
++  assert.equal(numericOutcome('java',{...p,error:'ETIMEDOUT'}).kind,'infrastructure');
++  assert.equal(numericOutcome('java',{...p,exit_code:42,stderr:''}).value,'42');
++});
+diff --git a/tools/run-java-rust-differential.mjs b/tools/run-java-rust-differential.mjs
+index 6234a29..c806c26 100644
+--- a/tools/run-java-rust-differential.mjs
++++ b/tools/run-java-rust-differential.mjs
+@@ -166,7 +166,101 @@ function runCase(t,a){
+     return {status:classifyGuest(t,guest,a.value_mode),compile,link,guest,object_sha256,artifact_sha256};
+   } finally{rmSync(tmp,{recursive:true,force:true});}
+ }
++// Numeric v1 uses a JVM process status and a JIT stdout value. It cannot
++// establish AOT parity or authenticate the caller's local build provenance.
++export function numericOutcome(backend, p) {
++  if (p.error || p.signal || p.exit_code === null) return {kind:'infrastructure'};
++  const java = backend === 'java';
++  const lines = p.stderr.trimEnd().split(/\r?\n/);
++  const last = lines.at(-1);
++  if (p.exit_code === 1 && !p.stdout) {
++    const prefix = 'oreslang: java.util.concurrent.CompletionException: dev.oreslang.runtime.GuestOrdinaryThrow: ';
++    if (last === (java ? prefix+'ORES_I64_OVERFLOW' : 'orescranelift: i64 arithmetic overflow'))
++      return {kind:'error', code:'integer_overflow'};
++    if (last === (java ? prefix+'ORES_I64_DIVISION_BY_ZERO' : 'orescranelift: integer divisor zero'))
++      return {kind:'error', code:'division_by_zero'};
++  }
++  if (java && !p.stdout && lines.every(s=>!s || s.startsWith('WARNING: ')) && p.exit_code !== 1)
++    return {kind:'value',value:String(p.exit_code)};
++  if (!java && p.exit_code === 0 && /^-?\d+\n$/.test(p.stdout) && !p.stderr)
++    return {kind:'value',value:p.stdout.trim()};
++  if (p.exit_code===1 && !p.stdout && (java ?
++      /^oreslang: Oreslang source unit .*comparison requires the same numeric type/.test(last) :
++      /^orescranelift: (unexpected token at byte |typed Option\/Result\/trap is unsupported)/.test(last)))
++    return {kind:'rejected',diagnostic:last};
++  return {kind:'unclassified'};
++}
++
++export function compareNumeric(expected, java, cranelift) {
++  const valid = o => o.kind==='value' || o.kind==='error';
++  const same = (a,b) => a.kind===b.kind && (a.kind==='value' ? a.value===b.value : a.code===b.code);
++  const matches = o => o.kind==='rejected' ? 'FAIL' : !valid(o) ? 'UNDETERMINED' : same(expected,o) ? 'PASS' : 'FAIL';
++  return {
++    parity: (java.kind==='rejected' && valid(cranelift)) || (cranelift.kind==='rejected' && valid(java)) ? 'DIFFER' :
++      !valid(java)||!valid(cranelift) ? 'UNDETERMINED' : same(java,cranelift) ? 'MATCH' : 'DIFFER',
++    conformance:{java:matches(java),cranelift:matches(cranelift)}
++  };
++}
++
++function numericGuest(args) {
++  if (args.length!==6) fail('expected conformance-root java-repo cranelift-repo classpath-file jit-binary output');
++  const [root,j,r,classpath,bin,out]=args.map(x=>resolve(x));
++  const policy=JSON.parse(readFileSync(join(ROOT,'manifest.json'),'utf8'));
++  if (policy.schema_version!==3 || policy.suite!=='oreslang.cross-backend.parity.v1' ||
++      policy.policy.unsupported_is_pass!==false || policy.policy.infrastructure_failure_is_pass!==false)
++    fail('unsafe parity policy');
++  const dir=join(root,'fixtures/numeric-guest-v1');
++  const command=(...argv)=>{
++    const p=spawnSync(argv[0],argv.slice(1),{encoding:'utf8',timeout:15000});
++    if (p.status!==0) fail('metadata unavailable: '+argv.join(' '));
++    return (p.stdout||p.stderr).trim();
++  };
++  const git=(repo,...argv)=>command('git','-C',repo,...argv);
++  const revision=repo=>({commit:git(repo,'rev-parse','HEAD'),tree:git(repo,'rev-parse','HEAD^{tree}')});
++  const revisions={java:revision(j),cranelift:revision(r),fixtures:revision(root),parity_base:revision(ROOT),
++    runner_sha256:hash(readFileSync(fileURLToPath(import.meta.url))),jit_sha256:hash(readFileSync(regular(bin)))};
++  const pinned=name=>{
++    const path=regular(join(dir,name));
++    const blob=git(root,'hash-object','--no-filters',path);
++    if(blob!==git(root,'rev-parse',revisions.fixtures.commit+':fixtures/numeric-guest-v1/'+name))
++      fail('fixture differs from committed bytes: '+name);
++    return blob;
++  };
++  revisions.manifest_blob=pinned('manifest.json');
++  const m=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
++  if (m.id!=='atto-numeric-guest-v1'||m.schemaVersion!==1||m.cases.length!==11||
++      new Set(m.cases.map(c=>c.id)).size!==11) fail('wrong numeric corpus');
++  const cp=readFileSync(regular(classpath),'utf8').trim();
++  const toolchains={java:command('java','-version'),rust:command('rustc','-Vv'),cargo:command('cargo','-V'),node:process.version};
++  const platform={os:process.platform,arch:process.arch,release:command('uname','-r')};
++  const home=mkdtempSync(join(tmpdir(),'numeric-java-'));
++  try {
++  const commands={
++    java:['java','-Duser.home='+home,'-Dpolyglot.engine.WarnInterpreterOnly=false','--enable-native-access=ALL-UNNAMED','-cp',cp,'dev.oreslang.launcher.OresMain','{source}'],
++    cranelift:[bin,'run','{source}']
++  };
++  const run_id='local-'+new Date().toISOString()+'-'+process.pid;
++  const records=m.cases.map(({id,path,blob,expected},i)=>{
++    if(!/^[a-z0-9-]+$/.test(id)||path!==id+'.atto'||pinned(path)!==blob) fail('invalid fixture '+id);
++    const source=join(dir,path);
++    const observe=(backend,step)=>{
++      const p=invoke(commands[backend],{source,workdir:dir});
++      if(pinned(path)!==blob)fail('source changed during execution');
++      return {step,...p,outcome:numericOutcome(backend,p)};
++    };
++    const java=observe('java',2*i+1),cranelift=observe('cranelift',2*i+2);
++    return {test_id:id,source:readFileSync(source,'utf8'),path,blob,expected,java,cranelift,
++      ...compareNumeric(expected,java.outcome,cranelift.outcome),revisions,toolchains,platform,run_id,
++      executed_steps:[java,cranelift].filter(p=>!p.error).map(p=>p.step)};
++  });
++  writeFileSync(out,JSON.stringify({mode:'LOCAL_OBSERVATION_NOT_ATTESTATION',guest_parity_certified:false,
++    build_binding:'caller-supplied artifacts; git revisions identify build inputs',records},null,2)+'\n',{flag:'wx'});
++  return records.every(t=>Object.values(t.conformance).every(x=>x==='PASS'))?3:2;
++  } finally { rmSync(home,{recursive:true,force:true}); }
++}
++
+ export function main(args){
++  if(args[0]==='--numeric-guest-v1')return numericGuest(args.slice(1));
+   const opts=parseArgs(args);
+   let result=audit();
+   if(opts.execute){

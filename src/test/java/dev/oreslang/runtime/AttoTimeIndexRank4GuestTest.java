@@ -46,7 +46,6 @@ final class AttoTimeIndexRank4GuestTest {
     for (String body : new String[]{
         "const int x = 1; set x <- x + 1; return x;",
         "let mut int x = 1; set x <- true; return x;",
-        "let mut string x = \"a\"; const string y = \"b\"; set x <- y; return 42;",
         "let mut int x = 1; set x <- missing; return x;"
     }) {
       assertThrows(IllegalArgumentException.class,

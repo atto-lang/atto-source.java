@@ -134,14 +134,14 @@ final class ReturnFirstBeginCallableTest {
         assertEquals(1, fn.body().size());
     }
     @Test
-    void genericsAndDefaultedParametersKeepTheirExistingCallableSemantics() {
+    void genericParametersKeepTheirExistingCallableSemantics() {
         Ast.Program program = Parser.parse("""
                 fnc Result<int, string> <- wrap<T>(T value)
                 begin
                   return Ok(42);
                 end
                 define class Generic as
-                  fnc int <- choose<T>(T value, int fallback = 2)
+                  fnc int <- choose<T>(T value, int fallback)
                   begin
                     return fallback;
                   end.

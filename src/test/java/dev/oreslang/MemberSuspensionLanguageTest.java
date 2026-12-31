@@ -144,6 +144,29 @@ final class MemberSuspensionLanguageTest {
                 """));
     }
 
+    /** The closed producer may still be unwinding when main returns; exit waits for it to leave. */
+    @Test
+    void exitWaitsForClosedGeneratorsToLeaveTheContext() throws Exception {
+        for (int round = 0; round < 40; round++) {
+            assertEquals("ok", run("""
+                    define module app
+                      async generator fnc values(): int {
+                        defer { let mut int spin = 0; while spin < 20000 { spin = spin + 1; } }
+                        yield 44;
+                        return;
+                      }
+                      pub async fnc main(): void {
+                        val iterator = values();
+                        await iterator.next();
+                        stdio.println("ok");
+                        iterator.close();
+                        return;
+                      }
+                    end
+                    """));
+        }
+    }
+
     private String run(String program) throws Exception {
         Path entry = temp.resolve("main.ores");
         Files.writeString(entry, program);

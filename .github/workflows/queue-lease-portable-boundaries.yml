@@ -31,7 +31,7 @@ jobs:
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/boundary-guests.mjs)" = 5d77157e763d7bf6d90f0fcfb0247d176b1b4cfb
           test "$(git hash-object --no-filters contracts/queue-delivery-v1/materialize-boundaries.mjs)" = 4e21b9e182f79d8ecd33023524749f524a0f7f17
-          test "$(git hash-object --no-filters src/test/java/dev/oreslang/QueueLeasePortableBoundaryGuestTest.java)" = 099e750c4be59d3f9ff5bee99c07f50f1f81d4a2
+          test "$(git hash-object --no-filters src/test/java/dev/oreslang/QueueLeasePortableBoundaryGuestTest.java)" = 64d4b43f255fa2d49b98c019363920c9ea5a0cb3
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
         with:
           distribution: temurin

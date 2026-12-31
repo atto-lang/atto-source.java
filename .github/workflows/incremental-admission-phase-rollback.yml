@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_BEFORE %H %T'
           mvn -B -ntp -Dores.runtime.carriers=native -DfailIfNoTests=true -Dtest=IncrementalAdmissionPhaseRollbackTest,IncrementalCacheResetTest,IncrementalCacheClearRaceTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest test
-          for item in IncrementalAdmissionPhaseRollbackTest:2 IncrementalCacheResetTest:2 IncrementalCacheClearRaceTest:1 IncrementalPackageLayoutIsolationTest:10 StrictAttoLinkedGraphTest:8; do
+          for item in IncrementalAdmissionPhaseRollbackTest:2 IncrementalCacheResetTest:2 IncrementalCacheClearRaceTest:1 IncrementalPackageLayoutIsolationTest:10 StrictAttoLinkedGraphTest:9; do
             report="target/surefire-reports/TEST-dev.oreslang.${item%:*}.xml"
             test -s "$report"
             grep -F "tests=\"${item#*:}\"" "$report"

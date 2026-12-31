@@ -1,0 +1,253 @@
+package dev.oreslang.ast;
+
+import java.lang.reflect.RecordComponent;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Sealed actor state: {@code state { ... }} read and written only through
+ * {@code self.handle_state(critical-read|critical-write |s| -> ...)}
+ * (atto-spec chapter 05, "State confinement").
+ *
+ * <p>A guard body is checked against a closed list of forms, then runs in place
+ * with {@code s.field} naming a hidden actor field. The hidden name contains
+ * '$', which source cannot spell, so {@code self.field}, an alias of
+ * {@code self} and an outside reference all name a field that does not exist.
+ *
+ * <p>No lock is taken. ActorRuntime runs at most one turn of an actor at a
+ * time, and an admitted body has no call, suspension, loop, early exit or
+ * nested guard, so nothing else of that actor can run before the guard ends.
+ */
+public final class SealedActorState {
+    private static final String PREFIX = "$state_";
+
+    private SealedActorState() { }
+
+    private static String hiddenField(String field) { return PREFIX + field; }
+
+    /**
+     * The name the source gives a field, sealed or not. Upgrade identities and
+     * checkpoints use it, so they match other backends and the hidden name never
+     * reaches a user.
+     */
+    public static String sourceName(String field) {
+        return field.startsWith(PREFIX) ? field.substring(PREFIX.length()) : field;
+    }
+
+    /** Whether {@code field} is part of the sealed state of a lowered {@code actor}. */
+    public static boolean seals(Ast.ClassDecl actor, String field) {
+        return actor != null && actor.fields().stream().anyMatch(f -> f.name().equals(hiddenField(field)));
+    }
+
+    private static IllegalArgumentException refused(String reason) {
+        return new IllegalArgumentException("ACTOR_STATE_GUARD: " + reason);
+    }
+
+    /** Checks and rewrites one guard body. Locals are scoped to their block. */
+    public static final class Guard {
+        private final String binder;
+        private final boolean writable;
+
+        public Guard(String binder, boolean writable) {
+            this.binder = binder;
+            this.writable = writable;
+        }
+
+        public Ast.Expr value(Ast.Expr body) { return expression(body, Set.of()); }
+
+        /** A body in statement position: a block, or a single assignment. */
+        public Ast.BlockStmt statement(List<Ast.Stmt> body) {
+            return new Ast.BlockStmt(block(body, Set.of()));
+        }
+
+        private List<Ast.Stmt> block(List<Ast.Stmt> body, Set<String> outer) {
+            Set<String> locals = new HashSet<>(outer);
+            List<Ast.Stmt> out = new ArrayList<>();
+            for (Ast.Stmt stmt : body) out.add(statement(stmt, locals));
+            return out;
+        }
+
+        private Ast.Stmt statement(Ast.Stmt stmt, Set<String> locals) {
+            return switch (stmt) {
+                case Ast.ExprStmt value when value.expression() instanceof Ast.AssignExpr assign ->
+                        new Ast.ExprStmt(assignment(assign, locals));
+                case Ast.ExprStmt value -> new Ast.ExprStmt(expression(value.expression(), locals));
+                case Ast.BindingStmt binding -> {
+                    if (binding.name().equals(binder)) {
+                        throw refused("a local cannot reuse the guard name '" + binder + "'");
+                    }
+                    Ast.Expr initializer = binding.initializer() == null
+                            ? null : expression(binding.initializer(), locals);
+                    locals.add(binding.name());
+                    yield new Ast.BindingStmt(binding.kind(), binding.declaredType(), binding.name(),
+                            initializer, binding.mutableReferent(), binding.inferredTypeName());
+                }
+                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals));
+                case Ast.IfStmt choice -> {
+                    List<Ast.IfBranch> branches = new ArrayList<>();
+                    for (Ast.IfBranch branch : choice.branches()) {
+                        branches.add(new Ast.IfBranch(
+                                expression(branch.condition(), locals), block(branch.body(), locals)));
+                    }
+                    yield new Ast.IfStmt(branches, block(choice.elseBody(), locals));
+                }
+                default -> throw unsupported(stmt);
+            };
+        }
+
+        private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
+            Ast.Expr value = expression(assign.value(), locals);
+            if (assign.target() instanceof Ast.MemberExpr member
+                    && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder)) {
+                if (!writable) throw refused("critical-read cannot assign state field '" + member.member() + "'");
+                return new Ast.AssignExpr(state(member), value);
+            }
+            if (assign.target() instanceof Ast.NameExpr local && locals.contains(local.name())) {
+                return new Ast.AssignExpr(local, value);
+            }
+            throw refused("a guard may assign only its state fields and its own locals");
+        }
+
+        private static Ast.MemberExpr state(Ast.MemberExpr member) {
+            return new Ast.MemberExpr(new Ast.NameExpr("self"), hiddenField(member.member()));
+        }
+
+        private Ast.Expr expression(Ast.Expr expr, Set<String> locals) {
+            return switch (expr) {
+                case Ast.LiteralExpr literal -> literal;
+                case Ast.NameExpr name -> plainName(name);
+                case Ast.MemberExpr member when member.receiver() instanceof Ast.NameExpr owner
+                        && owner.name().equals(binder) -> state(member);
+                case Ast.MemberExpr member ->
+                        new Ast.MemberExpr(expression(member.receiver(), locals), member.member());
+                case Ast.BinaryExpr binary -> new Ast.BinaryExpr(binary.operator(),
+                        expression(binary.left(), locals), expression(binary.right(), locals));
+                case Ast.UnaryExpr unary when Set.of("-", "+", "!", "not", "~").contains(unary.operator()) ->
+                        new Ast.UnaryExpr(unary.operator(), expression(unary.operand(), locals));
+                case Ast.ConditionalExpr choice -> new Ast.ConditionalExpr(
+                        expression(choice.condition(), locals),
+                        expression(choice.whenTrue(), locals), expression(choice.whenFalse(), locals));
+                default -> throw unsupported(expr);
+            };
+        }
+
+        private Ast.Expr plainName(Ast.NameExpr name) {
+            if (name.name().equals(binder)) throw refused("the state view '" + binder + "' cannot leave its guard");
+            if (name.name().equals("self")) throw refused("use '" + binder + "', not 'self', inside a guard");
+            return name;
+        }
+
+        private static IllegalArgumentException unsupported(Object node) {
+            return refused(node.getClass().getSimpleName()
+                    + " is not allowed inside handle_state; a guard cannot call, suspend, loop, return or nest");
+        }
+    }
+
+    /** Replaces each actor's sealed schema with its hidden private fields. */
+    public static Ast.Program lower(Ast.Program program) {
+        boolean changed = false;
+        List<Ast.ModuleDecl> modules = new ArrayList<>();
+        for (Ast.ModuleDecl module : program.modules()) {
+            List<Ast.Decl> declarations = new ArrayList<>();
+            boolean moduleChanged = false;
+            for (Ast.Decl declaration : module.declarations()) {
+                Ast.Decl lowered = declaration instanceof Ast.ClassDecl klass ? lower(klass) : declaration;
+                moduleChanged |= lowered != declaration;
+                declarations.add(lowered);
+            }
+            modules.add(moduleChanged ? new Ast.ModuleDecl(module.name(), module.annotations(),
+                    module.contracts(), declarations, module.visibility()) : module);
+            changed |= moduleChanged;
+        }
+        return changed ? new Ast.Program(program.namespace(), program.imports(), modules, program.exports())
+                : program;
+    }
+
+    private static boolean declaresStateAuthority(Ast.ClassDecl actor) {
+        return actor.methods().stream().flatMap(method -> method.annotations().stream()).anyMatch(a ->
+                a.name().equals(dev.oreslang.runtime.SealedScalarState.READ_AUTHORITY)
+                        || a.name().equals(dev.oreslang.runtime.SealedScalarState.WRITE_AUTHORITY));
+    }
+
+    public static Ast.ClassDecl lower(Ast.ClassDecl actor) {
+        boolean lowered = actor.fields().stream().anyMatch(field -> field.name().startsWith(PREFIX));
+        if (actor.sealedStateFields().isEmpty()) {
+            if (!lowered && usesGuard(actor.methods(), false)) {
+                throw refused("'" + actor.name() + "' uses handle_state but declares no state { ... }");
+            }
+            return actor;
+        }
+        if (declaresStateAuthority(actor)) {
+            if (usesGuard(actor.methods(), false)) {
+                throw refused("every method of '" + actor.name()
+                        + "' that uses handle_state must declare 'using state.read' or 'using state.write'");
+            }
+            return actor; // admitted and run by SealedScalarState
+        }
+        if (actor.actorKind() == Ast.ActorKind.NONE || !actor.fields().isEmpty()) {
+            throw refused("'" + actor.name() + "' is not an actor whose only fields are its sealed state");
+        }
+        if (!actor.parents().isEmpty()) {
+            throw refused("actor '" + actor.name() + "' cannot combine sealed state with a parent actor");
+        }
+        if (usesGuard(actor.methods(), true)) {
+            throw refused("actor '" + actor.name() + "' uses handle_state inside a closure or task");
+        }
+        checkReferences(actor, actor.methods());
+        List<Ast.FieldDecl> fields = new ArrayList<>();
+        for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
+            fields.add(new Ast.FieldDecl(hiddenField(field.name()), Ast.Visibility.PRIVATE,
+                    field.bindingKind(), field.type(), List.of(), field.initializer(), false));
+        }
+        return new Ast.ClassDecl(actor.name(), actor.visibility(), actor.isAbstract(), actor.actorKind(),
+                actor.genericParameters(), actor.parents(), actor.interfaces(), fields, actor.constructor(),
+                actor.methods(), actor.actorConcurrency(), List.of(), actor.annotations(),
+                actor.actorMessageContract());
+    }
+
+    /** Whether a guard body occurs in {@code node}; with {@code closuresOnly}, inside a closure or task. */
+    private static boolean usesGuard(Object node, boolean closuresOnly) {
+        if (node instanceof Ast.MemberExpr member && !closuresOnly && member.member().startsWith(PREFIX)) return true;
+        boolean outside = closuresOnly && !(node instanceof Ast.LambdaExpr || node instanceof Ast.TaskExpr);
+        for (Object child : children(node)) if (usesGuard(child, outside)) return true;
+        return false;
+    }
+
+    /** Guards name declared fields, and no other handle_state call remains: it has no lowering. */
+    private static void checkReferences(Ast.ClassDecl actor, Object node) {
+        if (node instanceof Ast.MemberExpr member && member.member().startsWith(PREFIX)
+                && actor.sealedStateFields().stream().noneMatch(f -> hiddenField(f.name()).equals(member.member()))) {
+            throw refused("actor '" + actor.name() + "' has no state field '"
+                    + member.member().substring(PREFIX.length()) + "'");
+        }
+        if (node instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("handle_state")
+                && !(member.receiver() instanceof Ast.NameExpr owner && owner.name().equals("$imports$"))) {
+            throw new IllegalArgumentException("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: actor '" + actor.name()
+                    + "' must call self.handle_state(critical-read |s| -> ...) or, as a statement, "
+                    + "self.handle_state(critical-write |s| -> ...)");
+        }
+        for (Object child : children(node)) checkReferences(actor, child);
+    }
+
+    private static List<?> children(Object node) {
+        if (node instanceof List<?> list) return list;
+        if (!(node instanceof Record record) || !record.getClass().getName().startsWith("dev.oreslang.ast.")) {
+            return List.of();
+        }
+        List<Object> out = new ArrayList<>();
+        try {
+            for (RecordComponent component : record.getClass().getRecordComponents()) {
+                Class<?> type = component.getType();
+                if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
+                Object child = component.getAccessor().invoke(record);
+                if (child != null) out.add(child);
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(failure);
+        }
+        return out;
+    }
+}

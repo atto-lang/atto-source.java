@@ -93,7 +93,8 @@ final class ScalarLinkedStackInlineTest {
 
     @Test void sourceDerivedLinkedPressureIsBoundedNativeLeaf() throws Exception {
         // This is a sample-specific toolchain gate, not an actor-stack certificate.
-        assertEquals("amd64", System.getProperty("os.arch"));
+        boolean arm = System.getProperty("os.arch").equals("aarch64");
+        assertTrue(arm || System.getProperty("os.arch").equals("amd64"), "unknown stack-frame target");
         var source = new StringBuilder("pub fnc evaluate(int a): int { ");
         for (int i=0;i<32;i++) {
             source.append("const int v").append(i).append(" = bump(a+").append(i).append("); ");
@@ -130,8 +131,10 @@ final class ScalarLinkedStackInlineTest {
             Path dir=Files.createTempDirectory(temp,cc+"-O"+opt);
             Files.writeString(dir.resolve("guest.c"),c);
             Files.writeString(dir.resolve("driver.c"),driver);
-            run(dir,List.of(cc,"-std=c11","-O"+opt,"-Wall","-Wextra","-Werror","-pedantic",
-                    "-mno-red-zone","-fno-stack-protector","-fstack-usage","-c","guest.c","-o","guest.o"));
+            var compile=new java.util.ArrayList<>(List.of(cc,"-std=c11","-O"+opt,"-Wall","-Wextra","-Werror","-pedantic",
+                    "-fno-stack-protector","-fstack-usage","-c","guest.c","-o","guest.o"));
+            if (!arm) compile.add("-mno-red-zone"); // only x86-64 hides frame bytes there
+            run(dir,compile);
             var lines=Files.readAllLines(dir.resolve("guest.su"));
             assertEquals(1,lines.size(),lines::toString);
             String[] report=lines.get(0).split("\\t");
@@ -142,8 +145,9 @@ final class ScalarLinkedStackInlineTest {
             assertTrue(bytes>=0 && bytes<=4096,lines::toString);
             assertEquals("",run(dir,List.of("nm","-u","guest.o")).strip());
             String asm=run(dir,List.of("objdump","-d","guest.o"));
-            assertTrue(asm.contains("<atto_block_guest>:"));
-            assertFalse(java.util.regex.Pattern.compile("\\bcall[q|l]?\\s").matcher(asm).find(),asm);
+            // Mach-O disassembly labels the first section symbol ltmp0 instead.
+            assertTrue(asm.contains("atto_block_guest>:") || asm.contains("<ltmp0>:"), asm);
+            assertFalse(java.util.regex.Pattern.compile(arm ? "\\sblr?\\s" : "\\bcall[q|l]?\\s").matcher(asm).find(),asm);
             run(dir,List.of(cc,"-std=c11","-O"+opt,"-Wall","-Wextra","-Werror","driver.c","guest.o","-o","guest"));
             assertEquals(expected.toString(),run(dir,List.of("./guest")));
             System.out.printf("SOURCE_LINKED_FRAME compiler=%s opt=%s static_bytes=%d outcomes=%d%n",cc,opt,bytes,samples.length);

@@ -42,9 +42,11 @@ jobs:
           git diff --quiet HEAD --
           test -z "$(git ls-files --others --exclude-standard)"
           git rev-parse HEAD HEAD^{tree}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
       - name: Compile production compiler and execute cache key tests
         run: |
           set -eu
-          export JAVA_HOME="$JAVA_HOME_21_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
           mvn -B -Dtest=PinnedNamespaceInventoryTest,PackageNamespaceImportSyntaxTest,CompilerCacheKeyTest,CompilerArtifactReceiptTest,CompilerCacheLedgerTest,PersistentClassfileCacheTest,IncrementalFileFallbackV1Test,IncrementalGuestDifferentialTest,IncrementalPackageLayoutIsolationTest -Dsurefire.failIfNoSpecifiedTests=true test

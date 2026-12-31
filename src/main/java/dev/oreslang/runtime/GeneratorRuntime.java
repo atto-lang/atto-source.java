@@ -122,7 +122,7 @@ public final class GeneratorRuntime {
         }
     }
 
-    public static final class AsyncGenerator<T> implements AutoCloseable {
+    public static final class AsyncGenerator<T> implements AsyncPull<T>, AutoCloseable {
         private final AsyncRuntime runtime;
         private final Engine<T> engine;
         // Bound pull admission at one outstanding request. The Engine also
@@ -145,6 +145,7 @@ public final class GeneratorRuntime {
          * activation. An overlapping pull returns a failed OresFuture instead
          * of admitting another runtime task that would wait behind the first.
          */
+        @Override
         public OresFuture<Step<T>> nextStep() {
             final PullAdmission admission = new PullAdmission();
             for (;;) {
@@ -240,6 +241,7 @@ public final class GeneratorRuntime {
          * producer's physical guest turn has retired. No second runtime task is
          * needed, so runtime shutdown cannot cancel the only cleanup waiter.
          */
+        @Override
         public synchronized OresFuture<Void> closeAsync() {
             if (closeFuture == null) closeFuture = engine.closeAsyncReceipt();
             return closeFuture;

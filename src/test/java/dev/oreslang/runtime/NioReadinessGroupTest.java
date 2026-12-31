@@ -262,7 +262,19 @@ final class NioReadinessGroupTest {
 
     @Test
     void stalledReadDoesNotStarvePeerAndCancelledWatchCannotConsumeLaterReadiness() throws Exception {
-        NioReadinessGroup group = new NioReadinessGroup(2, 8);
+        int completed = 0;
+        int[] capacities = {4, 8};
+        for (int capacity : capacities) {
+            completed += verifyStalledReadAndRearm(capacity);
+        }
+        assertEquals(128, completed);
+        System.out.println("JAVA_NIO_STALLED_PEER_REARM_PASS peers=" + completed
+                + " profiles=" + capacities.length);
+    }
+
+    private static int verifyStalledReadAndRearm(int commandCapacity) throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup(2, commandCapacity);
+        int completed = 0;
         Pipe stalled = Pipe.open();
         Pipe peer = Pipe.open();
         try (Pipe.SourceChannel stalledSource = stalled.source();
@@ -278,6 +290,7 @@ final class NioReadinessGroupTest {
                 assertNotEquals(0, next.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
                 assertFalse(old.isDone(), "peer progress must not settle stalled watch");
                 assertEquals(1, group.pendingCount(), "peer credit must retire");
+                completed++;
             }
             assertTrue(old.cancel(false));
             assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
@@ -292,6 +305,7 @@ final class NioReadinessGroupTest {
             group.close();
             assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
         }
+        return completed;
     }
     @Test
     void duplexInterestsRetireIndependentlyAndTimeoutAllowsRearm() throws Exception {

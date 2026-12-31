@@ -183,6 +183,27 @@ final class NativeAttoCollectionMemberMethodTest {
     }
 
     @Test
+    void lambdaBodyGetsTheValueOfACalleeThatLoops() throws Exception {
+        String source = """
+                fnc up(int n): int { let mut int i = 0; while i < n { i = i + 1; } return i; }
+                pub fnc main(): void {
+                  val Fnc<int(int)> next = |int n| -> int { val int k = up(n); return k + 1; };
+                  let mut Array<int> items = new Array<int>();
+                  items.add(3);
+                  val Array<int> mapped = items.map(|int n| -> int { val int k = up(n); return k + 1; });
+                  stdio.println(next(3) + mapped.get(0));
+                  return;
+                }
+                """;
+        Path entry = temp.resolve("lambda-loop-callee.atto");
+        Files.writeString(entry, source);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(entry, IsolatePolicy.developer(),
+                ExecutionProfile.serverJit(), output, new ByteArrayOutputStream());
+        assertEquals("8\n", output.toString());
+    }
+
+    @Test
     void reduceAcceptsStringLiteralSeedWithoutLosingAccumulatorType() throws Exception {
         String source = """
                 pub fnc main(): void {

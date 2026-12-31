@@ -2,14 +2,14 @@ name: Spin scalar policy linked guest
 on:
   pull_request:
     paths:
-      - 'stdlib/alloc/budget_growth_v2.atto'
+      - 'stdlib/core/budget_growth_v2.atto'
       - 'stdlib/alloc/string.atto'
       - 'tests/fixtures/alloc-collections-source/utf8-*.atto'
       - 'src/test/java/dev/oreslang/AllocStringLinkedGuestTest.java'
       - 'src/test/java/dev/oreslang/AuditCallReceiverLoanTest.java'
       - 'formal/Utf8CursorProgress.smt2'
       - 'stdlib/core/utf8_width_v1.atto'
-      - 'stdlib/std/html_text_width_v1.atto'
+      - 'stdlib/core/html_text_width_v1.atto'
       - 'tests/fixtures/alloc-budget-growth*.atto'
       - 'tests/fixtures/html-text-width-v1.atto'
       - 'tests/fixtures/escape-reserve-composition-v7.atto'

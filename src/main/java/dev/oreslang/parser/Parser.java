@@ -436,6 +436,60 @@ public final class Parser {
         }
     }
 
+    /**
+     * The method being parsed declares {@code using state.read/write}. Its
+     * guards run on the leased state region (SealedScalarState); without the
+     * clause a guard is lowered in place by SealedActorState.
+     */
+    private boolean declaresStateAuthority;
+
+    /** Whether `(critical-read|critical-write |s| ->` starts at {@code open}. */
+    private boolean actorGuardAt(int open) {
+        if (open + 7 >= tokens.size() || tokens.get(open).type() != LPAREN
+                || tokens.get(open - 1).type() != IDENT
+                || !tokens.get(open - 1).lexeme().equals("handle_state")) return false;
+        Token.Type[] shape = {IDENT, MINUS, IDENT, PIPE, IDENT, PIPE, ARROW};
+        for (int i = 0; i < shape.length; i++) {
+            if (tokens.get(open + 1 + i).type() != shape[i]) return false;
+        }
+        String mode = tokens.get(open + 3).lexeme();
+        return tokens.get(open + 1).lexeme().equals("critical") && (mode.equals("read") || mode.equals("write"));
+    }
+
+    private boolean guardWrites(int open) {
+        return tokens.get(open + 3).lexeme().equals("write");
+    }
+
+    /**
+     * One `self.handle_state(...)` guard, from its '('. The body is checked and
+     * rewritten by {@link dev.oreslang.ast.SealedActorState}; the actor's sealed
+     * schema stays separate metadata until TypeChecker admits it.
+     */
+    private Object parseActorGuard(boolean statementPosition) {
+        Token open = peek();
+        boolean writes = guardWrites(current);
+        String binder = tokens.get(current + 5).lexeme();
+        current += 8;
+        dev.oreslang.ast.SealedActorState.Guard guard = new dev.oreslang.ast.SealedActorState.Guard(binder, writes);
+        try {
+            if (!statementPosition) {
+                if (writes || check(LBRACE)) {
+                    throw error(open, "ACTOR_STATE_GUARD: only critical-read |" + binder
+                            + "| -> expression yields a value");
+                }
+                Ast.Expr value = guard.value(parseExpression());
+                consume(RPAREN, "expected ')' after handle_state callback");
+                return value;
+            }
+            List<Ast.Stmt> body = check(LBRACE) ? parseBlock() : List.of(new Ast.ExprStmt(parseExpression()));
+            consume(RPAREN, "expected ')' after handle_state callback");
+            return guard.statement(body);
+        } catch (IllegalArgumentException refused) {
+            if (!refused.getMessage().startsWith("ACTOR_STATE_GUARD")) throw refused;
+            throw error(open, refused.getMessage());
+        }
+    }
+
     /** Declared `external fnc` symbols and every direct `name(...)` call site. */
     private final java.util.LinkedHashMap<String, Token> externalFunctions = new java.util.LinkedHashMap<>();
     private final List<java.util.Map.Entry<String, Token>> directCallSites = new ArrayList<>();
@@ -845,6 +899,47 @@ public final class Parser {
         return result;
     }
 
+    /**
+     * Trusted GPU declaration AST admission. The existing full-source
+     * parse(String) entry point intentionally rejects accelerator execution;
+     * callers must opt into this compile-only effect domain explicitly.
+     */
+    /**
+     * Typed source-level ActorStream admission shared with LLVM.
+     * This is a restricted compile-only host execution plan; arbitrary
+     * guest actor methods and hardware dispatch are NOT enabled here.
+     */
+    public static dev.oreslang.runtime.accel.PipelineSourceLowering.Plan
+    parseTrustedPipelineSource(String source,
+            dev.oreslang.runtime.DataOrientedLayout.Plan layout,
+            dev.oreslang.runtime.accel.DopKernelIR.GpuTarget target) {
+        return dev.oreslang.runtime.accel.PipelineSourceLowering
+                .compile(source, layout, target);
+    }
+
+    public static Ast.GpuF32Decl parseTrustedGpuDeclaration(
+            String source, dev.oreslang.runtime.DataOrientedLayout.Plan layout) {
+        var result = dev.oreslang.runtime.accel.AcceleratorSourceLowering.compileGpu(source, layout);
+        var kernel = result.kernel();
+        return new Ast.GpuF32Decl(result.name(), result.parameter(),
+                Ast.GpuF32Op.valueOf(kernel.operation().name()),
+                kernel.scale(), kernel.bias());
+    }
+
+    /** Strict compile-only source -> immutable quantum AST. Never submits work. */
+    public static Ast.QuantumCircuitDecl parseTrustedQuantumDeclaration(String source) {
+        var result = dev.oreslang.runtime.accel.AcceleratorSourceLowering.compileQuantum(source);
+        var circuit = result.circuit();
+        java.util.List<Ast.QuantumGate> gates = new java.util.ArrayList<>();
+        for (var gate : circuit.gates()) {
+            gates.add(new Ast.QuantumGate(
+                    Ast.QuantumGateKind.valueOf(gate.op().name()),
+                    gate.target(), gate.control(), gate.classicalBit()));
+        }
+        return new Ast.QuantumCircuitDecl(result.name(), circuit.qubits(),
+                circuit.classicalBits(), gates);
+    }
+
     public static ParseResult parseWithWarnings(String source) {
         Parser parser = new Parser(new Lexer(source).scan());
         Ast.Program program = parser.parseProgram();
@@ -1075,6 +1170,8 @@ public final class Parser {
                 if (checkNext(ACTOR) || ((checkNext(PUB) || checkNext(PRIVATE))
                         && current + 2 < tokens.size() && tokens.get(current + 2).type() == ACTOR)) {
                     rootDeclarations.add(parseDeclaredActor(annotations, modifiers));
+                } else if (completeTypeAliasAhead()) {
+                    rootDeclarations.add(parseCompleteDeclaredAlias(annotations, modifiers));
                 } else {
                     rootForwards.add(parseForwardType(annotations, modifiers));
                 }
@@ -2047,6 +2144,7 @@ public final class Parser {
         }
 
         if (isContextualIdentifier("declare")) {
+            if (completeTypeAliasAhead()) return parseCompleteDeclaredAlias(annotations, modifiers);
             if (moduleForwards == null) throw error(peek(), "forward declaration outside module scope");
             moduleForwards.add(parseForwardType(annotations, modifiers));
             return null;
@@ -3546,8 +3644,7 @@ public final class Parser {
         List<Ast.MethodDecl> methods = new ArrayList<>();
         // Sealed actor state is typed, private AST metadata: NEVER an
         // ordinary Actor/Class field, mutable Java object or user-visible
-        // state-loan capability. TypeChecker must reject until runtime
-        // allocation and critical loan lowering are proven.
+        // state-loan capability. SealedActorState lowers it at admission.
         List<Ast.ProtectedStateField> sealedStateFields = new ArrayList<>();
         boolean declaredSealedState = false;
         Token machineStart = null;
@@ -4420,7 +4517,8 @@ public final class Parser {
                 ? parseReturnType(annotations)
                 : validateReturnFirstType(prefixReturnType, annotations);
         Ast.EffectSpec effects = parseCheckedEffects();
-        if (matchContextualIdentifier("using")) {
+        declaresStateAuthority = matchContextualIdentifier("using");
+        if (declaresStateAuthority) {
             annotations = new ArrayList<>(annotations);
             java.util.Set<String> modes = new java.util.HashSet<>();
             do {
@@ -4581,6 +4679,33 @@ public final class Parser {
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
         consume(SEMICOLON, "declared actor must end with ';' and cannot supply a body");
         return new Ast.StandaloneActorDecl(name, null, after.visibility, Ast.ActorKind.SHARED, interfaces);
+    }
+
+    // Complete non-generic alias declarations use the same AST and checker
+    // as define type. Keep legacy semicolon-only forwards on their own path.
+    private boolean completeTypeAliasAhead() {
+        int i = current + 1;
+        if (i < tokens.size() && (tokens.get(i).type() == PUB || tokens.get(i).type() == PRIVATE)) i++;
+        return i + 2 < tokens.size() && tokens.get(i).type() == TYPE
+                && tokens.get(i + 1).type() == IDENT && tokens.get(i + 2).type() == EQUAL;
+    }
+
+    private Ast.TypeAliasDecl parseCompleteDeclaredAlias(List<Ast.Annotation> annotations, Modifiers before) {
+        Token start = advance();
+        if (!annotations.isEmpty() || before.visibilitySeen || before.async || before.suspends
+                || before.generator || before.structural || before.nonLexical || before.trapped
+                || before.isStatic || before.isAbstract || before.shared || before.untrusted) {
+            throw error(start, "complete type declarations must start with 'declare'; visibility follows it");
+        }
+        Modifiers after = parseModifiers();
+        validateOnlyVisibilityModifiers(after, "complete type declarations");
+        consume(TYPE, "expected type after declare");
+        String name = consumeTypeDeclarationName("expected declared alias name");
+        consume(EQUAL, "expected '=' in complete type declaration");
+        Ast.TypeRef target = parseTypeRef();
+        // Strict terminator: never discard refinements or attached bodies.
+        consume(SEMICOLON, "complete type declaration must end with ';'");
+        return recordVisibility(new Ast.TypeAliasDecl(name, after.visibility, List.of(), target), after);
     }
 
     private ForwardType parseForwardType(List<Ast.Annotation> annotations, Modifiers before) {
@@ -6420,12 +6545,24 @@ public final class Parser {
                 && adjacent(peek(), tokens.get(current + 1));
     }
 
+    // Decimal magnitude 2^63 is valid only with a preceding minus.
+    // Preserve the separator checks before stripping padding and grouping.
+    private static boolean isMinI64Magnitude(String literal) {
+        if (literal.startsWith("_") || literal.endsWith("_") || literal.contains("__")) return false;
+        // Leading zeros are legal in decimal runs, so compare the numeric
+        // magnitude and not one canonical spelling.
+        String digits = literal.replace("_", "");
+        int first = 0;
+        while (first < digits.length() && digits.charAt(first) == '0') first++;
+        return digits.substring(first).equals("9223372036854775808");
+    }
+
     private Object conditionalReturnSelector() {
         if (match(TRUE)) return Boolean.TRUE;
         if (match(FALSE)) return Boolean.FALSE;
         boolean negative = match(MINUS);
         Token number = consume(INT, "conditional return selector requires a scalar literal");
-        if (negative && number.lexeme().equals("9223372036854775808")) return Long.MIN_VALUE;
+        if (negative && isMinI64Magnitude(number.lexeme())) return Long.MIN_VALUE;
         long value = parseSignedI64(number);
         if (!negative) return value;
         if (value == Long.MIN_VALUE) throw error(number, "conditional return selector overflows i64");
@@ -6449,10 +6586,15 @@ public final class Parser {
         }
         if (operand instanceof Ast.LiteralExpr literal && literal.value() instanceof Boolean)
             return "bool";
+        // Preserve the candidate restriction for ambiguous names and calls.
+        if (operand instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+            return "int".equals(conditionalScalarCandidate(unary.operand(), depth + 1)) ? "int" : null;
         if (colonSwitchInteger(operand) != null) return "int";
         if (operand instanceof Ast.BinaryExpr binary) {
             return switch (binary.operator()) {
-                case "+", "-", "*", "^^" -> "int";
+                // Integer division is an int candidate in checked units. The
+                // typed binding still rejects float and legacy real division.
+                case "+", "-", "*", "/", "^^" -> "int";
                 case "eq", "neq", "<", "<=", ">", ">=", "&&", "||" -> "bool";
                 default -> null;
             };
@@ -6513,6 +6655,13 @@ public final class Parser {
             Object lowered = parseHandleState(true);
             match(SEMICOLON);
             return lowered instanceof Ast.Stmt statement ? statement : new Ast.ExprStmt((Ast.Expr) lowered);
+        }
+        if (!declaresStateAuthority && check(SELF) && actorGuardAt(current + 3) && (guardWrites(current + 3)
+                || tokens.get(current + 11).type() == LBRACE)) {
+            current += 3; // self.handle_state
+            Ast.Stmt guard = (Ast.Stmt) parseActorGuard(true);
+            match(SEMICOLON);
+            return guard;
         }
         if (explicitLocalUpdateHere()) {
             Ast.Expr update = parseExplicitLocalUpdate();
@@ -7668,8 +7817,11 @@ public final class Parser {
                 // ownership checks own write authority. No transfer is implied.
                 value = rhs;
             } else {
-                // Fresh operator results have no binding to retire. For
-                // other sources prove the transfer without requesting a copy.
+                // A literal or an operator result is already a fresh value, so
+                // there is no source binding to retire. Every other source goes
+                // through the checked intrinsic transfer lane: a transfer arrow
+                // neither requests nor implies a deep copy, and affine/nominal
+                // local transfer remains separately gated.
                 value = isFreshUpdateValue(rhs)
                         ? rhs : new Ast.RuntimeCallExpr("$binding_transfer", List.of(rhs));
             }
@@ -7693,14 +7845,20 @@ public final class Parser {
             // A new object, a call result, a received message and an explicit
             // `take!` already hand over the value, so the ordinary assignment
             // checks own the update. `None` carries no value to hand over.
+            // An element read can return the stored object itself, so it stays
+            // on the transfer lane, which proves that the value is independent.
             case Ast.NewExpr created -> true;
-            case Ast.CallExpr call -> true;
+            case Ast.CallExpr call -> !(call.callee() instanceof Ast.MemberExpr read
+                    && ELEMENT_READS.contains(read.member()));
             case Ast.ChannelOpExpr received -> true;
             case Ast.NameExpr name -> name.name().equals("None");
             case Ast.RuntimeCallExpr moved -> moved.operation().equals("take");
             default -> false;
         };
     }
+
+    private static final java.util.Set<String> ELEMENT_READS = java.util.Set.of(
+            "get", "get_or", "at", "first", "last", "peek", "value");
 
     private static final java.util.Set<String> FRESH_UPDATE_OPERATORS = java.util.Set.of(
             "+", "-", "*", "/", "<<<", ">>>", "&", "|", "^^",
@@ -11261,20 +11419,9 @@ public final class Parser {
         // token sequence as a single negative literal, without broadening
         // positive literal admission or accepting malformed separators.
         if (match(MINUS)) {
-            if (check(INT)) {
-                String literal = peek().lexeme();
-                // Leading zeros are legal in decimal runs. Compare the
-                // numeric magnitude, not one canonical textual spelling.
-                // Malformed separators must never be normalized into validity.
-                if (!literal.endsWith("_") && !literal.contains("__")) {
-                    String digits = literal.replace("_", "");
-                    int first = 0;
-                    while (first < digits.length() && digits.charAt(first) == '0') first++;
-                    if (digits.substring(first).equals("9223372036854775808")) {
-                        advance();
-                        return new Ast.LiteralExpr(Long.MIN_VALUE);
-                    }
-                }
+            if (check(INT) && isMinI64Magnitude(peek().lexeme())) {
+                advance();
+                return new Ast.LiteralExpr(Long.MIN_VALUE);
             }
             return new Ast.UnaryExpr("-", parseUnary());
         }
@@ -12136,7 +12283,7 @@ public final class Parser {
         rejectUnsupportedActorFactory(callee);
         if (callee instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr owner
                 && owner.name().equals("self") && member.member().equals("handle_state")
-                && matchContextualIdentifier("critical")) {
+                && declaresStateAuthority && matchContextualIdentifier("critical")) {
             consume(MINUS, "state guard requires critical-read or critical-write");
             String mode = consumeMemberName();
             if (!mode.equals("read") && !mode.equals("write")) throw error(previous(), "invalid critical state mode");
@@ -12252,6 +12399,10 @@ public final class Parser {
             } else if (canonicalOfFactory(expr) != null && check(LPAREN)) {
                 advance(); // '('
                 expr = parseCanonicalOf(canonicalOfFactory(expr));
+            } else if (expr instanceof Ast.MemberExpr guard && guard.member().equals("handle_state")
+                    && guard.receiver() instanceof Ast.NameExpr owner && owner.name().equals("self")
+                    && !declaresStateAuthority && actorGuardAt(current)) {
+                expr = (Ast.Expr) parseActorGuard(false);
             } else if (match(LPAREN)) {
                 expr = parseOrdinaryCall(expr, RPAREN, previous());
                 consume(RPAREN, "expected ')' after arguments");

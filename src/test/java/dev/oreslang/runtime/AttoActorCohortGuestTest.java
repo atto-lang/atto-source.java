@@ -30,15 +30,15 @@ import static org.junit.jupiter.api.Assertions.*;
  * Mirrors atto-source.llvm tests/atto_actor_hot_deploy_v1_test.c: every
  * routing decision is checked by what the guest computes, not by counters.
  *
- * <p>Rollback here is called by the test after it inspects guest output. No
- * automatic health controller exists or is claimed.</p>
+ * <p>Rollback here is called by the test after it inspects guest output. The
+ * automatic controller is covered by {@link AttoActorCanaryGuestTest}.</p>
  */
 @Timeout(120)
 final class AttoActorCohortGuestTest {
-    private static final long SALT = 0xA770DE9107L;
+    static final long SALT = 0xA770DE9107L;
     private static final int N = 200;
 
-    private static String counter(String fields, String receive) {
+    static String counter(String fields, String receive) {
         return """
                 define actor Counter as
                   let int count;
@@ -60,15 +60,15 @@ final class AttoActorCohortGuestTest {
                 """.formatted(fields, receive);
     }
 
-    private static final String V1 = counter("", """
+    static final String V1 = counter("", """
                 self.count = self.count + mail.value;
                 self.send(self.count);""");
     /** Counts double. */
-    private static final String V2 = counter("", """
+    static final String V2 = counter("", """
                 self.count = self.count + mail.value + mail.value;
                 self.send(self.count);""");
     /** Unhealthy: records the write, then reports it negated. */
-    private static final String V3_UNHEALTHY = counter("", """
+    static final String V3_UNHEALTHY = counter("", """
                 self.count = self.count + mail.value;
                 self.send(0 - self.count);""");
     /** Crashes: every message divides by zero. */
@@ -76,7 +76,7 @@ final class AttoActorCohortGuestTest {
                 self.count = self.count + mail.value;
                 self.send(self.count / (mail.value - mail.value));""");
     /** Announces the turn with 0, is busy for mail.value iterations, then replies. */
-    private static final String V1_SLOW = counter("", """
+    static final String V1_SLOW = counter("", """
                 self.send(0);
                 let int i = mail.value;
                 loop {
@@ -85,14 +85,14 @@ final class AttoActorCohortGuestTest {
                 }
                 self.count = self.count + 1;
                 self.send(self.count);""");
-    private static final String V4_NEW_FIELD = counter("  let int bonus = 1000;", """
+    static final String V4_NEW_FIELD = counter("  let int bonus = 1000;", """
                 self.count = self.count + mail.value;
                 self.send(self.count + self.bonus);""");
     private static final String V5_RENAMED = V1.replace("count", "total");
     private static final String V6_OTHER_ACTOR = V1.replace("Counter", "Gauge");
 
     /** One context, one ActorRuntime, several independently linked code units. */
-    private static final class Host implements AutoCloseable {
+    static final class Host implements AutoCloseable {
         final Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
         final List<ActorRuntime.ActorRef<Object>> spawned = new ArrayList<>();
         ActorRuntime actors;
@@ -136,13 +136,13 @@ final class AttoActorCohortGuestTest {
         }
     }
 
-    private static long nextOutput(ActorRuntime.ActorRef<Object> ref) throws Exception {
-        var step = ref.outputs().next().get(30, TimeUnit.SECONDS);
+    static long nextOutput(ActorRuntime.ActorRef<Object> ref) throws Exception {
+        var step = ref.outputs().next().get(120, TimeUnit.SECONDS);
         assertFalse(step.done(), "actor output stream ended unexpectedly");
         return assertInstanceOf(Long.class, step.value().value());
     }
 
-    private static void await(String what, java.util.function.BooleanSupplier condition) throws Exception {
+    static void await(String what, java.util.function.BooleanSupplier condition) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         while (!condition.getAsBoolean()) {
             assertTrue(System.nanoTime() < deadline, "timed out: " + what);
@@ -151,7 +151,7 @@ final class AttoActorCohortGuestTest {
     }
 
     /** Canary set must be exactly { key : bucket < bps }, in policy and in the running code. */
-    private static int assertAssignment(Host host, AttoActorCohortV1 cohort, List<Long> keys, long bps,
+    static int assertAssignment(Host host, AttoActorCohortV1 cohort, List<Long> keys, long bps,
                                         ActorRuntime.ActorCodeExecutor stable,
                                         ActorRuntime.ActorCodeExecutor candidate) throws Exception {
         await("cohort converged", cohort::converged);

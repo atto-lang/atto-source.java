@@ -94,7 +94,7 @@ final class ConditionalPurity {
         if (!(call.callee() instanceof Ast.MemberExpr member)
                 || !(member.receiver() instanceof Ast.NameExpr owner)
                 || !owner.name().equals("Integer") || locals.contains("Integer")
-                || !Set.of("rem", "mod").contains(member.member()) || call.arguments().size() != 2) return false;
+                || !Set.of("rem", "mod", "div_trunc").contains(member.member()) || call.arguments().size() != 2) return false;
         // Rule out a source declaration or import that shadows Integer.
         sawCall = true;
         return true;

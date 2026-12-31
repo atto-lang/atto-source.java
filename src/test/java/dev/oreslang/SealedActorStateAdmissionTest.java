@@ -6,9 +6,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Fail-closed frontend admission until physical actor arenas, sealed state,
- * checked critical loans and runtime lowering are implemented together.
- * Parser errors are NOT native actor execution or loan correctness proof.
+ * Frontend admission of sealed actor state, and refusal of the actor forms
+ * that still have no lowering. Execution is in SealedActorStateGuestTest.
  */
 final class SealedActorStateAdmissionTest {
     private static void rejected(String source, String expected) {
@@ -67,15 +66,20 @@ final class SealedActorStateAdmissionTest {
         assertTrue(actor.fields().isEmpty(), "sealed metadata cannot be ordinary actor fields");
         assertEquals(1, actor.sealedStateFields().size());
         assertEquals("phase", actor.sealedStateFields().getFirst().name());
-        var failure = assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.compiler.OresCompiler.analyze(program));
-        assertTrue(failure.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
-        var direct = assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(program));
-        assertTrue(direct.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+        for (var checked : java.util.List.of(
+                dev.oreslang.compiler.OresCompiler.analyze(program),
+                dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(program).program(),
+                dev.oreslang.types.TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
+                        program, java.util.Map.of(), java.util.Map.of(), java.util.Map.of()).program())) {
+            var admitted = (dev.oreslang.ast.Ast.ClassDecl) checked.modules().getFirst().declarations().getFirst();
+            assertTrue(admitted.sealedStateFields().isEmpty());
+            assertEquals("$state_phase", admitted.fields().getFirst().name(),
+                    "admitted state has a name that source cannot spell");
+        }
         var linked = assertThrows(IllegalArgumentException.class,
                 () -> dev.oreslang.types.TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
-                        program, java.util.Map.of(), java.util.Map.of(), java.util.Map.of()));
+                        Parser.parse("fnc f(): void { return; }"), java.util.Map.of("Ledger", actor),
+                        java.util.Map.of(), java.util.Map.of()));
         assertTrue(linked.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
     }
 
@@ -364,7 +368,7 @@ final class SealedActorStateAdmissionTest {
     }
 
 
-    @Test void sealedScalarBindingSurvivesParsingAndCannotEnableCodegen() {
+    @Test void sealedScalarBindingSurvivesParsingAndAdmission() {
         var parsed = Parser.parse("""
                 define actor Ledger as
                   state { let int count = 0; val bool ready = true; val int seed = 7; }
@@ -393,13 +397,11 @@ final class SealedActorStateAdmissionTest {
                 "needs a literal initializer");
         rejected("define actor Ledger as state { val int x = 1; let int x = 2; } end",
                 "duplicate sealed actor state field");
-        var error = assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(parsed));
-        assertTrue(error.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
-        var linked = assertThrows(IllegalArgumentException.class,
-                () -> dev.oreslang.types.TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
-                        parsed, java.util.Map.of(), java.util.Map.of(), java.util.Map.of()));
-        assertTrue(linked.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+        var admitted = (dev.oreslang.ast.Ast.ClassDecl) dev.oreslang.types.TypeChecker
+                .checkTypesWithDiagnostics(parsed).program().modules().getFirst().declarations().getFirst();
+        assertEquals(java.util.List.of(dev.oreslang.ast.Ast.BindingKind.LET, dev.oreslang.ast.Ast.BindingKind.VAL,
+                dev.oreslang.ast.Ast.BindingKind.VAL),
+                admitted.fields().stream().map(dev.oreslang.ast.Ast.FieldDecl::bindingKind).toList());
     }
 
 }

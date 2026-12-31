@@ -2,3 +2,7 @@ Vendored verbatim from atto-lang/atto-common-source@b39922e11752c90d003a9333623a
 contracts/v1/hot-deploy/ (normative). Do not edit; re-vendor and update the hashes.
 8e5a737a5bd043fbfc5a1a9b26509eaa454e0afcfcdd396841b01aa427c29254  bucket-vectors-v1.txt
 4d862192bae4d179a691ab16eef08ccc33fe987ae1d54b9084b61b255339aefe  lease-vectors-v1.json
+canary-vectors-v1.txt is from atto-common-source@1bf132100db3f1b8d0c84223b657109471b8bd2d (same directory):
+c2af076e34b40a5cd72bb3b2967d1f9c05bfd75716680c66f67325c77ca2eb94  canary-vectors-v1.txt
+receipt-vectors-v1.txt is from atto-common-source@d54fada86d88f87a55f9674d59690c8d59f125e7 (same directory):
+afe4c70984c3a55189258132a0a5ea996016edee1942b7b79fc9593ba2ee46d0  receipt-vectors-v1.txt

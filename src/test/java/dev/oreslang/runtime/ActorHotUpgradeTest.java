@@ -623,4 +623,68 @@ final class ActorHotUpgradeTest {
                     "the cancelled continuation ran its cleanup on generation N before the switch");
         }
     }
+
+    /**
+     * The turn has already found no work and is about to give up its carrier when
+     * the upgrade arrives. No later message comes to wake the actor.
+     */
+    @Test
+    void anUpgradeRequestedAsATurnEndsStillRuns() throws Exception {
+        List<Seen> seen = new CopyOnWriteArrayList<>();
+        AtomicReference<Runnable> asTurnEnds = new AtomicReference<>();
+        ActorRuntime.TurnExecutor turns = turn -> {
+            turn.run();
+            Runnable hook = asTurnEnds.getAndSet(null);
+            if (hook != null) hook.run();
+        };
+        try (ActorRuntime runtime = new ActorRuntime(
+                IsolatePolicy.developer(), ActorRuntime.DispatcherConfig.defaults(), turns)) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, new AtomicReference<>()));
+            ref.ready().get(10, TimeUnit.SECONDS);
+            var requested = new CompletableFuture<OresFuture<ActorUpgrade.Result>>();
+            asTurnEnds.set(() -> {
+                Thread host = new Thread(() -> {
+                    try {
+                        requested.complete(ref.upgrade(toV2(seen).drainDeadline(Duration.ofSeconds(3))));
+                    } catch (Throwable failure) {
+                        requested.completeExceptionally(failure);
+                    }
+                });
+                host.start();
+                requested.handle((upgrade, failure) -> null).join();
+            });
+            ref.send("last");
+            ActorUpgrade.Result result = requested.get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS);
+            assertEquals(Outcome.COMMITTED, result.outcome());
+            ref.send("next");
+            await(() -> seen.size() == 2, "v2 turn");
+            assertEquals(List.of("v1:last", "v2:next"), versionsOf(seen));
+        }
+    }
+
+    /** Mail frozen behind a draining upgrade is not runnable, so it must not keep taking turns. */
+    @Test
+    void frozenMailDoesNotSpinTheActorWhileGenerationNDrains() throws Exception {
+        List<Seen> seen = new CopyOnWriteArrayList<>();
+        AtomicReference<OresFuture<String>> held = new AtomicReference<>();
+        var turnCount = new java.util.concurrent.atomic.AtomicLong();
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
+                ActorRuntime.DispatcherConfig.defaults(), turn -> {
+                    turnCount.incrementAndGet();
+                    turn.run();
+                })) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, held));
+            ref.send("hold");
+            await(() -> held.get() != null, "parked");
+            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen).drainDeadline(Duration.ofSeconds(20)));
+            ref.send("queued");
+            long before = turnCount.get();
+            Thread.sleep(200);
+            long idleTurns = turnCount.get() - before;
+            held.get().completeFromRuntime("done");
+            assertEquals(Outcome.COMMITTED, upgrade.get(10, TimeUnit.SECONDS).outcome());
+            await(() -> versionsOf(seen).contains("v2:queued"), "frozen mail admitted on v2");
+            assertTrue(idleTurns <= 4, "took " + idleTurns + " turns with nothing runnable");
+        }
+    }
 }

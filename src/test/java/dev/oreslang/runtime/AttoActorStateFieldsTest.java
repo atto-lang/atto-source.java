@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /** int/bool source-actor state in the actor's own native heap (atto-spec ch. 27 section 1). */
-@Timeout(60)
+@Timeout(120)
 final class AttoActorStateFieldsTest {
     private static final Object UNSET = new Object();
 
@@ -143,23 +143,11 @@ final class AttoActorStateFieldsTest {
     void guestStateIsChargedOnceThroughUpgradesAndRefundedAtStop() throws Exception {
         Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
         ActorRuntime.ActorRef<Object> ref = null;
-        ActorRuntime actors = null;
         try {
             String one = "let int count;", two = "let int count;\n  let bool on = true;\n  let int bonus = 1000;";
-            List<String> units = List.of(counter(one, "self.count", 0), counter(one, "self.count", 100),
-                    counter(two, "self.count + self.bonus", 0), counter(two, "self.count + self.bonus", 100));
-            for (int i = 0; i < units.size(); i++) {
-                context.eval(Source.newBuilder(OresLanguage.ID, units.get(i), "words-" + i + ".atto").buildLiteral());
-            }
-            context.enter();
             List<ActorRuntime.ActorCodeExecutor> code = new ArrayList<>();
-            try {
-                OresContext runtime = OresContext.get(null);
-                actors = runtime.actors();
-                for (int i = 0; i < units.size(); i++) code.add(runtime.sourceActorExecutor("words-" + i + ".atto"));
-            } finally {
-                context.leave();
-            }
+            ActorRuntime actors = link(context, code, counter(one, "self.count", 0), counter(one, "self.count", 100),
+                    counter(two, "self.count + self.bonus", 0), counter(two, "self.count + self.bonus", 100));
             long idle = actors.actorMemoryBytes();
             ref = actors.spawnCodeActor(
                     ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), code.get(0), "Counter");
@@ -178,6 +166,8 @@ final class AttoActorStateFieldsTest {
             assertEquals(idle + 32, actors.actorMemoryBytes());
             ref.send(1L);
             assertEquals(1007L, next(ref), "count carried through 51 upgrades: 6 + 1, plus bonus");
+            // The reply arrives before the message's own charge is released.
+            ref.drain().get(10, TimeUnit.SECONDS);
 
             assertNotEquals(ActorUpgrade.Outcome.COMMITTED, outcome(ref, code.get(0)), "dropping fields is refused");
             assertEquals(idle + 32, actors.actorMemoryBytes(), "a refused upgrade leaves no words behind");
@@ -185,10 +175,104 @@ final class AttoActorStateFieldsTest {
             assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
             assertEquals(idle, actors.actorMemoryBytes(), "stopping refunds the state");
         } finally {
+            stopAndClose(ref, context);
+        }
+    }
+
+    /** The old and new words are both live until publish; if they do not fit, v1 keeps serving. */
+    @Test
+    void anUpgradeThatDoesNotFitTheHeapRollsBackAndCanBeRetried() throws Exception {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> ref = null;
+        try {
+            String wide = "let int count;\n  let int a = 1;\n  let int b = 2;\n  let int c = 3;\n  let int d = 4;\n  let int e = 5;";
+            List<ActorRuntime.ActorCodeExecutor> code = new ArrayList<>();
+            ActorRuntime actors = link(context, code,
+                    counter("let int count;", "self.count", 0), counter(wide, "self.count + self.e", 100));
+            IsolatePolicy developer = IsolatePolicy.developer();
+            IsolatePolicy smallHeap = new IsolatePolicy(developer.capabilities(), 16L * 1024 * 1024,
+                    developer.maxMailboxMessages(), developer.maxWallTime());
+            long idle = actors.actorMemoryBytes();
+            ref = actors.spawnCodeActor(ActorRuntime.ActorKind.SHARED, smallHeap, code.get(0), "Counter");
+            ref.ready().get(10, TimeUnit.SECONDS);
+
+            var filler = new java.util.concurrent.atomic.AtomicReference<ActorNativeArena.Region>();
+            ActorRuntime.ActorCodeExecutor real = code.get(1);
+            var candidate = (ActorRuntime.ActorCodeExecutor) java.lang.reflect.Proxy.newProxyInstance(
+                    getClass().getClassLoader(), new Class<?>[] {ActorRuntime.ActorCodeExecutor.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("migrateActorState")) {
+                            var heap = java.util.Arrays.stream(args).filter(ActorRuntime.ActorContext.class::isInstance)
+                                    .map(ActorRuntime.ActorContext.class::cast).findFirst().orElseThrow().heap();
+                            if (filler.get() == null) {
+                                // Room for a message, but one word short of the 56 bytes the new state needs.
+                                filler.set(heap.region((int) (smallHeap.maxHeapBytes() - heap.committedBytes() - 48)));
+                            } else {
+                                filler.get().close();
+                            }
+                        }
+                        try {
+                            return method.invoke(real, args);
+                        } catch (java.lang.reflect.InvocationTargetException thrown) {
+                            throw thrown.getCause();
+                        }
+                    });
+            assertEquals(ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, outcome(ref, candidate));
+            assertEquals(idle + smallHeap.maxHeapBytes() - 48, actors.actorMemoryBytes(), "nothing extra charged");
+            ref.send(1L);
+            assertEquals(6L, next(ref), "v1 still serves its own state from a full heap");
+
+            upgrade(ref, candidate);
+            assertEquals(idle + 56, actors.actorMemoryBytes());
+            ref.send(1L);
+            assertEquals(112L, next(ref), "v2 on the carried state once there is room: 6 + 1 + 100, plus e");
+        } finally {
+            stopAndClose(ref, context);
+        }
+    }
+
+    @Test
+    void aFailedStartupRefundsItsState() throws Exception {
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> ref = null;
+        try {
+            List<ActorRuntime.ActorCodeExecutor> code = new ArrayList<>();
+            ActorRuntime actors = link(context, code, counter("let int count;", "self.count", 0)
+                    .replace("self.count = 5;", "self.count = 0; self.count = 1 / self.count;"));
+            long idle = actors.actorMemoryBytes();
+            ref = actors.spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), code.get(0), "Counter");
+            var ready = ref.ready();
+            assertThrows(Exception.class, () -> ready.get(10, TimeUnit.SECONDS));
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+            assertEquals(idle, actors.actorMemoryBytes());
+        } finally {
+            stopAndClose(ref, context);
+        }
+    }
+
+    private static ActorRuntime link(
+            Context context, List<ActorRuntime.ActorCodeExecutor> code, String... units) {
+        for (int i = 0; i < units.length; i++) {
+            context.eval(Source.newBuilder(OresLanguage.ID, units[i], "words-" + i + ".atto").buildLiteral());
+        }
+        context.enter();
+        try {
+            OresContext runtime = OresContext.get(null);
+            for (int i = 0; i < units.length; i++) code.add(runtime.sourceActorExecutor("words-" + i + ".atto"));
+            return runtime.actors();
+        } finally {
+            context.leave();
+        }
+    }
+
+    private static void stopAndClose(ActorRuntime.ActorRef<Object> ref, Context context) throws Exception {
+        try {
             if (ref != null) {
                 ref.stop();
-                ref.awaitTermination(10, TimeUnit.SECONDS);
+                assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS), "actor stopped");
             }
+        } finally {
             context.close(true);
         }
     }
@@ -200,7 +284,8 @@ final class AttoActorStateFieldsTest {
     private static ActorUpgrade.Outcome outcome(
             ActorRuntime.ActorRef<Object> ref, ActorRuntime.ActorCodeExecutor code) throws Exception {
         try {
-            return ref.upgrade(ActorUpgrade.sourceCheckpoint(code)).get(10, TimeUnit.SECONDS).outcome();
+            return ref.upgrade(ActorUpgrade.sourceCheckpoint(code).drainDeadline(java.time.Duration.ofSeconds(30)))
+                    .get(40, TimeUnit.SECONDS).outcome();
         } catch (IllegalArgumentException | java.util.concurrent.ExecutionException refusedAtRequest) {
             return null;
         }

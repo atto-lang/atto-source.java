@@ -86,7 +86,7 @@ define module actor_heap as
       self.incarnation = incarnation;
       self.capacity_words = capacity_words;
       self.max_blocks = max_blocks;
-      for (let int i = 0; i < capacity_words; i = i + 1) {
+      for (let int i = 0; i < capacity_words; set i <- i + 1) {
         self.words.add(0);
       }
     }
@@ -98,7 +98,7 @@ define module actor_heap as
       if count < 1 || count > self.capacity_words do
         return Err("InvalidSize");
       fi
-      for (let int i = 0; i < self.blocks.size; i = i + 1) {
+      for (let int i = 0; i < self.blocks.size; set i <- i + 1) {
         let mut Block blk = self.blocks.get(i);
         if blk.reusable(count) do
           blk.activate(count);
@@ -119,8 +119,8 @@ define module actor_heap as
       return Ok(new HeapHandle(share! self.owner_token, self.incarnation, self.blocks.size - 1, 1));
     }
 
-    pub contains(borrow HeapHandle handle): bool {
-      if self.closed || !handle.matches_owner(borrow! self.owner_token) ||
+    pub contains(borrow! HeapHandle handle): bool {
+      if self.closed || !handle.matches_owner(self.owner_token) ||
          handle.incarnation != self.incarnation ||
          handle.block_index < 0 || handle.block_index >= self.blocks.size ||
          handle.generation < 1 do
@@ -130,7 +130,7 @@ define module actor_heap as
       return blk.is_active() && blk.token() == handle.generation;
     }
 
-    pub read(borrow HeapHandle handle, int index): Result<int, String> {
+    pub read(borrow! HeapHandle handle, int index): Result<int, String> {
       if !self.contains(borrow! handle) do return Err("InvalidHandle"); fi
       let Block blk = self.blocks.get(handle.block_index);
       if index < 0 || index >= blk.length() do
@@ -139,7 +139,7 @@ define module actor_heap as
       return Ok(self.words.get(blk.start + index));
     }
 
-    pub write(mut self)(borrow HeapHandle handle, int index, int value): bool {
+    pub write(mut self)(borrow! HeapHandle handle, int index, int value): bool {
       if !self.contains(borrow! handle) do return false; fi
       let Block blk = self.blocks.get(handle.block_index);
       if index < 0 || index >= blk.length() do return false; fi
@@ -149,10 +149,10 @@ define module actor_heap as
 
     // Zeroes all words in the physical extent, refunds once and invalidates
     // the handle. Generation exhaustion permanently quarantines the extent.
-    pub release(mut self)(borrow HeapHandle handle): bool {
+    pub release(mut self)(borrow! HeapHandle handle): bool {
       if !self.contains(borrow! handle) do return false; fi
       let mut Block blk = self.blocks.get(handle.block_index);
-      for (let int i = 0; i < blk.extent; i = i + 1) {
+      for (let int i = 0; i < blk.extent; set i <- i + 1) {
         self.words.set(blk.start + i, 0);
       }
       self.charged_words = self.charged_words - blk.extent;
@@ -165,10 +165,10 @@ define module actor_heap as
     // allocations and invoke destructors before freeing physical actor memory.
     pub close(mut self)(): void {
       if self.closed do return; fi
-      for (let int i = 0; i < self.words.size; i = i + 1) {
+      for (let int i = 0; i < self.words.size; set i <- i + 1) {
         self.words.set(i, 0);
       }
-      for (let int i = 0; i < self.blocks.size; i = i + 1) {
+      for (let int i = 0; i < self.blocks.size; set i <- i + 1) {
         let mut Block blk = self.blocks.get(i);
         if blk.is_active() do blk.retire(); fi
       }

@@ -49,7 +49,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(2, checked);
+        assertEquals(4, checked);
     }
 
     @Test
@@ -64,6 +64,55 @@ final class AttoHotDeployContractV1Test {
             rows++;
         }
         assertEquals(32, rows);
+    }
+
+    @Test
+    void canaryDecisionsMatchNormativeVectors() throws Exception {
+        int[] byAction = new int[3];
+        for (String line : text("canary-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            long[] f = java.util.Arrays.stream(line.trim().split("\\s+")).mapToLong(Long::parseLong).toArray();
+            assertEquals(f[7], AttoCanaryControlV1.decide(f[0], f[1], f[2], f[3], f[4], f[5], f[6]), line);
+            byAction[(int) f[7]]++;
+        }
+        assertEquals(4608, byAction[0] + byAction[1] + byAction[2]);
+        assertTrue(byAction[0] > 0 && byAction[1] > 0 && byAction[2] > 0, "every action occurs");
+    }
+
+    @Test
+    void receiptRulesMatchNormativeVectors() throws Exception {
+        java.util.Map<String, Integer> rows = new java.util.TreeMap<>();
+        for (String line : text("receipt-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] words = line.trim().split("\\s+");
+            long[] f = java.util.Arrays.stream(words).skip(1).mapToLong(Long::parseLong).toArray();
+            long got = switch (words[0]) {
+                case "admit" -> AttoDeployReceiptV1.admit(f[0] != 0, f[1], f[2], f[3], f[4] != 0, f[5] != 0);
+                case "issue" -> AttoDeployReceiptV1.issue(f[0]);
+                case "slot" -> AttoDeployReceiptV1.slot(f[0], f[1]);
+                default -> throw new AssertionError("unknown rule " + line);
+            };
+            assertEquals(f[f.length - 1], got, line);
+            rows.merge(words[0], 1, Integer::sum);
+        }
+        assertEquals(java.util.Set.of("admit", "issue", "slot"), rows.keySet());
+        assertEquals(610, rows.values().stream().mapToInt(Integer::intValue).sum());
+    }
+
+    @Test
+    void canaryStepsAndAdmissionMatchTheSharedModule() {
+        assertTrue(AttoCanaryControlV1.stepValid(0, 1));
+        assertTrue(AttoCanaryControlV1.stepValid(9999, 10_000));
+        assertFalse(AttoCanaryControlV1.stepValid(0, 0));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 500));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 499));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 10_001));
+        assertFalse(AttoCanaryControlV1.stepValid(-1, 5));
+        for (int bits = 0; bits < 16; bits++) {
+            boolean on = (bits & 1) != 0, fenced = (bits & 2) != 0, stopped = (bits & 4) != 0, failed = (bits & 8) != 0;
+            boolean expected = stopped ? false : on ? !(fenced || failed) : true;
+            assertEquals(expected, AttoCanaryControlV1.admits(on, fenced, stopped, failed), "case " + bits);
+        }
     }
 
     private static final Pattern CASE = Pattern.compile(

@@ -3,6 +3,7 @@ package dev.oreslang;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
@@ -56,7 +57,7 @@ final class BoundedQueueSourceSurfaceTest {
                     self.generation = 1;
                   }
 
-                  pub try_push(T value): Result<bool, String> {
+                  pub try_push(take! T value): Result<bool, String> {
                     if self.items.is_closed(); then
                       return Err("closed");
                     fi
@@ -72,41 +73,9 @@ final class BoundedQueueSourceSurfaceTest {
                     return Err("full");
                   }
 
-                  pub suspends push_blocking(
-                      T value,
-                      QueueTicket ticket
-                  ): Result<bool, String> {
-                    val Channel<bool> cancellation =
-                        ticket.cancellation_signal();
-
-                    try {
-                      do select first {
-                        when readch cancellation: const ignored {
-                          ticket.restore_cancelled();
-                          return Err("cancelled");
-                        }
-                        when writech self.items, take! value: {
-                          return Ok(true);
-                        }
-                      }
-                    } catch (err) {
-                      if self.items.is_closed(); then
-                        return Err("closed");
-                      fi
-                      throw new Error("queue operation failed");
-                    }
-                  }
-
-                  pub suspends pop_blocking(): Option<T> {
-                    try {
-                      return Some(readch self.items);
-                    } catch (err) {
-                      if self.items.is_closed(); then
-                        return None;
-                      fi
-                      throw new Error("queue operation failed");
-                    }
-                  }
+                  // Waiting methods cannot hold a self loan across suspension,
+                  // so waiting is done by functions over the channel handle.
+                  pub channel(): Channel<T> { return self.items; }
 
                   pub close(): void {
                     self.generation = self.generation + 1;
@@ -114,9 +83,60 @@ final class BoundedQueueSourceSurfaceTest {
                     return;
                   }
                 end
+
+                suspends fnc push_blocking(
+                    Channel<int> items,
+                    Channel<bool> cancellation,
+                    int value
+                ): Result<bool, String> {
+                  try {
+                    do select first {
+                      when readch cancellation: const ignored {
+                        return Err("cancelled");
+                      }
+                      when writech items, value: {
+                        return Ok(true);
+                      }
+                    }
+                  } catch (err) {
+                    if items.is_closed(); then
+                      return Err("closed");
+                    fi
+                    throw new Error("queue operation failed");
+                  }
+                }
+
+                suspends fnc pop_blocking(Channel<int> items): Option<int> {
+                  try {
+                    return Some(readch items);
+                  } catch (err) {
+                    if items.is_closed(); then
+                      return None;
+                    fi
+                    throw new Error("queue operation failed");
+                  }
+                }
                 """));
 
         assertDoesNotThrow(() -> OwnershipChecker.check(program));
+    }
+
+    @Test
+    void waitingMethodCannotKeepItsReceiverLoanAcrossSuspension() {
+        String source = """
+                define class QueueSlice as
+                  val Channel<int> items;
+                  constructor() { self.items = Channel.new<int>(1); }
+                  pub suspends push_blocking(int value): bool {
+                    do select first {
+                      when writech self.items, value: { return true; }
+                    }
+                  }
+                end
+                """;
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> OwnershipChecker.check(TypeChecker.check(Parser.parse(source))));
+        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND"), error::getMessage);
     }
 
     @Test

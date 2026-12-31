@@ -14,12 +14,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
-        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
           version: '25.3'
           java-version: '25'
-          distribution: 'graalvm'
+          distribution: graalvm
+          cache: maven
+      - name: Verify JDK and Native Image match Truffle
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | grep -F '25.0.4.1'
+          native-image --version | grep -F 'Oracle GraalVM 25.3.4.1'
       - name: Build actual Native Image host and execute full-width unchanged corpus
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

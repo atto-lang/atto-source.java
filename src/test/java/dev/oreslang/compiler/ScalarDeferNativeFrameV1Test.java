@@ -99,7 +99,8 @@ final class ScalarDeferNativeFrameV1Test {
                 String symbols=run(dir,List.of("nm","-u","guest.o"));
                 System.out.println("NATIVE_DEFER_IMPORTS "+cc+" "+opt+" "+symbols.strip());
                 for(String symbol:symbols.lines().filter(l->!l.isBlank()).toList())
-                    assertEquals("U __stack_chk_fail",symbol.strip(),symbols);
+                    // Mach-O adds an underscore; arm64 reads the canary through a global.
+                    assertTrue(symbol.strip().matches("(U )?_{2,3}stack_chk_(fail|guard)"),symbols);
 
                 var usage=Files.readString(dir.resolve("guest.su"));
                 assertEquals(8,usage.lines().filter(l->l.contains("atto_defer_guest_")).count());
@@ -109,9 +110,12 @@ final class ScalarDeferNativeFrameV1Test {
                     int bytes=Integer.parseInt(fields[fields.length-2]);
                     assertTrue(bytes>0 && bytes<=512,line);
                 }
-                run(dir,List.of(cc,"-std=c11",opt,"-Wall","-Wextra","-Werror","-pedantic",
-                        "-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-pie","-no-pie",
+                var sanitized=new java.util.ArrayList<>(List.of(cc,"-std=c11",opt,"-Wall","-Wextra","-Werror","-pedantic",
+                        "-fsanitize=address,undefined","-fno-sanitize-recover=all",
                         "guest.c","driver.c","-o","guest"));
+                // Darwin executables are always position independent.
+                if(!System.getProperty("os.name").startsWith("Mac"))sanitized.addAll(List.of("-fno-pie","-no-pie"));
+                run(dir,sanitized);
                 assertEquals("NATIVE_DEFER_MASK_PASS outcomes=510\n",run(dir,List.of("./guest")));
                 executions+=510;
             }
