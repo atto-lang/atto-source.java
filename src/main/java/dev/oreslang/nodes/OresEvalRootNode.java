@@ -11765,7 +11765,7 @@ public final class OresEvalRootNode extends RootNode {
             Ast.MethodDecl method = target.owner.findMethod(target.klass, CallableSelector.instance(name, 1));
             if (method == null || !TypeChecker.isHttpDispatchMethod(method))
                 throw new IllegalArgumentException(
-                        "HTTP dispatcher requires a public non-async method with readonly self and take! HttpExchange returning void");
+                        "HTTP dispatcher requires a public non-async method with readonly self and take! HttpExchange or a synchronous mut HttpExchange parameter, returning void");
             OresObject snapshot = (OresObject) new HttpDispatchSnapshot(server).freeze(target, 0);
             return server.serve(laneCount, exchange ->
                     snapshot.owner.startSourceMethodTask(method, snapshot, List.of(exchange)));

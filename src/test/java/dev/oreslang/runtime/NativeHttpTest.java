@@ -237,6 +237,8 @@ class NativeHttpTest {
             """;
         for (String signature : List.of(
                 "mut self, take! HttpExchange request",
+                "mut self, mut HttpExchange request",
+                "self, mut HttpServer request",
                 "self, HttpExchange request",
                 "self, borrow HttpExchange request")) {
             Exception failure = assertThrows(Exception.class,
@@ -245,6 +247,11 @@ class NativeHttpTest {
         }
         assertDoesNotThrow(() ->
                 OresCompiler.parseAndTypeCheck(template.formatted("self, take! HttpExchange request")));
+        String borrowed = template.formatted("self, mut HttpExchange request");
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(borrowed));
+        Exception suspended = assertThrows(Exception.class, () ->
+                OresCompiler.parseAndTypeCheck(borrowed.replace("pub callback", "pub susp callback")));
+        assertTrue(suspended.getMessage().contains("HTTP dispatcher"), suspended::getMessage);
     }
 
     @Test void acceptTimingSeparatesWaitingConsumerFromQueuedRequest() throws Exception {

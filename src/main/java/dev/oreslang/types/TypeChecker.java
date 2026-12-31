@@ -11148,7 +11148,7 @@ public final class TypeChecker {
                 : findMethodTarget(klass, nominal, methodName, 1, new LinkedHashSet<>());
         if (callback == null || !isHttpDispatchMethod(callback.method()))
             throw new IllegalArgumentException(
-                    "HTTP dispatcher requires a public non-async method with readonly self and take! HttpExchange returning void");
+                    "HTTP dispatcher requires a public non-async method with readonly self and take! HttpExchange or a synchronous mut HttpExchange parameter, returning void");
         requireAssignable(typeOf(call.arguments().getLast(), env, generics, self),
                 Primitive.INT, "HTTP dispatch lane count");
         return new Named("Future", List.of(Primitive.VOID));
@@ -11161,9 +11161,16 @@ public final class TypeChecker {
                 && (method.explicitReceiverType() == null || !method.explicitReceiverType().mutableBorrow())
                 && OwnershipChecker.readonlyDispatcherReceiver(method)
                 && method.parameters().size() == 1
-                && method.parameters().getFirst().consuming() && !method.parameters().getFirst().structural()
-                && method.parameters().getFirst().type().equals(Ast.TypeRef.simple("HttpExchange"))
+                && validDispatchExchange(method.parameters().getFirst(), method.suspends())
                 && method.returnType().equals(Ast.TypeRef.simple("void"));
+    }
+
+    private static boolean validDispatchExchange(Ast.Param param, boolean suspends) {
+        if (param.structural()) return false;
+        Ast.TypeRef exchange = Ast.TypeRef.simple("HttpExchange");
+        if (param.consuming()) return exchange.equals(param.type());
+        // Only an owned exchange can live across a callback suspension.
+        return !suspends && Ast.TypeRef.borrowed(exchange, true).equals(param.type());
     }
 
     private static Type builtinHttpMember(Type receiver, String name) {
