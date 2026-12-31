@@ -60,7 +60,7 @@ define actor RedisKvActor as
     fi
 
     if self.phase == 2; do
-      self.values.set(self.key, mail.value);
+      self.values.set(copy! self.key, mail.value);
       self.phase = 0;
       self.send("OK");
       return;
