@@ -715,7 +715,28 @@ public final class Ast {
      * omitted, NOT that it permits arbitrary messages. Supervisor CONTROL
      * messages are outside both contracts.
      */
-    public record ActorMessageContract(TypeRef receives, TypeRef sends) {
+    public record ActorMessageContract(TypeRef receives, TypeRef sends, List<String> initInts) {
+        public ActorMessageContract {
+            initInts = List.copyOf(initInts);
+        }
+        public ActorMessageContract(TypeRef receives, TypeRef sends) {
+            this(receives, sends, List.of());
+        }
+        /** First slice admits a single unconditional immutable take at startup entry. */
+        public static BindingStmt startupBinding(MethodDecl method) {
+            if (!method.name().equals("on_start") || method.body().isEmpty()
+                    || !(method.body().getFirst() instanceof BindingStmt binding)
+                    || binding.kind() == BindingKind.LET || binding.declaredType() != null
+                    || !(binding.initializer() instanceof CallExpr call)
+                    || call.typeArgumentsPresent() || !call.arguments().isEmpty()
+                    || !(call.callee() instanceof MemberExpr member)
+                    || !member.member().equals("take_init")
+                    || !member.receiver().equals(new NameExpr("self"))) {
+                throw new IllegalArgumentException(
+                        "E_INIT_TAKE: on_start must begin with const data = self.take_init()");
+            }
+            return binding;
+        }
         public static ActorMessageContract unspecified() {
             return new ActorMessageContract(null, null);
         }
