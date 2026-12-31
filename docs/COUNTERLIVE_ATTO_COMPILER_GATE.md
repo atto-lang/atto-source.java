@@ -3,9 +3,9 @@
 ## Scope and test identity
 
 The fixture at `src/test/resources/atto/liveview/counter_live.atto` is
-byte-for-byte identical to `liveview/guest/counter_live.atto` on the Phoenix
-LiveView PR #17 head checked on November 4, 2026. Git blob:
-`242168d28b84d7380eec5a4fcf9aa98695de3b74`.
+byte-for-byte identical to `liveview/guest/counter_live.atto` in the Phoenix
+repository after its `receive(ActorMail<Increment> message)` update. Git blob:
+`86d9e0b497a1c640877ec51e0442f4f585bd319e`.
 
 `CounterLiveAttoCompilerGateTest` exercises the **real** Java backend's
 `LinkedProgramRunner.validate` API and the real `OresMain --check` CLI path. A valid result must identify the exact

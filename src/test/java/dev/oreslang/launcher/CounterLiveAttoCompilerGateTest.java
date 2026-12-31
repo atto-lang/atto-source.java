@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The test must fail if the current compiler cannot admit this .atto syntax.
  */
 final class CounterLiveAttoCompilerGateTest {
-    private static final String EXPECTED_GIT_BLOB = "242168d28b84d7380eec5a4fcf9aa98695de3b74";
+    private static final String EXPECTED_GIT_BLOB = "86d9e0b497a1c640877ec51e0442f4f585bd319e";
     private static final String SOURCE_RESOURCE = "/atto/liveview/counter_live.atto";
 
     private static Path sourcePath() throws Exception {
@@ -36,7 +36,7 @@ final class CounterLiveAttoCompilerGateTest {
         sha.update(prefix);
         sha.update(source);
         assertEquals(EXPECTED_GIT_BLOB, HexFormat.of().formatHex(sha.digest()),
-                "AttoLang guest source drifted from Phoenix PR #17");
+                "AttoLang guest source drifted from the Phoenix repository");
     }
 
     @Test
@@ -119,7 +119,7 @@ final class CounterLiveAttoCompilerGateTest {
     void realCliRejectsWriteThroughSelfInsteadOfSealedLoan() throws Exception {
         String original = Files.readString(sourcePath());
         String invalid = mutateOnce(original,
-                "s.count = s.count + message.amount", "self.count = self.count + message.amount");
+                "s.count = s.count + message.value.amount", "self.count = self.count + message.value.amount");
         Path source = Files.createTempFile("counter-live-cli-write-", ".atto");
         try {
             admitUnmodifiedCliControl(source, original);

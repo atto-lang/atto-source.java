@@ -90,14 +90,14 @@ The intended surface grammar is:
 ```atto
 define contract ActorModule as
   actor A;
-  mtd receive(A a)(Message msg): void;
+  mtd receive(A a)(ActorMail<Message> mail): void;
   pub mtd get_count(A a)(): int;
 end
 
 define module actor_mod conforms ActorModule as
   pub define actor A as a;
 
-  define mtd receive(A a)(Message msg): void {
+  define mtd receive(A a)(ActorMail<Message> mail): void {
     // Dispatched on actor A, with compiler-issued execution authority.
   }
 
@@ -143,7 +143,7 @@ as an unrestricted alias for host memory.
    required visibility, parameter types, return types, checked effects, and
    message dispatch without runtime reflection.
 8. Existing method overload identity is name + arity. Multiple
-   `receive(A)(DifferentMessage)` declarations with equal arity MUST NOT
+   `receive(A)(ActorMail<DifferentMessage>)` declarations with equal arity MUST NOT
    silently collide or silently resolve by static argument type. Reject
    ambiguous overloads until a distinct, proven typed-message dispatch
    identity and runtime mapping are available.
@@ -272,7 +272,7 @@ have not been executed. External `define mtd` bodies remain unsupported.
 ## Stage 6 (draft): external actor receiver method is distinct from a free function
 
 ```atto
-define pub mtd receive(Worker worker)(int value): void {
+define pub mtd receive(Worker worker)(ActorMail<int> mail): void {
   // This is an actor receiver body, not a free function.
 }
 define pub fnc bar(Worker worker): void {

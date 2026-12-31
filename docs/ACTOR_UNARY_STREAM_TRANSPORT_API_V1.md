@@ -34,6 +34,8 @@ Normalization:
 | `define websocket actor` | STREAM | WEBSOCKET | `receive(WebSocketMessage): void` |
 | `define unary http actor` | UNARY | HTTP | `run(HttpMessage): R` |
 
+**Open since 2026-12-31:** `receive` takes only `ActorMail<T>`. The HTTP, TCP and WebSocket rows and examples on this page still show the bare message, because this design also says a transport message is not an ordinary mail payload. How those handlers should be written is undecided, and the compiler refuses the bare form.
+
 The established legacy unqualified `define actor` + **sole** `run(T): R` may continue to infer UNARY for source compatibility, with a migration diagnostic; it cannot silently switch to STREAM because there is no `receive`. For explicit role declarations, role/handler mismatch is a hard compile error. Do not infer protocol from return type alone.
 
 `define unary tcp actor` and `define unary websocket actor` are **reserved/fail-closed**, not implied working aliases: unary TCP requires an explicit framed protocol and request correlation; WebSocket unary requires an explicit message/request-id correlation, close and timeout contract. Raw TCP reads can split/merge writes arbitrarily and are not request boundaries.
