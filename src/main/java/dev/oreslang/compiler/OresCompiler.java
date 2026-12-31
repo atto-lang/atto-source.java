@@ -191,6 +191,15 @@ public final class OresCompiler {
      * must still use an AOT backend and verify a program-specific executable.
      */
     public static Ast.Program parseAndTypeCheckStrictAtto(String source) {
+        return parseAndTypeCheckStrictAtto(source, false);
+    }
+
+    /** Reserved for the concrete checked-i32 primitive native admission path. */
+    static Ast.Program parseAndTypeCheckCheckedI32PrimitiveAtto(String source) {
+        return parseAndTypeCheckStrictAtto(source, true);
+    }
+
+    private static Ast.Program parseAndTypeCheckStrictAtto(String source, boolean checkedI32Primitive) {
         Ast.Program program = Parser.parseStrictAtto(source);
         // Profile evidence must cover the complete compilation closure.
         // The single-unit API cannot validate imported source transitively,
@@ -199,8 +208,9 @@ public final class OresCompiler {
             throw new IllegalArgumentException(
                     "ATTO_STRICT_IMPORT_GRAPH_UNVERIFIED: every imported unit must use the same source profile");
         }
-        TypeChecker.TypeCheckResult checked =
-                TypeChecker.checkTypesWithDiagnostics(program, true);
+        TypeChecker.TypeCheckResult checked = checkedI32Primitive
+                ? TypeChecker.checkCheckedI32PrimitiveTypes(program)
+                : TypeChecker.checkTypesWithDiagnostics(program, true);
         OwnershipChecker.check(checked.program(), checked.shortInferredAliases());
         return checked.program();
     }

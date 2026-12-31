@@ -12,6 +12,7 @@ import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -55,7 +56,7 @@ public final class CheckedI32PrimitiveCompiler {
     public static RealtimePrimitiveCompiler.Artifact compile(
             String source, String entry, int arity, RealtimePrimitiveCompiler.Budget budget,
             Path output) throws IOException {
-        Ast.Program checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
+        Ast.Program checked = OresCompiler.parseAndTypeCheckCheckedI32PrimitiveAtto(source);
         CheckedI32PrimitiveCompiler analyzer = new CheckedI32PrimitiveCompiler();
         // One module only: name/arity must denote the same declaration as
         // the primitive emitter, never a different namespace or overload.
@@ -237,36 +238,31 @@ public final class CheckedI32PrimitiveCompiler {
         return new Flow(returns,fallsThrough);
     }
 
-    /**
-     * Refine one immutable local against an exact singleton operand. Facts are
-     * confined to selected paths and joined only for paths that fall through.
-     * Unrecognized predicates and empty intersections retain the old interval:
-     * even syntactically unreachable bodies are still checked conservatively.
+    /** Compound predicate refinement. Unrecognized tests retain all input facts.
+     * Statement and conditional-expression paths retain conservative checking.
      */
     private static Map<String,Range> refine(Ast.Expr predicate, Map<String,Range> input,
                                              boolean truth) {
-        return refine(predicate, input, truth, 0);
+        return refineReachable(predicate,input,truth,0).orElseGet(() -> new HashMap<>(input));
     }
 
-    private static Map<String,Range> refine(Ast.Expr predicate, Map<String,Range> input,
-                                             boolean truth, int depth) {
+    private static Optional<Map<String,Range>> refineReachable(
+            Ast.Expr predicate, Map<String,Range> input, boolean truth, int depth) {
         if (depth > 64) throw deny("predicate nesting too deep");
         Map<String,Range> result = new HashMap<>(input);
         if (predicate instanceof Ast.UnaryExpr u && u.operator().equals("!"))
-            return refine(u.operand(), input, !truth, depth + 1);
-        if (!(predicate instanceof Ast.BinaryExpr b)) return result;
-        // Both conditions hold in true AND and false OR. For alternative
-        // paths, use independently sound refinements and their hull. This
-        // deliberately avoids exponential expansion into disjunctive paths.
-        if (b.operator().equals("&&") || b.operator().equals("||")) {
-            Map<String,Range> left = refine(b.left(), input, truth, depth + 1);
-            if (b.operator().equals("&&") == truth)
-                return refine(b.right(), left, truth, depth + 1);
-            Map<String,Range> right = refine(b.right(), input, truth, depth + 1);
-            for (String name : input.keySet())
-                result.put(name, left.get(name).union(right.get(name)));
-            return result;
-        }
+            return refineReachable(u.operand(), input, !truth, depth + 1);
+        if (!(predicate instanceof Ast.BinaryExpr b)) return Optional.of(result);
+        if (b.operator().equals("&&") || b.operator().equals("||"))
+            return CheckedI32PredicateFlow.compose(input,b.operator().equals("&&"),truth,
+                state -> refineReachable(b.left(),state,truth,depth+1),
+                state -> refineReachable(b.right(),state,truth,depth+1),
+                (left,right) -> {
+                    Map<String,Range> joined = new HashMap<>();
+                    for (String name : input.keySet())
+                        joined.put(name,left.get(name).union(right.get(name)));
+                    return joined;
+                });
         String op = b.operator();
         Ast.Expr left = b.left(), right = b.right();
         // Prefer the non-singleton variable when both operands are named.
@@ -284,9 +280,9 @@ public final class CheckedI32PrimitiveCompiler {
                 default -> op;
             };
         }
-        if (!(left instanceof Ast.NameExpr name)) return result;
+        if (!(left instanceof Ast.NameExpr name)) return Optional.of(result);
         Range current = input.get(name.name());
-        if (current == null) return result;
+        if (current == null) return Optional.of(result);
         Range bound;
         if (right instanceof Ast.NameExpr n) bound = input.get(n.name());
         else if (right instanceof Ast.LiteralExpr lit
@@ -297,22 +293,22 @@ public final class CheckedI32PrimitiveCompiler {
         } else if (right instanceof Ast.UnaryExpr unary && unary.operator().equals("-")
                 && unary.operand() instanceof Ast.LiteralExpr literal) {
             Long value = CheckedI32LiteralBounds.negatedMagnitude(literal.value());
-            if (value == null) return result;
+            if (value == null) return Optional.of(result);
             bound = Range.checked(value,value);
-        } else return result;
-        if (bound == null || bound.lo != bound.hi) return result;
+        } else return Optional.of(result);
+        if (bound == null || bound.lo != bound.hi) return Optional.of(result);
         if (!truth) op = switch(op) {
             case "<" -> ">="; case "<=" -> ">";
             case ">" -> "<="; case ">=" -> "<";
             case "eq","==" -> "neq"; case "neq","!=" -> "eq";
             default -> "";
         };
-        // Explicit bottom is available, but retain conservative validation of
-        // unreachable source until a separate structural/effect pass exists.
-        CheckedI32IntervalMeet.restrict(
-                new CheckedI32IntervalMeet.Bounds(current.lo,current.hi), bound.lo, op)
-                .ifPresent(r -> result.put(name.name(),Range.checked(r.lo(),r.hi())));
-        return result;
+        Optional<CheckedI32IntervalMeet.Bounds> narrowed = CheckedI32IntervalMeet.restrict(
+                new CheckedI32IntervalMeet.Bounds(current.lo,current.hi), bound.lo, op);
+        if (narrowed.isEmpty()) return Optional.empty();
+        var present = narrowed.orElseThrow();
+        result.put(name.name(), Range.checked(present.lo(), present.hi()));
+        return Optional.of(result);
     }
 
     private Range expression(Ast.Expr e, Map<String,Range> locals, int depth) {
@@ -334,12 +330,17 @@ public final class CheckedI32PrimitiveCompiler {
         }
         if (e instanceof Ast.BinaryExpr b) {
             Range l = expression(b.left(),locals,depth+1);
-            Map<String,Range> rightLocals = switch (b.operator()) {
-                case "&&" -> refine(b.left(), locals, true);
-                case "||" -> refine(b.left(), locals, false);
-                default -> locals;
+            Optional<Map<String,Range>> rightState = switch (b.operator()) {
+                case "&&" -> refineReachable(b.left(), locals, true, 0);
+                case "||" -> refineReachable(b.left(), locals, false, 0);
+                default -> Optional.of(locals);
             };
-            Range r = expression(b.right(),rightLocals,depth+1);
+            // Only the RHS of a short-circuit operator may omit arithmetic
+            // range evaluation, and only for structurally admitted pure nodes.
+            // Calls and other nodes still undergo the original full check.
+            if (rightState.isEmpty() && deadPureExpression(b.right(),locals,depth+1))
+                return b.operator().equals("&&") ? Range.checked(0,0) : Range.checked(1,1);
+            Range r = expression(b.right(),rightState.orElse(locals),depth+1);
             return switch (b.operator()) {
                 case "+" -> Range.checked(l.lo+r.lo,l.hi+r.hi);
                 case "-" -> Range.checked(l.lo-r.hi,l.hi-r.lo);
@@ -386,6 +387,33 @@ public final class CheckedI32PrimitiveCompiler {
             return Range.checked(lo,hi);
         }
         throw deny("unverified expression: "+e.getClass().getSimpleName());
+    }
+
+    /** Structural whitelist for dead short-circuit RHS; no calls or writes. */
+    private static boolean deadPureExpression(Ast.Expr e, Map<String,Range> locals, int depth) {
+        if (e == null || depth > 64) return false;
+        if (e instanceof Ast.LiteralExpr lit) {
+            Object v = lit.value();
+            if (v instanceof Boolean) return true;
+            if (!(v instanceof Byte || v instanceof Short || v instanceof Integer || v instanceof Long))
+                return false;
+            long n = ((Number)v).longValue();
+            return n >= Integer.MIN_VALUE && n <= Integer.MAX_VALUE;
+        }
+        if (e instanceof Ast.NameExpr name) return locals.containsKey(name.name());
+        if (e instanceof Ast.UnaryExpr u) {
+            if (u.operator().equals("-") && u.operand() instanceof Ast.LiteralExpr lit
+                    && lit.value() instanceof Long magnitude && magnitude == 2147483648L)
+                return true;
+            return Set.of("-","!","~").contains(u.operator())
+                    && deadPureExpression(u.operand(),locals,depth+1);
+        }
+        if (e instanceof Ast.BinaryExpr b)
+            return Set.of("+","-","*","eq","neq","==","!=","<","<=",">",">=",
+                    "&&","||","&","|","^").contains(b.operator())
+                    && deadPureExpression(b.left(),locals,depth+1)
+                    && deadPureExpression(b.right(),locals,depth+1);
+        return false;
     }
 
     private static Range product(Range a,Range b) {
