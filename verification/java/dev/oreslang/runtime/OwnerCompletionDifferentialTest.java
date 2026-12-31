@@ -24,7 +24,7 @@ public final class OwnerCompletionDifferentialTest {
         int decisions=0;
         long digest=0xcbf29ce484222325L;
         for(int cap:new int[]{1,2,4,8})for(long seed:new long[]{0,Long.MAX_VALUE-1,-4,-1})for(int trial=0;trial<8;trial++){
-            var p=OwnerCompletionPump.withSeed(cap,seed);guard(p,true);
+            var p=new OwnerCompletionPump(cap,seed);guard(p,true);
             var foreign=new AtomicBoolean(true);
             var thread=new Thread(()->foreign.set(p.canDispatchHere()));thread.start();thread.join();check(!foreign.get());
             var slots=new Slot[cap];for(int i=0;i<cap;i++)slots[i]=new Slot(cap-i,seed);

@@ -3,6 +3,8 @@ package dev.oreslang.runtime;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Condition;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongConsumer;
 
@@ -17,40 +19,89 @@ final class OwnerCompletionPump {
             this.identity=identity; this.slot=slot; this.generation=generation;
         }
     }
+    // Trusted host scratch, exclusively owned until reserveInto returns.
+    // Snapshot all three fields before reusing scratch. Never expose this raw ABI to guests.
+    static final class ReservationScratch {
+        Object pumpIdentity;
+        int slot;
+        long generation;
+    }
     private static final byte FREE=0, RESERVED=1, READY=2, RUNNING=3;
     private final Thread owner=Thread.currentThread();
     private final Object identity=new Object();
-    private final ReentrantLock lock=new ReentrantLock();
-    private final Condition changed=lock.newCondition();
+    // Experimental opt-in host synchronization; default remains ReentrantLock.
+    // Non-reentrant gate: no callouts under it. Spin/yield acquisition is not fair.
+    // Only the owner may park on the condition; callers must tolerate spurious
+    // LockSupport permits, including permits left by a signal racing a timeout.
+    private interface Gate {
+        void lock();
+        void lockInterruptibly() throws InterruptedException;
+        void unlock();
+        void signal();
+        long awaitNanos(long nanos) throws InterruptedException;
+    }
+    private static final class StandardGate implements Gate {
+        final ReentrantLock lock=new ReentrantLock();
+        final Condition condition=lock.newCondition();
+        public void lock(){lock.lock();}
+        public void lockInterruptibly()throws InterruptedException{lock.lockInterruptibly();}
+        public void unlock(){lock.unlock();}
+        public void signal(){condition.signal();}
+        public long awaitNanos(long nanos)throws InterruptedException{return condition.awaitNanos(nanos);}
+    }
+    private static final class PreallocatedGate implements Gate {
+        final AtomicBoolean held=new AtomicBoolean();
+        final Thread owner;
+        boolean waiting; // accessed exclusively under held
+        PreallocatedGate(Thread owner){this.owner=owner;}
+        public void lock(){
+            int spins=0;
+            while(!held.compareAndSet(false,true)){
+                if((++spins&63)==0)Thread.yield();else Thread.onSpinWait();
+            }
+        }
+        public void lockInterruptibly()throws InterruptedException{
+            int spins=0;
+            for(;;){
+                if(Thread.interrupted())throw new InterruptedException();
+                if(held.compareAndSet(false,true)){
+                    if(Thread.interrupted()){unlock();throw new InterruptedException();}
+                    return;
+                }
+                if((++spins&63)==0)Thread.yield();else Thread.onSpinWait();
+            }
+        }
+        public void unlock(){held.set(false);}
+        public void signal(){if(waiting)LockSupport.unpark(owner);}
+        public long awaitNanos(long nanos)throws InterruptedException{
+            if(Thread.interrupted())throw new InterruptedException();
+            long start=System.nanoTime();
+            waiting=true;
+            unlock();
+            try {LockSupport.parkNanos(this,nanos);}
+            finally {lock();waiting=false;}
+            if(Thread.interrupted())throw new InterruptedException();
+            return nanos-(System.nanoTime()-start);
+        }
+    }
+    private final Gate lock;
+
     private final byte[] phases;
     private final long[] generations, values;
     private final int[] ready, free;
-    private final long generationLimit;
     private int freeCount;
     private int head, tail, count, live;
     private boolean sealed, active;
-    OwnerCompletionPump(int capacity) {this(capacity,-1L,0);}
-    // Preserve the historical positive signed generation-limit overload.
-    OwnerCompletionPump(int capacity,long generationLimit) {
-        this(capacity,checkedLimit(generationLimit),0);
-    }
-    private static long checkedLimit(long limit){
-        if(limit<1)throw new IllegalArgumentException("generation limit");
-        return limit;
-    }
-    // Explicit unsigned seed, distinct from the existing limit overload.
-    static OwnerCompletionPump withSeed(int capacity,long initialGeneration){
-        return new OwnerCompletionPump(capacity,-1L,initialGeneration);
-    }
-    private OwnerCompletionPump(int capacity,long generationLimit,long initialGeneration) {
+    OwnerCompletionPump(int capacity) { this(capacity,0); }
+    // Package-local seeded constructor for deterministic exhaustion qualification.
+    OwnerCompletionPump(int capacity,long initialGeneration) {
         if(capacity<1 || capacity>65536)throw new IllegalArgumentException("capacity");
-        if(Long.compareUnsigned(initialGeneration,generationLimit)>0)throw new IllegalArgumentException("generation seed");
-        this.generationLimit=generationLimit;
+        lock="preallocated".equals(System.getenv("ATTO_OWNER_GATE"))?new PreallocatedGate(owner):new StandardGate();
         phases=new byte[capacity]; generations=new long[capacity];
         values=new long[capacity]; ready=new int[capacity]; free=new int[capacity];
         for(int i=0;i<capacity;i++){
             generations[i]=initialGeneration;
-            if(initialGeneration!=generationLimit)free[freeCount++]=capacity-1-i;
+            if(initialGeneration!=-1L)free[freeCount++]=capacity-1-i;
         }
     }
     private int advance(int i){return i+1==phases.length?0:i+1;}
@@ -60,7 +111,7 @@ final class OwnerCompletionPump {
     }
     private void release(int i){
         phases[i]=FREE; values[i]=0; --live;
-        if(generations[i]!=generationLimit)free[freeCount++]=i;
+        if(generations[i]!=-1L)free[freeCount++]=i;
     }
     // Null is backpressure or sealed/exhausted. Unsigned generation never wraps.
     // The ticket object allocates; this is not a zero-GC implementation.
@@ -69,42 +120,58 @@ final class OwnerCompletionPump {
         try {
             if(sealed||freeCount==0)return null;
             int i=free[freeCount-1];
-            // Allocate before popping or mutating the ledger, including on OOME.
+            // Allocate before mutating the ledger, including on OOME.
             Ticket t=new Ticket(identity,i,generations[i]+1);
-            --freeCount;generations[i]=t.generation;phases[i]=RESERVED;++live;return t;
+            --freeCount; generations[i]=t.generation; phases[i]=RESERVED; ++live;
+            return t;
         } finally {lock.unlock();}
+    }
+    boolean reserveInto(ReservationScratch out){
+        Objects.requireNonNull(out,"scratch");
+        lock.lock();
+        try {
+            if(sealed||freeCount==0)return false; // leave output unchanged
+            int i=free[freeCount-1];
+            long g=generations[i]+1;
+            out.pumpIdentity=identity; out.slot=i; out.generation=g;
+            --freeCount;generations[i]=g;phases[i]=RESERVED;++live;
+            return true;
+        }finally{lock.unlock();}
+    }
+    private boolean validScalar(Object id,int slot,long generation){
+        return id==identity&&slot>=0&&slot<phases.length&&generations[slot]==generation&&phases[slot]==RESERVED;
+    }
+    boolean completeScalar(Object id,int slot,long generation,long value){
+        lock.lock();
+        try{
+            if(!validScalar(id,slot,generation))return false;
+            values[slot]=value;phases[slot]=READY;ready[tail]=slot;tail=advance(tail);++count;lock.signal();return true;
+        }finally{lock.unlock();}
+    }
+    boolean cancelScalar(Object id,int slot,long generation){
+        lock.lock();
+        try{
+            if(!validScalar(id,slot,generation))return false;
+            release(slot);lock.signal();return true;
+        }finally{lock.unlock();}
     }
     boolean complete(Ticket t,long value){
         lock.lock();
         try {
             if(!valid(t)||phases[t.slot]!=RESERVED)return false;
             values[t.slot]=value; phases[t.slot]=READY;
-            ready[tail]=t.slot; tail=advance(tail); ++count; changed.signal(); return true;
+            ready[tail]=t.slot; tail=advance(tail); ++count; lock.signal(); return true;
         } finally {lock.unlock();}
     }
     boolean cancel(Ticket t){
         lock.lock();
         try {
             if(!valid(t)||phases[t.slot]!=RESERVED)return false;
-            release(t.slot); changed.signal(); return true;
+            release(t.slot); lock.signal(); return true;
         } finally {lock.unlock();}
     }
-    void seal(){lock.lock();try{sealed=true;changed.signal();}finally{lock.unlock();}}
-    // Stable ledger predicate, not physical I/O retirement.
-    boolean sealedAndDrained(){
-        lock.lock();try{return sealed && live==0 && !active;}finally{lock.unlock();}
-    }
-    // Coherent diagnostic snapshot; free credits are not admission authority.
-    record ResourceSnapshot(int capacity,int free,int reserved,int ready,int running,int retired,boolean sealed,boolean drained) {}
-    ResourceSnapshot resourceSnapshot(){
-        lock.lock();
-        try {
-            int running=active?1:0;
-            return new ResourceSnapshot(phases.length,freeCount,live-count-running,count,running,
-                phases.length-freeCount-live,sealed,sealed&&live==0&&!active);
-        } finally {lock.unlock();}
-    }
-    // Advisory query only, not an execution lease.
+    void seal(){lock.lock();try{sealed=true;lock.signal();}finally{lock.unlock();}}
+    // Owner-only advisory query, not an execution lease.
     boolean canDispatchHere(){
         if(Thread.currentThread()!=owner)return false;
         lock.lock();try{return !active;}finally{lock.unlock();}
@@ -120,13 +187,13 @@ final class OwnerCompletionPump {
             if(active)return Result.BUSY;
             while(count==0 && !(sealed&&live==0)){
                 if(left<=0)return Result.TIMEOUT;
-                left=changed.awaitNanos(left);
+                left=lock.awaitNanos(left);
             }
             if(count==0)return Result.DRAINED;
             i=ready[head]; head=advance(head); --count;
             value=values[i]; phases[i]=RUNNING; active=true;
         } finally {lock.unlock();}
         try {consumer.accept(value); return Result.RAN;}
-        finally {lock.lock();try{release(i);active=false;changed.signal();}finally{lock.unlock();}}
+        finally {lock.lock();try{release(i);active=false;lock.signal();}finally{lock.unlock();}}
     }
 }

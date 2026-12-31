@@ -3,12 +3,12 @@ package dev.oreslang.runtime;
 public final class OwnerCompletionFreeIndexTest {
     private static void check(boolean ok){if(!ok)throw new AssertionError();}
     private static void boundaries() throws Exception {
-        var signed=OwnerCompletionPump.withSeed(1,Long.MAX_VALUE-1);
+        var signed=new OwnerCompletionPump(1,Long.MAX_VALUE-1);
         var a=signed.reserve();check(a!=null&&signed.cancel(a));
         var b=signed.reserve();check(b!=null&&!signed.complete(a,1)&&signed.cancel(b));
         var c=signed.reserve();check(c!=null&&signed.complete(c,42));
         check(signed.runOne(0,v->check(v==42))==OwnerCompletionPump.Result.RAN);
-        var exhausted=OwnerCompletionPump.withSeed(2,-2L);
+        var exhausted=new OwnerCompletionPump(2,-2L);
         var x=exhausted.reserve();var y=exhausted.reserve();
         check(x!=null&&y!=null&&exhausted.reserve()==null);
         check(exhausted.cancel(x)&&exhausted.complete(y,7));
@@ -17,7 +17,7 @@ public final class OwnerCompletionFreeIndexTest {
         check(exhausted.reserve()==null&&!exhausted.complete(x,9)&&!exhausted.cancel(y));
         exhausted.seal();
         check(exhausted.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
-        var noSlots=OwnerCompletionPump.withSeed(2,-1L);
+        var noSlots=new OwnerCompletionPump(2,-1L);
         check(noSlots.reserve()==null);noSlots.seal();
         check(noSlots.runOne(0,v->{throw new AssertionError();})==OwnerCompletionPump.Result.DRAINED);
     }
