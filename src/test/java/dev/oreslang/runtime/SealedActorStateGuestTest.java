@@ -154,7 +154,7 @@ final class SealedActorStateGuestTest {
                   }
                 end
                 """)));
-        assertTrue(failure.getMessage().contains("declares no state"), failure::getMessage);
+        assertTrue(failure.getMessage().contains("is not an actor with state fields"), failure::getMessage);
     }
 
     @Test

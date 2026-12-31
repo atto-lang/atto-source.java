@@ -114,10 +114,15 @@ final class InferredReceiverWritesTest {
         }
     }
 
-    @Test void anOverrideOfAReadOnlyMethodCannotWriteIndirectly() {
-        rejects(BASE.replace("pub hit(): void { return; }", "pub hit(self): void { return; }")
-                .replace("OVERRIDE", "self.deep();")
-                + "pub fnc main(): int { val mut P p = new C(); p.hit(); return p.n + 0; }");
+    @Test void anOverrideOfAReadOnlyMethodCannotWrite() throws Exception {
+        String main = "pub fnc main(): int { val mut P p = new C(); p.hit(); return p.n + 42; }";
+        for (String receiver : new String[] {"(self)", "(self)()", "(self P)()"}) {
+            String types = BASE.replace("pub hit(): void { return; }", "pub hit" + receiver + ": void { return; }");
+            rejects(types.replace("OVERRIDE", "self.deep();") + main);
+            rejects(types.replace("OVERRIDE", "self.n = 1;") + main);
+            rejects(types.replace("OVERRIDE", "").replace("  pub hit():", "  pub hit(mut self)():") + main);
+            assertEquals(42, run(types.replace("OVERRIDE", "") + main));
+        }
     }
 
     private static final String COUNTER = """

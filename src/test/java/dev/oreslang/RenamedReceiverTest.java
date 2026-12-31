@@ -95,6 +95,21 @@ final class RenamedReceiverTest {
         assertTrue(rejection(COUNTER.replace("(mut this)", "(mut _)")).contains("cannot name a mutable receiver"));
     }
 
+    @Test void aReadOnlyReceiverMayHaveItsOwnParentheses() throws Exception {
+        String type = "define class C as pub let int n = 40; pub ping(self)(int by): int { return self.n + by; } "
+                + "pub seen(self)(): int { return self.n; } end\n"
+                + "fnc use(borrow C c): int { return c.ping(2) + c.seen() - 40; }\n"
+                + "pub fnc main(): int { val C c = new C(); return use(borrow! c); }";
+        assertEquals(42, run(type));
+        for (String bad : new String[] {
+                type.replace("{ return self.n; }", "{ self.n = 1; return self.n; }"),
+                type.replace("(self)()", "(self)(self)"),
+                type.replace("(self)()", "(self)(mut self)"),
+                type.replace("pub seen(self)()", "pub ping(self, int by)")}) {
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(bad));
+        }
+    }
+
     @Test void aMethodHasOneReceiver() throws Exception {
         String source = """
                 define class Counter as

@@ -725,6 +725,14 @@ public final class OwnershipChecker {
         }
 
         for (Ast.MethodDecl method : klass.methods()) {
+            if (declaresWritableReceiver(method) || writesReceiver(method)) {
+                Ast.ClassDecl base = readonlySlotOwner(klass, method);
+                if (base != null) {
+                    throw error(E_MUTABILITY, "method '" + klass.name() + "." + method.name()
+                            + "' writes its object, but it overrides '" + base.name() + "." + method.name()
+                            + "', which is declared read-only with (self)");
+                }
+            }
             Scope scope = new Scope(null);
             if (!method.isStatic()) {
                 if (klass.actorKind() != Ast.ActorKind.NONE) {
@@ -1388,14 +1396,24 @@ public final class OwnershipChecker {
      * callers not to write. Neither gains a writable self from an indirect write.
      */
     private boolean staysReadonly(Ast.ClassDecl klass, Ast.MethodDecl method) {
-        if (TypeChecker.isHttpDispatchMethod(method)) return true;
+        return TypeChecker.isHttpDispatchMethod(method) || readonlySlotOwner(klass, method) != null;
+    }
+
+    /** The base class that declares the slot of {@code method} read-only, or null (atto-spec chapter 27). */
+    private Ast.ClassDecl readonlySlotOwner(Ast.ClassDecl klass, Ast.MethodDecl method) {
         for (Ast.ClassDecl base : ancestorsOf(klass)) {
             for (Ast.MethodDecl inherited : base.methods()) {
-                if (overrides(method, inherited) && inherited.annotations().stream()
-                        .anyMatch(a -> a.name().equals("$ReadonlySelf"))) return true;
+                if (overrides(method, inherited) && inherited.visibility() != Ast.Visibility.PRIVATE
+                        && declaresReadonlyReceiver(inherited)) return base;
             }
         }
-        return false;
+        return null;
+    }
+
+    private static boolean declaresReadonlyReceiver(Ast.MethodDecl method) {
+        Ast.TypeRef receiver = method.explicitReceiverType();
+        return receiver != null ? !receiver.isBorrow() || !receiver.mutableBorrow()
+                : method.annotations().stream().anyMatch(a -> a.name().equals("$ReadonlySelf"));
     }
 
     private static boolean infersReceiver(Ast.MethodDecl method) {

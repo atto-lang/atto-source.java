@@ -2,15 +2,18 @@ package dev.oreslang.ast;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Sealed actor state: {@code state { ... }} read and written only through
  * {@code self.handle_state(critical-read|critical-write |s| -> ...)}
- * (atto-spec chapter 05, "State confinement").
+ * (atto-spec chapter 05, "State confinement"). A guard also reaches the plain
+ * {@code let} fields of an actor; see {@link #guardPlainFields}.
  *
  * <p>A guard body is checked against a closed list of forms, then runs in place
  * with {@code s.field} naming a hidden actor field. The hidden name contains
@@ -178,10 +181,7 @@ public final class SealedActorState {
     public static Ast.ClassDecl lower(Ast.ClassDecl actor) {
         boolean lowered = actor.fields().stream().anyMatch(field -> field.name().startsWith(PREFIX));
         if (actor.sealedStateFields().isEmpty()) {
-            if (!lowered && usesGuard(actor.methods(), false)) {
-                throw refused("'" + actor.name() + "' uses handle_state but declares no state { ... }");
-            }
-            return actor;
+            return !lowered && usesGuard(code(actor), false) ? guardPlainFields(actor) : actor;
         }
         if (declaresStateAuthority(actor)) {
             if (usesGuard(actor.methods(), false)) {
@@ -199,7 +199,8 @@ public final class SealedActorState {
         if (usesGuard(actor.methods(), true)) {
             throw refused("actor '" + actor.name() + "' uses handle_state inside a closure or task");
         }
-        checkReferences(actor, actor.methods());
+        checkReferences(actor, actor.sealedStateFields().stream().map(Ast.ProtectedStateField::name)
+                .collect(Collectors.toSet()), actor.methods());
         List<Ast.FieldDecl> fields = new ArrayList<>();
         for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
             fields.add(new Ast.FieldDecl(hiddenField(field.name()), Ast.Visibility.PRIVATE,
@@ -211,6 +212,70 @@ public final class SealedActorState {
                 actor.actorMessageContract());
     }
 
+    /**
+     * Guards over plain {@code let} fields. A serial actor may also name such a
+     * field directly, so its guards take the plain name. In any other actor only
+     * a guard may name it, so each guarded field takes its hidden name and a
+     * direct access is refused like one to {@code state { ... }}.
+     */
+    private static Ast.ClassDecl guardPlainFields(Ast.ClassDecl actor) {
+        if (actor.actorKind() == Ast.ActorKind.NONE || actor.fields().isEmpty()) {
+            throw refused("'" + actor.name() + "' uses handle_state but is not an actor with state fields");
+        }
+        if (usesGuard(code(actor), true)) {
+            throw refused("actor '" + actor.name() + "' uses handle_state inside a closure or task");
+        }
+        checkReferences(actor, actor.fields().stream().map(Ast.FieldDecl::name)
+                .collect(Collectors.toSet()), code(actor));
+        List<Ast.FieldDecl> fields = actor.fields();
+        List<Ast.MethodDecl> methods = actor.methods();
+        Ast.ConstructorDecl constructor = actor.constructor();
+        if (actor.actorConcurrency().serialReceive()) {
+            methods = methods.stream().map(method -> (Ast.MethodDecl) withPlainNames(method)).toList();
+            constructor = (Ast.ConstructorDecl) withPlainNames(constructor);
+        } else {
+            Set<String> guarded = new HashSet<>();
+            collectGuarded(code(actor), guarded);
+            fields = fields.stream().map(field -> !guarded.contains(field.name()) ? field
+                    : new Ast.FieldDecl(hiddenField(field.name()), Ast.Visibility.PRIVATE, field.bindingKind(),
+                            field.type(), field.annotations(), field.initializer(), field.mutableReferent())).toList();
+        }
+        return new Ast.ClassDecl(actor.name(), actor.visibility(), actor.isAbstract(), actor.actorKind(),
+                actor.genericParameters(), actor.parents(), actor.interfaces(), fields, constructor,
+                methods, actor.actorConcurrency(), List.of(), actor.annotations(),
+                actor.actorMessageContract());
+    }
+
+    private static List<?> code(Ast.ClassDecl actor) {
+        return Arrays.asList(actor.constructor(), actor.methods());
+    }
+
+    private static void collectGuarded(Object node, Set<String> fields) {
+        if (node instanceof Ast.MemberExpr member && isHidden(member.member())) fields.add(sourceName(member.member()));
+        for (Object child : children(node)) collectGuarded(child, fields);
+    }
+
+    /** A copy of {@code node} whose guards name plain fields; parts without a guard are shared. */
+    private static Object withPlainNames(Object node) {
+        if (node instanceof Ast.MemberExpr member && isHidden(member.member())) {
+            return new Ast.MemberExpr(member.receiver(), sourceName(member.member()));
+        }
+        if (node instanceof List<?> list) return list.stream().map(SealedActorState::withPlainNames).toList();
+        if (node == null || !usesGuard(node, false)) return node;
+        RecordComponent[] components = node.getClass().getRecordComponents();
+        Class<?>[] types = new Class<?>[components.length];
+        Object[] values = new Object[components.length];
+        try {
+            for (int i = 0; i < components.length; i++) {
+                types[i] = components[i].getType();
+                values[i] = withPlainNames(components[i].getAccessor().invoke(node));
+            }
+            return node.getClass().getDeclaredConstructor(types).newInstance(values);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
     /** Whether a guard body occurs in {@code node}; with {@code closuresOnly}, inside a closure or task. */
     private static boolean usesGuard(Object node, boolean closuresOnly) {
         if (node instanceof Ast.MemberExpr member && !closuresOnly && member.member().startsWith(PREFIX)) return true;
@@ -220,9 +285,9 @@ public final class SealedActorState {
     }
 
     /** Guards name declared fields, and no other handle_state call remains: it has no lowering. */
-    private static void checkReferences(Ast.ClassDecl actor, Object node) {
+    private static void checkReferences(Ast.ClassDecl actor, Set<String> declared, Object node) {
         if (node instanceof Ast.MemberExpr member && member.member().startsWith(PREFIX)
-                && actor.sealedStateFields().stream().noneMatch(f -> hiddenField(f.name()).equals(member.member()))) {
+                && !declared.contains(sourceName(member.member()))) {
             throw refused("actor '" + actor.name() + "' has no state field '"
                     + member.member().substring(PREFIX.length()) + "'");
         }
@@ -233,7 +298,7 @@ public final class SealedActorState {
                     + "' must call self.handle_state(critical-read |s| -> ...) or, as a statement, "
                     + "self.handle_state(critical-write |s| -> ...)");
         }
-        for (Object child : children(node)) checkReferences(actor, child);
+        for (Object child : children(node)) checkReferences(actor, declared, child);
     }
 
     /**

@@ -25,7 +25,7 @@ final class AstOwnershipReflectionMetadataTest {
                             .map(name -> "{\"name\":\"" + name + "\",\"parameterTypes\":[]}")
                             .collect(Collectors.joining(","));
                     return "  {\"name\":\"" + type.getName()
-                            + "\",\"allRecordComponents\":true,\"methods\":[" + methods + "]}";
+                            + "\",\"allRecordComponents\":true,\"allDeclaredConstructors\":true,\"methods\":[" + methods + "]}";
                 })
                 .collect(Collectors.joining(",\n", "[\n", "\n]\n"));
         assertEquals(expected, Files.readString(Path.of("src/main/resources/META-INF/native-image/dev.oreslang/ast-record-ownership/reflect-config.json")));
