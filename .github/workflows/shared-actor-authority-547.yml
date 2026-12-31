@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/SharedActorAuthority547.mjs)" = 6f87873b27614fcc60a055a6ba58108d8fde7863
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 9eb4b2bd341777394086484e5174ceba0a4b6c54
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 83827a0afa3b06737b9e535459cbbcbda89eb9ff
           test "$(git hash-object src/main/java/dev/oreslang/runtime/CapabilityChecker.java)" = 51de398ca5f192e79169baf721ebbb7aa5cb6e1a
           test "$(git hash-object src/main/java/dev/oreslang/runtime/OresMutex.java)" = 9ec7b00df5d5787dd8b0d450ec73b37085017740
           test "$(node formal/SharedActorAuthority547.mjs)" = '{"cases":448,"allowed":40,"denied":408,"mutants":[20,4,4]}'
