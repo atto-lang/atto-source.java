@@ -211,27 +211,34 @@ final class RoutineAndLoopTest {
     void forOfInjectsSchedulerSafepoints() throws Exception {
         String output = run("""
                 pub routine main(): void {
-                  for (const item of arr[1, 2, 3]) {
-                    stdio.stdout.write(item);
+                  let mut int total = 0;
+                  for (const item of arr[%s]) {
+                    total = total + item;
                   }
+                  stdio.stdout.write(total);
+                  stdio.stdout.write(":");
                   stdio.stdout.write(process.descriptor.scheduler_safepoints)
                 }
-                """);
-        assertTrue(output.startsWith("123"));
-        assertTrue(output.endsWith("3"));
+                """.formatted("1, ".repeat(299) + "1"));
+        // Safepoints are batched across backedges, so use a loop longer than
+        // one batch and require progress instead of one safepoint per turn.
+        assertTrue(output.matches("300:[1-9][0-9]*"), output);
     }
 
     @Test
     void conventionalForLoopAlsoInjectsSafepoints() throws Exception {
         String output = run("""
                 pub routine main(): void {
-                  for (let i = 0; i < 3; i = i + 1) {
-                    stdio.stdout.write(i);
+                  let mut int total = 0;
+                  for (let i = 0; i < 300; i = i + 1) {
+                    total = total + 1;
                   }
+                  stdio.stdout.write(total);
+                  stdio.stdout.write(":");
                   stdio.stdout.write(process.descriptor.scheduler_safepoints)
                 }
                 """);
-        assertEquals("0123", output);
+        assertTrue(output.matches("300:[1-9][0-9]*"), output);
     }
 
     @Test

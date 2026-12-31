@@ -69,6 +69,6 @@ final class StandaloneActorAstAdmissionTest {
     void cannotBindActorTypeNameAsItsOwnReceiverName() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> Parser.parse("define actor Worker as Worker;"));
-        assertTrue(error.getMessage().contains("distinct nominal type and receiver"), error.getMessage());
+        assertTrue(error.getMessage().contains("optional distinct receiver name"), error.getMessage());
     }
 }

@@ -42,7 +42,7 @@
         "-1",
         "2"
       ],
-      "git_blob_sha": "360296191eb7ef368aef7dca555e6a9d9cbf9448"
+      "git_blob_sha": "720cb1cb0c5778744db9709f0ab9a07d84265d91"
     },
     "json": {
       "path": "tests/fixtures/std-metrics-json-zorde/json.atto",

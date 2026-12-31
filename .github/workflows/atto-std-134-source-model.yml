@@ -2,7 +2,7 @@ name: Atto std/path sync telemetry 134-policy SOURCE-only gate
 on:
   pull_request:
     paths:
-      - 'stdlib/path.atto'
+      - 'stdlib/path_lexical.atto'
       - 'stdlib/sync.atto'
       - 'stdlib/telemetry.atto'
       - 'contracts/atto-std-pure-policy-parity-v1.json'
@@ -35,7 +35,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           for path in \
-            stdlib/path.atto stdlib/sync.atto stdlib/telemetry.atto \
+            stdlib/path_lexical.atto stdlib/sync.atto stdlib/telemetry.atto \
             contracts/atto-std-pure-policy-parity-v1.json \
             tests/fixtures/atto_std_pure_policy_guest_v1.atto; do
             test -f "$path"

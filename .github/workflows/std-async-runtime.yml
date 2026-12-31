@@ -1,0 +1,47 @@
+name: std.async guest and runtime qualification
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/AsyncPrimitives.java'
+      - 'src/main/java/dev/oreslang/runtime/SourceOrchestration.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFutures.java'
+      - 'src/test/java/dev/oreslang/runtime/AsyncPrimitive*.java'
+      - 'src/test/java/dev/oreslang/StdAsyncCompositionTest.java'
+      - '.github/workflows/std-async-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify revision
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Guest composition and scheduler probes
+        run: |
+          mvn -B -ntp -Dtest=StdAsyncCompositionTest,AsyncPrimitiveTest -DfailIfNoTests=true test
+          python3 - <<'PY'
+          import pathlib,xml.etree.ElementTree as ET
+          for name in ['dev.oreslang.StdAsyncCompositionTest','dev.oreslang.runtime.AsyncPrimitiveTest']:
+              suite=ET.parse(pathlib.Path('target/surefire-reports', 'TEST-'+name+'.xml')).getroot()
+              if not suite.findall('testcase') or any(int(suite.attrib[k]) for k in ['skipped','errors','failures']):
+                  raise SystemExit('Missing or incomplete '+name)
+          PY
+      - name: Host scheduler with Epsilon GC and bounded heap
+        run: |
+          mvn -B -ntp dependency:build-classpath -Dmdep.outputFile=target/async.cp
+          java -XX:+UnlockExperimentalVMOptions -XX:+UseEpsilonGC -Xms128m -Xmx128m \
+            -cp "target/test-classes:target/classes:$(cat target/async.cp)" dev.oreslang.runtime.AsyncPrimitiveProbe

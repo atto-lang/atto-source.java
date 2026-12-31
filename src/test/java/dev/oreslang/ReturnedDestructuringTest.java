@@ -189,7 +189,7 @@ final class ReturnedDestructuringTest {
 
                 pub fnc main(): void {
                   val [int, bool, string] tupleValue = fixed();
-                  val {foo: int, bar: string} recordValue = result();
+                  const {foo: int, bar: string} recordValue = result();
                   stdio.println(tupleValue[0]);
                   stdio.println(recordValue.foo);
                   return;
@@ -565,7 +565,7 @@ final class ReturnedDestructuringTest {
                   }
 
                   pub [Symbol.iterator](): Array<T> {
-                    return self.items;
+                    return copy! self.items;
                   }
                 end
 

@@ -104,7 +104,7 @@ define module actor_heap as
           blk.activate(count);
           self.charged_words = self.charged_words + blk.extent;
           self.live_blocks = self.live_blocks + 1;
-          return Ok(new HeapHandle(self.owner_token, self.incarnation, i, blk.token()));
+          return Ok(new HeapHandle(share! self.owner_token, self.incarnation, i, blk.token()));
         fi
       }
       if self.blocks.size >= self.max_blocks ||
@@ -116,7 +116,7 @@ define module actor_heap as
       self.blocks.add(new Block(start, count));
       self.charged_words = self.charged_words + count;
       self.live_blocks = self.live_blocks + 1;
-      return Ok(new HeapHandle(self.owner_token, self.incarnation, self.blocks.size - 1, 1));
+      return Ok(new HeapHandle(share! self.owner_token, self.incarnation, self.blocks.size - 1, 1));
     }
 
     pub contains(borrow HeapHandle handle): bool {

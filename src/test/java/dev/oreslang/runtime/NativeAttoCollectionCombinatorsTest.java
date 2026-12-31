@@ -23,8 +23,9 @@ final class NativeAttoCollectionCombinatorsTest {
                 CoreLibrarySources.oresCoreUnitId("ores.core/collections.atto"));
         assertEquals("@ores.core/numeric.ores",
                 CoreLibrarySources.oresCoreUnitId("ores.core/numeric"));
-        assertThrows(IllegalArgumentException.class,
-                () -> CoreLibrarySources.oresCoreUnitId("ores.core/numeric.atto"));
+        // The canonical .atto spelling is a closed alias of the same unit.
+        assertEquals("@ores.core/numeric.ores",
+                CoreLibrarySources.oresCoreUnitId("ores.core/numeric.atto"));
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.oresCoreUnitId("ores.core/collections.ores"));
         String code = CoreLibrarySources.oresCoreSource("ores.core/collections");
@@ -59,10 +60,11 @@ final class NativeAttoCollectionCombinatorsTest {
                       val %s<int> selected =
                           collections.filter_%s<int>(doubled,
                               |int x| -> bool { return x > 2; });
+                      val int selected_size = selected.size;
                       val int total =
                           collections.reduce_%s<int, int>(selected, 0,
                               |int acc, int x| -> int { return acc + x; });
-                      stdio.println(selected.size);
+                      stdio.println(selected_size);
                       stdio.println(total);
                       return;
                     }

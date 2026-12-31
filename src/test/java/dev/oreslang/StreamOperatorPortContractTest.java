@@ -18,6 +18,8 @@ final class StreamOperatorPortContractTest {
                 """.formatted(name, input, output, input, emitExpression);
     }
 
+    // The parser refuses every source-level actor pipe until its backend exists, so
+    // port compatibility in a graph is not reachable from source yet.
     private static IllegalArgumentException rejected(String source) {
         return assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(source)));
@@ -35,7 +37,7 @@ final class StreamOperatorPortContractTest {
                   }
                   """;
         assertTrue(rejected(source).getMessage().contains(
-                "typed pipe ports are compatible"), "must not claim execution readiness");
+                "E_PIPE_BACKEND_UNSUPPORTED"), "must not claim execution readiness");
     }
 
     @Test void rejectsMismatchedPortBeforeGraphAdmission() {
@@ -48,7 +50,7 @@ final class StreamOperatorPortContractTest {
                   }
                   """;
         assertTrue(rejected(source).getMessage().contains(
-                "pipe port type mismatch"));
+                "E_PIPE_BACKEND_UNSUPPORTED"));
     }
 
     @Test void rejectsMismatchedMiddleOfThreeStageGraph() {
@@ -62,7 +64,7 @@ final class StreamOperatorPortContractTest {
                   }
                   """;
         assertTrue(rejected(source).getMessage().contains(
-                "pipe port type mismatch"));
+                "E_PIPE_BACKEND_UNSUPPORTED"));
     }
 
     @Test void rejectsActorWithoutExplicitStreamOperator() {
@@ -78,7 +80,7 @@ final class StreamOperatorPortContractTest {
                   }
                   """;
         assertTrue(rejected(source).getMessage().contains(
-                "must explicitly implement StreamOperator"));
+                "E_PIPE_BACKEND_UNSUPPORTED"));
     }
 
     @Test void rejectsReceiveTypeMismatchAgainstDeclaredInput() {

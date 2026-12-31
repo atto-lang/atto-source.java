@@ -29,7 +29,7 @@ final class AttoAffineMapOwnershipV1Test {
     void indexedAssignmentAndPutShareRuntimeAndReportPreviousValue() throws Exception {
         assertEquals(42, execute("""
                 pub fnc main(): int {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   m["answer"] = 40;
                   val previous = m.put("answer", 42);
                   if previous.is_none() then return 1; fi
@@ -53,7 +53,7 @@ final class AttoAffineMapOwnershipV1Test {
     void ownedParameterAndReturnTransferHaveOneOwner() throws Exception {
         assertEquals(42, execute("""
                 fnc produce(): Map<string,int> {
-                  let Map<string,int> local = ~map<string,int>();
+                  val Map<string,int> local = Map.of<string,int>();
                   local.put("answer", 42);
                   return rt take local;
                 }
@@ -61,7 +61,7 @@ final class AttoAffineMapOwnershipV1Test {
                   return input["answer"];
                 }
                 pub fnc main(): int {
-                  let Map<string,int> original = produce();
+                  val Map<string,int> original = produce();
                   return consume(rt take original);
                 }
                 """));
@@ -69,27 +69,27 @@ final class AttoAffineMapOwnershipV1Test {
 
     @Test
     void sameWriteAuthorityRejectionForBothSpellings() {
-        reject("pub fnc main(): void { const Map<string,int> m = ~map<string,int>(); m[\"x\"] = 1; return; }");
-        reject("pub fnc main(): void { const Map<string,int> m = ~map<string,int>(); m.put(\"x\",1); return; }");
-        reject("pub fnc main(): void { let Map<string,int> m = ~map<string,int>(); rt take m; m[\"x\"] = 1; return; }");
-        reject("pub fnc main(): void { let Map<string,int> m = ~map<string,int>(); rt take m; m.put(\"x\",1); return; }");
+        reject("pub fnc main(): void { const Map<string,int> m = Map.of<string,int>(); m[\"x\"] = 1; return; }");
+        reject("pub fnc main(): void { const Map<string,int> m = Map.of<string,int>(); m.put(\"x\",1); return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); rt take m; m[\"x\"] = 1; return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); rt take m; m.put(\"x\",1); return; }");
     }
 
     @Test
     void disallowAliasCopyShareAndImplicitOwnedTransfer() {
-        reject("pub fnc main(): void { let Map<string,int> m = ~map<string,int>(); val alias = m; return; }");
-        reject("pub fnc main(): void { let Map<string,int> m = ~map<string,int>(); val alias = rt copy m; return; }");
-        reject("pub fnc main(): void { let Map<string,int> m = ~map<string,int>(); val alias = rt share m; return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = m; return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = rt copy m; return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = rt share m; return; }");
         reject("""
                 fnc consume(Map<string,int> m): void { return; }
                 pub fnc main(): void {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   consume(m);
                 }
                 """);
         reject("""
                 fnc produce(): Map<string,int> {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   return m;
                 }
                 """);
@@ -102,7 +102,7 @@ final class AttoAffineMapOwnershipV1Test {
                   return view["answer"];
                 }
                 pub fnc main(): int {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   m.put("answer",42);
                   return read(rt borrow m);
                 }
@@ -118,7 +118,7 @@ final class AttoAffineMapOwnershipV1Test {
                   return;
                 }
                 pub fnc main(): int {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   update(rt mut borrow m);
                   return m["answer"];
                 }
@@ -146,9 +146,10 @@ final class AttoAffineMapOwnershipV1Test {
         reject("actor fnc forbidden(Map<string,int> m): void { return; }");
         reject("""
                 pub fnc main(): void {
-                  let Map<string,int> m = ~map<string,int>();
+                  val Map<string,int> m = Map.of<string,int>();
                   val loan = rt borrow m;
                   rt take m;
+                  val int stale = loan["answer"];
                   return;
                 }
                 """);

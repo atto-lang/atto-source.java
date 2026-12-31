@@ -12,9 +12,9 @@ define actor CounterLive as
     let int count: 0
   }
 
-  receive(Increment message) -> void ::
+  receive(ActorMail<Increment> message) -> void ::
     self.handle_state(critical-write |s| -> {
-      s.count = s.count + message.amount
+      s.count = s.count + message.value.amount
     })
   end
 

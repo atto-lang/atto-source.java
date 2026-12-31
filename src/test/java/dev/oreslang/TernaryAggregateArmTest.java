@@ -58,14 +58,28 @@ final class TernaryAggregateArmTest {
                     stdio.stdout.write(s.x + s.y + r.x + r.y);
                 }
                 """;
-        var checked = OresCompiler.parseAndTypeCheckStrictAtto(program);
+        var rejected = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(program));
+        assertTrue(rejected.getMessage().contains("E_IF_EFFECT"), rejected::getMessage);
+        String clean = """
+                pub routine main(): void {
+                    val s = true ? struct{x: 40, y: 2} : struct{x: 9, y: 9};
+                    const r = false ? Record.of(x: 9, y: 9) : { ^ Record.of(x: 40, y: 2); };
+                    stdio.stdout.write(s.x);
+                    stdio.stdout.write(s.y);
+                    stdio.stdout.write(r.x);
+                    stdio.stdout.write(r.y);
+                    stdio.stdout.write(s.x + s.y + r.x + r.y);
+                }
+                """;
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(clean);
         var out = new ByteArrayOutputStream();
         String name = "ternary-aggregate-result.ores";
-        try (var lease = OresLanguage.openPrecheckedProgram(name, program, checked);
+        try (var lease = OresLanguage.openPrecheckedProgram(name, clean, checked);
              Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
-            context.eval(Source.newBuilder(OresLanguage.ID, program, name).build());
+            context.eval(Source.newBuilder(OresLanguage.ID, clean, name).build());
         }
-        assertEquals("ABAB84", out.toString(StandardCharsets.UTF_8));
+        assertEquals("40240284", out.toString(StandardCharsets.UTF_8));
     }
 
     @Test void armReturnDoesNotReturnFromFunctionAndOnlySelectedArmExecutes() throws Exception {
@@ -78,13 +92,25 @@ final class TernaryAggregateArmTest {
                     stdio.stdout.write(x + y + 1);
                 }
                 """;
-        var checked = OresCompiler.parseAndTypeCheckStrictAtto(program);
+        var rejected = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(program));
+        assertTrue(rejected.getMessage().contains("E_IF_EFFECT"), rejected::getMessage);
+        String clean = """
+                pure fnc yes(): int { return 40; }
+                pure fnc no(): int { return 5; }
+                pub routine main(): void {
+                    val int x = true ? { return yes(); } : { ^ no(); };
+                    val int y = false ? { return yes(); } : { ^ no(); };
+                    stdio.stdout.write(x + y + 1);
+                }
+                """;
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(clean);
         var out = new ByteArrayOutputStream();
         String name = "ternary-aggregate-arm.ores";
-        try (var lease = OresLanguage.openPrecheckedProgram(name, program, checked);
+        try (var lease = OresLanguage.openPrecheckedProgram(name, clean, checked);
              Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
-            context.eval(Source.newBuilder(OresLanguage.ID, program, name).build());
+            context.eval(Source.newBuilder(OresLanguage.ID, clean, name).build());
         }
-        assertEquals("YN46", out.toString(StandardCharsets.UTF_8));
+        assertEquals("46", out.toString(StandardCharsets.UTF_8));
     }
 }

@@ -8,23 +8,23 @@ pub fnc main(): int {
   let mut right = map.new_map(7);
   if !left.same_keys(rt borrow right) || left.has_overlap(rt borrow right) ||
      !left.overlapping_values_equal(rt borrow right); do return 12; fi
-  left.try_insert(-1, 0);
+  if left.try_insert(-1, 0).is_err(); do return 51; fi
   if left.overlapping_values_equal(rt borrow right); do return 13; fi
-  right.try_insert(9, 0);
+  if right.try_insert(9, 0).is_err(); do return 52; fi
   if left.has_overlap(rt borrow right) || left.overlapping_values_equal(rt borrow right);
     do return 14; fi
-  right.try_insert(-1, 0);
-  left.try_insert(3, 20);
+  if right.try_insert(-1, 0).is_err(); do return 53; fi
+  if left.try_insert(3, 20).is_err(); do return 54; fi
   if left.same_keys(rt borrow right) || !left.has_overlap(rt borrow right) ||
      !left.overlapping_values_equal(rt borrow right) ||
      !right.overlapping_values_equal(rt borrow left); do return 15; fi
-  right.try_insert(-1, 1);
+  if right.try_insert(-1, 1).is_err(); do return 55; fi
   if left.overlapping_values_equal(rt borrow right); do return 16; fi
-  right.try_insert(3, 20);
+  if right.try_insert(3, 20).is_err(); do return 56; fi
   right.remove(9);
   if !left.same_keys(rt borrow right) || left.overlapping_values_equal(rt borrow right);
     do return 17; fi
-  right.try_insert(-1, 0);
+  if right.try_insert(-1, 0).is_err(); do return 57; fi
   if !left.same_keys(rt borrow right) || !left.overlapping_values_equal(rt borrow right) ||
      left.len() neq 2 || right.len() neq 2 ||
      !right.contains_entry(-1, 0) || right.contains_entry(9, 0);
@@ -34,20 +34,20 @@ pub fnc main(): int {
   if !left.contains_keys(rt borrow empty) || !left.contains_entries(rt borrow empty) ||
      !empty.contains_entries(rt borrow empty) || empty.contains_keys(rt borrow left) ||
      !left.conflict_free(rt borrow empty); do return 19; fi
-  subset.try_insert(-1, 0);
+  if subset.try_insert(-1, 0).is_err(); do return 58; fi
   if !left.contains_keys(rt borrow subset) || !left.contains_entries(rt borrow subset) ||
      subset.contains_keys(rt borrow left) || subset.contains_entries(rt borrow left) ||
      !left.conflict_free(rt borrow subset); do return 20; fi
-  subset.try_insert(-1, 99);
+  if subset.try_insert(-1, 99).is_err(); do return 59; fi
   if !left.contains_keys(rt borrow subset) || left.contains_entries(rt borrow subset) ||
      left.conflict_free(rt borrow subset); do return 21; fi
   subset.remove(-1);
-  subset.try_insert(0, 0);
+  if subset.try_insert(0, 0).is_err(); do return 60; fi
   if left.contains_keys(rt borrow subset) || left.contains_entries(rt borrow subset) ||
      !left.conflict_free(rt borrow subset) || left.overlapping_values_equal(rt borrow subset);
     do return 22; fi
   subset.remove(0);
-  subset.try_insert(3, 20);
+  if subset.try_insert(3, 20).is_err(); do return 61; fi
   if !left.contains_entries(rt borrow subset) || left.len() neq 2 ||
      subset.len() neq 1 || !left.contains_entry(-1, 0); do return 23; fi
   return 42;

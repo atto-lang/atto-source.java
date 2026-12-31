@@ -348,7 +348,7 @@ final class ImplicitSelfLookupHardeningTest {
     }
 
     @Test
-    void unqualifiedHandleStateCannotInventStateAuthorityBeforeLowering() {
+    void unqualifiedHandleStateCannotInventStateAuthority() {
         assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
@@ -364,11 +364,67 @@ final class ImplicitSelfLookupHardeningTest {
                   pub run(): void { return; }
                 end
                 """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(sealed));
-        IllegalArgumentException gated = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(gated.getMessage().contains("state ownership and handle_state lowering"),
-                gated.getMessage());
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(sealed)));
+        assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(sealed.replace("{ return; }", "{ handle_state(); return; }"))),
+                "declared state does not make the unqualified spelling a guard");
+    }
+
+
+    @Test
+    void sameCallSitesKeepTheSelectedArityAcrossReceiverChanges() throws Exception {
+        // The two sites in score must independently retain or override their slot.
+        String program = """
+                define class Base as
+                  pub pick(): int { return 1; }
+                  pub pick(int n): int { return n + 10; }
+                  pub score(): int { return pick() + self.pick(2); }
+                end
+                define class First extends Base as
+                  pub pick(): int { return 3; }
+                end
+                define class Second extends Base as
+                  pub pick(int n): int { return n + 20; }
+                end
+                pub routine main(): void {
+                  val original = new Base();
+                  val left = new First();
+                  val right = new Second();
+                  stdio.stdout.write(original.score());
+                  stdio.stdout.write(left.score());
+                  stdio.stdout.write(right.score());
+                  stdio.stdout.write(left.score());
+                  stdio.stdout.write(original.score());
+                }
+                """;
+        TypeChecker.check(Parser.parse(program));
+        assertEquals("1315231513", run(program));
+    }
+
+    @Test
+    void baseTypedParameterObservesActualOverrideAndInheritedSibling() throws Exception {
+        String template = """
+                define class Base as
+                  pub pick(): int { return 1; }
+                  pub pick(int n): int { return n + 1; }
+                end
+                define class Child extends Base as
+                  pub pick(int n): int { return n + 2; }
+                end
+                fnc score(Base item): int { return item.pick() + item.pick(39); }
+                pub routine main(): void {
+                  stdio.stdout.write(score(new %s()));
+                  stdio.stdout.write(score(new %s()));
+                  stdio.stdout.write(score(new %s()));
+                }
+                """;
+        String program = template.formatted("Base", "Child", "Base");
+        TypeChecker.check(Parser.parse(program));
+        assertEquals("414241", run(program));
+        // Exercise the same sites with the override encountered first.
+        String reversed = template.formatted("Child", "Base", "Child");
+        TypeChecker.check(Parser.parse(reversed));
+        assertEquals("424142", run(reversed));
     }
 
     private static String run(String program) throws Exception {

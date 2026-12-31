@@ -26,7 +26,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/ActorReceiveLeaseReference.smt2)" = e7668e78e06470d144f4b27122dc39161bd781d9
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSpawnReservation.java)" = 553755771392a0b544407e7e7add4a63e7ca8b56
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSpawnReservation.java)" = 77ab35d1e0e3703516f7ec176ea3d56630cb3df9
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSpawnAdmission.java)" = 6bff8596accd6f57486394a867ce3511438b99a9
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3 openjdk-21-jdk-headless

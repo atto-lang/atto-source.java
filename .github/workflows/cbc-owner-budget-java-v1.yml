@@ -1,0 +1,28 @@
+name: CBC Java owner-bound budget reference
+on:
+  pull_request:
+    paths:
+      - 'verification/CbcOwnerBudgetV1.java'
+      - '.github/workflows/cbc-owner-budget-java-v1.yml'
+permissions:
+  contents: read
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/CbcOwnerBudgetV1.java)" = 73acde1fb21eab2dd51f83d5ec9ea8199eefb7f5
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" verification/CbcOwnerBudgetV1.java
+          java -Xmx128m -cp "$RUNNER_TEMP" CbcOwnerBudgetV1 | grep -Fx 'CBC_OWNER_BUDGET_PASS cases=2663424 accepted=63020 denied=2600404 races=128'
+          java -Xint -Xmx128m -cp "$RUNNER_TEMP" CbcOwnerBudgetV1 | grep -Fx 'CBC_OWNER_BUDGET_PASS cases=2663424 accepted=63020 denied=2600404 races=128'
+          git diff --exit-code HEAD --

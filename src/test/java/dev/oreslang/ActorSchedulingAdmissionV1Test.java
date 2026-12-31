@@ -119,7 +119,9 @@ final class ActorSchedulingAdmissionV1Test {
                 assertNotNull(resume);
             }
             logical.close();
-            assertNotNull(receives.tryEnter(31));
+            var next = receives.tryEnter(31);
+            assertNotNull(next);
+            next.close();
         }
     }
 

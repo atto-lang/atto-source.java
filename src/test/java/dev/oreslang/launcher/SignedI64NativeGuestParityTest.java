@@ -53,11 +53,11 @@ final class SignedI64NativeGuestParityTest {
 
     @Test
     void implicitNumericNarrowingCannotSilentlyChangeReturnType() {
-        // Main's numeric contract: int -> float is a valid assignment widening
-        // (see TypeChecker / PatternMatchingHardeningTest), so only a narrowing
-        // float -> int return may never be silently accepted.
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
+        // Neither direction converts silently; both need an explicit conversion.
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
                 "fnc widened(): float { return 7; }")));
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
+                "fnc exact(): float { return 7.0; }")));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
                 "fnc bad(): int { return 7.5; }")));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(

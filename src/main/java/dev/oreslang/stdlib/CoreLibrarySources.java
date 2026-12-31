@@ -87,6 +87,59 @@ public final class CoreLibrarySources {
             "metrics.atto", "json.atto", "zorde.atto",
             "tensor.ores");
 
+    /**
+     * Source units that ship under {@code stdlib/} but that no {@code std/}
+     * import selects: vendored shared units, guest fixtures, and policies used
+     * by relative path. Making one importable means moving it to
+     * {@link #STD_SOURCES}. Both sets are closed, so a new file must pick one.
+     */
+    private static final Set<String> UNSELECTABLE_STD_SOURCES = Set.of(
+            "actor/future.atto",
+            "actor/guest_edges.atto",
+            "actor/guest_namespace_only.atto",
+            "actor/guest_smoke.atto",
+            "actor/policy.atto",
+            "actor_event_sourcing.atto",
+            "actors/durable_actors.atto",
+            "analysis/layout_advice.ores",
+            "behavior/statechart.ores",
+            "core/atomic.atto",
+            "core/borrow_ranges.atto",
+            "core/byte_budget.atto",
+            "core/convert.atto",
+            "core/fmt.atto",
+            "core/ptr.atto",
+            "core/utf8_width_v1.atto",
+            "index_bounds.atto",
+            "log.atto",
+            "log_sink.atto",
+            "net/http3_frames.atto",
+            "net/http_policy.atto",
+            "net/pool_expiry_policy.atto",
+            "net/quic_varint.atto",
+            "net/tcp_policy.atto",
+            "net/udp.atto",
+            "net/udp_loopback.atto",
+            "net/udp_stream_budget.atto",
+            "perf.atto",
+            "perf_ids.atto",
+            "policy/alloc/arena_lifecycle.atto",
+            "policy/core/arena_limits.atto",
+            "replay_stream.atto",
+            "std/collections.atto",
+            "std/compute.atto",
+            "std/fs_api_policy.atto",
+            "std/fs_io_policy.atto",
+            "std/fs_path_policy.atto",
+            "std/fs_text_policy.atto",
+            "std/html_text_width_v1.atto",
+            "std/http_response_policy.atto",
+            "std/io.atto",
+            "std/quic.atto",
+            "std/reflect.atto",
+            "std/stream_watermarks.atto",
+            "std/websocket.atto");
+
     private CoreLibrarySources() { }
 
     // ---------------------------------------------------------------------
@@ -351,6 +404,10 @@ public final class CoreLibrarySources {
 
     public static String oresCoreUnitId(String importPath) {
         String relative = canonicalCoreRelativePath(importPath);
+        if (!CORE_SOURCES.contains(relative)) {
+            throw new IllegalArgumentException(
+                    "unknown compiler-owned ores.core module: " + importPath);
+        }
         // Linked code-unit identity remains stable during the source migration.
         return CORE_UNIT_PREFIX + (relative.equals("numeric.atto") ? "numeric.ores" : relative);
     }
@@ -372,9 +429,17 @@ public final class CoreLibrarySources {
         return STD_SOURCES;
     }
 
+    /** Packaged under {@code stdlib/}, but not selectable by a {@code std/} import. */
+    public static Set<String> unselectableSourcePaths() {
+        return UNSELECTABLE_STD_SOURCES;
+    }
+
     /** Hosted std identity remains stable while public imports migrate. */
     public static String unitId(String importPath) {
         String relative = canonicalStdRelativePath(importPath);
+        if (!STD_SOURCES.contains(relative)) {
+            throw unknownStdModule(importPath);
+        }
         if (relative.endsWith(".atto") && MIGRATED_STD_STEMS.contains(
                 relative.substring(0, relative.length() - ".atto".length()))) {
             relative = relative.substring(0, relative.length() - ".atto".length()) + ".ores";
@@ -382,16 +447,20 @@ public final class CoreLibrarySources {
         return STD_UNIT_PREFIX + relative;
     }
 
+    private static IllegalArgumentException unknownStdModule(String importPath) {
+        if (importPath.startsWith(LEGACY_STD_IMPORT_PREFIX)) {
+            return new IllegalArgumentException(
+                    "unknown compiler-owned atto.std module '" + importPath
+                            + "' (unknown Oreslang core-library module: " + importPath + ")");
+        }
+        return new IllegalArgumentException(
+                "unknown compiler-owned ores.std module: " + importPath);
+    }
+
     public static String source(String importPath) throws IOException {
         String relative = canonicalStdRelativePath(importPath);
         if (!STD_SOURCES.contains(relative)) {
-            if (importPath.startsWith(LEGACY_STD_IMPORT_PREFIX)) {
-                throw new IllegalArgumentException(
-                        "unknown compiler-owned atto.std module '" + importPath
-                                + "' (unknown Oreslang core-library module: " + importPath + ")");
-            }
-            throw new IllegalArgumentException(
-                    "unknown compiler-owned ores.std module: " + importPath);
+            throw unknownStdModule(importPath);
         }
         return readPackagedSource(STD_RESOURCE_PREFIX + relative, importPath);
     }

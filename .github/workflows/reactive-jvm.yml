@@ -1,0 +1,43 @@
+name: Offline signal JVM compiler
+on:
+  pull_request:
+    paths:
+      - 'tools/reactive-jvm/**'
+      - '.github/workflows/reactive-jvm.yml'
+permissions:
+  contents: read
+jobs:
+  signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ''
+      - name: Verify pinned frontend and corpus
+        run: |
+          set -euo pipefail
+          for entry in atto-source.llvm/f488c2abba5039b1521096402bf933402cc5ab3d atto-spec/a9f9da89d137c657d912854020744712778a6ba4; do
+            repo=${entry%/*}
+            sha=${entry#*/}
+            git init -q "$repo"
+            git -C "$repo" -c fetch.fsckObjects=true fetch -q --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$sha"
+            git -C "$repo" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$repo" rev-parse HEAD)" = "$sha"
+          done
+          bash tools/reactive-jvm/build.sh atto-source.llvm ./attoc-jvm
+          python3 tools/reactive-jvm/check.py ./attoc-jvm atto-spec
+      - name: Compile and execute a standalone native image
+        run: |
+          set -euo pipefail
+          mkdir classes
+          ./attoc-jvm < atto-spec/conformance/reactive-projection.atto > classes/ReactiveGuest.class
+          test "$(java -Xint -Xverify:all -cp classes ReactiveGuest)" = 42
+          native-image --no-fallback -Ob -cp classes ReactiveGuest reactive-guest
+          test "$(./reactive-guest)" = 42
+          echo "Native projection returned 42"

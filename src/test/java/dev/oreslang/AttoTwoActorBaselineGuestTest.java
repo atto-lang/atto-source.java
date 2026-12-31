@@ -34,7 +34,7 @@ final class AttoTwoActorBaselineGuestTest {
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
                 .arguments(OresLanguage.ID,
-                        new String[] {"--ores-capabilities=ACTOR_SPAWN,SHARED_MEMORY"})
+                        new String[] {"--ores-capabilities=ACTOR_SPAWN,SHARED_MEMORY,STDOUT"})
                 .out(output).build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, code,
                     "actor-two-peer-baseline-v1.atto")

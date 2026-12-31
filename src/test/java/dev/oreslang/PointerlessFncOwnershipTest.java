@@ -4,6 +4,8 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -371,17 +373,24 @@ final class PointerlessFncOwnershipTest {
 
     @Test
     void ownedParameterCannotConsumeBorrowedView() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+        // A formal is owned when it says take!, or when its body gives it away.
+        // One that is only read is an inferred loan and accepts rt borrow.
+        String source = """
                 define class Box as
                   pub let String value = "start";
                 end
-                fnc consume(Box b): void { return; }
+                fnc consume(%s): Box { return b; }
                 fnc bad(): void {
                   let mut Box box = new Box();
-                  consume(rt borrow box);
+                  val Box kept = consume(rt borrow box);
                   return;
                 }
-                """)));
+                """;
+        for (String formal : List.of("Box b", "take! Box b")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source.formatted(formal))), formal);
+            assertTrue(error.getMessage().contains("E_BORROW"), error.getMessage());
+        }
     }
 
     @Test

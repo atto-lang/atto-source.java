@@ -128,13 +128,13 @@ final class CallerTrapThreeBackendV1Test {
         String source = """
                 pub fnc main(): int {
                   val Option<int> missing = None;
-                  val Result<int, Error> ignored = trap missing.unwrap();
+                  val Result<int, Error> ignored = trap missing.expect("missing panic");
                   return 0;
                 }
                 """;
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
         PolyglotException failure = assertThrows(PolyglotException.class, () -> execute(source));
-        assertTrue(failure.getMessage().contains("Option::unwrap"));
+        assertTrue(failure.getMessage().contains("missing panic"));
     }
 
     @Test

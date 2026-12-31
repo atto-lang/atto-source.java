@@ -246,7 +246,7 @@ final class NativeTimeStdlibTest {
                 pub routine main(): void {
                   const clock = time.manual_clock(7, 0);
                   val __b6 = time.nanoseconds(1).expect("one");
-                  clock.advance(rt borrow __b6);
+                  val moved = clock.advance(rt borrow __b6);
                   return;
                 }
                 """,
@@ -257,7 +257,7 @@ final class NativeTimeStdlibTest {
                   val __b7 = time.nanoseconds(1).expect("one");
                   val due = time.deadline_after(rt borrow now, rt borrow __b7).expect("due");
                   const timer = time.one_shot(due);
-                  timer.poll(rt borrow now);
+                  val fired = timer.poll(rt borrow now);
                   return;
                 }
                 """,
@@ -266,7 +266,7 @@ final class NativeTimeStdlibTest {
                 pub routine main(): void {
                   val first = time.instant(7, 0);
                   const repeat = time.interval(first, time.nanoseconds(1).expect("one"));
-                  repeat.cancel();
+                  val cancelled = repeat.cancel();
                   return;
                 }
                 """

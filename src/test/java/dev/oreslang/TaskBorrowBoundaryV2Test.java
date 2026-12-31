@@ -87,18 +87,17 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void legacyMutableBorrowOrderingIsRejected() {
-        var failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        pub fnc main(): void {
-                          let Box owner = new Box();
-                          val loan = rt borrow mut owner;
-                          return;
-                        }
-                        """));
-        assertTrue(failure.getMessage().contains("rt mut borrow"),
-                failure::getMessage);
+    void compatibilityMutableBorrowOrderingMatchesTheCanonicalOne() {
+        // Spec 04 and 16 keep `rt borrow mut` as a compatibility spelling.
+        String source = """
+                pub fnc main(): void {
+                  let mut int value = 1;
+                  val loan = %s value;
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> Parser.parse(source.formatted("rt borrow mut")));
+        assertDoesNotThrow(() -> Parser.parse(source.formatted("rt mut borrow")));
     }
 
     @Test

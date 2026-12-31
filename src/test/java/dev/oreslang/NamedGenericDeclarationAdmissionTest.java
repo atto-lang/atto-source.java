@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import org.junit.jupiter.api.Test;
@@ -42,7 +43,7 @@ final class NamedGenericDeclarationAdmissionTest {
                 "define actor Worker<_> as end")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> Parser.parse(source), source);
-            assertTrue(error.getMessage().contains("invalid generic parameter"),
+            assertTrue(error.getMessage().contains("not a declaration parameter name"),
                     source + " produced: " + error.getMessage());
         }
     }
@@ -79,7 +80,7 @@ final class NamedGenericDeclarationAdmissionTest {
                 "choose(bar: 5, foo: \"ok\")",
                 "choose(foo: \"ok\", 5)",
                 "choose(foo: \"ok\", foo: \"again\")")) {
-            assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
                     fnc choose(string foo, int bar): string { return foo; }
                     fnc use(): string { return %s; }
                     """.formatted(call)), call);

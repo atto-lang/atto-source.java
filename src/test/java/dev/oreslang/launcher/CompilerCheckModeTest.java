@@ -45,7 +45,7 @@ final class CompilerCheckModeTest {
     }
 
     @Test
-    void conditionalDoDeprecationUsesEditorDiagnosticShape() {
+    void conditionalDoIsCanonicalAndHasNoDeprecationWarning() {
         Path source = Path.of("demo.ores");
         var warnings = OresMain.formatSyntaxWarnings(source, """
                 pub fnc main(): void {
@@ -55,9 +55,7 @@ final class CompilerCheckModeTest {
                 }
                 """);
 
-        assertEquals(1, warnings.size());
-        assertTrue(warnings.getFirst().endsWith(
-                "demo.ores:2:12: warning: conditional 'do' is deprecated; use 'then'"));
+        assertEquals(java.util.List.of(), warnings);
     }
 
     @Test

@@ -28,9 +28,9 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/AggregateStackLayout.smt2)" = b7252e7b0d14e8db5e44b8f9fdfc1efdc6fd8447
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateStackLayout.java)" = 7e0608f86b08c331e851c75ef8c194950b118000
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java)" = aa5bca530d84aa7a463f8d24637567e101c55e90
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java)" = 92846a3ac3e038aad74d5bc5cd5e810898177fff
           test "$(git hash-object tools/formal-standalone/AggregateStackLayoutHarness.java)" = d1dcffd2c41877ee7e08d6895442c9824a78e0c3
-          test "$(git hash-object tools/formal-standalone/AggregateLifetimePlacementHarness.java)" = afd817f2f12318382288d5ef12393ee06ede235e
+          test "$(git hash-object tools/formal-standalone/AggregateLifetimePlacementHarness.java)" = 055cb7ffe2e9404d87a11660b9397ff7bc1bf4cb
           test "$(git hash-object tools/formal-standalone/AggregateAdmissionLimitsHarness.java)" = c0a9b4b5b20e007b100fb3f0096008f8beab8c89
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"

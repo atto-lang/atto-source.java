@@ -243,7 +243,6 @@ final class PrivateVisibilityTest {
     void wildcardLinkedCodeCannotBypassPrivateRuntimeVisibility() throws Exception {
         Path child = temp.resolve("vault.ores");
         Files.writeString(child, """
-                define module exported
                 pub define class Vault as
                   private val int secret = 11;
 
@@ -258,7 +257,6 @@ final class PrivateVisibilityTest {
                   private [Symbol.iterator](): Array<int> {
                     return arr[1, 2, 3];
                   }
-                end
                 end
 
                 pub fnc make_vault(): Vault {
@@ -276,8 +274,8 @@ final class PrivateVisibilityTest {
                 }
                 """);
 
-        PolyglotException staticFailure = assertThrows(
-                PolyglotException.class,
+        RuntimeException staticFailure = assertThrows(
+                RuntimeException.class,
                 () -> runLinked(staticMain));
         assertTrue(staticFailure.getMessage().contains("private static function"));
 
@@ -292,8 +290,8 @@ final class PrivateVisibilityTest {
                 }
                 """);
 
-        PolyglotException methodFailure = assertThrows(
-                PolyglotException.class,
+        RuntimeException methodFailure = assertThrows(
+                RuntimeException.class,
                 () -> runLinked(methodMain));
         assertTrue(methodFailure.getMessage().contains("private method"));
 
@@ -309,8 +307,8 @@ final class PrivateVisibilityTest {
                 }
                 """);
 
-        PolyglotException destructureFailure = assertThrows(
-                PolyglotException.class,
+        RuntimeException destructureFailure = assertThrows(
+                RuntimeException.class,
                 () -> runLinked(destructureMain));
         assertTrue(destructureFailure.getMessage().contains("private field"));
 

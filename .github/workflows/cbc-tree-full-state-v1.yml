@@ -1,0 +1,29 @@
+name: CBC full-state tree accounting (Java host reference)
+on:
+  pull_request:
+    paths:
+      - 'verification/CbcTreeParityV1.java'
+      - '.github/workflows/cbc-tree-full-state-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and verify both canonical traces
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          javac -version
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP" verification/CbcTreeParityV1.java
+          java -cp "$RUNNER_TEMP" CbcTreeParityV1 > "$RUNNER_TEMP/charge.tsv"
+          java -cp "$RUNNER_TEMP" CbcTreeParityV1 --full-state > "$RUNNER_TEMP/full.tsv"
+          printf '%s  %s\n' 15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913 "$RUNNER_TEMP/charge.tsv" 81b5a328d023c514e205324652befbb008b3ed38394a93f2808b78b61bc81056 "$RUNNER_TEMP/full.tsv" | sha256sum -c -
+          git diff --exit-code

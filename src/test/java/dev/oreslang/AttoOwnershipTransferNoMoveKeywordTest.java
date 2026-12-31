@@ -97,7 +97,7 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
     @Test
     void canonicalMutableBorrowIsRtMutBorrow() {
         admit("""
-                fnc inspect(borrow mut int n): int { return n; }
+                fnc inspect(borrow mut int n): int { return 0; }
                 fnc ok(): int {
                   let mut int n = 7;
                   return inspect(rt mut borrow n);

@@ -65,7 +65,10 @@ final class StaticSelectPrecommitRuntimeAdmissionTest {
                             current = current.getCause()) {
                         reasons.append(current).append('\n');
                     }
-                    assertTrue(reasons.toString().contains("actor execution"),
+                    // Either admission gate may refuse first; neither may
+                    // evaluate a candidate (checked below).
+                    assertTrue(reasons.toString().contains("actor execution")
+                                    || reasons.toString().contains("ownership-checked Program"),
                             reasons::toString);
                 } finally {
                     context.leave();

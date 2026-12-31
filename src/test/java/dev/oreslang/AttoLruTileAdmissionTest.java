@@ -70,7 +70,7 @@ final class AttoLruTileAdmissionTest {
                 import class SmallTiledColumn from "./small-tiled-column.atto";
 
                 fnc exercise(int width) -> bool {
-                  let SmallTiledColumn column = new SmallTiledColumn(width);
+                  let mut SmallTiledColumn column = new SmallTiledColumn(width);
                   column.store(0, 10, 20);
                   column.store(1, 12, -7);
                   column.store(64, 11, 22);

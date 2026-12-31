@@ -30,7 +30,6 @@ final class ReservedMatchKeywordsTest {
                     on structural { id: string, active: bool } a -> {
                       return a.id;
                     }
-                    on _ -> { return "unknown"; }
                   end
                 }
 

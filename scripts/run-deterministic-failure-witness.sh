@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source_path=examples/native-replay-stream-contract.atto
-test "$(git hash-object "$source_path")" = 5c5bf54637fa0344b41517b4870c4f612e99fe48
-test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+test "$(git hash-object "$source_path")" = b37419cfb5c94bda87eb0bee297c6378a70ca118
+test "$(git hash-object stdlib/replay_stream.atto)" = 86a042b83bf8897f506351c27515c6e4ddd41016
 tmpdir=$(mktemp -d)
 guest=$(mktemp --suffix=.atto examples/replay-failure-XXXXXX)
 trap 'rm -f -- "$guest"; rm -rf -- "$tmpdir"' EXIT

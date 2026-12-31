@@ -62,6 +62,27 @@ public final class ActorProtocolTypestateV1 {
                 .findFirst().orElseThrow(() -> error("E_PROTOCOL_UNKNOWN", protocolName));
         if (p.states().size() > MAX_STATES || p.transitions().size() > MAX_TRANSITIONS)
             throw error("E_PROTOCOL_LIMIT", "graph exceeds budget");
+        // Public record constructors are metadata conveniences, not validation.
+        // Recheck the finite graph shape even for a caller-built catalog.
+        var declared = new LinkedHashSet<>(p.states());
+        var terminalSet = new LinkedHashSet<>(p.terminalStates());
+        if (declared.size() != p.states().size() || terminalSet.size() != p.terminalStates().size()
+                || terminalSet.isEmpty() || !declared.containsAll(terminalSet)
+                || !declared.contains(p.initial()) || terminalSet.contains(p.initial()))
+            throw error("E_PROTOCOL_UNKNOWN_STATE", "invalid initial, state or terminal inventory");
+        var reachable = new LinkedHashSet<String>();
+        reachable.add(p.initial());
+        var canFinish = new LinkedHashSet<>(terminalSet);
+        boolean changed;
+        do {
+            changed = false;
+            for (var edge : p.transitions()) {
+                if (reachable.contains(edge.from())) changed |= reachable.add(edge.to());
+                if (canFinish.contains(edge.to())) changed |= canFinish.add(edge.from());
+            }
+        } while (changed);
+        if (!reachable.equals(declared) || !canFinish.equals(declared))
+            throw error("E_PROTOCOL_UNKNOWN_STATE", "graph contains unreachable or nonterminating states");
         var edges = new LinkedHashSet<SessionEdge>();
         var terminals = new LinkedHashSet<StateNode>();
         var responses = new java.util.HashMap<String, String>();
@@ -346,6 +367,7 @@ public final class ActorProtocolTypestateV1 {
                 terminal.add(state);
                 continue;
             }
+            // define introduces a file declaration, not a protocol-local state.
             c.requireWord("state");
             String state = c.ident();
             if (!seen.add(state)) throw error("E_PROTOCOL_DUPLICATE", "duplicate state " + state);

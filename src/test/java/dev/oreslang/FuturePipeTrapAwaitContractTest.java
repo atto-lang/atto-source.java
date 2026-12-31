@@ -68,24 +68,25 @@ final class FuturePipeTrapAwaitContractTest {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(source)));
-        assertTrue(error.getMessage().contains("await requires Future"),
+        assertTrue(error.getMessage().contains("trap expression cannot wrap Future"),
                 error::getMessage);
     }
 
     @Test
-    void trapWithoutAwaitReturnsResultOfPendingFutureNotResultOfItsValue() {
-        String source = """
-                async fnc answer(): int { return 21; }
-                pub fnc main(): void {
-                  val Result<Future<int>, Error> pending = trap (answer());
-                  return;
-                }
-                """;
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
-
-        String wrongType = source.replace("Result<Future<int>, Error>", "Result<int, Error>");
-        assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse(wrongType)));
+    void trapWithoutAwaitCannotWrapPendingFuture() {
+        // A pending Future is not a settled result (#2690), whatever type is declared.
+        for (String declared : new String[] {"Result<Future<int>, Error>", "Result<int, Error>"}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse("""
+                            async fnc answer(): int { return 21; }
+                            pub fnc main(): void {
+                              val %s pending = trap (answer());
+                              return;
+                            }
+                            """.formatted(declared))), declared);
+            assertTrue(error.getMessage().contains("trap expression cannot wrap Future"),
+                    error::getMessage);
+        }
     }
 
     @Test

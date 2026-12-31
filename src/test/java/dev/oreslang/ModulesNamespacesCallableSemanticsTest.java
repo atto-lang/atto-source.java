@@ -51,8 +51,9 @@ final class ModulesNamespacesCallableSemanticsTest {
     }
 
     @Test
-    void routineAndFncMayBothRecurse() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void fncMayRecurseButRoutineMayNot() {
+        IllegalArgumentException routine = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
                 routine boot(bool finished): void {
                   if finished; do
                     return;
@@ -62,6 +63,7 @@ final class ModulesNamespacesCallableSemanticsTest {
                   fi
                 }
                 """)));
+        assertTrue(routine.getMessage().contains("cannot be recursive"), routine::getMessage);
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc countdown(int n): int {

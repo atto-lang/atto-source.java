@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.OwnershipChecker;
 import dev.oreslang.types.TypeChecker;
@@ -25,18 +26,20 @@ final class NamedRecursivePipelineTest {
                 """;
     }
     private static void execute(String program, String expected) throws Exception {
-        OwnershipChecker.check(TypeChecker.check(Parser.parse(program)));
+        var checked = OresCompiler.parseAndTypeCheckStrictAtto(program);
+        String name = "named-stage.atto";
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        try (Context context = Context.newBuilder(OresLanguage.ID)
+        try (var lease = OresLanguage.openPrecheckedProgram(name, program, checked);
+             Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false).option("engine.WarnInterpreterOnly", "false")
                 .out(output).build()) {
-            context.eval(Source.newBuilder(OresLanguage.ID, program, "named-stage.atto")
+            context.eval(Source.newBuilder(OresLanguage.ID, program, name)
                     .mimeType(OresLanguage.MIME_TYPE).build());
         }
         assertEquals(expected, output.toString(StandardCharsets.UTF_8));
     }
     @Test void exactSourceChecksWithoutExpensiveExecution() {
-        OwnershipChecker.check(TypeChecker.check(Parser.parse(
+        OwnershipChecker.check(TypeChecker.check(Parser.parseStrictAtto(
                 "pub fnc main(): int { return " + fib("55") + "; }")));
     }
     @Test @Timeout(15) void actualSmallGuests() throws Exception {
@@ -81,7 +84,7 @@ final class NamedRecursivePipelineTest {
                 "pub fnc main(): int { const int x = 1 |> fnc f(int v): int { return v; }; return f(x); }"
         }) {
             assertThrows(RuntimeException.class,
-                    () -> OwnershipChecker.check(TypeChecker.check(Parser.parse(source))), source);
+                    () -> OwnershipChecker.check(TypeChecker.check(Parser.parseStrictAtto(source))), source);
         }
     }
 }

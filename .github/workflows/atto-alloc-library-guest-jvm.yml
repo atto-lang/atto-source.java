@@ -2,7 +2,7 @@ name: Atto alloc heap arena region actual JVM guest (exact head)
 on:
   pull_request:
     paths:
-      - 'stdlib/alloc/**'
+      - 'library/alloc/**'
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java'
       - 'src/test/java/dev/oreslang/AttoAllocLibraryGuestTest.java'
@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          for file in stdlib/alloc/heap.atto stdlib/alloc/arena.atto stdlib/alloc/region.atto                       tests/fixtures/alloc-heap-arena-region-policy.atto                       tests/fixtures/alloc-heap-arena-region-stateful.atto; do
+          for file in library/alloc/heap.atto library/alloc/arena.atto library/alloc/region.atto                       tests/fixtures/alloc-heap-arena-region-policy.atto                       tests/fixtures/alloc-heap-arena-region-stateful.atto; do
             test -f "$file" && test ! -L "$file"
             test "$(git rev-parse "HEAD:$file")" = "$(git hash-object --no-filters "$file")"
           done

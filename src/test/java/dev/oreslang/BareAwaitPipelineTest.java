@@ -32,9 +32,9 @@ final class BareAwaitPipelineTest {
 
     @Test void guestAwaitsThenMatchesThenCalls() throws Exception {
         String source = """
-            async fnc answer(): int { rt cooperate; return 41; }
+            susp fnc answer(): int { rt cooperate; return 41; }
             fnc identity(int x): int { return x; }
-            pub fnc main(): void {
+            pub susp fnc main(): void {
                 val int n = answer() |> await
                     |> match<int> over { on 41 -> 42, default -> 0, }
                     |> identity;

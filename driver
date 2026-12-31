@@ -1,0 +1,14 @@
+#!/bin/sh
+# Standalone host compiler entry. Only trusted hosts choose the checker.
+set -eu
+umask 077
+test "$#" -eq 6 || exit 1
+test "$1" = --native-session-v1 && test "$2" = regular &&
+test "$3" = archive_store && test "$4" = session_blocking || exit 1
+case ${ATTO_SESSION_CHECKER:-} in /*) ;; *) exit 1;; esac
+here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+# Keep diagnostic output separate. No Java source is printed on rejection.
+plan=$(mktemp)
+trap 'rm -f "$plan"' EXIT
+"$ATTO_SESSION_CHECKER" "$@" > "$plan"
+java "$here/native-deps/EmitSession.java" "$5" "$plan"

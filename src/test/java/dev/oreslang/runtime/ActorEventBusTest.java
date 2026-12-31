@@ -375,7 +375,7 @@ final class ActorEventBusTest {
             group.events().defineTopic("bounds", ActorEventBus.DeliveryPolicy.LATEST, 1);
 
             ActorRuntime.ActorRef<Object> privateActor =
-                    runtime.spawnPrivate(factoryContext -> (message, context) -> {
+                    runtime.spawnPrivateTrusted(factoryContext -> (message, context) -> {
                         group.events().subscribe("bounds");
                     });
 

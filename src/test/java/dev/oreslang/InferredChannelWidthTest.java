@@ -108,7 +108,7 @@ final class InferredChannelWidthTest {
 
     @Test void proceduralSelectAliasRetainsWidthWithValidVoidArms() {
         String source = """
-            async fnc compute(): void {
+            susp fnc compute(): void {
                 val original = Channel.new<i8>(1);
                 val first = original;
                 val second = first;

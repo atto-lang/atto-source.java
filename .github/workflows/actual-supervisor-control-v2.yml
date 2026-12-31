@@ -30,7 +30,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           timeout 900s mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=ActorSupervisorControlV2Test test
-          ruby -rrexml/document -e 'r=REXML::Document.new(File.read(ARGV.fetch(0))).root; n=Integer(r.attributes["tests"]); abort "missing or failed/skipped suite" unless n==9 && %w[failures errors skipped].all?{|k|r.attributes[k]=="0"}; puts "ACTUAL_JUNIT_PASS ActorSupervisorControlV2Test tests=#{n}"' target/surefire-reports/TEST-dev.oreslang.runtime.ActorSupervisorControlV2Test.xml
+          ruby -rrexml/document -e 'r=REXML::Document.new(File.read(ARGV.fetch(0))).root; n=Integer(r.attributes["tests"]); abort "missing or failed/skipped suite" unless n==17 && %w[failures errors skipped].all?{|k|r.attributes[k]=="0"}; puts "ACTUAL_JUNIT_PASS ActorSupervisorControlV2Test tests=#{n}"' target/surefire-reports/TEST-dev.oreslang.runtime.ActorSupervisorControlV2Test.xml
           git diff --exit-code HEAD --
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

@@ -66,9 +66,17 @@ final class ActorReceiveAdmissionTest {
         ActorReceiveAdmission oldGate = ActorReceiveAdmission.serial(23);
         ActorReceiveAdmission.Permit obsolete = oldGate.tryEnter(23);
         assertThrows(SecurityException.class, () -> oldGate.tryEnter(24));
-        oldGate.close();
-        assertTrue(obsolete.isRetired());
+        // Closing over a live permit fails closed: it fences new admission but
+        // keeps the retirement debt until the permit is returned.
+        assertThrows(IllegalStateException.class, oldGate::close);
+        assertFalse(oldGate.isClosed());
+        assertFalse(obsolete.isRetired());
+        assertEquals(1, oldGate.activeReceives());
+        assertThrows(IllegalStateException.class, () -> oldGate.tryEnter(23));
         obsolete.close();
+        assertTrue(obsolete.isRetired());
+        oldGate.close();
+        assertTrue(oldGate.isClosed());
 
         try (ActorReceiveAdmission replacement = ActorReceiveAdmission.serial(24)) {
             assertThrows(SecurityException.class, () -> replacement.tryEnter(23));
@@ -131,17 +139,19 @@ final class ActorReceiveAdmissionTest {
             // Ensure all calls raced and permits remain active until counted.
             // The workers are blocked on finish, not inside the admission gate.
             finish.countDown();
-            int successful = 0;
+            List<ActorReceiveAdmission.Permit> admitted = new ArrayList<>();
             for (Future<ActorReceiveAdmission.Permit> future : futures) {
                 var permit = future.get();
                 if (permit != null) {
-                    successful++;
+                    admitted.add(permit);
                     assertFalse(permit.isRetired());
                 }
             }
-            assertEquals(capacity, successful);
+            assertEquals(capacity, admitted.size());
             assertEquals(capacity, gate.activeReceives());
             assertEquals(capacity, gate.peakReceives());
+            admitted.forEach(ActorReceiveAdmission.Permit::close);
+            assertEquals(0, gate.activeReceives());
         }
     }
 }

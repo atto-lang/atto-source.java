@@ -165,18 +165,25 @@ final class BooleanIntrinsicsTest {
     void shadowedFunctionsKeepTheirDeclaredArrayOwnership() {
         for (String name : new String[]{"And", "Or", "Xor"}) {
             for (boolean qualified : new boolean[]{false, true}) {
-                String declaration = "pub fnc " + name + "(Array<bool> values): bool { return true; }";
-                if (qualified) declaration = "define module BooleanOps as\n" + declaration + "\nend\n";
-                String program = declaration + """
-                        pub fnc main(): void {
-                          val Array<bool> values = [true, false];
-                        """ + (qualified ? "BooleanOps." : "") + name + "(values);\n"
-                        + "stdio.println(values[0]); return; }";
+                String consuming = shadowedCall(name, qualified, "take! ");
                 IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
-                        () -> TypeChecker.check(Parser.parse(program)));
+                        () -> TypeChecker.check(Parser.parse(consuming)));
                 assertTrue(failure.getMessage().contains("moved value 'values'"), failure.getMessage());
+                // implicit-argument-borrow-v1: an ordinary formal is a read loan.
+                String lending = shadowedCall(name, qualified, "");
+                assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(lending)));
             }
         }
+    }
+
+    private static String shadowedCall(String name, boolean qualified, String mode) {
+        String declaration = "pub fnc " + name + "(" + mode + "Array<bool> values): bool { return true; }";
+        if (qualified) declaration = "define module BooleanOps as\n" + declaration + "\nend\n";
+        return declaration + """
+                pub fnc main(): void {
+                  val Array<bool> values = [true, false];
+                """ + (qualified ? "BooleanOps." : "") + name + "(" + mode + "values);\n"
+                + "stdio.println(values[0]); return; }";
     }
 
     @Test

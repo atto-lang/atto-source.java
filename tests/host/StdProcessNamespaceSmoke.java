@@ -68,8 +68,10 @@ public final class StdProcessNamespaceSmoke {
                 "reject prefix smuggling");
         check(!CoreLibrarySources.isStdImport("stdish/process"),
                 "reject prefix smuggling");
-        check(!CoreLibrarySources.isReservedOresLibraryImport("atto.stdish/process"),
-                "only exact qualified std prefix is reserved");
+        check(CoreLibrarySources.isReservedOresLibraryImport("atto.stdish/process"),
+                "every name under the atto. root is reserved");
+        check(!CoreLibrarySources.isReservedOresLibraryImport("attostd/process"),
+                "a name outside the atto. root stays available to projects");
         check(CoreLibrarySources.unitId("ores.std/trace")
                 .equals(CoreLibrarySources.unitId("std/trace")),
                 "existing hosted library imports keep their compatibility identity");

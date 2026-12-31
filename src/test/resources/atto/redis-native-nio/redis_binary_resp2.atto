@@ -145,7 +145,7 @@ pub fnc feed_resp2(borrow mut RespReader r, int b): int {
   fi
   if r.phase == 8; do
     if b != 10 then return -1; fi
-    r.args.add(r.body);
+    r.args.add(copy! r.body);
     r.arg_index = r.arg_index + 1;
     if r.arg_index == r.argc then return 1; fi
     r.phase = 3;
@@ -335,7 +335,7 @@ pub fnc encode_reply(Tuple[int, List[int]] reply): List<int> {
   if reply[0] == 0 then return [36, 45, 49, 13, 10]; fi
   if reply[0] == 1 then return [43, 79, 75, 13, 10]; fi
   if reply[0] == 2; do
-    const List<int> data = reply[1];
+    const data = borrow! reply[1];
     return encode_bulk(rt borrow data);
   fi
   if reply[0] == 3 then return [58, 49, 13, 10]; fi

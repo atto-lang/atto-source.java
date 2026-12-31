@@ -5,7 +5,7 @@ define actor KvShardSmoke as
   let Map<string,int> values;
 
   on_start(): void {
-    self.values = ~map<string,int>();
+    self.values = Map.of<string,int>();
     return;
   }
 

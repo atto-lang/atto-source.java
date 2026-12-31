@@ -20,7 +20,7 @@ pub routine main(): void {
   independent.values.add(19);
 
   val TensorSpan lane = new TensorSpan(first.values.size, 1, 2, 2);
-  if !valid_tensor_span(&lane); do
+  if !valid_tensor_span(rt borrow lane); do
     throw! new Error("real-storage tensor view unexpectedly invalid");
   fi
   if first.values.get(1) != 5 || first.values.get(3) != 11; do
@@ -44,7 +44,7 @@ pub routine main(): void {
     throw! new Error("tensor owners accidentally share backing storage");
   fi
   val TensorSpan invalid = new TensorSpan(moved.values.size, 4, 2, 2);
-  if valid_tensor_span(&invalid); do
+  if valid_tensor_span(rt borrow invalid); do
     throw! new Error("invalid view wrongly admitted for real backing");
   fi
   stdio.stdout.println("TENSOR-OWNED-ARRAY-GUEST-OK");

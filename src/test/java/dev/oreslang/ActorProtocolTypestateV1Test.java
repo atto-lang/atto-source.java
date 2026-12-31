@@ -203,6 +203,39 @@ final class ActorProtocolTypestateV1Test {
         }
     }
 
+    @Test void sharedFileSessionDeclarationAndScopedTransitions() throws java.io.IOException {
+        var source = canonicalFixture("file-session-static-valid");
+        var catalog = ActorProtocolTypestateV1.parseSource(source);
+        assertEquals(catalog, ActorProtocolTypestateV1.parseSource(
+                canonicalFixture("file-session-legacy-equivalent")));
+        var open = catalog.checkSend("FileSession", List.of("Unopened"), "OpenFile");
+        assertEquals(List.of("Opened"), open.nextStates());
+        assertEquals("OpenResult", open.responseType());
+        var read = catalog.checkSend("FileSession", open.nextStates(), "ReadFile");
+        assertEquals(open.nextStates(), read.nextStates());
+        var closed = catalog.checkSend("FileSession", read.nextStates(), "CloseFile");
+        assertEquals(List.of("Closed"), closed.nextStates());
+        for (var state : List.of("Unopened", "Closed")) {
+            assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                    catalog.checkSend("FileSession", List.of(state), "ReadFile"))
+                    .getMessage().contains("E_PROTOCOL_ILLEGAL_MESSAGE_STATE"));
+        }
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.parseSource(source.replace("state Unopened as", "define state Unopened as")))
+                .getMessage().contains("E_PROTOCOL_SYNTAX"));
+    }
+
+    @Test void sharedFileSessionDeclarationNegatives() throws java.io.IOException {
+        for (var entry : Map.of(
+                "file-session-header-mismatch", "E_PROTOCOL_HEADER_MISMATCH",
+                "file-session-foreign-target", "E_PROTOCOL_UNKNOWN_STATE",
+                "file-session-terminal-outgoing", "E_PROTOCOL_TERMINAL").entrySet()) {
+            String source = canonicalFixture(entry.getKey());
+            var ex = assertThrows(IllegalArgumentException.class,
+                    () -> ActorProtocolTypestateV1.parseSource(source));
+            assertTrue(ex.getMessage().contains(entry.getValue()), ex.getMessage());
+        }
+    }
     private static String encodeNode(ActorProtocolTypestateV1.SessionNode node) {
         if (node instanceof ActorProtocolTypestateV1.StateNode s)
             return "state:" + s.protocol() + ":" + s.state();
@@ -241,5 +274,34 @@ final class ActorProtocolTypestateV1Test {
         assertTrue(assertThrows(IllegalArgumentException.class, () ->
                 ActorProtocolTypestateV1.unaryGraph(ActorProtocolTypestateV1.parseSource(SOURCE),
                         "ConnectionProtocol")).getMessage().contains("E_PROTOCOL_RESPONSE_MODE"));
+    }
+
+    @Test void unaryGraphRejectsCallerBuiltUnreachableMetadata() throws java.io.IOException {
+        var catalog = ActorProtocolTypestateV1.parseSource(canonicalFixture("file-session-static-valid"));
+        var p = catalog.protocols().getFirst();
+        var states = new java.util.ArrayList<>(p.states());
+        states.add("Foreign");
+        var invalid = new ActorProtocolTypestateV1.Protocol(p.name(), p.initial(), states,
+                p.terminalStates(), p.transitions());
+        var synthetic = new ActorProtocolTypestateV1.Catalog(List.of(invalid), catalog.actorBindings());
+        assertTrue(assertThrows(IllegalArgumentException.class, () ->
+                ActorProtocolTypestateV1.unaryGraph(synthetic, "FileSession"))
+                .getMessage().contains("E_PROTOCOL_UNKNOWN_STATE"));
+    }
+    @Test void unaryClientNeverEmitsAndTracksEveryObligation() throws java.io.IOException {
+        String source = canonicalFixture("file-session-static-valid");
+        for (var mutation : List.of(
+                List.of("return 0;", "return 0;", "RUNTIME_UNSUPPORTED"),
+                List.of("opened_result: OpenResult", "opened_result: ReadResult", "REPLY_MISMATCH"),
+                List.of("await opening?", "await opening", "REPLY_REQUIRED"),
+                List.of("closed.complete_protocol();", "", "TERMINAL_INCOMPLETE"),
+                List.of("return 0;", "closed.complete_protocol(); return 0;", "AFFINE_HANDLE"),
+                List.of("return 0;", "spawn FileServer(); return 0;", "CFG_UNSUPPORTED"),
+                List.of("return 0;", "val extra = await spawn FileServer(); return 0;", "TERMINAL_INCOMPLETE"))) {
+            assertTrue(source.contains(mutation.get(0)));
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parse(source.replace(mutation.get(0), mutation.get(1))));
+            assertTrue(failure.getMessage().startsWith("E_PROTOCOL_" + mutation.get(2)), failure.getMessage());
+        }
     }
 }

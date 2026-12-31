@@ -21,7 +21,7 @@ final class GenericHasFutureAwaitTest {
                 implements HasFuture<T> as
                 pub val Future<T> pending;
                 pub get_future(): Future<T> {
-                    return self.pending;
+                    return share! self.pending;
                 }
             end
             """;
@@ -88,7 +88,7 @@ final class GenericHasFutureAwaitTest {
                     define pub class Wrapper<U> as
                         implements HasFuture<U> as
                         pub val Future<U> pending;
-                        pub get_future(): Future<U> { return self.pending; }
+                        pub get_future(): Future<U> { return share! self.pending; }
                     end
                     fnc read(): int {
                         val HasFuture<int> wrapped = new Wrapper<int>(value());
@@ -274,7 +274,7 @@ final class GenericHasFutureAwaitTest {
                 async fnc source(): int { return 33; }
                 define class Parent<T> implements HasFuture<T> as
                     pub val Future<T> pending;
-                    pub get_future(): Future<T> { return self.pending; }
+                    pub get_future(): Future<T> { return share! self.pending; }
                 end
                 define class Child<U> extends Parent<U> as
                 end
@@ -292,7 +292,7 @@ final class GenericHasFutureAwaitTest {
                 async fnc answer(): int { return 33; }
                 define class Parent<T> implements HasFuture<T> as
                     pub val Future<T> pending;
-                    pub get_future(): Future<T> { return self.pending; }
+                    pub get_future(): Future<T> { return share! self.pending; }
                 end
                 define class Child extends Parent<int> as
                 end
@@ -323,7 +323,7 @@ final class GenericHasFutureAwaitTest {
                 async fnc source(): string { return "ok"; }
                 define class Derived<V> implements DerivedFuture<V> as
                     pub val Future<V> pending;
-                    pub get_future(): Future<V> { return self.pending; }
+                    pub get_future(): Future<V> { return share! self.pending; }
                 end
                 fnc read(Derived<string> op): string { return await op; }
                 """));

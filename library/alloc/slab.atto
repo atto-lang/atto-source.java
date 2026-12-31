@@ -59,7 +59,7 @@ define module slab as
         self.values.set(index, value);
         self.occupied.set(index, true);
         self.live_count = self.live_count + 1;
-        return Ok(new Handle(self.owner_token, self.domain, index, self.generations.get(index)));
+        return Ok(new Handle(share! self.owner_token, self.domain, index, self.generations.get(index)));
       fi
       if self.values.size >= self.limit; do return Err("Full"); fi
       let int index = self.values.size;
@@ -68,7 +68,7 @@ define module slab as
       self.occupied.add(true);
       self.next_free.add(-1);
       self.live_count = self.live_count + 1;
-      return Ok(new Handle(self.owner_token, self.domain, index, 1));
+      return Ok(new Handle(share! self.owner_token, self.domain, index, 1));
     }
 
     pub contains(borrow Handle handle): bool {

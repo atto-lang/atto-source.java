@@ -47,8 +47,8 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = bd7ece035c6947be07749a07f7a130b4a284e0b9
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 3664e0e1cf81b31505a8518daeb80d52ea69c561
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 59b8ca0d4486dd05f9452f7eae58ac3e9d9cc1a8
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = c16ada484433a2b945151f0960cffe663d4cc116
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 17a66fec1426ec4f81d877cdc1f8345af158ae99
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f

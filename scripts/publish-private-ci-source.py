@@ -82,6 +82,12 @@ INCIDENT_DISPOSITION_REVIEWER_ID = 11139560
 INCIDENT_DISPOSITION_MARKER = "PRIVATE_CI_INCIDENT_DISPOSITION_RESOLVED"
 
 
+def is_quarantined_destination(repository):
+    return (isinstance(repository, str)
+            and repository.casefold() in
+            {item.casefold() for item in QUARANTINED_DESTINATIONS})
+
+
 class Denied(RuntimeError):
     pass
 
@@ -283,6 +289,8 @@ def github_timestamp(value, label):
 
 
 def checked_repo(repository, expected_repository_id=None):
+    if is_quarantined_destination(repository):
+        raise Denied("destination is quarantined by private-source exposure incident policy")
     result = gh_api("repos/" + repository)
     if (not isinstance(result.get("full_name"), str)
             or result["full_name"].casefold() != repository.casefold()
@@ -807,6 +815,8 @@ def verified_exact_source_tree(files, source_commit):
 
 
 def publish(repository, source, branch, trusted_root, source_commit):
+    if is_quarantined_destination(repository):
+        raise Denied("destination is quarantined by private-source exposure incident policy")
     if not NAME.fullmatch(repository) or not BRANCH.fullmatch(branch):
         raise Denied("invalid destination or isolated CI branch name")
     source_commit = valid_sha(source_commit)

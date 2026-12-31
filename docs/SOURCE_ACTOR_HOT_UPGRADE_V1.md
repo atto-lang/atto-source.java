@@ -54,14 +54,34 @@ The format is `SourceActorCheckpointCodecV1`:
 Only these three scalar types are supported in v1. Any other field type is
 refused, with no silent serialization of refs, capabilities or handles.
 
-## Not yet
+## Director inventory
+
+A trusted Java host can register a linked actor using `SupervisorStrategy.ChildSpec.source`.
+Mount `DirectorInventory.handler(runtime, processId, token, groups)` at
+`DirectorInventory.PATH_PREFIX` on the host's management HTTP server. Each
+group maps to an exact Director parent reference. The preview client uses
+`DirectorInventory.processGeneration(runtime)` as the boot UUID together
+with the target actor ID and incarnation generation. The handler serves the
+linked source code identity as `artifact_sha256` for this Java profile.
+`DirectorInventory.capabilitySha256` describes the actor's effective isolate
+capabilities and resource limits.
+
+The group generation is the Director parent incarnation. The supervision epoch
+advances when it publishes a new ordered child list. Code revision and deployment
+epoch report the actor's committed code generation in this single-runtime
+profile. Inventory is unavailable while Director replaces part of the tree.
+After a same-contract upgrade commits, a Director source slot starts future
+incarnations using the committed image and the normal actor initializer.
+
+## Follow-up scope
 
 - **Schema-changing upgrades.** These need the shared field migrator
   (Carry / Initialize / Drop / NeedsHandler, atto-borrow-checker #106, status
   codes 0–6) between snapshot and restore. Until it lands, a schema change
   is refused.
-- **Supervisor restart from the routed image.** Code actors have no restart
-  path in the Java runtime yet.
+- **Canary routing and rollout controls.** The current source slot tracks the
+  committed executor within one Director incarnation. A traffic rollout needs
+  per-key assignments and committed operation receipts.
 - **Moving an actor between `HotReloadManager` generations.** These run in
   separate contexts, so this needs an authenticated cross-context transfer.
 
@@ -73,3 +93,6 @@ refused, with no silent serialization of refs, capabilities or handles.
   state kept (8 + 3 + 100 = 111, not v2's initializer), plus a refused schema
   change with v1 still serving.
 - `SourceActorCheckpointCodecV1Test`: the checkpoint codec.
+- `DirectorInventoryTest`: linked source versions under a nested Director,
+  authenticated inventory, same-incarnation rollback, and restart after a
+  guest failure using the committed executor.

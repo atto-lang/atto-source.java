@@ -54,6 +54,20 @@ public final class TypeChecker {
             "Channel", "Future", "Fnc", "Function",
             "HttpClientResponse", "HttpClientBody");
 
+    // Host-supplied nominal types that no source declaration or prelude entry
+    // introduces, but which an alias may legitimately name.
+    private static final Set<String> RUNTIME_NOMINAL_TYPES = Set.of(
+            "Object", "Any", "Unknown", "Task", "Newable", "TypeInfo", "DynamicStruct",
+            "Ref", "WeakRef", "OrderedMap", "ArithmeticOverflowError", "DivisionByZeroError", "OptionUnwrapError",
+            "ActorRef", "ActorGroup", "ActorStream", "Topic", "Subscription", "StreamOperator",
+            "AtomicCompareExchange", "MutexGuard", "TryWriteResult",
+            "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
+            "Generator", "AsyncGenerator", "AsyncIterator", "IteratorResult",
+            "File", "BinaryFile", "ChildProcess", "ExitStatus", "ProcessOutput", "ProcessError",
+            "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "HttpResponseDraft",
+            "TcpConnection", "UdpSocket", "UdpPacket",
+            "NioConnection", "NioListener", "NioReader", "NioWriter");
+
     // These nominal names carry VM-supplied mailbox identity or authority.
     // A user class/alias must not make the type checker treat its fields as
     // trusted ActorMail/ActorOutput metadata or its instances as ActorRef.
@@ -187,6 +201,23 @@ public final class TypeChecker {
             new IdentityHashMap<>();
     private final IdentityHashMap<Ast.CallExpr, Env> checkedTuplePipeIntScopes = new IdentityHashMap<>();
 
+    /** The class a receiver was constructed as, or null when a subclass is possible. */
+    private Ast.ClassDecl exactNewClass(Ast.Expr receiver, Env env) {
+        if (receiver instanceof Ast.NewExpr fresh) {
+            return fresh.type().inferArguments() || !fresh.type().arguments().isEmpty()
+                    ? null : findClass(fresh.type().name());
+        }
+        if (receiver instanceof Ast.NameExpr name) {
+            Env.Binding binding = env.lookup(name.name());
+            return binding == null ? null : binding.exactNewClass;
+        }
+        return null;
+    }
+
+    private static String calleeSourceName(Ast.CallExpr call) {
+        return call.callee() instanceof Ast.NameExpr name ? name.name() : null;
+    }
+
     private void recordCheckedDispatch(
             Ast.CallExpr call, AotDispatchPlannerV1.CallKind kind,
             String name, int arity, Ast.FunctionDecl function,
@@ -249,6 +280,26 @@ public final class TypeChecker {
             for (Ast.Decl declaration : module.declarations())
                 if (declaration instanceof Ast.AttachedActorStateDecl)
                     throw new IllegalArgumentException("ATTACHED_STATE_LOWERING_UNSUPPORTED: static audit only");
+        // When the guest program contains a virtual actor and main, validate
+        // typed resolve/awaited invokes against compiler-owned nominal MIR
+        // before the unchanged executable virtual-actor rejection. The
+        // preflight is not a dispatch permission, and runs before expansion.
+        boolean virtualActor = program.modules().stream().anyMatch(module ->
+                module.declarations().stream().anyMatch(
+                        decl -> decl instanceof Ast.VirtualActorDecl));
+        boolean guestMain = program.modules().stream().anyMatch(module ->
+                module.declarations().stream().anyMatch(
+                        decl -> decl instanceof Ast.FunctionDecl fn
+                                && fn.name().equals("main")));
+        if (virtualActor && guestMain) {
+            try {
+                dev.oreslang.compiler.VirtualActorGuestInvocationMirV1.lower(program);
+            } catch (IllegalArgumentException unlowered) {
+                throw new IllegalArgumentException(
+                        "VIRTUAL_ACTOR_MIR_UNSUPPORTED: " + unlowered.getMessage(),
+                        unlowered);
+            }
+        }
         // Validate external receiver coherence before the still-mandatory
         // executable-lowering rejection. This pass confers no actor authority.
         ActorReceiverBinder.bind(program);
@@ -372,9 +423,8 @@ public final class TypeChecker {
     }
 
     /**
-     * All checked entrypoints MUST reject unlowered sealed state before any
-     * macro/annotation expansion can project or rebuild an actor ClassDecl
-     * with legacy 11-parameter constructors. This is not runtime lowering.
+     * Entrypoints lower sealed state first. Expansion must not reintroduce an
+     * unlowered schema, which would otherwise be dropped without a check.
      */
     private static void rejectUnloweredSealedActorState(Ast.Program program) {
         for (Ast.ModuleDecl module : program.modules()) {
@@ -385,7 +435,7 @@ public final class TypeChecker {
                         throw new IllegalArgumentException(
                                 "ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: actor '"
                                         + actor.name() + "' requires compiler-sealed state ownership "
-                                        + "and handle_state lowering; not yet enabled");
+                                        + "and handle_state lowering");
                     }
                 }
             }
@@ -429,6 +479,16 @@ public final class TypeChecker {
         }
     }
 
+    /** Replaces checked sealed state with its hidden private actor fields. */
+    private static Ast.Program lowerSealedActorState(Ast.Program program) {
+        for (Ast.ModuleDecl module : program.modules()) {
+            for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.ClassDecl actor) rejectForgedActorStateIntrinsic(actor);
+            }
+        }
+        return dev.oreslang.ast.SealedActorState.lower(program);
+    }
+
     private static void rejectUnprovedNamedReturn(String name, Ast.TypeRef result) {
         if (result != null && "infer".equals(result.name())
                 && result.arguments().isEmpty() && !result.inferArguments()) {
@@ -438,7 +498,6 @@ public final class TypeChecker {
     }
 
     public static TypeCheckResult checkTypesWithDiagnostics(Ast.Program program) {
-        rejectUnloweredSealedActorState(program);
         return checkTypesWithDiagnostics(program, false);
     }
 
@@ -552,6 +611,7 @@ public final class TypeChecker {
         if (preludeProfile == null) {
             throw new IllegalArgumentException("prelude profile cannot be null");
         }
+        program = lowerSealedActorState(program);
         rejectUnloweredCheckedEffects(program);
         program = AnnotationExpander.expand(program);
         // Expansion can synthesize declarations; recheck before type or
@@ -824,7 +884,7 @@ public final class TypeChecker {
         if (linkedClasses == null || linkedAliases == null) {
             throw new IllegalArgumentException("linked public classes/aliases cannot be null");
         }
-        rejectUnloweredSealedActorState(program);
+        program = lowerSealedActorState(program);
         rejectUnloweredCheckedEffects(program);
         for (Ast.ClassDecl linked : linkedClasses.values()) {
             rejectForgedActorStateIntrinsic(linked);
@@ -945,8 +1005,15 @@ public final class TypeChecker {
         for (Map.Entry<String, Ast.FunctionDecl> entry : linkedImportFunctions.entrySet()) {
             String local = entry.getKey();
             Ast.FunctionDecl fn = entry.getValue();
-            if (fn == null || !local.equals(fn.name())
-                    || !checker.importedFunctions.containsKey(local)
+            if (fn != null && !local.equals(fn.name())) {
+                // import fnc a as b: check calls to b against a's signature.
+                fn = new Ast.FunctionDecl(local, fn.kind(), fn.visibility(), fn.async(),
+                        fn.suspends(), fn.generator(), fn.structural(), fn.nonLexical(),
+                        fn.trapped(), fn.actorKind(), fn.genericParameters(), fn.parameters(),
+                        fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(),
+                        fn.effects());
+            }
+            if (fn == null || !checker.importedFunctions.containsKey(local)
                     || fn.visibility() != Ast.Visibility.PUBLIC
                     || !linkableSignature(fn, linkedClasses.keySet())) continue;
             checker.putFunctionSlot(Parser.IMPORTS_NAMESPACE + "." + local, fn);
@@ -1098,7 +1165,7 @@ public final class TypeChecker {
                 "stdio", "std", "process", "actor", "fs", "File", "network", "net", "http", "env",
                 "print", "Some", "None", "Ok", "Err", "task_context", "task_cancel_requested", "And", "Or", "Xor", "BooleanOps",
                 "Box", "Arc", "Weak", "Rc", "RefCell", "Mutex", "RwLock", "ByteBuffer",
-                "SharedMutex", "Atomic", "ShardedCounter", "Channel", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
+                "SharedMutex", "Atomic", "ShardedCounter", "Channel", "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "SelectCase", "SelectSet", "SelectPlan", "DynamicSelectPlan", "SelectResult",
                 "Object", "List", "Option", "Result", "Future",
                 "HttpServer", "HttpExchange", "HttpHandler", "HttpResponse", "TcpConnection",
                 "HttpClientResponse", "HttpClientBody",
@@ -1195,6 +1262,8 @@ public final class TypeChecker {
                 if (localNames.contains(name) && !stdModuleShadowsBuiltin
                         && !(imported.kind() == Ast.ImportKind.FUNCTION
                                 && !imported.wildcard()
+                                // An explicit alias is a declaration of that name.
+                                && imported.namespace() == null
                                 && rootFunctions.contains(name)
                                 && !nonFunctionDeclarations.contains(name)
                                 && !builtinNames.contains(name))) {
@@ -1348,6 +1417,7 @@ public final class TypeChecker {
                     else if (decl instanceof Ast.InterfaceDecl iface) checkInterface(iface);
                     else if (decl instanceof Ast.TypeAliasDecl alias) {
                         Set<String> aliasGenerics = uniqueGenerics(alias.genericParameters(), "type alias " + alias.name());
+                        requireDeclaredAliasNames(alias, alias.target(), aliasGenerics);
                         resolve(alias.target(), aliasGenerics, null);
                     } else if (decl instanceof Ast.EnumDecl enumeration) {
                         for (Ast.EnumCase variant : enumeration.cases()) {
@@ -1367,6 +1437,11 @@ public final class TypeChecker {
                 currentLexicalModule = previousModule;
             }
         }
+        channelPayloadGenerics.checkCalls((actual, label) -> {
+            if (containsChannelCallable(actual, new LinkedHashSet<>(), Map.of())) {
+                rejectChannelCallableBinding("Channel payload in " + label);
+            }
+        });
         rejectRecursiveRoutines(program);
     }
 
@@ -1991,9 +2066,11 @@ public final class TypeChecker {
         currentMaySuspend = fn.async() || fn.suspends();
         Ast.FunctionDecl previousFunction = currentFunction;
         currentFunction = fn;
+        currentGenericCaller = fn;
         try {
             checkBlock(fn.body(), env, generics, returns, null);
         } finally {
+            currentGenericCaller = null;
             currentFunction = previousFunction;
             strictCallableReturnSource = previousStrictReturnSource;
             currentActorKind = previousActorKind;
@@ -2311,8 +2388,29 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: actor '"
                     + klass.name() + "' requires compiler-sealed state ownership "
-                    + "and handle_state lowering; not yet enabled");
+                    + "and handle_state lowering");
         Ast.ActorMessageContract protocol = klass.actorMessageContract();
+        if (protocol.receives() != null) {
+            if (protocol.receives().name().equals("never"))
+                throw new IllegalArgumentException(
+                        "ACTOR_RECEIVES_NEVER_UNSUPPORTED: actor '" + klass.name()
+                        + "' requires a verified CONTROL-only mailbox path");
+            try {
+                Type declared = resolve(protocol.receives(),
+                        Set.copyOf(klass.genericParameters()), nominalClassType(klass));
+                Type handler = actorMailboxPayloadType(
+                        new Named("ActorRef", List.of(nominalClassType(klass))));
+                // The existing typed ActorMail<T> handler and outbound ActorRef
+                // checks already enforce the receiving boundary. Require exact
+                // equivalence, not a widening that could hide another payload.
+                requireAssignable(handler, declared,
+                        "receives contract of actor '" + klass.name() + "'");
+                requireAssignable(declared, handler,
+                        "receive(ActorMail<T>) of actor '" + klass.name() + "'");
+            } catch (IllegalArgumentException failure) {
+                throw new IllegalArgumentException("E_ACTOR_RECEIVES: " + failure.getMessage(), failure);
+            }
+        }
         if (protocol.sends() != null && !provablySendsNothing(klass)) {
             // Direct calls are already checked against the receiver's
             // ActorRef<ActorClass>, but a complete sends effect must also
@@ -2323,23 +2421,6 @@ public final class TypeChecker {
             throw new IllegalArgumentException(
                     "ACTOR_SENDS_EFFECT_UNSUPPORTED: actor '" + klass.name()
                     + "' requires transitive outbound message effect checking");
-        }
-        if (protocol.receives() != null) {
-            if (protocol.receives().name().equals("never"))
-                throw new IllegalArgumentException(
-                        "ACTOR_RECEIVES_NEVER_UNSUPPORTED: actor '" + klass.name()
-                        + "' requires a verified CONTROL-only mailbox path");
-            Type declared = resolve(protocol.receives(),
-                    Set.copyOf(klass.genericParameters()), nominalClassType(klass));
-            Type handler = actorMailboxPayloadType(
-                    new Named("ActorRef", List.of(nominalClassType(klass))));
-            // The existing typed ActorMail<T> handler and outbound ActorRef
-            // checks already enforce the receiving boundary. Require exact
-            // equivalence, not a widening that could hide another payload.
-            requireAssignable(handler, declared,
-                    "receives contract of actor '" + klass.name() + "'");
-            requireAssignable(declared, handler,
-                    "receive(ActorMail<T>) of actor '" + klass.name() + "'");
         }
         Ast.ClassDecl previousLexicalClass = lexicalClassOrigin;
         lexicalClassOrigin = klass;
@@ -2453,8 +2534,53 @@ public final class TypeChecker {
         };
     }
 
-    /** `with` changes have no constructor-argument scope. */
-    private boolean fieldInitializerMaySuspend(Ast.Expr expr) {
+    /**
+     * Effect check for `with` replacements and receivers. A `with` runs after
+     * its operands exist, so unlike an eager class field initializer it may
+     * read a checked local and a declared data field of one. Everything else
+     * keeps the strict field-initializer rule: calls, awaits, borrows, casts,
+     * indexing and arithmetic that can fail stay rejected.
+     */
+    private boolean withValueMaySuspend(Ast.Expr expr, Env env, Set<String> generics, Type self) {
+        if (expr instanceof Ast.NameExpr name) {
+            if (importedValues.contains(name.name())) return true;
+            return env.lookup(name.name()) == null
+                    && !(name.name().equals("self") && self != null);
+        }
+        if (expr instanceof Ast.MemberExpr member) {
+            if (withValueMaySuspend(member.receiver(), env, generics, self)) return true;
+            Type receiver = typeOf(member.receiver(), env, generics, self);
+            if (receiver instanceof SelfType bound) receiver = bound.bound();
+            if (receiver instanceof Record row) return !row.members().containsKey(member.member());
+            if (!(receiver instanceof Named named)) return true;
+            Ast.ClassDecl klass = findClass(named.name());
+            return klass == null || klass.actorKind() != Ast.ActorKind.NONE
+                    || klass.fields().stream().noneMatch(
+                            field -> field.name().equals(member.member()));
+        }
+        if (expr instanceof Ast.WithExpr nested) {
+            return withReceiverMaySuspend(nested.source(), env, generics, self)
+                    || nested.changes().stream().anyMatch(change ->
+                            withValueMaySuspend(change.value(), env, generics, self));
+        }
+        if (expr instanceof Ast.BinaryExpr op) {
+            if (Set.of("/", "%", "<<", ">>", ">>>").contains(op.operator())) return true;
+            return withValueMaySuspend(op.left(), env, generics, self)
+                    || withValueMaySuspend(op.right(), env, generics, self);
+        }
+        if (expr instanceof Ast.UnaryExpr op) {
+            if (op.operator().equals("&") || op.operator().equals("&mut")) return true;
+            return withValueMaySuspend(op.operand(), env, generics, self);
+        }
+        if (expr instanceof Ast.ConditionalExpr op) {
+            return withValueMaySuspend(op.condition(), env, generics, self)
+                    || withValueMaySuspend(op.whenTrue(), env, generics, self)
+                    || withValueMaySuspend(op.whenFalse(), env, generics, self);
+        }
+        if (expr instanceof Ast.ObjectExpr object) {
+            return object.fields().stream().anyMatch(field ->
+                    withValueMaySuspend(field.value(), env, generics, self));
+        }
         return fieldInitializerMaySuspend(expr, new Env(null));
     }
 
@@ -2688,8 +2814,42 @@ public final class TypeChecker {
         return false;
     }
 
+    /**
+     * Every actor superclass is behavior-only. Following the complete parent
+     * chain prevents a grandparent field from silently giving a leaf actor a
+     * second mutable state region outside the compiler's sealed state loan.
+     * This is a nominal type-check gate, NOT persistence lowering.
+     */
+    private void requireStatelessActorAncestry(
+            Ast.ClassDecl parent, Set<Ast.ClassDecl> seen) {
+        if (!seen.add(parent))
+            throw new IllegalArgumentException(
+                    "actor superclass inheritance cycle involving '" + parent.name() + "'");
+        if (parent.actorKind() == Ast.ActorKind.NONE || !parent.fields().isEmpty()
+                || parent.constructor() != null) {
+            throw new IllegalArgumentException(
+                    "actor superclasses must be stateless actor types: " + parent.name());
+        }
+        for (Ast.TypeRef ancestor : parent.parents()) {
+            Ast.ClassDecl next = resolveClassParent(ancestor, parent);
+            if (next == null) {
+                throw new IllegalArgumentException(
+                        "actor superclass cannot inherit ordinary built-in type "
+                        + ancestor.name());
+            }
+            requireStatelessActorAncestry(next, seen);
+        }
+        seen.remove(parent);
+    }
+
     private void checkClassBody(String module, Ast.ClassDecl klass) {
         Ast.ActorConcurrency concurrency = klass.actorConcurrency();
+        if (klass.actorKind() != Ast.ActorKind.NONE
+                && klass.isAbstract() && !klass.fields().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "abstract actor '" + klass.name()
+                    + "' cannot own fields; only a concrete leaf owns sealed actor state");
+        }
         if (klass.actorKind() == Ast.ActorKind.NONE
                 && concurrency.transport() != Ast.ActorTransport.GENERIC) {
             throw new IllegalArgumentException("only actors may declare a transport concurrency policy");
@@ -2731,6 +2891,9 @@ public final class TypeChecker {
                         + klass.name() + " is " + klass.actorKind() + " but parent "
                         + resolvedParent.name() + " is " + resolvedParent.actorKind());
             }
+            if (resolvedParent != null && klass.actorKind() != Ast.ActorKind.NONE)
+                requireStatelessActorAncestry(
+                        resolvedParent, new LinkedHashSet<>());
             if (resolvedParent != null
                     && klass.actorKind() != Ast.ActorKind.NONE
                     && !klass.actorConcurrency().equals(resolvedParent.actorConcurrency())) {
@@ -2900,9 +3063,11 @@ public final class TypeChecker {
             constructorFixedFieldWrites = new HashSet<>();
             lexicalClassOrigin = klass;
             try {
+                currentGenericCaller = constructor;
                 checkBlock(constructor.body(), constructorEnv, classGenerics, Primitive.VOID, self);
                 ConstructorValInitialization.check(klass);
             } finally {
+                currentGenericCaller = null;
                 currentActorKind = previousActorKind;
                 currentClassOwner = previousClassOwner;
                 currentConstructorOwner = previousConstructorOwner;
@@ -3126,7 +3291,12 @@ public final class TypeChecker {
             strictCallableReturnSource = strictAttoEquality ? method.returnType() : null;
             currentMaySuspend = method.async() || method.suspends();
             try {
-                checkBlock(method.body(), env, generics, returns, callableSelf);
+                currentGenericCaller = method;
+                try {
+                    checkBlock(method.body(), env, generics, returns, callableSelf);
+                } finally {
+                    currentGenericCaller = null;
+                }
             } finally {
                 strictCallableReturnSource = previousStrictReturnSource;
                 currentActorKind = previousActorKind;
@@ -3852,6 +4022,16 @@ public final class TypeChecker {
                         closedPureLambdaSignature(lambda, generics);
             }
             if (exactAggregate) env.lookup(binding.name()).setExactAggregate(true);
+            // `val` and `const mut` are the same fixed binding with write
+            // access. Parameters also use VAL, so record it only here.
+            if (binding.kind() == Ast.BindingKind.VAL || binding.mutableReferent()) {
+                env.lookup(binding.name()).writableLocal = true;
+            }
+            // val and const never rebind, so the constructed class stays exact.
+            if (binding.initializer() instanceof Ast.NewExpr
+                    && (binding.kind() == Ast.BindingKind.VAL || binding.kind() == Ast.BindingKind.CONST)) {
+                env.lookup(binding.name()).exactNewClass = exactNewClass(binding.initializer(), env);
+            }
             env.lookup(binding.name()).strictRecordWidths = Map.copyOf(recordWidths);
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
             if (strictAttoEquality) {
@@ -4152,7 +4332,12 @@ public final class TypeChecker {
                 for (Ast.Expr constant : arm.constants()) {
                     if (!constant(constant)) throw new IllegalArgumentException("switch case must be a compile-time constant");
                     Type actual = typeOf(constant, env, generics, self);
-                    if (!assignable(actual, subject) && !assignable(subject, actual)) {
+                    // Legacy `eq` compares numbers by value across int and float;
+                    // strict Atto keeps requiring one numeric type.
+                    boolean sameNumericValueSpace = !strictAttoEquality
+                            && Types.isNumeric(actual) && Types.isNumeric(subject);
+                    if (!sameNumericValueSpace
+                            && !assignable(actual, subject) && !assignable(subject, actual)) {
                         throw new IllegalArgumentException("switch case type " + actual + " is incompatible with " + subject);
                     }
                     // Display text cannot be used for identity: String "#x" and
@@ -4370,18 +4555,13 @@ public final class TypeChecker {
      * Inspect the underlying expression rather than blanket-rejecting the
      * copy/take syntax that v1 explicitly supports.
      */
-    private boolean withReceiverMaySuspend(Ast.Expr source) {
+    private boolean withReceiverMaySuspend(Ast.Expr source, Env env, Set<String> generics, Type self) {
         if (source instanceof Ast.RuntimeCallExpr runtime
                 && (runtime.operation().equals("copy") || runtime.operation().equals("take"))) {
             return runtime.arguments().size() != 1
-                    || withReceiverMaySuspend(runtime.arguments().getFirst());
+                    || withReceiverMaySuspend(runtime.arguments().getFirst(), env, generics, self);
         }
-        if (source instanceof Ast.WithExpr nested) {
-            return withReceiverMaySuspend(nested.source())
-                    || nested.changes().stream().anyMatch(
-                            change -> fieldInitializerMaySuspend(change.value()));
-        }
-        return fieldInitializerMaySuspend(source);
+        return withValueMaySuspend(source, env, generics, self);
     }
 
     private boolean withCopyEligibleClass(Ast.ClassDecl klass) {
@@ -4431,7 +4611,7 @@ public final class TypeChecker {
                     "NAMED_ARGUMENT_OUTSIDE_CALL: a named argument must remain attached to its call site");
         }
         if (expr instanceof Ast.WithExpr update) {
-            if (withReceiverMaySuspend(update.source())) {
+            if (withReceiverMaySuspend(update.source(), env, generics, self)) {
                 throw new IllegalArgumentException(
                         "with receiver must be a synchronous, effect-safe value source; "
                                 + "await, calls with unproven effects and side effects are not admitted");
@@ -4484,7 +4664,7 @@ public final class TypeChecker {
                 }
                 // Only synchronous/pure RHSs may participate in the first
                 // class/record reconstruction slice.
-                if (fieldInitializerMaySuspend(change.value())) {
+                if (withValueMaySuspend(change.value(), env, generics, self)) {
                     throw new IllegalArgumentException(
                             "with field '" + change.name()
                                     + "' requires a non-suspending, effect-safe value expression");
@@ -4562,6 +4742,7 @@ public final class TypeChecker {
                     || name.name().equals("DynamicSelectPlan"))
                 return new Named("$" + name.name() + "Factory", List.of());
             if (name.name().equals("Future")) return new Named("$FutureFactory", List.of());
+            if (isBuiltinStreamName(name.name())) return new Named("$StreamFactory", List.of());
             if (name.name().equals("BooleanOps") && !modules.containsKey("BooleanOps")) {
                 return new Named("$BooleanOps", List.of());
             }
@@ -4628,6 +4809,10 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         "to_string is a direct-call-only primitive conversion: use to_string(value)");
             }
+            // An explicitly imported fnc whose unit is not linked here (for
+            // example a java: host member) stays opaque, as imports::name does.
+            if (importedFunctions.containsKey(name.name())
+                    && !linkedImportCallables.contains(name.name())) return Unknown.INSTANCE;
             throw new UnresolvedValueDiagnostic(name.name());
         }
         if (expr instanceof Ast.AssignExpr assignment) {
@@ -4646,6 +4831,14 @@ public final class TypeChecker {
             String where;
             if (assignment.target() instanceof Ast.NameExpr name) {
                 Env.Binding binding = env.lookup(name.name());
+                if (binding == null && isSelfField(name.name(), env, self)) {
+                    // Field writes must name their receiver, so a bare name in
+                    // write position never silently targets a field (or a local
+                    // that happens to shadow one).
+                    throw new IllegalArgumentException(
+                            "E_FIELD_WRITE_REQUIRES_SELF: '" + name.name()
+                                    + "' is a field; write `set self." + name.name() + " <- ...`");
+                }
                 if (binding == null) throw new IllegalArgumentException("cannot assign unknown name '" + name.name() + "'");
                 if (binding.kind() != Ast.BindingKind.LET) throw new IllegalArgumentException("E_IMMUTABLE_REBIND: cannot reassign " + binding.kind().name().toLowerCase() + " binding '" + name.name() + "'");
                 if (strictAttoEquality && !binding.strictRecordWidths.isEmpty()) {
@@ -4945,9 +5138,13 @@ public final class TypeChecker {
                     : narrowed;
         }
         if (expr instanceof Ast.TrapExpr trapped) {
-            // A trap expression cannot safely unwind a suspending or unknown
-            // callback without continuation-owned cleanup.
-            if (hasSuspendingSumCallbackSyntax(trapped.expression())) {
+            // 'trap await f' spans exactly one suspension: the await is the whole
+            // operand, so the evaluator's trap continuation receives its outcome.
+            // Any other suspension inside the operand would need
+            // continuation-owned cleanup of partially evaluated operands.
+            Ast.Expr settled = trapped.expression() instanceof Ast.AwaitExpr awaited
+                    ? awaited.expression() : trapped.expression();
+            if (hasSuspendingSumCallbackSyntax(settled)) {
                 throw new IllegalArgumentException(
                         "trap expression cannot contain suspension until its continuation and cleanup are verified");
             }
@@ -4984,6 +5181,10 @@ public final class TypeChecker {
             if (unary.operator().equals("!")) {
                 requireAssignable(operand, Primitive.BOOL, "! operand");
                 return Primitive.BOOL;
+            }
+            if (unary.operator().equals(Ast.VerifiedI64.CHECK_I32)) {
+                requireAssignable(operand, Primitive.INT, "checked i32 carrier operand");
+                return Primitive.INT;
             }
             if (unary.operator().equals("~")) {
                 requireInteger(operand, "~ operand");
@@ -5026,6 +5227,12 @@ public final class TypeChecker {
             requireRuntimeValue(right, "binary right operand");
             return switch (binary.operator()) {
                 case "^" -> throw new IllegalArgumentException("E_OPERATOR_CARET: use ^^ for integer XOR");
+                case Ast.VerifiedI64.ADD, Ast.VerifiedI64.SUBTRACT,
+                        Ast.VerifiedI64.MULTIPLY, Ast.VerifiedI64.DIVIDE -> {
+                    requireAssignable(left, Primitive.INT, "checked i64 left operand");
+                    requireAssignable(right, Primitive.INT, "checked i64 right operand");
+                    yield Primitive.INT;
+                }
                 case "^^" -> {
                     // Owner decision 2026-11-20: ^^ is integer XOR only.
                     if (left == Primitive.BOOL || right == Primitive.BOOL) {
@@ -5091,6 +5298,18 @@ public final class TypeChecker {
                     "spread expressions are only valid as arguments to a variadic callable");
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals(Ast.VerifiedI64.CHECK_REFINEMENT)) {
+                var args = runtime.arguments();
+                if (args.size() != 3 || !(args.get(1) instanceof Ast.LiteralExpr low)
+                        || !(args.get(2) instanceof Ast.LiteralExpr high)
+                        || !(low.value() instanceof Long minimum) || !(high.value() instanceof Long maximum)
+                        || minimum > maximum) {
+                    throw new IllegalArgumentException("invalid internal refinement bounds");
+                }
+                requireAssignable(typeOf(args.getFirst(), env, generics, self), Primitive.INT,
+                        "checked refinement carrier operand");
+                return Primitive.INT;
+            }
             if (runtime.operation().equals("spawn")) {
                 if (runtime.arguments().size() != 1
                         || !(runtime.arguments().getFirst() instanceof Ast.NewExpr created)) {
@@ -5263,6 +5482,14 @@ public final class TypeChecker {
                             && primitive != Primitive.VOID) {
                         yield primitive;
                     }
+                    // copy! of a borrowed scalar array builds a new owned array.
+                    if (runtime.operation().equals("copy")
+                            && operand instanceof Borrow borrow
+                            && borrow.target() instanceof ListType sequence
+                            && sequence.element() instanceof Primitive element
+                            && element != Primitive.VOID) {
+                        yield sequence;
+                    }
                     yield operand;
                 }
                 default -> throw new IllegalArgumentException(
@@ -5391,6 +5618,14 @@ public final class TypeChecker {
                     return checkTypedSumCombinator(call, sum, sumMethod.member(),
                             env, generics, self);
                 }
+            }
+            if (call.callee() instanceof Ast.MemberExpr streamMethod
+                    && STREAM_OPERATORS.contains(streamMethod.member())
+                    && deref(typeOf(streamMethod.receiver(), env, generics, self)) instanceof Named stream
+                    && stream.name().equals("Stream") && stream.arguments().size() == 1
+                    && isBuiltinStreamName("Stream")) {
+                return checkStreamOperator(call, stream.arguments().getFirst(),
+                        streamMethod.member(), env, generics, self);
             }
             if (canonicalStdoutCall(call, env)) {
                 if (call.typeArgumentsPresent() || call.arguments().size() != 1
@@ -5582,6 +5817,7 @@ public final class TypeChecker {
                             label, target.genericSpecs(),
                             GenericCallArguments.bind(
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
+                    channelPayloadGenerics.recordCall(currentGenericCaller, target, acceptedCallBindings, label);
                     if (strictAttoEquality) {
                         checkStrictNumericCallArguments(target, call.arguments(), env);
                         checkStrictGenericChannelArguments(target, call, env, label);
@@ -5591,7 +5827,10 @@ public final class TypeChecker {
                     // This target is a checked local function declaration in the
                     // immutable, macro-expanded program. A runtime lexical value
                     // still wins if the identifier is shadowed.
+                    // A renamed import reaches its provider through the import slot,
+                    // not a local symbol, so it gets no direct-symbol plan.
                     if (target.genericParameters().isEmpty()
+                            && target.name().equals(calleeSourceName(call))
                             && CheckedDispatchPlansV1.fixedSourceArity(call)) {
                         recordCheckedDispatch(call, AotDispatchPlannerV1.CallKind.FREE_FUNCTION,
                                 target.name(), arity, target, null, null);
@@ -5741,6 +5980,7 @@ public final class TypeChecker {
                             label, target.genericSpecs(),
                             GenericCallArguments.bind(
                                     target.genericParameters(), call.typeArguments(), label).inferenceHoles());
+                    channelPayloadGenerics.recordCall(currentGenericCaller, target, acceptedCallBindings, label);
                     requireSuspendableCall(target.suspends() && !target.generator(), "function '" + target.name() + "'");
                     recordStaticFunctionCall(target);
                     return trappedCallableResult(target.trapped(), target.async(), target.suspends(), target.generator(), result);
@@ -5841,6 +6081,47 @@ public final class TypeChecker {
                 return new Named("Channel", List.of(element));
             }
 
+            if (call.callee() instanceof Ast.MemberExpr queueCall
+                    && queueCall.receiver() instanceof Ast.NameExpr factory
+                    && factory.name().equals("BoundedQueue")
+                    && env.lookup("BoundedQueue") == null
+                    && findClass("BoundedQueue") == null && findTypeAlias("BoundedQueue") == null
+                    && queueCall.member().equals("new")) {
+                if (!call.typeArgumentsPresent() || call.typeArguments().size() != 1) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T>(capacity[, max_pending]) requires exactly one explicit element type");
+                }
+                if (call.arguments().size() < 1 || call.arguments().size() > 2) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T> expects capacity and optional max_pending");
+                }
+                requireAssignable(
+                        typeOf(call.arguments().getFirst(), env, generics, self),
+                        Primitive.INT,
+                        "BoundedQueue.new capacity");
+                if (call.arguments().size() == 2) {
+                    requireAssignable(
+                            typeOf(call.arguments().get(1), env, generics, self),
+                            Primitive.INT,
+                            "BoundedQueue.new max_pending");
+                }
+                Ast.TypeRef queueArgument = call.typeArguments().getFirst();
+                if (queueArgument.isNamedParameter()
+                        || (queueArgument.name().equals("_")
+                                && queueArgument.arguments().isEmpty()
+                                && !queueArgument.inferArguments())) {
+                    throw new IllegalArgumentException(
+                            "BoundedQueue.new<T> requires one positional concrete payload type");
+                }
+                Type element = resolve(queueArgument, generics, self);
+                requireLocalQueueScalar(queueArgument, element);
+                for (String queueName : List.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop")) {
+                    if (findClass(queueName) != null || findTypeAlias(queueName) != null)
+                        throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: shadowed queue identity " + queueName);
+                }
+                return new Named("BoundedQueue", List.of(element));
+            }
+
             if (call.callee() instanceof Ast.MemberExpr selectCaseCall
                     && selectCaseCall.receiver() instanceof Ast.NameExpr factory
                     && factory.name().equals("SelectCase")) {
@@ -5933,6 +6214,36 @@ public final class TypeChecker {
             if (call.callee() instanceof Ast.MemberExpr futureCall
                     && futureCall.receiver() instanceof Ast.NameExpr futureFactory
                     && futureFactory.name().equals("Future")
+                    && futureCall.member().equals("new")) {
+                throw new IllegalArgumentException(
+                        "Future.new is not a constructor; use Future.from_task(task { ... })");
+            }
+            if (call.callee() instanceof Ast.MemberExpr futureCall
+                    && futureCall.receiver() instanceof Ast.NameExpr futureFactory
+                    && futureFactory.name().equals("Future")
+                    && futureCall.member().equals("from_task")) {
+                // First, intentionally narrow source slice: the current main
+                // frontend still lowers a task{} block to Future<T>. Do not
+                // accept arbitrary Future<T> as a Task<T> capability or imply
+                // that first-class Task<T> values are already implemented.
+                if (call.typeArgumentsPresent()) {
+                    throw new IllegalArgumentException(
+                            "Future.from_task does not accept call-site type arguments");
+                }
+                if (call.arguments().size() != 1
+                        || !(call.arguments().getFirst() instanceof Ast.TaskExpr)) {
+                    throw new IllegalArgumentException(
+                            "Future.from_task currently requires exactly one inline task { } block; "
+                                    + "first-class Task<T> conversion awaits separate ownership lowering");
+                }
+                // Without a contextual Future<T>, a value-producing Task body
+                // must not be guessed as Unknown or have its payload erased.
+                Type result = typeOf(call.arguments().getFirst(), env, generics, self);
+                return result;
+            }
+            if (call.callee() instanceof Ast.MemberExpr futureCall
+                    && futureCall.receiver() instanceof Ast.NameExpr futureFactory
+                    && futureFactory.name().equals("Future")
                     && (futureCall.member().equals("all") || futureCall.member().equals("race")
                         || futureCall.member().equals("first"))) {
                 if (call.typeArgumentsPresent()) {
@@ -5963,6 +6274,142 @@ public final class TypeChecker {
                 return futureCall.member().equals("all")
                         ? new Named("Future", List.of(new ListType(value)))
                         : new Named("Future", List.of(value));
+            }
+            // std.async (atto-spec language/std-async-composition-v1). Reject
+            // ill-typed inputs here, before any guest code runs: a direct-style
+            // `susp fnc` call evaluates to its value, never to a Future.
+            if (call.callee() instanceof Ast.MemberExpr asyncCall
+                    && asyncCall.receiver() instanceof Ast.NameExpr asyncFactory
+                    && asyncFactory.name().equals("Future")
+                    && env.lookup("Future") == null
+                    && switch (asyncCall.member()) {
+                        case "all_settled", "any", "map_limit", "parallel_limit" -> true;
+                        default -> false;
+                    }) {
+                String op = "Future." + asyncCall.member();
+                if (call.typeArgumentsPresent()) {
+                    throw new IllegalArgumentException(op + " does not accept call-site type arguments");
+                }
+                List<Type> args = new ArrayList<>(call.arguments().size());
+                for (int index = 0; index < call.arguments().size(); index++) {
+                    Ast.Expr argument = call.arguments().get(index);
+                    // The map_limit worker is a declared SUSPENDING slot
+                    // (EFFECT-010): a named susp fnc is admitted here without
+                    // reifying it into an effect-erasing Function value.
+                    if (index == 2 && asyncCall.member().equals("map_limit")
+                            && argument instanceof Ast.NameExpr workerName
+                            && env.lookup(workerName.name()) == null) {
+                        Ast.FunctionDecl worker = findSingleFunction(workerName.name());
+                        if (worker != null && worker.suspends()
+                                && worker.actorKind() == Ast.ActorKind.NONE
+                                && worker.kind() != Ast.CallableKind.ROUTINE
+                                && worker.genericParameters().isEmpty()) {
+                            if (worker.parameters().size() != 1) {
+                                throw new IllegalArgumentException(op + " worker '" + worker.name()
+                                        + "' must take exactly one parameter");
+                            }
+                            args.add(Unknown.INSTANCE);
+                            continue;
+                        }
+                    }
+                    args.add(deref(typeOf(argument, env, generics, self)));
+                }
+                switch (asyncCall.member()) {
+                    case "all_settled", "any" -> {
+                        if (args.size() != 1) {
+                            throw new IllegalArgumentException(op + " expects exactly one list of Future values");
+                        }
+                        if (!(args.getFirst() instanceof ListType list)) {
+                            throw new IllegalArgumentException(op + " expects List<Future<T>>; got " + args.getFirst());
+                        }
+                        Type child = list.element();
+                        Type value;
+                        if (child == Unknown.INSTANCE) {
+                            value = Unknown.INSTANCE;
+                        } else if (child instanceof Named named && named.name().equals("Future")
+                                && named.arguments().size() == 1) {
+                            value = named.arguments().getFirst();
+                        } else {
+                            throw new IllegalArgumentException(op + " expects List<Future<T>>; got List<" + child
+                                    + ">. A susp fnc call is direct-style; create Futures with task { }");
+                        }
+                        // The Err side carries an Error or the #cancelled marker.
+                        return asyncCall.member().equals("any")
+                                ? new Named("Future", List.of(value))
+                                : new Named("Future", List.of(new ListType(
+                                        new Named("Result", List.of(value, Unknown.INSTANCE)))));
+                    }
+                    case "map_limit" -> {
+                        if (args.size() == 4) {
+                            // Channel stage: (input: Channel<T>, limit, worker, output: Channel<U>) -> Future<int>
+                            for (int at : new int[] {0, 3}) {
+                                Type channel = args.get(at);
+                                if (channel != Unknown.INSTANCE
+                                        && !(channel instanceof Named named && named.name().equals("Channel"))) {
+                                    throw new IllegalArgumentException(op + (at == 0 ? " input" : " output")
+                                            + " must be a Channel; got " + channel);
+                                }
+                            }
+                            requireAsyncLimit(op, args.get(1));
+                            if (!(args.get(2) instanceof Types.Function) && args.get(2) != Unknown.INSTANCE) {
+                                throw new IllegalArgumentException(op + " worker must be callable; got " + args.get(2));
+                            }
+                            return new Named("Future", List.of(Primitive.INT));
+                        }
+                        if (args.size() != 3) {
+                            throw new IllegalArgumentException(
+                                    op + " expects (items, limit, worker) or (input, limit, worker, output)");
+                        }
+                        if (!(args.get(0) instanceof ListType) && args.get(0) != Unknown.INSTANCE) {
+                            throw new IllegalArgumentException(op + " items must be a List; got " + args.get(0));
+                        }
+                        requireAsyncLimit(op, args.get(1));
+                        if (!(args.get(2) instanceof Types.Function) && args.get(2) != Unknown.INSTANCE) {
+                            throw new IllegalArgumentException(op + " worker must be callable; got " + args.get(2));
+                        }
+                        return new Named("Future", List.of(new ListType(Unknown.INSTANCE)));
+                    }
+                    default -> {
+                        if (args.size() != 2) {
+                            throw new IllegalArgumentException(op + " expects (steps, limit)");
+                        }
+                        if (!(args.get(0) instanceof ListType list)) {
+                            if (args.get(0) != Unknown.INSTANCE) {
+                                throw new IllegalArgumentException(op + " steps must be a List; got " + args.get(0));
+                            }
+                        } else if (list.element() != Unknown.INSTANCE
+                                && !(list.element() instanceof Types.Function)) {
+                            throw new IllegalArgumentException(op + " steps must be zero-argument callables; got List<"
+                                    + list.element() + ">. A started Future is already running (use Future.all)");
+                        }
+                        requireAsyncLimit(op, args.get(1));
+                        return new Named("Future", List.of(new ListType(Unknown.INSTANCE)));
+                    }
+                }
+            }
+            if (call.callee() instanceof Ast.MemberExpr streamCall
+                    && streamCall.receiver() instanceof Ast.NameExpr streamFactory
+                    && isBuiltinStreamName(streamFactory.name())
+                    && env.lookup("Stream") == null) {
+                if (streamCall.member().equals("merge") || streamCall.member().equals("zip")) {
+                    return checkStreamCombination(call, streamCall.member(), env, generics, self);
+                }
+                if (!streamCall.member().equals("from_ch")) {
+                    throw new IllegalArgumentException("unknown Stream member " + streamCall.member());
+                }
+                if (call.typeArgumentsPresent()) {
+                    throw new IllegalArgumentException("Stream.from_ch does not accept call-site type arguments");
+                }
+                if (call.arguments().size() != 1) {
+                    throw new IllegalArgumentException("Stream.from_ch expects exactly one Channel");
+                }
+                Type source = deref(typeOf(call.arguments().getFirst(), env, generics, self));
+                if (source == Unknown.INSTANCE) return new Named("Stream", List.of(Unknown.INSTANCE));
+                if (!(source instanceof Named channel && channel.name().equals("Channel")
+                        && channel.arguments().size() == 1)) {
+                    throw new IllegalArgumentException("Stream.from_ch expects a Channel; got " + source);
+                }
+                return new Named("Stream", List.of(channel.arguments().getFirst()));
             }
             // Stage-one AttoLang guest atomic: only signed i64, sequentially
             // consistent, with compiler-checked methods. Never infer a shared
@@ -6798,6 +7245,7 @@ public final class TypeChecker {
                             null,
                             explicitGenericBindings(fn.genericParameters(), call.typeArguments(), generics, self, label),
                             label);
+                    channelPayloadGenerics.recordCall(currentGenericCaller, fn, acceptedCallBindings, label);
                     requireSuspendableCall(fn.suspends(), "static function '" + fn.name() + "'");
                     // Only the exact class identity can consume this direct
                     // target: a new code generation has different AST owners.
@@ -6929,6 +7377,7 @@ public final class TypeChecker {
                                 callableReceiver,
                                 bindings,
                                 label);
+                        channelPayloadGenerics.recordCall(currentGenericCaller, method, acceptedCallBindings, label);
                         // No sealed/final proof exists here. Record an open
                         // method slot, not a direct-call assertion. Runtime may
                         // skip the slot lookup only if the receiver's *actual*
@@ -6941,9 +7390,9 @@ public final class TypeChecker {
                             // subclass override; no erased receiver or speculative
                             // name lookup is used. Inherited, generic, actor, and
                             // effectful calls keep their conservative width gate.
-                            if (strictAttoEquality && member.receiver() instanceof Ast.NewExpr fresh
-                                    && findClass(fresh.type().name()) == klass
-                                    && !fresh.type().inferArguments() && fresh.type().arguments().isEmpty()
+                            // A fixed local initialized by that same new keeps
+                            // the exact class, so it is the same proof.
+                            if (strictAttoEquality && exactNewClass(member.receiver(), env) == klass
                                     && owner == klass && klass.actorKind() == Ast.ActorKind.NONE
                                     && !method.isAbstract() && !method.async() && !method.suspends()
                                     && method.effects().isEmpty()
@@ -6990,7 +7439,7 @@ public final class TypeChecker {
                         Type callableReceiver = receiverValueType instanceof SelfType
                                 ? receiverValueType
                                 : named;
-                        return checkGenericCallable(
+                        Type result = checkGenericCallable(
                                 callableGenerics,
                                 method.parameters(),
                                 method.returnType(),
@@ -6999,11 +7448,37 @@ public final class TypeChecker {
                                 callableReceiver,
                                 bindings,
                                 label);
+                        channelPayloadGenerics.recordCall(currentGenericCaller, method, acceptedCallBindings, label);
+                        return result;
                     }
                 }
             }
             if (call.typeArgumentsPresent()) {
                 throw new IllegalArgumentException("call-site type arguments require a declared generic function or method");
+            }
+            // A direct call is the one permitted use of an imported routine. Its
+            // linked target is checked by the owning module, like an imported fnc.
+            if (call.callee() instanceof Ast.MemberExpr importedCall
+                    && importedCall.receiver() instanceof Ast.NameExpr importedOwner
+                    && env.lookup(importedOwner.name()) == null) {
+                String qualified = importedOwner.name() + "." + importedCall.member();
+                if (linkedDirectOnlyValueDiagnostics.containsKey(qualified)
+                        && !linkedActorEntryNames.contains(qualified)) {
+                    for (Ast.Expr argument : call.arguments()) {
+                        typeOf(argument instanceof Ast.SpreadExpr spread ? spread.expression()
+                                : argument instanceof Ast.NamedArgExpr named ? named.value()
+                                : argument, env, generics, self);
+                    }
+                    return Unknown.INSTANCE;
+                }
+            }
+            // Do not manufacture a receiver when all ordinary call targets
+            // have been exhausted in a constructor.
+            if (currentConstructorOwner != null && call.origin() == Ast.CallOrigin.DIRECT
+                    && call.callee() instanceof Ast.NameExpr missing && env.lookup(missing.name()) == null
+                    && !findMethodsByName(currentConstructorOwner, missing.name(), new LinkedHashSet<>()).isEmpty()) {
+                throw new IllegalArgumentException("constructor cannot call instance method '"
+                        + missing.name() + "' on partially initialized self");
             }
             Type callee = typeOf(call.callee(), env, generics, self);
             if (callee instanceof DiscardFunction discard) {
@@ -7029,6 +7504,7 @@ public final class TypeChecker {
                     && httpName.name().equals("http") && env.lookup("http") == null) {
                 Type body = expandedCallArgumentType(expanded.get(3), Unknown.INSTANCE, env, generics, self);
                 Type expectedBody = body instanceof Named bytes && bytes.name().equals("Bytes")
+                        || body instanceof ListType octets && octets.element().equals(Primitive.INT)
                         ? body : Primitive.STRING;
                 List<Type> withBody = new ArrayList<>(fn.parameters());
                 withBody.add(expectedBody);
@@ -7055,7 +7531,8 @@ public final class TypeChecker {
                         actualArgument,
                         fn.mutableParameters().get(i),
                         "argument " + (i + 1) + " to mutable function parameter");
-                requireAssignable(actualArgument, fn.parameters().get(i), "argument " + (i + 1));
+                requireAssignable(explicitLoanReferent(argument.expression(), actualArgument,
+                        fn.parameters().get(i)), fn.parameters().get(i), "argument " + (i + 1));
             }
             return fn.result();
         }
@@ -7093,7 +7570,7 @@ public final class TypeChecker {
                 throw new IllegalArgumentException(
                         (namespace.name().equals(Parser.PKG_ROOT_NAMESPACE)
                                 ? "pkg::" : "imports::")
-                                + member.member() + " is direct-call-only");
+                                + member.member() + " is direct-call-only without a checked callable lifetime");
             }
             if (member.receiver() instanceof Ast.NameExpr namespace
                     && namespace.name().equals("BooleanOps")
@@ -7219,6 +7696,12 @@ public final class TypeChecker {
                 };
             }
             Type sumReceiver = receiverDispatchType(deref(receiver));
+            if (sumReceiver instanceof Named nominal
+                    && dev.oreslang.ast.SealedActorState.seals(findClass(nominal.name()), member.member())) {
+                throw new IllegalArgumentException("ACTOR_STATE_GUARD: sealed state '" + member.member()
+                        + "' of actor '" + nominal.name()
+                        + "' is reachable only through self.handle_state(critical-read|critical-write |s| -> ...)");
+            }
             if (sumReceiver instanceof Named processType
                     && processType.arguments().isEmpty()) {
                 if (processType.name().equals("ChildProcess")) {
@@ -7290,6 +7773,66 @@ public final class TypeChecker {
                     case "is_closed" -> new Function(List.of(), Primitive.BOOL);
                     default -> throw new IllegalArgumentException(
                             "unknown Channel member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named queueType
+                    && queueType.name().equals("BoundedQueue")
+                    && findClass("BoundedQueue") == null && findTypeAlias("BoundedQueue") == null
+                    && queueType.arguments().size() == 1) {
+                Type element = queueType.arguments().getFirst();
+                Type ticket = new Named("QueueTicket", List.of());
+                Type push = new Named("QueuePush", List.of(element));
+                Type pop = new Named("QueuePop", List.of(element));
+                return switch (member.member()) {
+                    case "new_ticket" -> new Function(List.of(), ticket);
+                    case "try_push" -> new Function(
+                            List.of(element, ticket), push);
+                    case "try_pop" -> new Function(List.of(), pop);
+                    case "close" -> new Function(List.of(), Primitive.BOOL);
+                    case "is_closed" -> new Function(List.of(), Primitive.BOOL);
+                    case "capacity", "generation", "pending_registrations" ->
+                            new Function(List.of(), Primitive.INT);
+                    default -> throw new IllegalArgumentException(
+                            "unknown BoundedQueue member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named ticketType
+                    && ticketType.name().equals("QueueTicket")
+                    && findClass("QueueTicket") == null && findTypeAlias("QueueTicket") == null
+                    && ticketType.arguments().isEmpty()) {
+                return switch (member.member()) {
+                    case "cancel", "is_cancelled", "is_settled" ->
+                            new Function(List.of(), Primitive.BOOL);
+                    case "generation", "id" ->
+                            new Function(List.of(), Primitive.INT);
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueueTicket member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named pushType
+                    && pushType.name().equals("QueuePush")
+                    && findClass("QueuePush") == null && findTypeAlias("QueuePush") == null
+                    && pushType.arguments().size() == 1) {
+                return switch (member.member()) {
+                    case "status" -> new Named("$builtin$Symbol", List.of());
+                    case "take_value" -> new Function(
+                            List.of(),
+                            new Named("Option", List.of(pushType.arguments().getFirst())));
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePush member '" + member.member() + "'");
+                };
+            }
+            if (sumReceiver instanceof Named popType
+                    && popType.name().equals("QueuePop")
+                    && findClass("QueuePop") == null && findTypeAlias("QueuePop") == null
+                    && popType.arguments().size() == 1) {
+                return switch (member.member()) {
+                    case "status" -> new Named("$builtin$Symbol", List.of());
+                    case "take_value" -> new Function(
+                            List.of(),
+                            new Named("Option", List.of(popType.arguments().getFirst())));
+                    default -> throw new IllegalArgumentException(
+                            "unknown QueuePop member '" + member.member() + "'");
                 };
             }
             Type ioMember = builtinIoMember(sumReceiver, member.member());
@@ -7826,6 +8369,8 @@ public final class TypeChecker {
                             expected,
                             "constructor parameter " + param.name());
                 }
+                channelPayloadGenerics.recordCall(
+                        currentGenericCaller, constructor, classBindings, "constructor " + klass.name());
                 return nominal;
             }
 
@@ -8849,6 +9394,18 @@ public final class TypeChecker {
                 where + " requires Channel<T>; got " + channel);
     }
 
+    private static void requireLocalQueueScalar(Ast.TypeRef ref, Type resolved) {
+        boolean admitted = !ref.isBorrow() && !ref.inferArguments() && ref.arguments().isEmpty()
+                && switch (ref.name()) {
+                    case "int" -> resolved == Primitive.INT;
+                    case "bool" -> resolved == Primitive.BOOL;
+                    case "string", "String" -> resolved == Primitive.STRING;
+                    default -> false;
+                };
+        if (!admitted) throw new IllegalArgumentException(
+                "BOUNDED_QUEUE_SCALAR_TRIAL: only explicit int, bool or string payloads");
+    }
+
     private void validateChannelPayloadType(Type element, String where) {
         if (element == Primitive.VOID) {
             throw new IllegalArgumentException(
@@ -9386,6 +9943,30 @@ public final class TypeChecker {
     }
 
     private Type typeOfAgainstExpected(Ast.Expr expr, Type expected, Env env, Set<String> generics, Type self) {
+        if (expr instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr futureCall
+                && futureCall.receiver() instanceof Ast.NameExpr futureFactory
+                && futureFactory.name().equals("Future")
+                && futureCall.member().equals("from_task")) {
+            if (call.typeArgumentsPresent()) {
+                throw new IllegalArgumentException(
+                        "Future.from_task does not accept call-site type arguments");
+            }
+            if (call.arguments().size() != 1
+                    || !(call.arguments().getFirst() instanceof Ast.TaskExpr)) {
+                throw new IllegalArgumentException(
+                        "Future.from_task currently requires exactly one inline task { } block; "
+                                + "first-class Task<T> conversion awaits separate ownership lowering");
+            }
+            if (!(expected instanceof Named future)
+                    || !future.name().equals("Future")
+                    || future.arguments().size() != 1) {
+                throw new IllegalArgumentException(
+                        "Future.from_task(task { }) requires an explicit Future<T> target type");
+            }
+            return typeOfAgainstExpected(
+                    call.arguments().getFirst(), future, env, generics, self);
+        }
         if (expr instanceof Ast.TaskExpr task
                 && expected instanceof Named future
                 && future.name().equals("Future")
@@ -10072,6 +10653,13 @@ public final class TypeChecker {
         }
     }
 
+    /** std.async limits are ints; a non-positive literal is rejected at runtime. */
+    private static void requireAsyncLimit(String op, Type limit) {
+        if (limit != Primitive.INT && limit != Unknown.INSTANCE) {
+            throw new IllegalArgumentException(op + " limit must be an int; got " + limit);
+        }
+    }
+
     private Type deref(Type type) {
         return type instanceof Borrow borrow ? borrow.target() : type;
     }
@@ -10665,6 +11253,18 @@ public final class TypeChecker {
         return memberType(member, env, generics, self, false);
     }
 
+    // True when `name` resolves to a field (declared or inherited) of the
+    // current instance receiver. Used only for diagnostics on bare-name writes.
+    private boolean isSelfField(String name, Env env, Type self) {
+        Env.Binding selfBinding = env.lookup("self");
+        Type receiverType = selfBinding != null ? selfBinding.type() : self;
+        if (receiverType == null) return false;
+        Type receiver = receiverDispatchType(unwrapMutexGuard(deref(receiverType)));
+        if (!(receiver instanceof Named named)) return false;
+        Ast.ClassDecl klass = findClass(named.name());
+        return klass != null && findFieldTarget(klass, named, name, new LinkedHashSet<>()) != null;
+    }
+
     private Type memberType(
             Ast.MemberExpr member,
             Env env,
@@ -10827,6 +11427,7 @@ public final class TypeChecker {
                 || named.name().equals("ActorStream") || named.name().equals("StreamOperator")
                 || named.name().equals("ActorGroup") || named.name().equals("Topic")
                 || named.name().equals("Subscription")
+                || Set.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop").contains(named.name())
                 || named.name().equals("Channel") || named.name().equals("SelectCase")
                 || named.name().equals("SelectSet") || named.name().equals("SelectPlan")
                 || named.name().equals("DynamicSelectPlan")
@@ -11015,8 +11616,8 @@ public final class TypeChecker {
         if (Set.of(
                 "Box", "Arc", "Weak", "Rc", "RefCell", "RwLock",
                 "Mutex", "MutexGuard", "SharedMutex", "ShardedCounter",
-                "Future", "Iterator", "AsyncIterator", "ActorStream", "StreamOperator",
-                "Channel", "SelectCase", "SelectSet", "SelectPlan",
+                "Future", "Iterator", "AsyncIterator", "Stream", "ActorStream", "StreamOperator",
+                "Channel", "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "SelectCase", "SelectSet", "SelectPlan",
                 "DynamicSelectPlan", "SelectResult")
                 .contains(named.name())) {
             return false;
@@ -11151,6 +11752,12 @@ public final class TypeChecker {
         }
 
         Ast.ClassDecl klass = findClass(named.name());
+        // The parser adds the prelude Error class only to programs that
+        // construct one. Naming it in a signature must not change its traits:
+        // it holds one owned string, so it moves between task domains.
+        if (klass == null && named.name().equals("Error") && named.arguments().isEmpty()) {
+            return new AutoTraitRules.Capabilities(true, false, false);
+        }
         if (klass == null || klass.actorKind() != Ast.ActorKind.NONE) {
             return new AutoTraitRules.Capabilities(false, false, false);
         }
@@ -13002,13 +13609,14 @@ public final class TypeChecker {
     /**
      * Narrow, fail-closed writable-place admission until an owner-capability
      * backed Map receiver is available. Do not allow a function parameter,
-     * const binding, temporary, borrow or arbitrary expression to mutate a
+     * readonly const binding, temporary, borrow or arbitrary expression to mutate a
      * map; the callable must be a direct invocation on a writable owner.
      */
     private void requireMapMutablePlace(Ast.Expr target, Env env, String operation) {
         if (target instanceof Ast.NameExpr variable) {
             Env.Binding binding = env.lookup(variable.name());
             if (binding != null && (binding.kind() == Ast.BindingKind.LET
+                    || binding.writableLocal
                     || binding.type() instanceof Borrow loan && loan.mutable())) return;
         } else if (target instanceof Ast.MemberExpr field
                 && field.receiver() instanceof Ast.NameExpr selfName
@@ -13021,7 +13629,7 @@ public final class TypeChecker {
             }
         }
         throw new IllegalArgumentException(
-                "Map." + operation + " requires a directly owned writable let binding "
+                "Map." + operation + " requires a directly owned writable local (val, const mut or let mut) "
                         + "or a proven exclusive Map loan or writable actor self field; "
                         + "const/readonly owners and captured method values are denied");
     }
@@ -13034,6 +13642,130 @@ public final class TypeChecker {
      * V1 intentionally rejects non-scalar payloads because the generic core
      * implementation uses get/add and has no proven affine transfer contract.
      */
+    private static final Set<String> STREAM_OPERATORS =
+            Set.of("map", "filter", "take", "skip", "flat_map", "fold", "collect");
+
+    /** Lazy Stream adapters and bounded terminals (iterator-stream-lazy-v1). */
+    private Type checkStreamOperator(
+            Ast.CallExpr call, Type element, String operation,
+            Env env, Set<String> generics, Type self) {
+        final String op = "Stream." + operation;
+        if (call.typeArgumentsPresent()) {
+            throw new IllegalArgumentException(op + " does not accept call-site type arguments");
+        }
+        if (call.arguments().stream().anyMatch(argument ->
+                argument instanceof Ast.SpreadExpr || argument instanceof Ast.NamedArgExpr)) {
+            throw new IllegalArgumentException(op + " requires positional arguments");
+        }
+        int arity = operation.equals("fold") ? 2 : 1;
+        if (call.arguments().size() != arity) {
+            throw new IllegalArgumentException(op + " expects "
+                    + (arity == 2 ? "an initial value and a callback" : "exactly one argument"));
+        }
+        Type stream = new Named("Stream", List.of(element));
+        if (Set.of("take", "skip", "collect").contains(operation)) {
+            Type count = deref(typeOf(call.arguments().getFirst(), env, generics, self));
+            if (count != Primitive.INT && count != Unknown.INSTANCE) {
+                throw new IllegalArgumentException(op + " requires an int; got " + count);
+            }
+            return operation.equals("collect")
+                    ? new Named("Future", List.of(new Named("Result",
+                            List.of(new ListType(element), Unknown.INSTANCE))))
+                    : stream;
+        }
+        Ast.Expr source = call.arguments().get(arity - 1);
+        Type accumulator = arity == 2 ? streamValueType(
+                deref(typeOf(call.arguments().getFirst(), env, generics, self))) : null;
+        Type callbackType = arity == 1 && source instanceof Ast.LambdaExpr lambda
+                ? inferSumLambda(lambda, element, false, env, generics, self, op)
+                : typeOf(source, env, generics, self);
+        // Calling an async generator only constructs its lazy iterator.
+        boolean generatorCallback = operation.equals("flat_map")
+                && source instanceof Ast.NameExpr generatorName
+                && env.lookup(generatorName.name()) == null
+                && findSingleFunction(generatorName.name()) instanceof Ast.FunctionDecl declared
+                && declared.generator();
+        if (!(callbackType instanceof Function callback) || (callback.async() && !generatorCallback)
+                || callback.mutableParameters().contains(true)
+                || callback.parameters().size() != arity) {
+            throw new IllegalArgumentException("E_STREAM_CALLBACK_EFFECT: " + op
+                    + " requires a synchronous, non-mutating " + arity + "-argument callable");
+        }
+        requireAssignable(element, callback.parameters().get(arity - 1), op + " callback element");
+        Type result = streamValueType(deref(callback.result()));
+        if (operation.equals("filter")) {
+            if (result != Primitive.BOOL) {
+                throw new IllegalArgumentException(op + " predicate must return bool; got " + result);
+            }
+            return stream;
+        }
+        if (operation.equals("fold")) {
+            requireAssignable(accumulator, callback.parameters().getFirst(), op + " accumulator parameter");
+            requireAssignable(result, accumulator, op + " callback result");
+            return new Named("Future", List.of(accumulator));
+        }
+        if (containsUnknown(result) || result == Primitive.VOID
+                || containsChannelBorrow(result, new LinkedHashSet<>(), Map.of())) {
+            throw new IllegalArgumentException(op + " callback must return a known, owned, non-void value; got " + result);
+        }
+        if (operation.equals("flat_map")) {
+            if (result instanceof Named layer && layer.arguments().size() == 1
+                    && (layer.name().equals("Stream") || layer.name().equals("AsyncIterator"))) {
+                return new Named("Stream", List.of(layer.arguments().getFirst()));
+            }
+            throw new IllegalArgumentException(op
+                    + " callback must return Stream<U> or AsyncIterator<U>; got " + result);
+        }
+        if (result instanceof Named future && future.name().equals("Future")) {
+            throw new IllegalArgumentException("E_STREAM_CALLBACK_EFFECT: " + op
+                    + " callback must not return a Future; use Future.map_limit for asynchronous work");
+        }
+        return new Named("Stream", List.of(result));
+    }
+
+    /** Stream.merge([a, b]) keeps one element type; Stream.zip(a, b) builds a tuple. */
+    private Type checkStreamCombination(
+            Ast.CallExpr call, String operation, Env env, Set<String> generics, Type self) {
+        String op = "Stream." + operation;
+        if (call.typeArgumentsPresent()) {
+            throw new IllegalArgumentException(op + " does not accept call-site type arguments");
+        }
+        if (call.arguments().stream().anyMatch(argument ->
+                argument instanceof Ast.SpreadExpr || argument instanceof Ast.NamedArgExpr)) {
+            throw new IllegalArgumentException(op + " requires positional arguments");
+        }
+        if (operation.equals("merge")) {
+            if (call.arguments().size() != 1) {
+                throw new IllegalArgumentException(op + " expects one list of Streams");
+            }
+            Type input = deref(typeOf(call.arguments().getFirst(), env, generics, self));
+            if (input instanceof ListType list && isStreamType(list.element())) return list.element();
+            throw new IllegalArgumentException(op + " expects a nonempty List<Stream<T>> with one element type; got " + input);
+        }
+        if (call.arguments().size() < 2) {
+            throw new IllegalArgumentException(op + " expects two or more Streams");
+        }
+        List<Type> elements = new ArrayList<>(call.arguments().size());
+        for (Ast.Expr argument : call.arguments()) {
+            Type stream = deref(typeOf(argument, env, generics, self));
+            if (!isStreamType(stream)) {
+                throw new IllegalArgumentException(op + " expects Stream arguments; got " + stream);
+            }
+            elements.add(((Named) stream).arguments().getFirst());
+        }
+        return new Named("Stream", List.of(new Tuple(elements)));
+    }
+
+    private static boolean isStreamType(Type type) {
+        return type instanceof Named named && named.name().equals("Stream") && named.arguments().size() == 1;
+    }
+
+    private static Type streamValueType(Type type) {
+        if (type instanceof StringLiteral) return Primitive.STRING;
+        if (type instanceof dev.oreslang.types.Types.BoolLiteral) return Primitive.BOOL;
+        return type;
+    }
+
     private Type checkNativeCollectionCombinator(
             Ast.CallExpr call, ListType source, String operation,
             Env env, Set<String> generics, Type self) {
@@ -13193,6 +13925,13 @@ public final class TypeChecker {
         return null;
     }
 
+    /** `Stream` is the std.async namespace unless the program declares its own. */
+    private boolean isBuiltinStreamName(String name) {
+        return name.equals("Stream") && findClass("Stream") == null
+                && findInterface("Stream") == null && findTypeAlias("Stream") == null
+                && !modules.containsKey("Stream");
+    }
+
     private Type builtinIteratorMember(Type receiver, String member) {
         if (!(receiver instanceof Named named) || named.arguments().size() != 1) return null;
         Type element = named.arguments().getFirst();
@@ -13207,6 +13946,8 @@ public final class TypeChecker {
                 case "close" -> new Function(List.of(), new Named("Future", List.of(Primitive.VOID)));
                 default -> null;
             };
+            case "Stream" -> findClass("Stream") == null && member.equals("async_iter")
+                    ? new Function(List.of(), new Named("AsyncIterator", List.of(element))) : null;
             case "IteratorResult" -> switch (member) {
                 case "done" -> Primitive.BOOL;
                 case "value" -> new Named("Option", List.of(element));
@@ -13403,6 +14144,11 @@ public final class TypeChecker {
                             "[Symbol.asyncIterator]() must return AsyncGenerator<T>");
                 }
             }
+        }
+        if (iterable instanceof Named stream && stream.name().equals("Stream")
+                && findClass("Stream") == null) {
+            throw new IllegalArgumentException(
+                    "for await consumes an AsyncIterator<T>, not a Stream<T>; use stream.async_iter()");
         }
         // Match the newer iterator prototype: for-await also admits synchronous
         // iterables, but execution still crosses the runtime-owned Future boundary.
@@ -13774,6 +14520,12 @@ public final class TypeChecker {
         if (contextualIntegerLiteral(value) != null) return true;
         if (value instanceof Ast.MatchExpr nested)
             return checkedIntMatchScopes.get(nested) == armEnv;
+        // Resolve the actual direct callee in the checked arm scope. Never infer
+        // width from the erased result or an identically named outer binding.
+        if (value instanceof Ast.CallExpr call && call.origin() == Ast.CallOrigin.DIRECT
+                && !call.typeArgumentsPresent() && call.callee() instanceof Ast.NameExpr name
+                && !importedFunctions.containsKey(name.name()))
+            return "int".equals(strictNumericName(strictDirectCallReturnRef(call, armEnv)));
         if (value instanceof Ast.NameExpr name)
             return armEnv.bindings.containsKey(name.name())
                     && arm.prefixStatements().stream().anyMatch(stmt ->
@@ -14291,7 +15043,7 @@ public final class TypeChecker {
             }
             inferred.add(bound);
         }
-        return new Named(qualifiedClassName(klass), inferred);
+        return nominalInstance(klass, inferred);
     }
 
     private Map<String, Type> genericBindings(List<String> names, List<Type> arguments, String owner) {
@@ -15376,6 +16128,35 @@ public final class TypeChecker {
         return resolved;
     }
 
+    /**
+     * An alias must name types that exist. General resolve() keeps an unknown
+     * name as an open nominal, which would let a misspelled alias pass unused.
+     */
+    private void requireDeclaredAliasNames(Ast.TypeAliasDecl alias, Ast.TypeRef ref, Set<String> generics) {
+        // Both name a value binding, which resolve() looks up itself.
+        if (ref.isTypeQuery() || ref.name().equals("ReturnOf")) return;
+        String name = ref.name();
+        if (!name.startsWith("$") && !name.equals("self") && !name.equals("_")
+                && !generics.contains(name) && !knownTypeName(name)) {
+            throw new IllegalArgumentException("type alias '" + alias.name()
+                    + "' references an unresolved type '" + name + "'");
+        }
+        for (Ast.TypeRef argument : ref.arguments()) requireDeclaredAliasNames(alias, argument, generics);
+    }
+
+    private boolean knownTypeName(String name) {
+        if (GENERIC_DEFAULT_BUILTINS.contains(name) || RUNTIME_NOMINAL_TYPES.contains(name)
+                || CoreTypeRegistry.lookup(name).isPresent()
+                || importedNames.contains(name) || hiddenLinkedAliasNames.contains(name)
+                || nominalEnums != null && nominalEnums.enums().containsKey(name)
+                || findClass(name) != null || findInterface(name) != null || findTypeAlias(name) != null) {
+            return true;
+        }
+        int dot = name.indexOf('.');
+        // The import linker, not this unit, owns the members of an imported namespace.
+        return dot > 0 && importedNames.contains(name.substring(0, dot));
+    }
+
     /** Fail closed on forward references, self references and unsound top defaults. */
     private void validateFunctionGenericDefaults(Ast.FunctionDecl fn) {
         Set<String> declared = Set.copyOf(fn.genericParameters());
@@ -15451,9 +16232,12 @@ public final class TypeChecker {
             }
 
             Type spreadType = deref(typeOf(spread.expression(), env, generics, self));
-            if (!(spreadType instanceof Tuple tuple) || tuple.kind() != TupleKind.TUPLE) {
+            // A fixed array has a static length too, so each slot maps to one
+            // parameter exactly as a tuple slot does.
+            if (!(spreadType instanceof Tuple tuple)
+                    || (tuple.kind() != TupleKind.TUPLE && tuple.kind() != TupleKind.FIXED_ARRAY)) {
                 throw new IllegalArgumentException(
-                        label + " spread requires a statically known tuple; got " + spreadType
+                        label + " spread requires a statically known tuple or fixed array; got " + spreadType
                                 + ". Runtime-length spread arguments require a variadic callable.");
             }
             for (Type element : tuple.elements()) {
@@ -15499,6 +16283,33 @@ public final class TypeChecker {
                 initialBindings, label, List.of(), Set.of());
     }
 
+    private final ChannelPayloadGenerics channelPayloadGenerics =
+            new ChannelPayloadGenerics(this::findClass, this::findTypeAlias);
+    /** The function, method or constructor whose body is being checked. */
+    private Object currentGenericCaller;
+    /** Final generic bindings of the call that checkGenericCallable accepted last. */
+    private Map<String, Type> acceptedCallBindings = Map.of();
+
+    private static void rejectChannelCallableBinding(String where) {
+        throw new IllegalArgumentException(
+                where + " cannot transport functions, bound methods, closures, or nested callable fields; "
+                        + "send Sendable data instead");
+    }
+
+    /** A class instance type; a callable may not reach a channel field through a type argument. */
+    private Named nominalInstance(Ast.ClassDecl klass, List<Type> arguments) {
+        Set<String> carried = channelPayloadGenerics.ofClass(klass);
+        for (int i = 0; i < arguments.size() && !carried.isEmpty(); i++) {
+            String parameter = klass.genericParameters().get(i);
+            if (carried.contains(parameter)
+                    && containsChannelCallable(arguments.get(i), new LinkedHashSet<>(), Map.of())) {
+                rejectChannelCallableBinding(
+                        "Channel payload '" + parameter + "' of class " + klass.name());
+            }
+        }
+        return new Named(qualifiedClassName(klass), arguments);
+    }
+
     private Type checkGenericCallable(
             List<String> genericNames,
             List<Ast.Param> params,
@@ -15532,8 +16343,14 @@ public final class TypeChecker {
         // arguments whose expected type changes after generic inference.
         List<Type> inferredArgumentTypes = new ArrayList<>(expanded.size());
         for (int i = 0; i < expanded.size(); i++) {
+            // A lambda is checked against the callback shape known so far: an
+            // explicit <int> or an earlier argument has already fixed T, and a
+            // raw T would refuse the lambda's own 'int' parameter.
+            Type contextual = expanded.get(i).expression() instanceof Ast.LambdaExpr
+                    ? substituteGenerics(patterns.get(i), bindings)
+                    : patterns.get(i);
             Type actual = expandedCallArgumentType(
-                    expanded.get(i), patterns.get(i), env, callerGenerics, callerSelf);
+                    expanded.get(i), contextual, env, callerGenerics, callerSelf);
             inferredArgumentTypes.add(actual);
             inferGenericBindings(patterns.get(i), actual, bindings, fixedBindings, label);
         }
@@ -15585,7 +16402,7 @@ public final class TypeChecker {
                     "argument " + (i + 1) + " to mutable parameter");
             try {
                 requireAssignable(
-                        actual,
+                        explicitLoanReferent(argument.expression(), actual, expected),
                         expected,
                         "argument " + (i + 1));
                 if (strictAttoEquality && unique.isEmpty() && callerGenerics.isEmpty()
@@ -15603,6 +16420,7 @@ public final class TypeChecker {
         if (containsGenericNamed(result, unbound)) {
             throw new IllegalArgumentException("cannot infer generic return type for " + label + "; add an inferable value parameter");
         }
+        acceptedCallBindings = bindings;
         return result;
     }
 
@@ -16333,6 +17151,11 @@ public final class TypeChecker {
         if (ref.isComplement()) return Types.notOf(resolve(ref.complementedType(), generics, self, allowNullMarker));
         if (ref.isBoolLiteral()) return new Types.BoolLiteral(ref.boolLiteralValue());
         if (ref.isStringLiteral()) return new StringLiteral(ref.stringLiteralValue());
+        if (ref.isIntLiteral()) {
+            // Never widen to int: that would admit values outside the union.
+            throw new IllegalArgumentException("E_UNSUPPORTED: integer literal type '"
+                    + ref.name().substring("$int$".length()) + "' has no checked value rule yet");
+        }
         if (ref.name().equals("$infer$")) return Unknown.INSTANCE;
         if (ref.name().equals("self")) {
             if (self == null) {
@@ -16443,6 +17266,27 @@ public final class TypeChecker {
                     "non-generic built-in type '" + ref.name() + "' cannot accept type arguments");
         }
 
+        if (isBuiltinStreamName(ref.name()) && !generics.contains("Stream")) {
+            if (ref.inferArguments() || ref.arguments().size() != 1) {
+                throw new IllegalArgumentException("Stream requires exactly one explicit type argument");
+            }
+            Type streamed = resolve(ref.arguments().getFirst(), generics, self);
+            validateChannelPayloadType(streamed, "Stream<T>");
+            return new Named("Stream", List.of(streamed));
+        }
+        if (Set.of("BoundedQueue", "QueueTicket", "QueuePush", "QueuePop").contains(ref.name()) && findClass(ref.name()) == null) {
+            if (ref.name().equals("QueueTicket")) {
+                if (ref.inferArguments() || !ref.arguments().isEmpty()) throw new IllegalArgumentException("QueueTicket requires no type arguments");
+                return new Named("QueueTicket", List.of());
+            }
+            if (ref.inferArguments() || ref.arguments().size() != 1)
+                throw new IllegalArgumentException("BOUNDED_QUEUE_SCALAR_TRIAL: one explicit scalar payload required");
+            Ast.TypeRef payload = ref.arguments().getFirst();
+            Type element = resolve(payload, generics, self);
+            requireLocalQueueScalar(payload, element);
+            return new Named(ref.name(), List.of(element));
+        }
+
         return switch (ref.name()) {
             case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "int", "uint", "bigint" -> Primitive.INT;
             case "f32", "f64", "float" -> Primitive.FLOAT;
@@ -16485,7 +17329,7 @@ public final class TypeChecker {
                         && !hasShape && !hasCollectionMetadata) {
                     List<Ast.TypeRef> ordered = orderedNominalTypeArguments(
                             ref, declared.genericParameters(), "class " + declared.name());
-                    yield new Named(qualifiedClassName(declared),
+                    yield nominalInstance(declared,
                             ordered.stream().map(arg -> resolve(arg, generics, self)).toList());
                 }
                 if (!hasShape && !hasCollectionMetadata
@@ -16621,7 +17465,7 @@ public final class TypeChecker {
                 if (declared != null) {
                     List<Ast.TypeRef> ordered = orderedNominalTypeArguments(
                             ref, declared.genericParameters(), "class " + declared.name());
-                    yield new Named(qualifiedClassName(declared),
+                    yield nominalInstance(declared,
                             ordered.stream().map(arg -> resolve(arg, generics, self)).toList());
                 }
                 if (ref.inferArguments() || ref.arguments().size() != 1) {
@@ -16692,7 +17536,7 @@ public final class TypeChecker {
                 if (knownClass != null) {
                     List<Ast.TypeRef> ordered = orderedNominalTypeArguments(
                             ref, knownClass.genericParameters(), "class " + knownClass.name());
-                    yield new Named(qualifiedClassName(knownClass),
+                    yield nominalInstance(knownClass,
                             ordered.stream().map(arg -> resolve(arg, generics, self)).toList());
                 }
                 Ast.InterfaceDecl knownInterface = findInterface(ref.name());
@@ -17232,6 +18076,11 @@ public final class TypeChecker {
             if (stmt instanceof Ast.MatchStmt matched
                     && !matched.arms().isEmpty()
                     && matched.arms().stream().allMatch(arm -> definitelyReturns(arm.body()))) return true;
+            // A blocking select commits exactly one arm, whose return belongs to
+            // this callable. A detached nb-select or an empty probe may fall through.
+            if (stmt instanceof Ast.SelectStmt selected
+                    && selected.mode() == Ast.WaitMode.BLOCKING
+                    && selected.arms().stream().allMatch(arm -> definitelyReturns(arm.body()))) return true;
             if (stmt instanceof Ast.SwitchStmt switched
                     && !switched.defaultBody().isEmpty()
                     && switched.cases().stream().allMatch(arm -> definitelyReturns(arm.body()))
@@ -17261,6 +18110,11 @@ public final class TypeChecker {
                 if (containsBreakForCurrentLoop(conditional.elseBody())) return true;
             } else if (stmt instanceof Ast.MatchStmt matched) {
                 for (Ast.MatchArm arm : matched.arms()) {
+                    if (containsBreakForCurrentLoop(arm.body())) return true;
+                }
+            } else if (stmt instanceof Ast.SelectStmt selected
+                    && selected.mode() != Ast.WaitMode.NONBLOCKING) {
+                for (Ast.SelectArm arm : selected.arms()) {
                     if (containsBreakForCurrentLoop(arm.body())) return true;
                 }
             } else if (stmt instanceof Ast.SwitchStmt switched) {
@@ -17327,6 +18181,21 @@ public final class TypeChecker {
         } else if (actual instanceof Types.Not excluded) {
             requireRuntimeValue(excluded.excluded(), where + " exclusion type", visited);
         }
+    }
+
+    /**
+     * An explicit {@code rt [mut] borrow x} written directly as an argument to
+     * a plain formal is checked against its referent. OwnershipChecker decides
+     * whether that formal is an inferred loan, and refuses a loan passed to an
+     * owned formal. Every other borrowed value stays a type mismatch here.
+     */
+    private Type explicitLoanReferent(Ast.Expr argument, Type actual, Type expected) {
+        boolean explicit = argument instanceof Ast.RuntimeCallExpr runtime
+                ? runtime.operation().equals("borrow")
+                : argument instanceof Ast.UnaryExpr unary
+                        && (unary.operator().equals("&") || unary.operator().equals("&mut"));
+        return explicit && actual instanceof Borrow loan && !(expected instanceof Borrow)
+                && assignable(loan.target(), expected) ? loan.target() : actual;
     }
 
     private void requireAssignable(Type actual, Type expected, String where) {
@@ -17548,7 +18417,9 @@ public final class TypeChecker {
             private final Ast.BindingKind kind;
             private final Set<String> uninitializedFields;
             private boolean exactAggregate;
+            private boolean writableLocal;
             private Ast.TypeRef closedCallableSource;
+            private Ast.ClassDecl exactNewClass;
             private Map<String, String> strictRecordWidths = Map.of();
             private Map<Integer, String> strictTupleWidths = Map.of();
 

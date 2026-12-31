@@ -79,13 +79,25 @@ final class NativeCoreLibraryTest {
             Set<String> actual = modules.stream()
                     .map(path -> root.relativize(path).toString().replace((char) 92, '/'))
                     .collect(Collectors.toSet());
-            assertEquals(actual, CoreLibrarySources.packagedSourcePaths(),
+            Set<String> registered = new java.util.HashSet<>(CoreLibrarySources.packagedSourcePaths());
+            for (String unselectable : CoreLibrarySources.unselectableSourcePaths()) {
+                assertTrue(registered.add(unselectable),
+                        () -> unselectable + " is registered as both importable and unselectable");
+            }
+            assertEquals(registered, actual,
                     "every packaged .atto/.ores file must be explicitly registered and vice versa");
 
             for (Path module : modules) {
                 String source = Files.readString(module);
                 String relative = root.relativize(module).toString().replace('\\', '/');
                 String importPath = "std/" + relative.substring(0, relative.lastIndexOf('.'));
+                if (CoreLibrarySources.unselectableSourcePaths().contains(relative)) {
+                    // No std/ import reaches these, and some target another backend's
+                    // grammar. They still may not smuggle in host code.
+                    assertFalse(source.contains("java:") || source.contains("java {"),
+                            () -> relative + " contains host Java");
+                    continue;
+                }
                 MixedSourceUnit unit = MixedSourceUnit.parse(
                         CoreLibrarySources.unitId(importPath),
                         module.getFileName().toString(),

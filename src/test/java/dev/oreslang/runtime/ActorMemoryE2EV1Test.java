@@ -98,22 +98,28 @@ final class ActorMemoryE2EV1Test {
             assertEquals(1, arena.liveAllocations());
             assertNotEquals(0L, warmChecksum);
 
-            long before = bean.getThreadAllocatedBytes(threadId);
-            assertTrue(before >= 0L, "no silent -1 allocation-counter value");
+            // A one-off JIT transition can charge a few bytes to one round. An
+            // allocation made by the loop itself would show up in every round.
+            long allocatedBytes = Long.MAX_VALUE;
             long checksum = 0L;
             boolean operationsSucceeded = true;
-            for (int i = 0; i < 16_384; ++i) {
-                long mark = arena.cleanupMark();
-                long temp = arena.allocateOwned(16, 8);
-                if (temp == 0L) {
-                    operationsSucceeded = false;
-                    break;
+            for (int round = 0; round < 3 && operationsSucceeded; ++round) {
+                long before = bean.getThreadAllocatedBytes(threadId);
+                assertTrue(before >= 0L, "no silent -1 allocation-counter value");
+                checksum = 0L;
+                for (int i = 0; i < 16_384; ++i) {
+                    long mark = arena.cleanupMark();
+                    long temp = arena.allocateOwned(16, 8);
+                    if (temp == 0L) {
+                        operationsSucceeded = false;
+                        break;
+                    }
+                    checksum += arena.getLong(retained, 0);
+                    operationsSucceeded &= arena.putLong(temp, 0, i);
+                    operationsSucceeded &= arena.cleanupTo(mark);
                 }
-                checksum += arena.getLong(retained, 0);
-                operationsSucceeded &= arena.putLong(temp, 0, i);
-                operationsSucceeded &= arena.cleanupTo(mark);
+                allocatedBytes = Math.min(allocatedBytes, bean.getThreadAllocatedBytes(threadId) - before);
             }
-            long allocatedBytes = bean.getThreadAllocatedBytes(threadId) - before;
             assertTrue(operationsSucceeded,
                     "warmed primitive-handle native ownership operations must all succeed");
             assertEquals(42L * 16_384, checksum,

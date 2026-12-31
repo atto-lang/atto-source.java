@@ -345,7 +345,8 @@ public final class IncrementalCompiler {
                 checked = analysis.program();
                 OwnershipChecker.checkWithImportedClasses(
                         checked, linked.ownershipClasses(), analysis.shortInferredAliases(),
-                        linkedImportedModules(id, parsed.get(id), parsed, normalizedImportResolutions));
+                        linkedImportedModules(id, parsed.get(id), parsed, normalizedImportResolutions),
+                        linkedImportedFunctions(id, parsed.get(id), parsed, normalizedImportResolutions));
             } catch (IllegalArgumentException invalid) {
                 Ast.Program sourceProgram = parsed.get(id);
                 String moduleName = sourceProgram.modules().size() == 1
@@ -604,7 +605,7 @@ public final class IncrementalCompiler {
                                 throw new IllegalArgumentException(
                                         "ambiguous linked public class '" + name + "'");
                             }
-                            resolved = klass;
+                            resolved = dev.oreslang.ast.SealedActorState.lower(klass);
                             LinkedHashMap<String, Ast.TypeAliasDecl> moduleAliases = new LinkedHashMap<>();
                             for (Ast.Decl companion : module.declarations()) {
                                 if (companion instanceof Ast.TypeAliasDecl alias

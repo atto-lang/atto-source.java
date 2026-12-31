@@ -45,7 +45,7 @@ public final class ReusableLongStateRegion implements AutoCloseable {
         if (capacity < 1 || capacity > MAX_CAPACITY) {
             throw new IllegalArgumentException("capacity outside bounded region");
         }
-        domain = issueDomain();
+        domain = allocateDomain(NEXT_DOMAIN);
         values = new long[capacity];
         generations = new int[capacity];
         live = new boolean[capacity];
@@ -54,11 +54,14 @@ public final class ReusableLongStateRegion implements AutoCloseable {
         Arrays.fill(pinGenerations, 1);
     }
 
-    private static int issueDomain() {
-        int candidate = NEXT_DOMAIN.get();
+    // Saturate at MAX_DOMAIN + 1; rejected allocation must never advance
+    // the issuer into a wrapping integer range. A test can use an isolated
+    // counter without mutating the process issuer.
+    static int allocateDomain(AtomicInteger issuer) {
+        int candidate = issuer.get();
         while (candidate > 0 && candidate <= MAX_DOMAIN) {
-            if (NEXT_DOMAIN.compareAndSet(candidate, candidate + 1)) return candidate;
-            candidate = NEXT_DOMAIN.get();
+            if (issuer.compareAndSet(candidate, candidate + 1)) return candidate;
+            candidate = issuer.get();
         }
         throw new IllegalStateException("region identity namespace exhausted");
     }

@@ -320,7 +320,8 @@ final class SourceTaskCancelTest {
                 pub async fnc main(): void {
                   task scope supervise {
                     let Future<void> panicking = task {
-                      None.unwrap();
+                      val Option<int> missing = None;
+                      missing.expect("missing panic");
                       return;
                     };
                   }
@@ -328,7 +329,7 @@ final class SourceTaskCancelTest {
                   return;
                 }
                 """));
-        assertTrue(error.getMessage().contains("Option::unwrap"), error::getMessage);
+        assertTrue(error.getMessage().contains("missing panic"), error::getMessage);
     }
 
     /** Loop back-edges are soft-preemption points, so CPU loops are cancellable too. */

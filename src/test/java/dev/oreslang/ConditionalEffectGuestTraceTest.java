@@ -24,6 +24,12 @@ final class ConditionalEffectGuestTraceTest {
 
     private static void assertTrace(String body, boolean p, boolean expression) throws Exception {
         String source = HELPERS + "pub fnc main(): int { " + body + " }";
+        if (expression) {
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(source));
+            assertTrue(error.getMessage().contains("E_IF_EFFECT"), error::getMessage);
+            return;
+        }
         var checked = OresCompiler.parseAndTypeCheckStrictAtto(source);
         var out = new ByteArrayOutputStream();
         String name = "conditional-effect-trace.atto";
@@ -32,22 +38,22 @@ final class ConditionalEffectGuestTraceTest {
                      .out(out).build()) {
             var value = context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
             assertTrue(value.fitsInInt(), source);
-            assertEquals((p ? 7 : 9) + (expression ? 100 : 0), value.asInt(), source);
+            assertEquals(p ? 7 : 9, value.asInt(), source);
         }
         assertEquals(p ? "P7" : "P9", out.toString(StandardCharsets.UTF_8), source);
     }
 
-    @Test void valueIfTrace() throws Exception {
+    @Test void rejectEffectfulValueIf() throws Exception {
         for (boolean p : new boolean[]{true, false})
             assertTrace("val int v = if predicate(" + p
                     + ") then selected(7) else selected(9) fi; return v + 100;", p, true);
     }
-    @Test void ternaryTrace() throws Exception {
+    @Test void rejectEffectfulTernary() throws Exception {
         for (boolean p : new boolean[]{true, false})
             assertTrace("val int v = predicate(" + p
                     + ") ? selected(7) : selected(9); return v + 100;", p, true);
     }
-    @Test void bracedTernaryTrace() throws Exception {
+    @Test void rejectEffectfulBracedTernary() throws Exception {
         for (boolean p : new boolean[]{true, false})
             assertTrace("val int v = predicate(" + p
                     + ") ? { return selected(7); } : { return selected(9); }; return v + 100;", p, true);

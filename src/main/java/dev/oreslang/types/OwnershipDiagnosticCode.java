@@ -55,7 +55,11 @@ public enum OwnershipDiagnosticCode {
     E_COPY_FORBIDDEN(false),
     E_COPY_UNPROVEN(false),
     E_COPY_ANNOTATION(false),
-    E_MOVE_UNPROVEN(false);
+    E_MOVE_UNPROVEN(false),
+    /** {@code rt take} of a computed value that has no tracked owner. */
+    E_TAKE_UNTRACKED_PLACE(false),
+    /** Scalar tuple pattern outside the admitted flat-int profile. */
+    E_TUPLE_PATTERN(false);
 
     /** Leading text of every ownership diagnostic message. */
     public static final String PREFIX = "Atto ownership error: ";

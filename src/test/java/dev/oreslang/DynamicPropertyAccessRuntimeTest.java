@@ -63,7 +63,8 @@ final class DynamicPropertyAccessRuntimeTest {
                 }
 
                 pub fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     point[key()] = rhs();
                     stdio.println(point["x"]);
                     return;
@@ -104,7 +105,8 @@ final class DynamicPropertyAccessRuntimeTest {
                 }
 
                 pub async fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     point[await key()] = await rhs();
                     stdio.println(point["x"]);
                     return;
@@ -215,11 +217,11 @@ final class DynamicPropertyAccessRuntimeTest {
                 end
 
                 define class Box as
-                    pub val Parent item = new Child();
+                    pub val Parent item;
                 end
 
                 pub fnc main(): void {
-                    const Box box = new Box();
+                    const Box box = new Box(new Child());
                     const {item} = box;
                     stdio.println(item["id"]);
                     return;
@@ -345,7 +347,7 @@ final class DynamicPropertyAccessRuntimeTest {
                         return self[key];
                     }
 
-                    pub fnc write(string key, int value): int {
+                    pub fnc write(mut self, string key, int value): int {
                         self[key] = value;
                         return self[key];
                     }

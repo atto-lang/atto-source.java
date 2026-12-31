@@ -120,20 +120,20 @@ final class ArrayIntGetCopyLanguageTest {
     @Test
     void movedArrayCannotReturnNoneThroughCheckedCopy() {
         admittedByBothCheckers("""
-                fnc consume(Array<int> input): void { return; }
+                fnc consume(take! Array<int> input): void { return; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
-                  consume(values);
+                  consume(take! values);
                   return;
                 }
                 """);
         Ast.Program source = parsedGuest("""
-                fnc consume(Array<int> input): void { return; }
+                fnc consume(take! Array<int> input): void { return; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
-                  consume(values);
+                  consume(take! values);
                   val missing = values.get_copy(-1);
                   return;
                 }
@@ -191,27 +191,43 @@ final class ArrayIntGetCopyLanguageTest {
 
     @Test
     void movingRootWhileEvaluatingCopyIndexIsRejectedSemantically() {
-        // Ensure moving a collection into an ordinary by-value argument
+        // Ensure moving a collection into an explicitly consuming argument
         // is admissible without an active get_copy receiver loan.
         admittedByBothCheckers("""
-                fnc consume(Array<int> input): int { return 0; }
+                fnc consume(take! Array<int> input): int { return 0; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
-                  val count = consume(values);
+                  val count = consume(take! values);
                   return;
                 }
                 """);
         Ast.Program source = parsedGuest("""
-                fnc consume(Array<int> input): int { return 0; }
+                fnc consume(take! Array<int> input): int { return 0; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
-                  val result = values.get_copy(consume(values));
+                  val result = values.get_copy(consume(take! values));
                   return;
                 }
                 """);
         rejectedByBothCheckers(source, "borrow");
+    }
+
+    /** implicit-argument-borrow-v1: an ordinary formal is a read loan, not a move. */
+    @Test
+    void ordinaryArrayArgumentIsLentAndStaysReadable() {
+        admittedByBothCheckers("""
+                fnc inspect(Array<int> input): int { return 0; }
+                pub fnc main(): void {
+                  let mut Array<int> values = new Array<int>();
+                  values.add(7);
+                  val count = inspect(values);
+                  val result = values.get_copy(inspect(values));
+                  values.add(8);
+                  return;
+                }
+                """);
     }
 
     @Test

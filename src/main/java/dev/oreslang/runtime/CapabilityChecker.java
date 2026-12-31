@@ -21,7 +21,9 @@ public final class CapabilityChecker {
     private final Map<String, Ast.TypeAliasDecl> aliases = new HashMap<>();
     private final Map<String, Ast.ClassDecl> classes = new HashMap<>();
     private final Map<String, Ast.FunctionDecl> functions = new HashMap<>();
+    private final Map<String, Ast.InterfaceDecl> interfaces = new HashMap<>();
     private final Set<String> ambiguousAliases = new HashSet<>();
+    private final Set<String> ambiguousInterfaces = new HashSet<>();
     private final Set<String> ambiguousClasses = new HashSet<>();
     private final Set<String> ambiguousFunctions = new HashSet<>();
     private final Map<String, String> javaImports = new HashMap<>();
@@ -61,6 +63,8 @@ public final class CapabilityChecker {
                     index(classes, ambiguousClasses, module.name(), klass.name(), klass);
                 } else if (declaration instanceof Ast.FunctionDecl fn) {
                     index(functions, ambiguousFunctions, module.name(), fn.name(), fn);
+                } else if (declaration instanceof Ast.InterfaceDecl iface) {
+                    index(interfaces, ambiguousInterfaces, module.name(), iface.name(), iface);
                 }
             }
         }
@@ -496,7 +500,7 @@ public final class CapabilityChecker {
                 return;
             }
             if (!Set.of("copy", "copy!!", "take", "borrow", "share", "cooperate", "fail",
-                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate").contains(runtime.operation())) {
+                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate", Ast.VerifiedI64.CHECK_REFINEMENT).contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");
             }
@@ -608,6 +612,17 @@ public final class CapabilityChecker {
             checkExpr(e.value(), policy);
             checkType(e.targetType(), policy);
         }
+        // `value matches Pattern` and `if let`/`while let`: the subject and every
+        // type named by the pattern stay under the unchanged policy.
+        else if (expr instanceof Ast.PatternTestExpr e) {
+            checkExpr(e.value(), policy);
+            checkPattern(e.pattern(), policy);
+        }
+        // A readonly copy update evaluates its source and each replacement value.
+        else if (expr instanceof Ast.WithExpr e) {
+            checkExpr(e.source(), policy);
+            for (Ast.WithField change : e.changes()) checkExpr(change.value(), policy);
+        }
         else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.STATIC_CALLABLE) {
             // Closed static conversion: inspect the target and the entire
             // operand under the unchanged policy. Other casts keep their
@@ -624,15 +639,28 @@ public final class CapabilityChecker {
                 throw new SecurityException("static callable conversion requires a fresh lambda or proven local name");
             }
         }
-        else if (expr instanceof Ast.CastExpr e && e.mode() == Ast.CastMode.CHECKED) {
+        else if (expr instanceof Ast.CastExpr e && e.mode() != Ast.CastMode.STATIC_CALLABLE
+                && isBuiltinScalarCastTarget(e.targetType())) {
+            // A checked or optional cast to a builtin Copy scalar only tests a
+            // value that is already here. It names no class, import or host type,
+            // so it adds no authority; the operand stays under the same policy.
+            checkExpr(e.value(), policy);
+        }
+        else if (expr instanceof Ast.CastExpr e && e.mode() != Ast.CastMode.STATIC_CALLABLE) {
             // Only an ordinary, non-generic, locally declared nominal guest
-            // class in trusted non-actor execution is admitted here. Do not
-            // generalize this to optional, host, imported or adversarial casts.
+            // class or interface in trusted non-actor execution is admitted
+            // here. Both forms do the same runtime identity test; "as?" reports
+            // a mismatch as None and "as" fails. Do not generalize this to
+            // host, imported or adversarial casts.
             Ast.TypeRef target = e.targetType();
             Ast.ClassDecl klass = target == null ? null : findClass(target.name());
-            if (policy.adversarial() || actorExecutionDepth > 0 || klass == null
-                    || klass.actorKind() != Ast.ActorKind.NONE
-                    || !klass.genericParameters().isEmpty()
+            Ast.InterfaceDecl iface = target == null || ambiguousInterfaces.contains(target.name())
+                    ? null : interfaces.get(target.name());
+            boolean plainClass = klass != null && klass.actorKind() == Ast.ActorKind.NONE
+                    && klass.genericParameters().isEmpty();
+            boolean plainInterface = iface != null && !iface.moduleContract()
+                    && iface.genericParameters().isEmpty();
+            if (policy.adversarial() || actorExecutionDepth > 0 || plainClass == plainInterface
                     || target.isBorrow() || target.inferArguments() || !target.arguments().isEmpty()
                     || javaImports.containsKey(target.name()) || importedRoots.contains(target.name())
                     || findAlias(target.name()) != null) {
@@ -692,6 +720,10 @@ public final class CapabilityChecker {
                 checkExpr(entry.value(), policy);
             }
         } else if (!(expr instanceof Ast.LiteralExpr)
+                // A closed recur plan holds only integer constants, its own
+                // slots and arithmetic; ClosedRecurPlan.create rejects names
+                // from outside, calls and members, so it carries no authority.
+                && !(expr instanceof Ast.ClosedRecurExpr)
                 && !(expr instanceof Ast.ContextualEmptyMapExpr) && expr != null) {
             // AST extensions must never gain zero-authority admission just
             // because a new expression node was forgotten in this visitor.
@@ -699,6 +731,22 @@ public final class CapabilityChecker {
                     "capability checker does not support expression: "
                             + expr.getClass().getSimpleName());
         }
+    }
+
+    /** Exactly {@code int}, {@code bool}/{@code boolean}, {@code float} or {@code string}, not shadowed by a declaration. */
+    private boolean isBuiltinScalarCastTarget(Ast.TypeRef target) {
+        if (target == null || target.isBorrow() || target.inferArguments()
+                || !target.arguments().isEmpty()) return false;
+        return switch (target.name()) {
+            case "int", "bool", "boolean", "float", "string" ->
+                    !classes.containsKey(target.name()) && !ambiguousClasses.contains(target.name())
+                            && !interfaces.containsKey(target.name())
+                            && !ambiguousInterfaces.contains(target.name())
+                            && !aliases.containsKey(target.name()) && !ambiguousAliases.contains(target.name())
+                            && !javaImports.containsKey(target.name())
+                            && !importedRoots.contains(target.name());
+            default -> false;
+        };
     }
 
     private static boolean isZeroAuthorityAdversarial(IsolatePolicy policy) {

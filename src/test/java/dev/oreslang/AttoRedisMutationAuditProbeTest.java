@@ -16,31 +16,31 @@ final class AttoRedisMutationAuditProbeTest {
 
     @Test
     void mutableMapMethodValuesCannotEscapeTheirOwner() {
-        rejects("direct-call-only", "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); const f = db.set; f(\"key\",41); return 42; }");
-        rejects("direct-call-only", "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); const f = db.delete; f(\"key\"); return 42; }");
+        rejects("direct-call-only", "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); const f = db.set; f(\"key\",41); return 42; }");
+        rejects("direct-call-only", "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); const f = db.delete; f(\"key\"); return 42; }");
     }
 
     @Test
     void closedMapDomainIsMandatoryEvenForUnreachableParameters() {
         rejects("proven String/Symbol/Bytes key", "pub fnc update(Map<int,int> db): void { db.set(4,41); return; } pub fnc main(): int { return 42; }");
-        rejects("proven String/Symbol/Bytes key", "pub fnc update(Map<string,Map<string,int>> db): void { db.set(\"k\", ~map<string,int>()); return; } pub fnc main(): int { return 42; }");
+        rejects("proven String/Symbol/Bytes key", "pub fnc update(Map<string,Map<string,int>> db): void { db.set(\"k\", Map.of<string,int>()); return; } pub fnc main(): int { return 42; }");
     }
 
     @Test
     void immutableAndUnknownOwnerCannotMutateGuestMap() {
-        rejects("directly owned writable let", "pub fnc main(): int { const Map<string,int> db = ~map<string,int>(); db.set(\"key\",41); return 42; }");
-        rejects("directly owned writable let", "pub fnc main(): int { val Map<string,int> db = ~map<string,int>(); db.delete(\"key\"); return 42; }");
+        rejects("directly owned writable local", "pub fnc main(): int { const Map<string,int> db = Map.of<string,int>(); db.set(\"key\",41); return 42; }");
+        rejects("through read-only binding", "pub fnc main(): int { let Map<string,int> db = Map.of<string,int>(); db.delete(\"key\"); return 42; }");
     }
 
     @Test
     void wrongArgumentAndMovedOwnerStillFailAtCompiler() {
-        rejects("collection member argument", "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); db.delete(999); return 42; }");
-        rejects("moved value", "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); rt take(db); db.set(\"key\",41); return 42; }");
+        rejects("collection member argument", "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); db.delete(999); return 42; }");
+        rejects("moved value", "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); rt take(db); db.set(\"key\",41); return 42; }");
     }
 
     @Test
     void validDeleteOfMissingAndOverwriteRemainExecutable() throws Exception {
-        String source = "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); "
+        String source = "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); "
                 + "if db.delete(\"missing\") then return 1; fi "
                 + "db.set(\"key\",41); db.set(\"key\",42); return db[\"key\"]; }";
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
@@ -54,10 +54,10 @@ final class AttoRedisMutationAuditProbeTest {
     @Test
     void optionalMapLookupEnforcesStaticKeyDomainAndNoEscapedCallable() {
         rejects("collection member argument",
-                "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); "
+                "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); "
                 + "db.get_optional(41); return 42; }");
         rejects("direct-call-only",
-                "pub fnc main(): int { let Map<string,int> db = ~map<string,int>(); "
+                "pub fnc main(): int { val Map<string,int> db = Map.of<string,int>(); "
                 + "const f = db.get_optional; return 42; }");
         rejects("proven String/Symbol/Bytes key",
                 "pub fnc probe(Map<int,int> db): bool { "

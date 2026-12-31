@@ -69,7 +69,7 @@ final class OwnershipDiagnosticCodeTest {
                   return;
                 }
                 """);
-        assertCode(OwnershipDiagnosticCode.E_MUTABILITY, message, "read-only binding");
+        assertCode(OwnershipDiagnosticCode.E_MUTABILITY, message, "immutable borrow");
     }
 
     @Test

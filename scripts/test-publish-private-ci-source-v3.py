@@ -67,6 +67,48 @@ class PrivateCiV3Test(unittest.TestCase):
         for payload in ('{"v":NaN}', '{"v":Infinity}', '{"v":1e999}', '{"v":1,"v":2}'):
             with self.subTest(payload=payload), self.assertRaises(v3.Denied):
                 v3.strict_json_loads(payload, "untrusted v3 JSON")
+    def test_publish_rejects_quarantined_carrier_before_policy_or_api(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "snapshot"
+            source.mkdir()
+            (source / "synthetic.ores").write_text("synthetic\n")
+            with patch.object(v3.legacy, "checked_policy_approval") as policy:
+                with patch.object(v3.legacy, "gh_api") as api:
+                    with self.assertRaisesRegex(v3.Denied, "quarantined"):
+                        v3.publish(
+                            "ZED-PKG-TEST/JAVA-APP",
+                            source,
+                            "4" * 40,
+                            1482,
+                            "ci/test-plans/java-pr1482.json",
+                            root,
+                        )
+                    policy.assert_not_called()
+                    api.assert_not_called()
+
+    def review_governance_fixture(self, policy=b"trusted/ci 246810\n"):
+        codeowners = (
+            "\n".join(
+                path + " " + v3.legacy.SECURITY_CODEOWNER
+                for path in v3.legacy.SECURITY_CODEOWNER_PATHS
+            )
+            + "\n"
+        ).encode("utf-8")
+        blobs = {}
+        for path in v3.REVIEWED_GOVERNANCE_PATHS:
+            if path == v3.legacy.POLICY_PATH:
+                raw = policy
+            elif path == v3.legacy.CODEOWNERS_PATH:
+                raw = codeowners
+            else:
+                raw = (path + "\n").encode("utf-8")
+            blobs[path] = (raw, v3.git_blob_sha(raw))
+        tree = {
+            path: ("100644", "blob", blob)
+            for path, (_raw, blob) in blobs.items()
+        }
+        return blobs, tree
 
         bad_plan = (
             '{"schema":"ores-private-ci-test-plan-v1",'

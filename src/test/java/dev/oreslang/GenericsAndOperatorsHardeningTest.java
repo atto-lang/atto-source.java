@@ -45,7 +45,7 @@ final class GenericsAndOperatorsHardeningTest {
                     pub val T value;
 
                     pub get(): T {
-                      return self.value;
+                      return copy! self.value;
                     }
                   end
 
@@ -124,7 +124,7 @@ final class GenericsAndOperatorsHardeningTest {
                     pub val T value;
 
                     pub get(): T {
-                      return self.value;
+                      return copy! self.value;
                     }
                   end
 

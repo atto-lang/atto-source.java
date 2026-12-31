@@ -94,7 +94,11 @@ fn lex(s: &str) -> Result<Vec<Token>, String> {
                 out.push(Token {
                     // Template syntax may be valid in expressions but cannot
                     // be a compiler-owned library import path.
-                    kind: if quote == 96 { Kind::TemplateLiteral } else { Kind::Literal },
+                    kind: if quote == 96 {
+                        Kind::TemplateLiteral
+                    } else {
+                        Kind::Literal
+                    },
                     text: value.into(),
                     line: initial,
                 });
@@ -140,9 +144,9 @@ fn is_safe_library_import(name: &str, allowed_root: &str) -> bool {
     segments.into_iter().all(|segment| {
         let bytes = segment.as_bytes();
         bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-            && bytes.iter().all(|b| {
-                b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-' || *b == b'.'
-            })
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-' || *b == b'.')
             && !segment.ends_with(".atto.ores")
             && !segment.ends_with(".ores.atto")
     })
@@ -183,15 +187,16 @@ fn inspect_with_root(source: &str, allowed_root: &str) -> Result<(), String> {
             // The compiler still owns the final syntax and type decision.
             let mut source_at = None;
             for (j, part) in statement.iter().enumerate() {
-                if part.name("from") {
-                    if source_at.replace(j).is_some() {
-                        return Err(format!("line {}: multiple import sources", t.line));
-                    }
+                if part.name("from") && source_at.replace(j).is_some() {
+                    return Err(format!("line {}: multiple import sources", t.line));
                 }
             }
             let at = source_at.ok_or_else(|| format!("line {}: import without from", t.line))?;
             if at + 2 != statement.len() || statement[at + 1].kind != Kind::Literal {
-                return Err(format!("line {}: import must have one literal source", t.line));
+                return Err(format!(
+                    "line {}: import must have one literal source",
+                    t.line
+                ));
             }
             if !is_safe_library_import(&statement[at + 1].text, allowed_root) {
                 return Err(format!("line {}: unsafe stdlib import source", t.line));
@@ -241,15 +246,22 @@ fn scan_with_root(root: &Path, core: bool) -> Result<usize, String> {
                 continue;
             }
             if !stems.insert(path.with_extension("")) {
-                return Err(format!("{}: duplicate .atto/.ores module stem", path.display()));
+                return Err(format!(
+                    "{}: duplicate .atto/.ores module stem",
+                    path.display()
+                ));
             }
             count += 1;
             if count > MAX_FILES || meta.len() > MAX_FILE {
                 return Err(format!("{}: resource budget exceeded", path.display()));
             }
             let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            (if core { inspect_core(&source) } else { inspect(&source) })
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            (if core {
+                inspect_core(&source)
+            } else {
+                inspect(&source)
+            })
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     if count == 0 {
@@ -268,7 +280,9 @@ fn main() {
     let result = scan(Path::new(root)).and_then(|std_count| {
         if let Some(core_root) = args.get(1) {
             scan_core(Path::new(core_root)).map(|core_count| std_count + core_count)
-        } else { Ok(std_count) }
+        } else {
+            Ok(std_count)
+        }
     });
     match result {
         Ok(n) => println!("verified {n} native AttoLang library source file(s)"),
@@ -285,7 +299,10 @@ mod tests {
     #[test]
     fn scan_includes_atto_and_rejects_host_interop_and_legacy_collision() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = env::temp_dir().join(format!("atto-stdlib-audit-{}-{stamp}", process::id()));
         fs::create_dir(&root).unwrap();
         let source = "define module bounds as pub fnc valid(): bool { return true; } end";
@@ -293,11 +310,17 @@ mod tests {
         assert_eq!(scan(&root).unwrap(), 1);
 
         fs::write(root.join("host.atto"), "do java { System.exit(0); }").unwrap();
-        assert!(scan(&root).is_err(), ".atto modules must not bypass host-interop gate");
+        assert!(
+            scan(&root).is_err(),
+            ".atto modules must not bypass host-interop gate"
+        );
         fs::remove_file(root.join("host.atto")).unwrap();
 
         fs::write(root.join("bounds.ores"), source).unwrap();
-        assert!(scan(&root).is_err(), "parallel .atto/.ores sources must be denied");
+        assert!(
+            scan(&root).is_err(),
+            "parallel .atto/.ores sources must be denied"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -314,7 +337,10 @@ mod tests {
     #[test]
     fn freestanding_core_scanner_refuses_source_alias_collision() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = env::temp_dir().join(format!("atto-core-audit-{}-{stamp}", process::id()));
         fs::create_dir(&root).unwrap();
         fs::write(root.join("numeric.atto"), "define module numeric as end").unwrap();
@@ -322,8 +348,11 @@ mod tests {
         fs::write(root.join("numeric.ores"), "define module numeric as end").unwrap();
         assert!(scan_core(&root).is_err());
         fs::remove_file(root.join("numeric.ores")).unwrap();
-        fs::write(root.join("numeric.atto"),
-            "import module A from 'std/core';\ndefine module numeric as end").unwrap();
+        fs::write(
+            root.join("numeric.atto"),
+            "import module A from 'std/core';\ndefine module numeric as end",
+        )
+        .unwrap();
         assert!(scan_core(&root).is_err());
         fs::remove_dir_all(root).unwrap();
     }
@@ -365,14 +394,20 @@ mod tests {
     #[test]
     fn packaged_source_budget_matches_java_classpath_admission() {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = env::temp_dir().join(format!("atto-source-quota-{}-{stamp}", process::id()));
         fs::create_dir(&root).unwrap();
         let path = root.join("numeric.atto");
         fs::write(&path, "a".repeat(MAX_FILE as usize)).unwrap();
         assert_eq!(scan_core(&root).unwrap(), 1, "exactly 1 MiB is permitted");
         fs::write(&path, "a".repeat(MAX_FILE as usize + 1)).unwrap();
-        assert!(scan_core(&root).is_err(), "oversized guest source must be rejected");
+        assert!(
+            scan_core(&root).is_err(),
+            "oversized guest source must be rejected"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

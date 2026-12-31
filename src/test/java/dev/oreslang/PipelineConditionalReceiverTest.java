@@ -42,16 +42,20 @@ final class PipelineConditionalReceiverTest {
     @Test void constantConditionalReceiverAndAwaitAreProvenWithoutRuntimeCalls() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
                 "pub fnc main(): int { const int x = 42 |> await |> if is int then 30 else 20 fi; return x; }"));
+        // A scalar const may take a runtime initializer (file-module-const-v1).
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                "pure fnc id(int n): int { return n; } pub fnc main(): int { const int x = id(42) |> if is int then 30 else 20 fi; return x; }"));
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(
                 "fnc id(int n): int { return n; } pub fnc main(): int { const int x = id(42) |> if is int then 30 else 20 fi; return x; }"));
     }
     @Test void realGuestEvaluatesReceiverOnceAndOnlySelectedBranches() throws Exception {
         String source = """
             fnc input(): int { stdio.stdout.write("S"); return 42; }
-            fnc losing(): int { stdio.stdout.write("L"); return 20; }
-            fnc increment(int n): int { return n + 1; }
+            pure fnc losing(): int { return 20; }
+            pure fnc increment(int n): int { return n + 1; }
             pub routine main(): void {
-                val int a = input() |> if is int then 30 else losing() fi;
+                const int prior = input();
+                val int a = prior |> if is int then 30 else losing() fi;
                 val int b = 42 |> is type int ? 30 : losing();
                 val int c = 42 |> > 10 ? 30 : losing();
                 val int d = true |> ? 30 : losing();
@@ -61,6 +65,9 @@ final class PipelineConditionalReceiverTest {
                 stdio.stdout.write(a+b+c+d+e+f);
             }
             """;
+        var effect = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheckStrictAtto(source.replace("prior |>", "input() |>")));
+        assertTrue(effect.getMessage().contains("E_IF_EFFECT"), effect::getMessage);
         var program = OresCompiler.parseAndTypeCheckStrictAtto(source);
         var output = new ByteArrayOutputStream();
         String name = "pipeline-conditional.ores";

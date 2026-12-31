@@ -22,6 +22,12 @@ jobs:
           version: '25.3'
           java-version: '25'
           distribution: graalvm
+      - name: Negative literal bound regression
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mvn -B -ntp -DfailIfNoTests=true '-Dtest=CheckedI32NegativeLiteralRefinementTest' test | tee "$RUNNER_TEMP/negative-bound.log"
+          grep -F 'Tests run: 2, Failures: 0, Errors: 0, Skipped: 0' "$RUNNER_TEMP/negative-bound.log"
       - name: Actual shared-source compilation and execution
         run: |
           set -euo pipefail

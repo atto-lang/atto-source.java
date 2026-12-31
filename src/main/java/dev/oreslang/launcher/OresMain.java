@@ -86,6 +86,7 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        if (args.length > 0 && "--machine-v1".equals(args[0])) return MachineV1.run(args);
         if (java.util.Arrays.asList(args).contains("--venv-compiler-facts-v1")) {
             if (args.length != 1) throw new UsageException("--venv-compiler-facts-v1 must be used alone");
             // JVM properties are diagnostic hints, not authenticated hardware facts.
@@ -193,6 +194,41 @@ public final class OresMain {
             } finally {Files.deleteIfExists(temp);}
             return 0;
         }
+        if (args.length > 0 && args[0].equals("--verify=strict")) {
+            boolean onlyCheck = args.length == 3 && args[1].equals("--check");
+            boolean printValue = args.length == 3 && args[1].equals("--print-i64");
+            if (!(args.length == 2 || onlyCheck || printValue))
+                throw new UsageException("--verify=strict [--check|--print-i64] source.atto");
+            Path path = Path.of(args[args.length - 1]);
+            if (!isGuestSourceFile(path.toString()))
+                throw new UsageException("--verify=strict requires an Atto source file");
+            String source = readBoundedOresSource(path);
+            Ast.Program checked = OresCompiler.analyze(Parser.parseVerifiedStrictI64(source));
+            if (onlyCheck) return 0;
+            // Bind the checked AST to the exact immutable source snapshot.
+            // Never read the file a second time or invoke the ordinary parser.
+            String id = "strict-verified.atto";
+            var unit = org.graalvm.polyglot.Source.newBuilder(dev.oreslang.OresLanguage.ID, source, id)
+                .mimeType(dev.oreslang.OresLanguage.MIME_TYPE).buildLiteral();
+            try (var context = IsolatePolicy.developer().restrictedContextBuilder().build()) {
+                org.graalvm.polyglot.Value guest;
+                try (var scope = dev.oreslang.OresLanguage.openPrecheckedProgram(id, source, checked)) {
+                    guest = context.parse(unit);
+                }
+                guest.execute(dev.oreslang.nodes.OresEvalRootNode.LINK_ONLY_COMMAND);
+                guest.execute(dev.oreslang.nodes.OresEvalRootNode.INIT_ONLY_COMMAND);
+                var value = guest.execute(dev.oreslang.nodes.OresEvalRootNode.MAIN_ONLY_COMMAND);
+                if (printValue) {
+                    if (!value.fitsInLong())
+                        throw new IllegalArgumentException("strict main must return signed i64");
+                    System.out.println(value.asLong());
+                    return 0;
+                }
+                if (!value.fitsInInt() || value.asInt() < 0 || value.asInt() > 255)
+                    throw new IllegalArgumentException("strict main exit status must be in 0..255");
+                return value.asInt();
+            }
+        }
         if (args.length > 0 && args[0].equals("test")) {
             return ConcurrencyTestCommand.run(java.util.Arrays.copyOfRange(args, 1, args.length));
         }
@@ -201,6 +237,12 @@ public final class OresMain {
         if (args.length > 0 && args[0].equals("build")) {
             return DeviceBuildCommand.run(args);
         }
+        // Advisory compiler-source inspection never executes guest code and
+        // cannot be combined with runtime/capability/isolate flags. Keeping
+        // this in a closed, early argument branch prevents build profiles
+        // from accidentally treating an AST warning scan as safety proof.
+        if (java.util.Arrays.asList(args).contains("--static-safety"))
+            return runStaticSafety(args);
         if (args.length == 1 && args[0].equals("--build-info")) {
             System.out.println(buildInfoJson());
             return 0;
@@ -223,6 +265,7 @@ public final class OresMain {
         String reachabilityReportPath = null;
         String actorStateManifestPath = null;
         String upgradeFromPath = null;
+        String coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
         List<String> buildDefines = new ArrayList<>();
         Set<String> buildEntryPoints = new LinkedHashSet<>();
         String mode = NativeBuildMode.defaultExecutionMode();
@@ -270,6 +313,10 @@ public final class OresMain {
                 } else if (arg.startsWith("--upgrade-from=")) {
                     upgradeFromPath = singlePath(upgradeFromPath, arg);
                 }
+                else if (arg.startsWith("--coverage-map=")) coverageMap = singlePath(coverageMap, arg);
+                else if (arg.startsWith("--coverage-run=")) coverageRun = singlePath(coverageRun, arg);
+                else if (arg.startsWith("--coverage-unit=")) coverageUnit = singlePath(coverageUnit, arg);
+                else if (arg.startsWith("--coverage-test-id=")) coverageTest = singlePath(coverageTest, arg);
                 else if (arg.equals("--no-prompt")) {
                     // Oreslang permissions never prompt. This Deno-compatible
                     // spelling is accepted so automation can state that intent.
@@ -513,7 +560,7 @@ public final class OresMain {
 
         if (checkOnly) {
             try {
-                LinkedProgramRunner.validate(
+                var build = LinkedProgramRunner.validate(
                         path,
                         System.getenv(),
                         policy,
@@ -539,6 +586,27 @@ public final class OresMain {
                     System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                             ? System.in : null, System.out, System.err).exitStatus();
         }
+        boolean coverage = coverageMap != null || coverageRun != null || coverageUnit != null || coverageTest != null;
+        if (coverage) {
+            if (coverageMap == null || coverageRun == null || coverageUnit == null || coverageTest == null)
+                throw new UsageException("coverage needs --coverage-map=FILE, --coverage-run=FILE, "
+                        + "--coverage-unit=logical/path.atto and --coverage-test-id=ID together");
+            try (var session = dev.oreslang.compiler.AttoCoverageV1.open(coverageUnit)) {
+                boolean passed = false;
+                try {
+                    int status = LinkedProgramRunner.runWithExitStatus(path, policy, permissions, permissionCheckMode,
+                            profile, allowedHostClasses, System.getenv(), System.out, System.err).exitStatus();
+                    passed = true;
+                    return status;
+                } finally {
+                    var output = session.output(coverageTest, passed);
+                    if (output != null) {
+                        Files.writeString(Path.of(coverageMap), output.map());
+                        Files.writeString(Path.of(coverageRun), output.run());
+                    }
+                }
+            }
+        }
         int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
                 ? LinkedProgramRunner.runWithInput(
                         path, policy, permissions, permissionCheckMode, profile,
@@ -561,6 +629,42 @@ public final class OresMain {
     private static boolean isGuestSourceFile(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
         return lower.endsWith(".ores") || lower.endsWith(".atto");
+    }
+
+    /**
+     * Advisory AST safety diagnostics. Only accepted forms:
+     * --static-safety source.ores
+     * --static-safety --fail-on=warning source.ores
+     * --static-safety --fail-on=never source.ores
+     *
+     * Source must first pass normal type and ownership checks. JSON output
+     * never represents a verified temporal/security/termination certificate.
+     */
+    private static int runStaticSafety(String[] args) throws IOException {
+        if (args.length < 2 || args.length > 3 || !args[0].equals("--static-safety"))
+            throw new UsageException("--static-safety accepts only [--fail-on=never|warning] source.ores");
+        boolean failOnWarning = false;
+        String filename;
+        if (args.length == 2) {
+            filename = args[1];
+        } else {
+            if (args[1].equals("--fail-on=warning")) failOnWarning = true;
+            else if (!args[1].equals("--fail-on=never"))
+                throw new UsageException("invalid --static-safety failure policy");
+            filename = args[2];
+        }
+        if (filename.startsWith("--") || !filename.endsWith(".ores"))
+            throw new UsageException("--static-safety requires exactly one .ores source file");
+        final Path path;
+        try {
+            path = Path.of(filename);
+        } catch (java.nio.file.InvalidPathException invalid) {
+            throw new UsageException("invalid static-safety source path: " + invalid.getMessage());
+        }
+        if (!Files.isRegularFile(path)) throw new UsageException("not a source file: " + path);
+        var findings = OresCompiler.analyzeStaticSafety(readBoundedOresSource(path));
+        System.out.println(dev.oreslang.compiler.StaticSafetyReport.render(findings));
+        return failOnWarning && !findings.isEmpty() ? 1 : 0;
     }
 
     // Share admission policy with the linked-unit loader, including imports.
@@ -700,6 +804,9 @@ public final class OresMain {
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
                         + "[file.atto|file.ores|file.java]");
+        System.err.println(
+                "       oreslang-compiler --static-safety [--fail-on=never|warning] file.ores "
+                + "(advisory JSON, not a security or termination certificate)");
     }
 
     static List<String> formatSyntaxWarnings(Path path, String source) {
