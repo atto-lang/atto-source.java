@@ -1258,6 +1258,19 @@ public final class ActorRuntime implements AutoCloseable {
 
     private final DispatcherConfig dispatcherConfig;
     private final TurnExecutor turnExecutor;
+    private final TenantExecutionLease tenantLease;
+
+    // Host-only. One dedicated runtime per verified TenantVM incarnation.
+    static ActorRuntime forTenant(IsolatePolicy ceiling, DispatcherConfig config,
+            TurnExecutor turns, ControlDispatcher control, PhysicalStopDispatcher stop,
+            TenantExecutionLease lease) {
+        Objects.requireNonNull(lease).claim();
+        return new ActorRuntime(ceiling, config, turns, control, stop, null, lease);
+    }
+
+    private void checkTenantEntry() {
+        if (tenantLease != null) tenantLease.requireCurrent();
+    }
     private final ControlDispatcher controlDispatcher;
     private final PhysicalStopDispatcher physicalStopDispatcher;
     /** Every admitted actor owns one pre-reserved root fallback generation slot. */
@@ -1354,6 +1367,15 @@ public final class ActorRuntime implements AutoCloseable {
             ControlDispatcher controlDispatcher,
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting) {
+        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher,
+                physicalStopDispatcher, dispatcherFactoryForTesting, null);
+    }
+
+    private ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
+            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
+            PhysicalStopDispatcher physicalStopDispatcher,
+            DispatcherFactoryForTesting dispatcherFactoryForTesting, TenantExecutionLease tenantLease) {
+        this.tenantLease = tenantLease;
         if (dispatcherFactoryForTesting != null && policyCeiling.adversarial()) {
             throw new SecurityException("controlled dispatcher unavailable to adversarial runtime");
         }
@@ -4301,6 +4323,7 @@ public final class ActorRuntime implements AutoCloseable {
             }
             return cell.sourceScheduler().start(task);
         }
+        checkTenantEntry();
         // Do not mint multiple independent root budgets from one physical
         // mailbox turn. While one source-task cohort is live, its nested
         // tasks share the same quota; a second top-level task fails closed.
@@ -4420,12 +4443,16 @@ public final class ActorRuntime implements AutoCloseable {
                         : quotaTurn;
         OresFuture<T> future;
         try {
-            future = cell.sourceScheduler().startWithWallDeadline(
+            // Preserve the original deadline and retirement callbacks. Legacy
+            // direct runtimes have no tenant authority and remain quota-only.
+            future = cell.sourceScheduler().startTenantTask(
                     quotaChecked, retireOnce, quota.remainingWallNanos(),
                     new UntrustedActorQuotaExceededException(
                             UntrustedActorQuotaExceededException.Resource.WALL_TIME,
                             "untrusted logical task exceeded wall-time budget while suspended"),
-                    notificationsDrained);
+                    notificationsDrained,
+                    () -> cell.activeUntrustedSourceQuota == quota
+                            && (tenantLease == null || tenantLease.permits()));
         } catch (RuntimeException | Error failure) {
             // No task was admitted. Release the pre-reserved quota slot.
             // The scheduler's own retirement callback also claims this
@@ -8256,6 +8283,10 @@ public final class ActorRuntime implements AutoCloseable {
             ActorCodeExecutor codeExecutor,
             String codeActorType,
             SupervisorStrategy.SourceSlot directorSourceSlot) {
+        checkTenantEntry();
+        if (tenantLease != null && kind != ActorKind.UNTRUSTED) {
+            throw new SecurityException("tenant runtime requires untrusted actor placement");
+        }
         requireCallerRuntimeAffinity("spawn actors");
         requireNotActorGroupMailman("spawn actors");
         Objects.requireNonNull(kind);
@@ -13487,6 +13518,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (stopped.get() && !sourceStopCleanupActive) return;
 
                 if (!stopped.get() && behavior == null && codeActorState == null) {
+                    checkTenantEntry();
                     if (codeExecutor != null) {
                         @SuppressWarnings("unchecked")
                         ActorContext<Object> sourceContext =
@@ -13566,6 +13598,9 @@ public final class ActorRuntime implements AutoCloseable {
                         envelope = sourceTaskMailbox.tryRead().orElse(null);
                         sourceTaskCommand = envelope != null;
                         if (envelope == null && !stopped.get()) {
+                            // Local atomic snapshot only. Check before claiming
+                            // CONTROL, upgrade, generic continuation or DATA.
+                            checkTenantEntry();
                             boolean ordinaryRunnable =
                                     !continuationMailbox.isEmpty()
                                     || (!sourceReceiveSuspended && !mailbox.isEmpty());
@@ -13688,6 +13723,8 @@ public final class ActorRuntime implements AutoCloseable {
                                     && !sourceTaskCommand)) break;
                         }
 
+                        // Scheduler commands must enter the runner even after
+                        // revocation to settle or quarantine suspended frames.
                         if (activeEnvelope.isContinuation()) {
                             activeEnvelope.continuation().run();
                         } else {
