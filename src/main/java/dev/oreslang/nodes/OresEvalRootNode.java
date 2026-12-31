@@ -1629,11 +1629,6 @@ public final class OresEvalRootNode extends RootNode {
         private Invocation invokableInvocation(Invokable callable, List<?> args) {
             // Extracted method/static values must enter the same trampoline
             // slots as direct calls, not recursively start nested trampolines.
-            // Keep a source function value's original declaration/owner. An
-            // internal scheduled completion is not necessarily a guest Future.
-            if (callable instanceof DeclaredFunctionValue function) {
-                return function.owner().functionInvocation(function.declaration(), args);
-            }
             if (callable instanceof BoundMethod bound) {
                 return bound.receiver.owner.prepareBoundMethodInvocation(
                         bound.receiver, bound.methodName, objectArguments(args), bound.accessClass);

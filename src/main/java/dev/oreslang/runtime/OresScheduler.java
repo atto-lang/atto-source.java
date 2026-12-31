@@ -982,8 +982,6 @@ public final class OresScheduler implements AutoCloseable {
         // 3=callback failed. The publication path cannot overtake state 1.
         private final AtomicInteger quiescenceState = new AtomicInteger();
         private final AtomicReference<Throwable> quiescenceFailure = new AtomicReference<>();
-        // A deadline winner must latch quarantine before retirement can claim TERMINAL.
-        private final Object deadlineRetirementLock = new Object();
         private final java.util.Map<String, dev.oreslang.interop.MixedInteropBridge.Invoker>
                 interopScope = dev.oreslang.interop.MixedInteropBridge.capture();
         private final AtomicInteger phase = new AtomicInteger(NEW);

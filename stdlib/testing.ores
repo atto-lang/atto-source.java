@@ -181,7 +181,7 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
   let String suite_name = copy! suite.name;
-  let String only = options.only;
+  let String only = copy! options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;
 
@@ -205,7 +205,7 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
 
     if test_case.skipped; do
       skipped_count = skipped_count + 1;
-      emit_status("SKIP", full_name, test_case.skip_reason, machine);
+      emit_status("SKIP", full_name, copy! test_case.skip_reason, machine);
       continue;
     fi
 
