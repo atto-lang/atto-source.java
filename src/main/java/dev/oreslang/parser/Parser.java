@@ -5334,12 +5334,6 @@ public final class Parser {
                 visibilitySeen = true;
                 visibility = Ast.Visibility.PRIVATE;
             } else if (match(ASYNC)) {
-                // The explicitly canonical Atto profile uses the suspension
-                // effect marker, not the legacy async callable modifier.
-                // Preserve the unversioned migration parser's Task/Future
-                // semantics; never silently rewrite async into susp.
-                if (canonicalAttoSource)
-                    throw error(previous(), "E_LEGACY_ASYNC: async modifier is forbidden in canonical Atto; use susp or suspends");
                 if (asyncSeen) throw error(previous(), "duplicate 'async' modifier");
                 asyncSeen = true;
                 async = true;
@@ -5395,7 +5389,31 @@ public final class Parser {
             }
         }
         if (async && suspends) throw error(previous(), "'async suspends' is redundant; choose one");
-        return new Modifiers(visibility, visibilitySeen, async, suspends, generator, generatorStarred, structural, nonLexical, trapped, isStatic, isAbstract, shared, untrusted);
+        return asyncFncAsSuspends(new Modifiers(visibility, visibilitySeen, async, suspends, generator, generatorStarred, structural, nonLexical, trapped, isStatic, isAbstract, shared, untrusted));
+    }
+
+    /**
+     * `async fnc` is another spelling of `suspends fnc`: a call yields the
+     * declared result, not a Future. Generators keep the marker, because
+     * there it selects AsyncIterator.
+     */
+    private Modifiers asyncFncAsSuspends(Modifiers m) {
+        // `fnc` is ahead, or just behind when modifiers follow it.
+        int fnc = check(FNC) ? current : current - 1;
+        if (!m.async || m.generator || fnc < 0 || tokens.get(fnc).type() != FNC
+                || generatorHeadFollows(fnc)) return m;
+        return new Modifiers(m.visibility, m.visibilitySeen, false, true, false, false,
+                m.structural, m.nonLexical, m.trapped, m.isStatic, m.isAbstract, m.shared, m.untrusted);
+    }
+
+    /** One of `fnc gen* name`, `fnc *gen name` or `fnc generator[*] name`. */
+    private boolean generatorHeadFollows(int fnc) {
+        if (fnc + 2 >= tokens.size()) return false;
+        Token first = tokens.get(fnc + 1);
+        Token second = tokens.get(fnc + 2);
+        return first.type() == GENERATOR && second.type() != LPAREN
+                || first.type() == STAR
+                || first.type() == IDENT && first.lexeme().equals("gen") && second.type() == STAR;
     }
 
     private Modifiers mergeModifiers(Modifiers before, Modifiers after) {
@@ -5415,7 +5433,7 @@ public final class Parser {
         if (before.shared && after.shared) throw error(previous(), "duplicate 'shared' modifier");
         if (before.untrusted && after.untrusted) throw error(previous(), "duplicate 'untrusted' modifier");
 
-        return new Modifiers(
+        return asyncFncAsSuspends(new Modifiers(
                 after.visibilitySeen ? after.visibility : before.visibility,
                 before.visibilitySeen || after.visibilitySeen,
                 before.async || after.async,
@@ -5428,7 +5446,7 @@ public final class Parser {
                 before.isStatic || after.isStatic,
                 before.isAbstract || after.isAbstract,
                 before.shared || after.shared,
-                before.untrusted || after.untrusted);
+                before.untrusted || after.untrusted));
     }
 
     /**
