@@ -31,13 +31,25 @@ public final class CheckedDispatchPlansV1 {
             Ast.FunctionDecl function,
             Ast.ClassDecl receiverClass,
             Ast.MethodDecl method,
-            dev.oreslang.types.CheckedCallPlan argumentBinding) {
+            dev.oreslang.types.CheckedCallPlan argumentBinding,
+            java.util.List<Ast.NamedArgExpr> checkedPuns) {
+        public Plan(AotDispatchPlannerV1.CallKind kind, AotDispatchPlannerV1.Strategy strategy,
+                    String name, int arity, Ast.FunctionDecl function,
+                    Ast.ClassDecl receiverClass, Ast.MethodDecl method,
+                    dev.oreslang.types.CheckedCallPlan argumentBinding) {
+            this(kind, strategy, name, arity, function, receiverClass, method,
+                    argumentBinding, java.util.List.of());
+        }
         public Plan(AotDispatchPlannerV1.CallKind kind, AotDispatchPlannerV1.Strategy strategy,
                     String name, int arity, Ast.FunctionDecl function,
                     Ast.ClassDecl receiverClass, Ast.MethodDecl method) {
             this(kind, strategy, name, arity, function, receiverClass, method, null);
         }
         public Plan {
+            checkedPuns = java.util.List.copyOf(checkedPuns);
+            if (!checkedPuns.isEmpty() && (argumentBinding == null
+                    || checkedPuns.stream().anyMatch(p -> !p.pun())))
+                throw new IllegalArgumentException("invalid checked pun provenance");
             Objects.requireNonNull(kind, "checked call kind");
             Objects.requireNonNull(strategy, "checked dispatch strategy");
             Objects.requireNonNull(name, "checked callable name");
@@ -85,7 +97,7 @@ public final class CheckedDispatchPlansV1 {
             if (named != (argumentBinding != null)) {
                 throw new IllegalArgumentException("named call requires its immutable argument binding");
             }
-            if (named && !argumentBinding.equals(dev.oreslang.types.DirectNamedCallV1.bind(call, function))) {
+            if (named && !argumentBinding.equals(dev.oreslang.types.DirectNamedCallV1.replayCheckedShape(call, function, checkedPuns))) {
                 throw new IllegalArgumentException("checked named call provenance mismatch");
             }
             if (kind == AotDispatchPlannerV1.CallKind.FREE_FUNCTION) {
@@ -104,7 +116,10 @@ public final class CheckedDispatchPlansV1 {
                     && arity == other.arity && name.equals(other.name)
                     && function == other.function
                     && receiverClass == other.receiverClass && method == other.method
-                    && Objects.equals(argumentBinding, other.argumentBinding);
+                    && Objects.equals(argumentBinding, other.argumentBinding)
+                    && checkedPuns.size() == other.checkedPuns.size()
+                    && java.util.stream.IntStream.range(0, checkedPuns.size())
+                            .allMatch(i -> checkedPuns.get(i) == other.checkedPuns.get(i));
         }
     }
 

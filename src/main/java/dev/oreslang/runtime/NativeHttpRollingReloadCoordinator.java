@@ -120,6 +120,16 @@ public final class NativeHttpRollingReloadCoordinator implements AutoCloseable {
             // executing the factory or spawning a candidate actor.
             validator.validate(old.config(), proposed);
             if (closed.get()) throw new IllegalStateException("reload coordinator closed");
+            // Avoid allocating a pool when retained physical generations already
+            // exhaust the cap. This is advisory; the dispatcher CAS still
+            // rechecks the cap after asynchronous warmup.
+            if (!dispatcher.preflightPublication(expectedEpoch)) {
+                Published current = published.get();
+                resolve(outcome, new Result(Status.STALE,
+                        dispatcher.snapshot().activeEpoch(), current.config()));
+                stagingCapacity.release();
+                return;
+            }
             NativeHttp.Handler candidate = Objects.requireNonNull(
                     factory.create(proposed), "factory returned null candidate");
             // Candidate ownership and all worker ready receipts are checked

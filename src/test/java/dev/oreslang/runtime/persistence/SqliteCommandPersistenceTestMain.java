@@ -182,6 +182,30 @@ public final class SqliteCommandPersistenceTestMain {
                     throw new AssertionError("invalid replay configuration accepted: "+invalid);
                 }
             });
+            // SQLite may report success while a trigger silently drops a write.
+            Path suppressed=dir.resolve("suppressed.sqlite");
+            try(SqliteCommandPersistence p=new SqliteCommandPersistence(suppressed,"tenant-a")) {
+                p.grantEpoch("bank-1",1);
+                sql(suppressed,"CREATE TRIGGER silent BEFORE UPDATE ON fences BEGIN SELECT RAISE(IGNORE); END");
+                fails("DURABLE_WRITE_SUPPRESSED",()->p.grantEpoch("bank-1",2));
+                check(p.loadFenced(id(),1).version()==0,"suppressed grant changed authority");
+                sql(suppressed,"DROP TRIGGER silent");
+                for(String table:List.of("command_v2_events","command_v2_event_digests","command_v2_heads","command_v2_receipts","command_v2_receipt_proofs")) {
+                    sql(suppressed,"CREATE TRIGGER silent BEFORE INSERT ON "+table+" BEGIN SELECT RAISE(IGNORE); END");
+                    fails("DURABLE_WRITE_SUPPRESSED",()->p.append(deposit("silent",1,0,7)));
+                    sql(suppressed,"DROP TRIGGER silent");
+                    check(p.loadFenced(id(),1).version()==0,"partial commit: "+table);
+                    check(p.verify(id(),"silent",1,bytes("deposit:7"))==null,"false receipt: "+table);
+                }
+                sql(suppressed,"CREATE TRIGGER rewrite AFTER INSERT ON command_v2_heads BEGIN UPDATE command_v2_heads SET version=99; END");
+                fails("DURABLE_WRITE_MISMATCH",()->p.append(deposit("silent",1,0,7)));
+                sql(suppressed,"DROP TRIGGER rewrite");
+                sql(suppressed,"CREATE TRIGGER rewrite AFTER INSERT ON command_v2_events BEGIN UPDATE command_v2_events SET payload=X'00'; END");
+                fails("CORRUPT_JOURNAL_PAYLOAD",()->p.append(deposit("silent",1,0,7)));
+                sql(suppressed,"DROP TRIGGER rewrite");
+                check(p.loadFenced(id(),1).version()==0,"rewritten writes survived");
+                check(p.append(deposit("silent",1,0,7)).lastVersion()==1,"retry after rollback");
+            }
             System.out.println("PASS "+checks+" Java SQLite v2 command integration checks");
         }finally{
             try(var stream=Files.walk(dir)){

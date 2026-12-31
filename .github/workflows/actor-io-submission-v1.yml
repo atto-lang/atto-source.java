@@ -1,0 +1,30 @@
+name: Actor I/O submission failure (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/actor-io-submission-v1.yml'
+      - 'tests/ActorIoSubmissionV1Smoke.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorIoExecutionV1.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
+      - 'tests/ActorIoExecutionV1Smoke.java'
+      - 'tests/ActorRetirementLedgerV1Smoke.java'
+      - 'tests/ActorRetirementCancelV1Smoke.java'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/worker"
+          javac -d "$RUNNER_TEMP/worker" src/main/java/dev/oreslang/runtime/ActorIoExecutionV1.java src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java tests/ActorIoExecutionV1Smoke.java tests/ActorRetirementLedgerV1Smoke.java tests/ActorRetirementCancelV1Smoke.java tests/ActorIoSubmissionV1Smoke.java
+          for t in ActorRetirementLedgerV1Smoke ActorRetirementCancelV1Smoke ActorIoExecutionV1Smoke ActorIoSubmissionV1Smoke; do
+            java -cp "$RUNNER_TEMP/worker" dev.oreslang.runtime."$t"
+          done

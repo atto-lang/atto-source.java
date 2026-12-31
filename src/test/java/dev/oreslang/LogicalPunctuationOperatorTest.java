@@ -58,12 +58,12 @@ final class LogicalPunctuationOperatorTest {
                     (false || true) == true &&
                     (true || false) == true &&
                     (true || true) == true &&
-                    (false ^^ false) == false &&
-                    (false ^^ true) == true &&
-                    (true ^^ false) == true &&
-                    (true ^^ true) == false &&
-                    (true ^^ true ^^ true) == true &&
-                    (false || true ^^ true && false) == true);
+                    Xor(false, false) == false &&
+                    Xor(false, true) == true &&
+                    Xor(true, false) == true &&
+                    Xor(true, true) == false &&
+                    (12 ^^ 10) == 6 &&
+                    (-1 ^^ 0) == -1);
                   return;
                 }
                 """));
@@ -80,12 +80,15 @@ final class LogicalPunctuationOperatorTest {
 
     @Test
     void parserEncodesPrecedenceAndAssociativityWithoutWordAliases() {
-        var tree = new Parser(new Lexer("a || b ^^ c && d").scan()).parseExpression();
+        // Spec ch. 16: || < && < | < ^^ < & < equality.
+        var tree = new Parser(new Lexer("a || b && c ^^ d & e").scan()).parseExpression();
         var disjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, tree);
         assertEquals("||", disjunction.operator());
-        var exclusive = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, disjunction.right());
+        var conjunction = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, disjunction.right());
+        assertEquals("&&", conjunction.operator());
+        var exclusive = assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class, conjunction.right());
         assertEquals("^^", exclusive.operator());
-        assertEquals("&&", assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class,
+        assertEquals("&", assertInstanceOf(dev.oreslang.ast.Ast.BinaryExpr.class,
                 exclusive.right()).operator());
 
         var chain = new Parser(new Lexer("a ^^ b ^^ c").scan()).parseExpression();
@@ -105,16 +108,16 @@ final class LogicalPunctuationOperatorTest {
                 }
                 """));
         String order = run("""
-                fnc lhs(): bool { stdio.println("left"); return true; }
-                fnc rhs(): bool { stdio.println("right"); return false; }
+                fnc lhs(): int { stdio.println("left"); return 12; }
+                fnc rhs(): int { stdio.println("right"); return 10; }
                 pub fnc main(): void {
                   stdio.println(lhs() ^^ rhs());
                   return;
                 }
                 """);
-        assertEquals("left\nright\ntrue\n", order);
+        assertEquals("left\nright\n6\n", order);
         PolyglotException failure = assertThrows(PolyglotException.class,
-                () -> run("pub fnc main(): void { stdio.println(false ^^ [true][99]); return; }"));
+                () -> run("pub fnc main(): void { stdio.println(0 ^^ [1][99]); return; }"));
         assertTrue(failure.getMessage().contains("99"), failure::getMessage);
     }
 
@@ -123,7 +126,9 @@ final class LogicalPunctuationOperatorTest {
         for (String expression : List.of(
                 "1 && true", "false || 1", "true ^^ 1",
                 "true | false", "true & false",
-                "true | true ^^ false")) {
+                "true | true ^^ false",
+                // Boolean ^^ is rejected: Boolean XOR is Xor(bool, bool).
+                "true ^^ false", "false ^^ false")) {
             assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(
                             "fnc invalid(): bool { return " + expression + "; }")), expression);
@@ -150,7 +155,7 @@ final class LogicalPunctuationOperatorTest {
                   bool b = false;
                   bool and = a && b;
                   bool or = a || b;
-                  bool xor = a ^^ b;
+                  bool xor = Xor(a, b);
                   return (!and && or && xor) ? 42 : 7;
                 }
                 """;
@@ -168,7 +173,7 @@ final class LogicalPunctuationOperatorTest {
                 fnc f(bool a, bool b): bool {
                   val and: bool = a && b;
                   val or: bool = a || b;
-                  val xor: bool = a ^^ b;
+                  val xor: bool = Xor(a, b);
                   return and || or && xor;
                 }
                 """)));

@@ -107,9 +107,9 @@ public final class CoreLibrarySources {
     private static final String LIB_RESOURCE_PREFIX = "dev/oreslang/lib/";
 
     private static final java.util.Map<Layer, Set<String>> V1_UNITS = java.util.Map.of(
-            Layer.CORE, Set.of("num", "cmp", "option", "result", "mem", "range", "cell", "contracts"),
-            Layer.ALLOC, Set.of("box", "vec", "string", "arena", "heap", "region", "bitset", "linked_list", "map", "allocator", "arc", "drop", "pool", "set", "weak", "actor_heap", "deque", "slab", "aligned", "secure", "stats", "json"),
-            Layer.STD, Set.of("io", "path"));
+            Layer.CORE, Set.of("num", "cmp", "option", "result", "mem", "range", "cell", "contracts", "utf8_width_v1"),
+            Layer.ALLOC, Set.of("box", "vec", "string", "arena", "heap", "region", "bitset", "linked_list", "map", "allocator", "arc", "drop", "pool", "set", "weak", "actor_heap", "deque", "slab", "aligned", "secure", "stats", "json", "budget_growth_v2"),
+            Layer.STD, Set.of("io", "path", "html_text_width_v1"));
 
     /** OS family for platform-variant units (std/path). */
     public static boolean targetIsWindows() {

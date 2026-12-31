@@ -1,0 +1,36 @@
+name: Federated scalar Java guest
+on:
+  pull_request:
+    paths: ['examples/federated-scalar-v1.atto','.github/workflows/federated-scalar-v1.yml','src/**','pom.xml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: 'graalvm'
+      - name: Compile and execute actual Java guest; verify receipts
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DskipTests package
+          mvn -B -ntp -q -DskipTests exec:java -Dexec.args="--check examples/federated-scalar-v1.atto" >"$RUNNER_TEMP/check.log" 2>&1
+          if grep -Fq 'FED-SCALAR-' "$RUNNER_TEMP/check.log"; then exit 1; fi
+          mvn -B -ntp -q -DskipTests exec:java -Dexec.args="examples/federated-scalar-v1.atto" >"$RUNNER_TEMP/guest.log" 2>"$RUNNER_TEMP/guest.err"
+          cat "$RUNNER_TEMP/guest.log"
+          if grep -Fq 'FED-SCALAR-' "$RUNNER_TEMP/guest.err"; then exit 1; fi
+          grep -F 'FED-SCALAR-' "$RUNNER_TEMP/guest.log" >"$RUNNER_TEMP/observed"
+          printf '%s\n' 'FED-SCALAR-PASS|weighted' 'FED-SCALAR-PASS|denominator' 'FED-SCALAR-PASS|permutation' 'FED-SCALAR-PASS|upper-bound' 'FED-SCALAR-PASS|lower-bound' | diff - "$RUNNER_TEMP/observed"
+          git diff --exit-code HEAD

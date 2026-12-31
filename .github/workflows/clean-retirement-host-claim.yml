@@ -34,8 +34,10 @@ jobs:
           grep -F 'name="successfulRetirementIsBoundToExactHandleAndClaimedOnce"' "$report"
           grep -F 'name="cleanupFailureCannotAuthorizeRelease"' "$report"
           grep -F 'name="actorCodeCannotClaimHostRetirement"' "$report"
-          grep -F 'tests="3"' "$report"
+          grep -F 'name="hostClaimWaitsForCleanupAndCannotBeReplayed"' "$report"
+          grep -F 'name="failedCleanupNeverPublishesClaimEvenAfterBarrier"' "$report"
+          grep -F 'tests="5"' "$report"
           grep -F 'failures="0"' "$report"
           grep -F 'errors="0"' "$report"
           grep -F 'skipped="0"' "$report"
-          echo 'EXECUTED_JAVA clean retirement host claim tests=3'
+          echo 'EXECUTED_JAVA clean retirement host claim tests=5'
