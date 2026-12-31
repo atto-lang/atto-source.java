@@ -6,7 +6,7 @@
   {"name":"dev.oreslang.ast.Ast$AttachedActorStateDecl","allRecordComponents":true,"methods":[{"name":"actorName","parameterTypes":[]},{"name":"fields","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$AwaitExpr","allRecordComponents":true,"methods":[{"name":"coreAdapter","parameterTypes":[]},{"name":"expression","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$BinaryExpr","allRecordComponents":true,"methods":[{"name":"left","parameterTypes":[]},{"name":"operator","parameterTypes":[]},{"name":"right","parameterTypes":[]}]},
-  {"name":"dev.oreslang.ast.Ast$BindingPattern","allRecordComponents":true,"methods":[{"name":"name","parameterTypes":[]}]},
+  {"name":"dev.oreslang.ast.Ast$BindingPattern","allRecordComponents":true,"methods":[{"name":"copiedScalarAlias","parameterTypes":[]},{"name":"name","parameterTypes":[]},{"name":"scalarAnnotation","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$BindingStmt","allRecordComponents":true,"methods":[{"name":"declaredType","parameterTypes":[]},{"name":"inferredTypeName","parameterTypes":[]},{"name":"initializer","parameterTypes":[]},{"name":"kind","parameterTypes":[]},{"name":"mutableReferent","parameterTypes":[]},{"name":"name","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$BlockStmt","allRecordComponents":true,"methods":[{"name":"body","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$BreakStmt","allRecordComponents":true,"methods":[]},

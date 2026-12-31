@@ -5358,6 +5358,40 @@ public final class Parser {
                 readLoanFormal(tokens, current);
                 throw error(peek(), "E_BYVAL_LAYOUT: direct formal requires verified aggregate lowering");
             }
+            // Contextual copied-scalar rebind. The old Ast.Param mutable bit
+            // remains a local-slot permission for this subset only; do not
+            // use it to grant reference mutation or ownership.
+            if (isContextualIdentifier("rebind") && current + 2 < tokens.size()
+                    && tokens.get(current + 1).type() != COLON
+                    && (tokens.get(current + 2).type() == IDENT
+                        || tokens.get(current + 2).type() == COLON
+                        || tokens.get(current + 2).type() == LT
+                        || tokens.get(current + 2).type() == MUT
+                        || tokens.get(current + 2).type() == QUESTION
+                        || tokens.get(current + 2).type() == PIPE
+                        || tokens.get(current + 1).type() == MUT
+                        || tokens.get(current + 1).lexeme().equals("borrow")
+                        || tokens.get(current + 1).lexeme().equals("structural"))) {
+                Token marker = advance();
+                if (check(MUT) || isContextualIdentifier("borrow") || isContextualIdentifier("structural"))
+                    throw error(marker, "E_REBIND_UNSUPPORTED: rebind requires a copied scalar parameter");
+                if (isContextualIdentifier("rebind") && !checkNext(COLON))
+                    throw error(peek(), "E_REBIND_MODIFIER: duplicate rebind marker");
+                String nameFirst = null;
+                if (check(IDENT) && checkNext(COLON)) {
+                    nameFirst = advance().lexeme();
+                    consume(COLON, "expected ':' after parameter name");
+                }
+                Ast.TypeRef scalar = parseTypeRef();
+                if (scalar.inferArguments() || !scalar.arguments().isEmpty()
+                        || !java.util.Set.of("int", "bool").contains(scalar.name()))
+                    throw error(marker, "E_REBIND_UNSUPPORTED: rebind requires a copied int/bool parameter");
+                if (check(MUT)) throw error(peek(), "E_REBIND_MODIFIER: conflicting mut marker");
+                String name = nameFirst != null ? nameFirst
+                        : consume(IDENT, "expected rebind parameter name").lexeme();
+                params.add(new Ast.Param(scalar, name, false, true));
+                continue;
+            }
             // The parameter-specific structural sigil must not bypass
             // the retired lowercase collection type alias rejection.
             if (check(TILDE) && current + 2 < tokens.size()
@@ -8642,6 +8676,71 @@ public final class Parser {
         }
     }
 
+    private record IncomingScalarAlias(Ast.BindingPattern pattern, Ast.BindingStmt replacement) {
+        List<Ast.Stmt> prepend(List<Ast.Stmt> body) {
+            if (replacement == null) return body;
+            var result = new ArrayList<Ast.Stmt>();
+            result.add(replacement);
+            result.addAll(body);
+            return List.copyOf(result);
+        }
+        Ast.MatchValueArm prepend(Ast.MatchValueArm arm) {
+            return new Ast.MatchValueArm(arm.pattern(), arm.guard(), prepend(arm.prefixStatements()),
+                    arm.value(), arm.resultType());
+        }
+    }
+
+    private static boolean copiesScalar(IncomingScalarAlias alias) {
+        return alias != null && alias.pattern().copiedScalarAlias();
+    }
+
+    private static Ast.MatchValueArm withAlias(IncomingScalarAlias alias, Ast.MatchValueArm arm) {
+        return alias == null ? arm : alias.prepend(arm);
+    }
+
+    // First bounded slice: a wildcard captures the complete copied scalar.
+    // No nominal/refinement-pattern rewriting or borrowed-reference authority.
+    private IncomingScalarAlias parseIncomingScalarAlias(Ast.Pattern pattern, boolean defaultArm) {
+        if (!match(AS)) return null;
+        if (defaultArm || !(pattern instanceof Ast.WildcardPattern))
+            throw error(previous(), "E_UNSUPPORTED: whole scalar alias requires an explicit wildcard pattern");
+        int site = current;
+        // A bare name stays the existing immutable binding for any subject type.
+        if (check(IDENT) && (!checkNext(IDENT) || checkNextLexeme("when"))) {
+            return new IncomingScalarAlias(new Ast.BindingPattern(advance().lexeme()), null);
+        }
+        boolean rebind = isContextualIdentifier("rebind") && !checkNext(ARROW) && !checkNext(LBRACE)
+                && !checkNext(WHEN);
+        if (rebind) {
+            advance();
+            if (check(CONST) || check(VAL) || check(LET)
+                    || (isContextualIdentifier("rebind") && !checkNext(ARROW) && !checkNext(LBRACE)))
+                throw error(peek(), "E_SYNTAX: duplicate or conflicting alias modifier");
+        } else if (match(CONST, VAL)) {
+            // Incoming const is fixed at runtime, not compile-time evaluation.
+        } else if (match(LET)) {
+            rebind = true;
+        }
+        if (check(MUT)) throw error(peek(), "E_UNSUPPORTED: scalar alias has no mutable referent");
+        Ast.TypeRef annotation = null;
+        if (check(IDENT) && checkNext(IDENT) && !checkNextLexeme("when")) {
+            String type = advance().lexeme();
+            if (!java.util.Set.of("int", "bool", "boolean").contains(type))
+                throw error(previous(), "E_TYPE: alias annotation must be a copied int/bool type");
+            annotation = Ast.TypeRef.simple(type);
+        }
+        String name = consume(IDENT, "expected incoming scalar alias name").lexeme();
+        if (name.equals("_") || name.startsWith("$"))
+            throw error(previous(), "E_SYNTAX: invalid scalar alias name");
+        // Rebinding must target a distinct ordinary local slot. The match
+        // binder itself is fixed and uses a source-unspellable internal name.
+        String fixed = rebind ? "$incoming_scalar_alias$" + site : name;
+        Ast.BindingStmt replacement = rebind
+                ? new Ast.BindingStmt(Ast.BindingKind.LET, annotation, name, new Ast.NameExpr(fixed), false)
+                : null;
+        return new IncomingScalarAlias(new Ast.BindingPattern(fixed, true, annotation), replacement);
+    }
+
     private Ast.MatchStmt parseMatch(boolean procedural) {
         // Canonical match is ordered and spells its boundary explicitly:
         //   match value over
@@ -8707,9 +8806,13 @@ public final class Parser {
             } else {
                 pattern = parsePattern();
             }
+            IncomingScalarAlias alias = parseIncomingScalarAlias(pattern, defaultArm);
+            if (alias != null) pattern = alias.pattern();
 
             Ast.Expr guard = null;
             if (matchWhenKeyword()) {
+                if (alias != null && alias.replacement() != null)
+                    throw error(previous(), "E_UNSUPPORTED: guarded rebind alias requires tentative scope lowering");
                 if (defaultArm) throw error(previous(), "default match arm cannot have a guard");
                 int previousGuardStart = matchGuardStartToken;
                 matchGuardStartToken = current;
@@ -8719,7 +8822,7 @@ public final class Parser {
                     matchGuardStartToken = previousGuardStart;
                 }
             }
-            if (canonicalOver && pattern instanceof Ast.WildcardPattern && guard == null) {
+            if (canonicalOver && (pattern instanceof Ast.WildcardPattern || copiesScalar(alias)) && guard == null) {
                 seenUnconditionalWildcard = true;
             }
             if (check(FAT_ARROW)) {
@@ -8732,6 +8835,7 @@ public final class Parser {
                 throw error(peek(), "match arms in 'over ... end' use '->'");
             }
             List<Ast.Stmt> body = parseBlock();
+            if (alias != null) body = alias.prepend(body);
             arms.add(new Ast.MatchArm(pattern, guard, body));
         }
         if (braced) consume(RBRACE, "expected '}' to close braced match");
@@ -8889,6 +8993,7 @@ public final class Parser {
             listPatternsAllowed = true;
             Ast.Pattern pattern;
             NamedInterval interval = null;
+            IncomingScalarAlias alias;
             try {
                 if (!defaultArm && check(IDENT) && namedPatternEnums.containsKey(peek().lexeme())) {
                     if (declaredResult == null || !declaredResult.name().equals("int") || canonicalFirst || legacyFirst || valueSwitch)
@@ -8903,12 +9008,8 @@ public final class Parser {
                     pattern = readDirectStoredPattern(true);
                     if (finiteMatchers.containsKey(pattern)) finiteMatcherSeen = true;
                 } else pattern = defaultArm ? new Ast.WildcardPattern() : parsePattern();
-                if (!defaultArm && pattern instanceof Ast.WildcardPattern && match(AS)) {
-                    // A named catch-all is the existing immutable pattern binding,
-                    // not a cast or a second evaluation of the subject.
-                    pattern = new Ast.BindingPattern(
-                            consume(IDENT, "expected name after wildcard 'as'").lexeme());
-                }
+                alias = parseIncomingScalarAlias(pattern, defaultArm);
+                if (alias != null) pattern = alias.pattern();
             } finally {
                 listPatternsAllowed = outerListPatterns;
             }
@@ -8921,6 +9022,8 @@ public final class Parser {
             Ast.TypeRef armType = parseOptionalValueArmResultType();
             Ast.Expr guard = null;
             if (matchWhenKeyword()) {
+                if (alias != null && alias.replacement() != null)
+                    throw error(previous(), "E_UNSUPPORTED: guarded rebind alias requires tentative scope lowering");
                 if (defaultArm) throw error(previous(), "default match arm cannot have a guard");
                 int previousGuardStart = matchGuardStartToken;
                 matchGuardStartToken = current;
@@ -8939,7 +9042,7 @@ public final class Parser {
                 if (armType != null) throw error(previous(), "duplicate value arm result annotation");
                 armType = afterGuardType;
             }
-            if (pattern instanceof Ast.WildcardPattern && guard == null) {
+            if ((pattern instanceof Ast.WildcardPattern || copiesScalar(alias)) && guard == null) {
                 seenUnconditionalWildcard = true;
             }
 
@@ -8973,9 +9076,9 @@ public final class Parser {
                     throw error(previous(),
                             "value match block arm v1 permits only its terminal top-level 'return value;' result");
                 }
-                valueArms.add(new Ast.MatchValueArm(
+                valueArms.add(withAlias(alias, new Ast.MatchValueArm(
                         pattern, guard, List.copyOf(prefix), returned.value(),
-                        parseTrailingValueArmResultType(armType)));
+                        parseTrailingValueArmResultType(armType))));
                 match(COMMA);
                 continue;
             }
@@ -8984,8 +9087,8 @@ public final class Parser {
                 // A block arm is independent of the outer match delimiter.
                 List<Ast.Stmt> body = parseBlock();
                 if (canonicalAttoSource) {
-                    valueArms.add(canonicalBracedValueMatchArm(pattern, guard, body)
-                            .withResultType(parseTrailingValueArmResultType(armType)));
+                    valueArms.add(withAlias(alias, canonicalBracedValueMatchArm(pattern, guard, body)
+                            .withResultType(parseTrailingValueArmResultType(armType))));
                 } else {
                     if (body.size() != 1
                             || !(body.getFirst() instanceof Ast.ReturnStmt returned)
@@ -8993,8 +9096,8 @@ public final class Parser {
                         throw error(previous(),
                                 "legacy braced value match arms require exactly one 'return expression;'");
                     }
-                    valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), returned.value(),
-                            parseTrailingValueArmResultType(armType)));
+                    valueArms.add(withAlias(alias, new Ast.MatchValueArm(pattern, guard, List.of(), returned.value(),
+                            parseTrailingValueArmResultType(armType))));
                 }
                 match(COMMA);
                 continue;
@@ -9012,7 +9115,7 @@ public final class Parser {
                     && !(check(IDENT) && peek().lexeme().equals("on"))) {
                 throw error(peek(), "value match arm requires ',', ';', 'on', 'default' or the match closing delimiter");
             }
-            valueArms.add(new Ast.MatchValueArm(pattern, guard, List.of(), value, armType));
+            valueArms.add(withAlias(alias, new Ast.MatchValueArm(pattern, guard, List.of(), value, armType)));
             } finally {
                 listPatternAliases.clear();
                 listPatternAliases.putAll(outerAliases);

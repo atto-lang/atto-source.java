@@ -112,7 +112,7 @@ final class AttoNegativeDiagnosticsAdmissionTest {
     void unloweredCriticalCallableDoesNotBecomeSynchronousCallable() {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,
-                () -> Parser.parse("pub critical fnc unsafe(): void { return; }"));
+                () -> Parser.parse("pub critical fnc work(): void { return; }"));
         assertTrue(failure.getMessage().contains(
                 "E_CRITICAL_UNSUPPORTED"),
                 failure::toString);
