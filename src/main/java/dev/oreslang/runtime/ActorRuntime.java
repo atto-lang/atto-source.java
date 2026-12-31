@@ -1103,7 +1103,7 @@ public final class ActorRuntime implements AutoCloseable {
                     retired ? "terminated" : cell.stopped.get() ? "stopping" :
                         cell.behavior == null && cell.codeActorState == null ? "starting" : "running",
                     cell.ref.generation(), java.time.Instant.now().toString(), cell.queuedUserMessages,
-                    cell.activeMail == null ? 0 : 1);
+                    cell.receiveAdmission.activeReceives());
             }
         }
     }
@@ -1742,7 +1742,7 @@ public final class ActorRuntime implements AutoCloseable {
             ActorLifecycleState lifecycle;
             if (cell.stopped.get() || cell.sealing || cell.forceKillFenced) {
                 lifecycle = ActorLifecycleState.STOPPING;
-            } else if (cell.sourceReceiveSuspended) {
+            } else if (cell.receives.suspended() && (cell.receives.limit() == 1 || cell.receives.mail() == null)) {
                 lifecycle = ActorLifecycleState.SUSPENDED;
             } else if (cell.activeTurns != 0 || cell.carrierActive) {
                 lifecycle = ActorLifecycleState.RUNNING;
@@ -1775,7 +1775,7 @@ public final class ActorRuntime implements AutoCloseable {
                     cell.pendingOperations.size(),
                     cell.sharedMailboxBytes.get(),
                     cell.outputBytes.get(),
-                    cell.sourceReceiveSuspended,
+                    cell.receives.suspended(),
                     cell.scheduled.get(),
                     cell.carrierActive,
                     cell.activeTurns,
@@ -4042,8 +4042,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (cell.stopped.get() || cell.finalized || cell.sealing || cell.endRequested)
                 throw new java.util.concurrent.CancellationException("combination receive stopped");
             if (cell.codeGeneration != target.codeGeneration
-                    || cell.activeMail == null || cell.activeMail.sequence() != mailSequence
-                    || cell.activeReceivePermit == null
+                    || cell.receives.mail() == null || cell.receives.mail().sequence() != mailSequence
                     || !cell.carrierActive || !cell.scheduled.get()
                     || cell.carrierOwnerThread != Thread.currentThread() || cell.activeTurns != 1)
                 throw new IllegalStateException("stale combination receive");
@@ -4071,8 +4070,8 @@ public final class ActorRuntime implements AutoCloseable {
         var cell = target.currentCell(this);
         if (cell == null) throw new IllegalStateException("missing combination actor");
         synchronized (cell.lifecycleLock) {
-            if (cell.activeMail == null) throw new IllegalStateException("combination requires DATA receive");
-            var authority = new CombinationTurnAuthority(target, cell.activeMail.sequence());
+            if (cell.receives.mail() == null) throw new IllegalStateException("combination requires DATA receive");
+            var authority = new CombinationTurnAuthority(target, cell.receives.mail().sequence());
             authority.checkLocked(cell);
             return authority;
         }
@@ -4782,9 +4781,9 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
-     * Keep one source receive logically active across stackless suspension.
-     * Until the Future settles, later user mail remains queued and only the
-     * actor's bounded runtime-continuation lane may execute.
+     * Keep the current receive logically active across stackless suspension.
+     * Source actors retain a single slot until loan-aware lowering is available.
+     * Independent host frames may interleave within their bounded window.
      */
     public void suspendCurrentUserMailboxUntil(OresFuture<?> future) {
         Objects.requireNonNull(future, "future");
@@ -4795,18 +4794,14 @@ public final class ActorRuntime implements AutoCloseable {
                     "suspended source receive requires an executing actor turn");
         }
 
+        final ActorReceiveAdmission.Wake wake;
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized) throw terminated(cell.ref);
-            if (cell.sourceReceiveSuspended) {
-                throw new IllegalStateException(
-                        "actor " + cell.ref.id()
-                                + " already has a suspended source receive");
-            }
-            if (cell.activeMail == null) {
+            if (cell.receives.mail() == null) {
                 throw new IllegalStateException(
                         "only an active user-mail receive may suspend the actor mailbox");
             }
-            cell.sourceReceiveSuspended = true;
+            wake = cell.receives.suspend(cell.codeGeneration, cell.receives.mail().sequence());
         }
 
         // This may observe a borrowed Future that never settles. Do not let
@@ -4822,24 +4817,25 @@ public final class ActorRuntime implements AutoCloseable {
             ActorRuntime runtime = runtimeRef.get();
             ActorCell<?> admittedCell = cellRef.get();
             if (runtime == null || admittedCell == null) return;
-            runtime.resumeSuspendedReceiveFromFuture(admittedCell, failure);
+            runtime.resumeSuspendedReceiveFromFuture(admittedCell, wake, failure);
         });
     }
 
     /** A borrowed producer completion never runs source receive code inline. */
     private void resumeSuspendedReceiveFromFuture(
-            ActorCell<?> cell, Throwable failure) {
-        if (!enqueueContinuation(cell, () -> {
+            ActorCell<?> cell, ActorReceiveAdmission.Wake wake, Throwable failure) {
+        synchronized (cell.lifecycleLock) {
+            if (!cell.matchesReceiveLocked(wake) || !cell.receives.claim(wake)) return;
+        }
+        if (!enqueueContinuation(cell, wake.generation, () -> {
             long completedSequence;
             synchronized (cell.lifecycleLock) {
-                completedSequence = cell.activeMail == null
-                        ? -1L : cell.activeMail.sequence();
+                if (!cell.matchesReceiveLocked(wake) || !cell.receives.consume(wake)) return;
+                completedSequence = wake.sequence;
                 // Waking a suspended receive does NOT retire its logical
                 // invocation. Completion accounting and all synchronous
                 // observer notifications must finish before the DATA permit
                 // becomes available to another serial receive.
-                cell.sourceReceiveSuspended = false;
-                cell.activeMail = null;
                 cell.lifecycleLock.notifyAll();
             }
             if (failure != null) {
@@ -4859,14 +4855,12 @@ public final class ActorRuntime implements AutoCloseable {
             synchronized (cell.lifecycleLock) {
                 // Only a successful terminal completion releases the permit.
                 // A failure holds it until fail-stop physical retirement.
-                cell.completeReceivePermitLocked();
+                cell.receives.retire(completedSequence);
             }
         })) {
             boolean failActor = false;
             synchronized (cell.lifecycleLock) {
-                if (!cell.stopped.get() && !cell.finalized) {
-                    cell.sourceReceiveSuspended = false;
-                    cell.activeMail = null;
+                if (cell.matchesReceiveLocked(wake) && cell.receives.consume(wake)) {
                     failActor = true;
                 }
             }
@@ -11669,6 +11663,12 @@ public final class ActorRuntime implements AutoCloseable {
         };
     }
 
+    // Internal trusted shared host behaviors only. A suspension Future
+    // must own its work independently, with no retained actor-state loans.
+    interface IndependentReceives<M> extends Behavior<M> {
+        int receiveWindow();
+    }
+
     private final class ActorCell<M> {
         private final ActorRef<M> ref;
         /** One-way physical DATA seal; normal ActorRefs remain unaffected. */
@@ -11784,11 +11784,16 @@ public final class ActorRuntime implements AutoCloseable {
         private record DrainWaiter(long sequence, OresFuture<Void> completion) { }
         private static final int MAX_PENDING_DRAIN_WAITERS = 1_024;
         private final ArrayList<DrainWaiter> pendingDrains = new ArrayList<>();
-        private ActorInboxMail<M> activeMail;
+        private ReceiveFrames<ActorInboxMail<M>> receives = new ReceiveFrames<>(1);
         /** Receive-only permit persists across logical source suspension. */
         private ActorReceiveAdmission receiveAdmission;
-        /** One live permit in the currently single-writer physical scheduler. */
-        private ActorReceiveAdmission.Permit activeReceivePermit;
+        private boolean matchesReceiveLocked(ActorReceiveAdmission.Wake wake) {
+            return !stopped.get() && !finalized && codeGeneration == wake.generation;
+        }
+
+        private boolean canDispatchDataLocked() {
+            return pendingUpgrade == null && receives.available();
+        }
         /**
          * Separate actor-owned receipts: the currently RUNNING callback may
          * coexist with a fully reserved continuation mailbox.
@@ -11805,8 +11810,6 @@ public final class ActorRuntime implements AutoCloseable {
          */
         private final ChannelRuntime.Channel<MessageEnvelope> sourceTaskMailbox =
                 ChannelRuntime.Channel.runtimePrivateMailbox(INTERNAL_CONTINUATION_SLOTS);
-        /** True while one source receive owns actor state across suspension. */
-        private boolean sourceReceiveSuspended;
         private final Object lifecycleLock = new Object();
         // Lazy, actor-incarnation-local physical resource receipts; guarded by lifecycleLock.
         private ActorPhysicalRetirementRegistry physicalResources;
@@ -11885,9 +11888,8 @@ public final class ActorRuntime implements AutoCloseable {
             }
             this.ref = ref;
             this.kind = kind;
-            // Conservative physical stage: even ordinary actors have a
-            // single active receive until parallel stack/state lowering is
-            // independently proven. The serial qualifier is retained below.
+            // Source actors remain conservative until loan-aware lowering.
+            // Trusted independent host behaviors install their window at startup.
             this.receiveAdmission = ActorReceiveAdmission.concurrent(ref.generation(), 1);
             this.dispatchLane = dispatcherFor(kind) instanceof ActorAffinityDispatcher lanes
                     ? lanes.reserveLane() : -1;
@@ -11941,7 +11943,7 @@ public final class ActorRuntime implements AutoCloseable {
             return continuationMailbox.isEmpty()
                     && sourceTaskMailbox.isEmpty()
                     && pendingOperations.isEmpty()
-                    && !sourceReceiveSuspended;
+                    && receives.empty();
         }
 
         /** Host request: freeze, drain, then switch on this actor's own turn. */
@@ -12150,6 +12152,12 @@ public final class ActorRuntime implements AutoCloseable {
                     next = plan.rebind.rebind(behavior, context);
                 }
                 Objects.requireNonNull(next, "upgrade returned a null behavior");
+                if (next instanceof IndependentReceives<?> independent) {
+                    if (!(behavior instanceof IndependentReceives<?>) || independent.receiveWindow() != receives.limit())
+                        throw new IllegalStateException("upgrade changes receive admission");
+                } else if (behavior instanceof IndependentReceives<?>) {
+                    throw new IllegalStateException("upgrade removes independent receive contract");
+                }
                 if (isPrivateKind(kind) && !trustedFactory) {
                     validatePrivateBehaviorState(ref.id(), next);
                 }
@@ -12538,14 +12546,10 @@ public final class ActorRuntime implements AutoCloseable {
         private void markMessageProcessed(long sequence) {
             List<OresFuture<Void>> completed = new ArrayList<>();
             synchronized (lifecycleLock) {
-                if (sequence != lastProcessedUserMessageSequence + 1L) {
-                    throw new IllegalStateException(
-                            "nonsequential actor message completion for " + ref.id());
-                }
-                lastProcessedUserMessageSequence = sequence;
+                lastProcessedUserMessageSequence = receives.account(sequence);
                 for (int i = pendingDrains.size() - 1; i >= 0; --i) {
                     DrainWaiter waiter = pendingDrains.get(i);
-                    if (waiter.sequence() <= sequence) {
+                    if (waiter.sequence() <= lastProcessedUserMessageSequence) {
                         pendingDrains.remove(i);
                         completed.add(waiter.completion());
                     }
@@ -12565,8 +12569,9 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean hasQueuedWorkLocked() {
             return !sourceTaskMailbox.isEmpty()
                     || (!stopped.get() && (!continuationMailbox.isEmpty()
-                            || (!sourceReceiveSuspended
-                                && (childControl.hasPending() || !mailbox.isEmpty()))));
+                            || (!receives.suspended() && childControl.hasPending())
+                            || (canDispatchDataLocked() && !mailbox.isEmpty())
+                            || (pendingUpgrade != null && generationDrainedLocked())));
         }
 
         private void mintTerminalNoticeIfAbsent() {
@@ -12907,8 +12912,10 @@ public final class ActorRuntime implements AutoCloseable {
             // STOP has already joined physical SourceTask cleanup at this
             // finalization point. Only now retire the outstanding receive
             // permit and seal its incarnation-scoped admission gate.
-            releaseReceivePermitLocked();
-            receiveAdmission.close();
+            synchronized (lifecycleLock) {
+                receives.retireAll();
+                receiveAdmission.close();
+            }
             // A compiler-lowered sealed region may only be reclaimed after
             // source tasks and their cleanup reached physical quiescence above.
             // Do not release live state on the first STOP request: closing
@@ -13502,7 +13509,9 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                     @Override public ActorNativeArena heap() { return heap; }
                     @Override public Optional<ActorInboxMail<M>> currentMail() {
-                        return Optional.ofNullable(activeMail);
+                        synchronized (lifecycleLock) {
+                            return Optional.ofNullable(receives.mail());
+                        }
                     }
                     @Override public Optional<SharedCodeImageStore.CodeImage> codeImage() {
                         return Optional.ofNullable(codeImage);
@@ -13554,6 +13563,19 @@ public final class ActorRuntime implements AutoCloseable {
                         if (isPrivateKind(kind) && !trustedFactory) {
                             validatePrivateBehaviorState(ref.id(), created);
                         }
+                        if (created instanceof IndependentReceives<?> independent) {
+                            if (!trustedFactory || kind != ActorKind.SHARED || policy.adversarial())
+                                throw new SecurityException("independent receives require trusted shared host");
+                            int window = independent.receiveWindow();
+                            if (window < 2 || window > INTERNAL_CONTINUATION_SLOTS)
+                                throw new IllegalArgumentException("invalid host receive window");
+                            synchronized (lifecycleLock) {
+                                receiveAdmission.close();
+                                receiveAdmission = ActorReceiveAdmission.concurrent(ref.generation(), window);
+                                receives = new ReceiveFrames<>(window);
+                                if (stopped.get()) receiveAdmission.fence();
+                            }
+                        }
                         behavior = created;
                     }
                     // The startup outcome is linearized under the actor
@@ -13603,7 +13625,7 @@ public final class ActorRuntime implements AutoCloseable {
                             checkTenantEntry();
                             boolean ordinaryRunnable =
                                     !continuationMailbox.isEmpty()
-                                    || (!sourceReceiveSuspended && !mailbox.isEmpty());
+                                    || (canDispatchDataLocked() && !mailbox.isEmpty());
                             boolean fairnessYield =
                                     consecutiveSupervisorControls >= MAX_SUPERVISOR_CONTROL_BURST
                                     && ordinaryRunnable;
@@ -13611,7 +13633,7 @@ public final class ActorRuntime implements AutoCloseable {
                             // CONTROL outranks continuations and user mail, except
                             // while a suspended source receive owns actor state or
                             // after the bounded anti-starvation burst.
-                            if (!sourceReceiveSuspended && !fairnessYield) {
+                            if (!receives.suspended() && !fairnessYield) {
                                 controlDelivery = childControl.poll().orElse(null);
                                 if (controlDelivery != null) controlNotice = controlDelivery.notice();
                             }
@@ -13619,8 +13641,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 envelope = continuationMailbox.tryRead().orElse(null);
                                 // A pending hot upgrade freezes admission of new user mail
                                 // (spec ch. 27 rule 10); generation N keeps draining.
-                                if (envelope == null && !sourceReceiveSuspended
-                                        && pendingUpgrade == null) {
+                                if (envelope == null && canDispatchDataLocked()) {
                                     envelope = mailbox.tryRead().orElse(null);
                                 }
                                 if (envelope == null && pendingUpgrade != null
@@ -13734,18 +13755,7 @@ public final class ActorRuntime implements AutoCloseable {
                                     activeEnvelope.sequence(),
                                     (M) activeEnvelope.value());
                             synchronized (lifecycleLock) {
-                                if (activeReceivePermit != null) {
-                                    throw new IllegalStateException(
-                                            "actor receive permit retained across fresh DATA dispatch");
-                                }
-                                ActorReceiveAdmission.Permit permit =
-                                        receiveAdmission.tryEnter(ref.generation());
-                                if (permit == null) {
-                                    throw new IllegalStateException(
-                                            "actor receive admission exhausted during DATA dispatch");
-                                }
-                                activeReceivePermit = permit;
-                                activeMail = mail;
+                                receives.enter(mail.sequence(), mail, receiveAdmission, ref.generation());
                             }
                             // Each admitted receive invocation gets its own logical stack
                             // (spec ch. 25): its quota does not depend on the carrier, and
@@ -13813,13 +13823,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 SemanticTraceBuffer.finish(actorTurnSpan, 0, actorTurnFailed);
                                 if (installMailTrace) TaskContext.install(previousMailTask);
                                 synchronized (lifecycleLock) {
-                                    if (!sourceReceiveSuspended) {
-                                        // A completed DATA receive still owns its logical
-                                        // permit until markMessageProcessed has settled
-                                        // the drain/observer accounting below. On failure,
-                                        // hold the permit until fail-stop retirement.
-                                        activeMail = null;
-                                    }
+                                    receives.returned(mail.sequence());
                                 }
                                 receiveStack.close();
                             }
@@ -13842,14 +13846,18 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                     // A source receive that suspended is not processed until
                     // its continuation completes; the continuation marks it.
-                    if (!envelope.isContinuation() && !sourceReceiveSuspended) {
+                    boolean synchronousData;
+                    synchronized (lifecycleLock) {
+                        synchronousData = !envelope.isContinuation() && !receives.parked(envelope.sequence());
+                    }
+                    if (synchronousData) {
                         markMessageProcessed(envelope.sequence());
                         synchronized (lifecycleLock) {
                             // Exactly as on suspended Future completion: release
                             // DATA admission only after successful accounting and
                             // all synchronous drain notifications. An exception
                             // leaves this permit owned by fail-stop cleanup.
-                            completeReceivePermitLocked();
+                            receives.retire(envelope.sequence());
                         }
                     }
                     processed++;
@@ -13904,34 +13912,6 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        /**
-         * Successful DATA completion must retire exactly one LIVE receive.
-         * Never treat an absent/already-retired permit as success: doing so
-         * could admit overlapping serial receives or silently conceal a stale
-         * continuation replay. Actor finalization uses the distinct optional
-         * cleanup release below, only after physical quiescence.
-         * Caller holds lifecycleLock.
-         */
-        private void completeReceivePermitLocked() {
-            if (activeReceivePermit == null || activeReceivePermit.isRetired()) {
-                throw new IllegalStateException(
-                        "actor receive completed without a live admission permit for "
-                                + ref.id());
-            }
-            releaseReceivePermitLocked();
-        }
-
-        /**
-         * Lifecycle-monitor-only release. Await/cooperate NEVER returns the
-         * permit: a suspended DATA receive still owns its logical stack.
-         */
-        private void releaseReceivePermitLocked() {
-            if (activeReceivePermit != null) {
-                activeReceivePermit.close();
-                activeReceivePermit = null;
-            }
-        }
-
         private void drainOrdinaryMailboxReservations() {
             synchronized (lifecycleLock) {
                 while (continuationMailbox.drainOne(continuation -> {
@@ -13948,8 +13928,7 @@ public final class ActorRuntime implements AutoCloseable {
             })) {
                 // STOP discards user mail but preserves SourceTask unwind.
             }
-            sourceReceiveSuspended = false;
-            activeMail = null;
+            // STOP retains every frame until physical finalization.
         }
 
         private void drainMailboxReservations() {
@@ -14052,7 +14031,7 @@ public final class ActorRuntime implements AutoCloseable {
                     gracefulTeardownPending = false;
                     gracefulTeardownRevoked = true;
                 } else if (!stopped.get() && codeExecutor != null
-                        && codeActorState != null && !sourceReceiveSuspended) {
+                        && codeActorState != null && !receives.suspended()) {
                     gracefulTeardownPending = true;
                 }
                 // STOP is single-shot. Reentrant supervisor/host requests must
