@@ -8,6 +8,17 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class BangKeywordWhitespaceTest {
+    @Test void lifetimeBindersDoNotTakeArguments() {
+        for (String keyword : List.of("lt!", "lifetime!")) {
+            for (String gap : List.of("", " ", "\t", "\n")) {
+                var error = assertThrows(IllegalArgumentException.class,
+                        () -> new Lexer(keyword + gap + "(line, result);").scan());
+                assertTrue(error.getMessage().contains("E_LIFETIME_CONTEXT"), error::getMessage);
+            }
+            assertDoesNotThrow(() -> new Lexer("fnc f<" + keyword + " a>() {} // lt!(x)").scan());
+        }
+    }
+
     @Test void everyBangKeywordRequiresSeparator() {
         for (String keyword : List.of("trap!", "throw!", "raise!", "panic!", "copy!",
                 "copy!!", "take!", "move!", "borrow!", "share!", "pin!", "drop!", "pipe!",

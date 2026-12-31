@@ -423,6 +423,14 @@ public final class Lexer {
         if (text.equals("fail") && !tokens.isEmpty() && tokens.getLast().type() == RT) {
             throw diagnostic("E_REMOVED_RT_FAIL", "use typed throw! or raise!", current);
         }
+        if ((text.equals("lt") || text.equals("lifetime")) && peek() == '!') {
+            int next = current + 1;
+            while (next < source.length() && " \t\r\n\u000b\f".indexOf(source.charAt(next)) >= 0) next++;
+            if (next < source.length() && source.charAt(next) == '(') {
+                throw diagnostic("E_LIFETIME_CONTEXT",
+                        "declare lt! a in the signature and use lt=a on borrowed types", current + 1);
+            }
+        }
         // Keep contextual bare identifiers and inequality tokens unchanged.
         if (isBangKeyword(text)
                 && peek() == '!' && peekNext() != '='
