@@ -378,6 +378,18 @@ public final class ActorReceiverBinder {
     private static void validateHookShape(
             Ast.ExternalActorMethodDecl method, Ast.Decl target) {
         String name = method.name();
+        // Constructed or cached ASTs must not bypass parser-only checks.
+        Set<String> argumentNames = new LinkedHashSet<>();
+        for (Ast.Param parameter : method.parameters()) {
+            if (parameter.type() == null || parameter.name() == null
+                    || parameter.name().isBlank() || parameter.structural()
+                    || parameter.name().equals(method.receiverName())
+                    || !argumentNames.add(parameter.name())) {
+                throw new IllegalArgumentException(
+                        "external actor method has invalid, duplicate, structural "
+                                + "or receiver-shadowing value parameters");
+            }
+        }
         if (Set.of("on_panic", "on_throw", "on_throws", "on_raise",
                 "on_recover", "handle_state", "on_stop", "on_restart").contains(name)) {
             throw new IllegalArgumentException(
@@ -419,13 +431,14 @@ public final class ActorReceiverBinder {
             // One immutable/sendable ActorMail<T> is carried by mailbox
             // ingress. Borrowed or closed structural payloads do not cross
             // into the actor as raw aliases or forgable message authority.
+            Ast.Param mailbox = method.parameters().size() == 1
+                    ? method.parameters().getFirst() : null;
+            Ast.TypeRef envelope = mailbox == null ? null : mailbox.type();
             if (method.visibility() != Ast.Visibility.PRIVATE
-                    || method.parameters().size() != 1
-                    || !method.parameters().getFirst().type().name().equals("ActorMail")
-                    || method.parameters().getFirst().type().arguments().size() != 1
-                    || method.parameters().getFirst().type().inferArguments()
-                    || method.parameters().getFirst().type().arguments().getFirst().isBorrow()
-                    || method.parameters().getFirst().type().arguments().getFirst().isClosedAggregateType()
+                    || mailbox == null || mailbox.mutable()
+                    || envelope == null || !envelope.name().equals("ActorMail")
+                    || envelope.arguments().size() != 1 || envelope.inferArguments()
+                    || !supportedMailPayloadShape(envelope.arguments().getFirst())
                     || !isVoid(method.returnType())) {
                 throw new IllegalArgumentException(
                         "external receive must be private and accept one "
@@ -440,6 +453,35 @@ public final class ActorReceiverBinder {
                                 + "' must be private, zero-argument and return void");
             }
         }
+    }
+
+    /**
+     * Static shape screening only, not nominal sendability or a runtime permit.
+     * Count occurrences (including shared subtrees), and reserve traversal
+     * budget before enqueueing children so both width and depth are bounded.
+     */
+    private static boolean supportedMailPayloadShape(Ast.TypeRef payload) {
+        if (payload == null) return false;
+        final int maxNodes = 256;
+        java.util.ArrayDeque<Ast.TypeRef> pending = new java.util.ArrayDeque<>();
+        pending.push(payload);
+        int scheduled = 1;
+        while (!pending.isEmpty()) {
+            Ast.TypeRef type = pending.pop();
+            if (type.inferArguments() || type.isBorrow() || type.isClosedAggregateType()
+                    || type.name() == null || type.name().isBlank()
+                    || type.name().startsWith("$") || type.name().equals("void")
+                    || type.name().equals("Fnc")) {
+                return false;
+            }
+            if (type.arguments().size() > maxNodes - scheduled) return false;
+            scheduled += type.arguments().size();
+            for (Ast.TypeRef inner : type.arguments()) {
+                if (inner == null) return false;
+                pending.push(inner);
+            }
+        }
+        return true;
     }
 
     private static boolean isVoid(Ast.TypeRef type) {
