@@ -124,7 +124,8 @@ public final class CoreLibrarySources {
             throw new IllegalArgumentException("core-library import must name a module");
         }
 
-        String[] segments = raw.split("/");
+        // Preserve empty trailing segments so malformed aliases cannot acquire a bundled identity.
+        String[] segments = raw.split("/", -1);
         if (segments.length > MAX_MODULE_SEGMENTS) {
             throw new IllegalArgumentException("Oreslang core-library import nesting is too deep");
         }
