@@ -5,11 +5,11 @@ Standard-library I/O is awaitable by default and returns native Oreslang
 actor/root execution carrier. Completion resumes through the owning scheduler;
 I/O workers never execute guest callbacks.
 
-Do not add `*_async` spellings. The unsuffixed API is the canonical awaitable
-surface. When an API intentionally exposes an implementation backed by
-synchronous/blocking host I/O, use an explicit `*_blocking` suffix, but it must
-still return a `Future<T>` and callers still use `await`. This suffix describes
-the host I/O strategy; it never grants permission to block an actor carrier.
+Every compiler must use nonblocking I/O at the system boundary. Awaiting
+an operation only describes how the caller suspends. A blocking syscall on
+a worker still violates this requirement and can exhaust a bounded pool.
+The unsuffixed API is canonical. Keep existing `*_blocking` compatibility
+aliases awaitable and route them through the same NIO path.
 
 | API | Awaited result |
 | --- | --- |
@@ -39,39 +39,42 @@ pub async routine main(): void {
 }
 ```
 
-Grant the same filesystem/network permissions required by the underlying host operation.
-For the migrated dual-surface APIs, `*_blocking` is an explicit awaitable alias
-for callers that want to document that the current backend uses blocking host I/O.
-The old `*_async` aliases are intentionally not part of the canonical API.
-Actor-local capabilities are checked before submission. Canonical path resolution,
-resource permission checks, DNS/connect, file operations and blocking client HTTP
-work execute off the actor carrier. Only immutable argument values are captured.
-HTTP redirects remain disabled so a response cannot bypass the destination grant.
-Failures retain their cause and a bounded `native:io` boundary annotation.
+## Guest TCP
 
-## Execution and lifecycle
+On the JVM, the VM-owned NIO2 group handles connect, read and write.
+The TCP aliases ending in `_blocking` use the same path. The caller must have
+network authority for the requested endpoint and the selected numeric address.
+Only numeric IP literals are supported until a nonblocking DNS resolver is
+available. A hostname fails before opening a channel. Untrusted actors cannot
+open a direct connection.
 
-Each context owns a virtual-thread executor with a hard maximum of 128 in-flight
-standard-library operations. Submission above that bound returns a failed future;
-there is no unbounded backlog or caller-runs fallback. Socket close has 16
-separately reserved in-flight control slots, so saturated reads cannot consume
-all admission needed to close their sockets. These are executor admission
-counters, not additional actor channels. One future is created per
-operation, not one channel. Await uses the actor's existing continuation transport.
+Each context admits up to 128 concurrent TCP operations by default. Each
+connection admits one read and one write at a time. Connect has a 15 second
+deadline. Lines and individual writes are limited to 1 MiB of UTF-8. Reads
+recognize LF, CR and CRLF and return the final unterminated line before EOF.
+Partial writes continue until the bytes have been accepted by the channel.
+This does not acknowledge processing by the peer.
 
-This is **non-blocking for guest execution**. The portable implementation offloads
-blocking host filesystem, TCP and HTTP client calls; it does not promise kernel
-asynchronous filesystem I/O or zero blocked OS threads. HTTP client connections
-are currently per call and closed after completion. No throughput improvement is
-claimed for tiny cached files.
+Canceling an outstanding operation revokes the socket, including the other
+direction. Closing a socket needs no free data slot. Explicitly close sockets
+when finished. Shutdown also closes outstanding channels. A canceled Future
+cannot free a physical loan before the completion callback and terminal
+notifications drain.
 
-Cancellation of an individual I/O future is declined (`cancel` returns false):
-filesystem writes cannot safely promise rollback. Ending an actor does not undo
-an already submitted operation. Context closure stops new admission, interrupts
-workers, closes tracked sockets and settles pending futures. A filesystem syscall
-that ignores interruption may still finish after context closure. Await outstanding
-writes when their completion matters; closing a socket interrupts its pending read.
-Close TCP sockets explicitly when finished; context shutdown is a fallback.
+For connections opened by an actor, the runtime owns a cancellation hook
+for the entire channel lifetime. Stopping that actor revokes the channel
+even between operations or after a Task has detached from a pending read.
+The hook also keeps an open connection visible to upgrade quiescence checks.
+Explicit close releases it. A failed revoker prevents clean retirement.
+Connections opened outside an actor retain context ownership.
+
+## Remaining JVM gaps
+
+The legacy filesystem and HTTP client implementations still use synchronous
+host operations on workers. These paths do not meet the nonblocking requirement.
+File operations still need lexical and canonical permission checks. HTTP
+redirects remain disabled. Cancellation cannot promise rollback of a file
+write or any bytes already delivered to a peer.
 
 The server-side HTTP API already returns futures for accept, body reads, response
 writes and graceful shutdown. Listener setup and synchronous abort/close control
@@ -87,7 +90,43 @@ withholds its response until a second actor runs on the **same single actor
 carrier**, proving that the first actor's pending read does not occupy that carrier.
 EOF, errors and future results travel through normal continuation lowering.
 
-Run `mvn -Dtest=AsyncNativeIoTest test` with JDK 25.
+The worker exhaustion regression holds 40 reads open and requires the 41st
+connection to send a marker before any replies are released. It checks each
+guest result. `NioLineSocketTest` also covers cancellation, shutdown, split
+CRLF, UTF-8, buffered lines, concurrent read refusal and authorization.
+
+`ActorIoPressureTest` uses one shared carrier. Forty Atto actors start real
+TCP reads and fill their four-slot mailboxes. The loopback peers remain
+silent until all of these checks pass.
+
+* A fresh guest connects and sends a marker within five seconds. The VM
+  may create at most two completion threads over the entire test and must
+  never start a legacy data worker. The separate loopback peer runs in the
+  test host's asynchronous channel group.
+* 2,048 independent guest counters reply once each over 32 batches.
+  Each batch also crashes a supervised guest and validates the first
+  result from its replacement.
+* A blocked reader is cancelled through its full mailbox. Its peer sees
+  EOF and its outstanding native operation count reaches zero. The new
+  reader connects and receives only its own message.
+* The next worker crash exhausts the restart budget. The replacement
+  reader's peer sees EOF and an independent counter advances again.
+
+The host then sends distinct replies in reverse order to the other 39
+readers. Each must route correctly and retire. Finally, a guest ends with
+an idle connected socket and its peer must see EOF. The test failed on the
+original stalled read. Binding only pending operations still left the idle
+connection open. Run with `mvn -Dores.runtime.carriers=native -Dtest=ActorIoPressureTest test`.
+The same sibling also handles 50 warm-up requests and 500 timed replies
+in each phase, before, during and after the stall. The fixed phase order
+includes JVM warm-up effects. Use these timings to check progress and
+inspect the tail, not to infer a causal speedup from stalled I/O.
+The reported batch interval starts at the crash trigger and includes 64
+neighbor replies and replacement validation. It is a diagnostic, with
+no latency pass threshold.
+
+Run `mvn -Dtest=AsyncNativeIoTest,NioLineSocketTest,NativeIoPinnedTcpAuthorizationTest test`
+with JDK 25.
 
 ## Awaitable blocking-backed directory operations (Oreslang stack CLI)
 

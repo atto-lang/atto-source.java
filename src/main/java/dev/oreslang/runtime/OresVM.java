@@ -119,6 +119,7 @@ public final class OresVM implements AutoCloseable {
      */
     private final Object nioCompletionLock = new Object();
     private java.nio.channels.AsynchronousChannelGroup nioCompletionGroup;
+    private final AtomicInteger nioCompletionThreadsCreated = new AtomicInteger();
     private static final int DEFAULT_NIO_COMPLETION_THREADS = 2;
     private static final int MAX_NIO_COMPLETION_THREADS = 64;
     private final Set<VmNioTcpListener> nioTcpListeners =
@@ -422,10 +423,9 @@ public final class OresVM implements AutoCloseable {
             if (nioCompletionGroup == null) {
                 int threads = configuredNioCompletionThreads(
                         System.getProperty("ores.runtime.nio.completion-threads"));
-                AtomicInteger completionId = new AtomicInteger();
                 ThreadFactory completionFactory = runnable -> Thread.ofPlatform()
                         .daemon(true)
-                        .name("ores-nio-completion-" + completionId.getAndIncrement())
+                        .name("ores-nio-completion-" + nioCompletionThreadsCreated.getAndIncrement())
                         .unstarted(() -> runAsNioWorker(runnable));
                 nioCompletionGroup = java.nio.channels.AsynchronousChannelGroup
                         .withFixedThreadPool(threads, completionFactory);
@@ -451,6 +451,9 @@ public final class OresVM implements AutoCloseable {
         }
         return requested;
     }
+
+    /** Counts every creation including replacements, an upper bound on peak live workers. */
+    int nioCompletionThreadsCreated() { return nioCompletionThreadsCreated.get(); }
 
     /** True once the completion group exists and has not terminated (tests). */
     boolean nioCompletionGroupLive() {

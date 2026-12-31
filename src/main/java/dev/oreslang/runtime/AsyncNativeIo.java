@@ -80,6 +80,7 @@ public final class AsyncNativeIo implements AutoCloseable {
     private final ThreadLocal<Boolean> executingWorker =
             ThreadLocal.withInitial(() -> false);
     private final int capacity;
+    private int pendingTcp;
     private volatile boolean closed;
     private boolean resourcesRetired;
     /** Guarded by shutdownLock; resource.close() may itself call this.close(). */
@@ -171,6 +172,36 @@ public final class AsyncNativeIo implements AutoCloseable {
         return new IoLoan(state, new IoLoanIdentity(
                 state.generation, generation, actorId));
     }
+
+    /** NIO callbacks hold the same incarnation and resource fences as worker I/O.
+     * Release only after the kernel callback and terminal notifications drain. */
+    Runnable borrowTcp(java.nio.channels.AsynchronousSocketChannel channel) {
+        ActorRuntime runtime = physicalReceiptRuntime;
+        Consumer<Throwable> receipt = runtime != null && ActorRuntime.currentActorRuntime() == runtime
+                ? runtime.enrollCurrentNativePhysicalOperation() : null;
+        final IoLoan loan;
+        try {
+            synchronized (this) {
+                if (pendingTcp >= capacity) throw new RejectedExecutionException("TCP admission capacity exhausted");
+                loan = borrow(channel);
+                pendingTcp++;
+            }
+        } catch (RuntimeException | Error denied) {
+            finishActorReceipt(receipt);
+            throw denied;
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (!released.compareAndSet(false, true)) {
+                throw new IllegalStateException("duplicate TCP completion receipt");
+            }
+            synchronized (this) { pendingTcp--; }
+            try { loan.close(); }
+            finally { finishActorReceipt(receipt); }
+        };
+    }
+
+    int peakDataWorkers() { return workers.getLargestPoolSize(); }
 
     int outstandingActorOperations(ActorRuntime.ActorId id) {
         // Called under ActorCell.lifecycleLock. NEVER acquire the AsyncNativeIo
@@ -650,13 +681,15 @@ public final class AsyncNativeIo implements AutoCloseable {
                 if (first) {
                     for (AutoCloseable resource : resources) {
                         if (resource instanceof java.net.Socket
-                                || resource instanceof java.net.ServerSocket) {
+                                || resource instanceof java.net.ServerSocket
+                                || resource instanceof java.nio.channels.AsynchronousSocketChannel) {
                             transportWakeups.add(resource);
                         }
                     }
                     for (AutoCloseable resource : deferredUnregister) {
                         if (resource instanceof java.net.Socket
-                                || resource instanceof java.net.ServerSocket) {
+                                || resource instanceof java.net.ServerSocket
+                                || resource instanceof java.nio.channels.AsynchronousSocketChannel) {
                             transportWakeups.add(resource);
                         }
                     }
