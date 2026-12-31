@@ -174,7 +174,7 @@ public final class LinkedScalarGuestC {
                 } else if(terminal instanceof Ast.IfStmt conditional && conditional.branches().size()==1) {
                     var arm=conditional.branches().getFirst();
                     if(!(arm.condition() instanceof Ast.BinaryExpr test))throw deny("signed comparison required");
-                    var compare=switch(test.operator()) {
+                    var compare=switch(test.valueOperator()) {
                         case "eq" -> LinkedScalarMir.Compare.EQ;
                         case "neq" -> LinkedScalarMir.Compare.NE;
                         case "<" -> LinkedScalarMir.Compare.LT;

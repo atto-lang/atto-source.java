@@ -83,7 +83,7 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = 4f2eb40f816cd947fd25b1d39d78714c8dbd78c6
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245
           test "$(git hash-object docs/ALLOCATION_DOMAINS.md)" = 2683407a7c8cc6fe9b41ad235792ef569bff425b
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = cc18823d49ad55d128145465ef3bd7130d5ead7d
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = 8d0e8102781d8979a5a9d96215fb26cb43c28757
           test "$(git hash-object src/test/java/dev/oreslang/CopyPolicyCompilerTest.java)" = 019e30e0f527e8c96b2e9e3263305ded0216c0f2
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorLocalHeapCorrespondenceTest.java)" = 96dce1c4af1d3de73f366a45ad998f745c5b4780
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorNativeRegionCopyTest.java)" = 67c6292a42ccb1bf91c7a936170ac1808579c6d1

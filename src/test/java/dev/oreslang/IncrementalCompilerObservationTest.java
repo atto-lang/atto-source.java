@@ -33,7 +33,7 @@ final class IncrementalCompilerObservationTest {
         assertThrows(UnsupportedOperationException.class, () -> two.strict().clear());
         assertThrows(UnsupportedOperationException.class, () -> two.legacy().get(ID).dependencies().add("bogus"));
         assertThrows(IllegalArgumentException.class, () -> c.compileStrictAtto(
-                Map.of(ID, "pub fnc main(): bool { return 7 == 7; }")));
+                Map.of(ID, "pub fnc main(): bool { return 7 eq 7.0; }")));
         assertSame(two, c.observeCache());
         c.compileStrictAtto(Map.of());
         var three = c.observeCache();

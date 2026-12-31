@@ -80,7 +80,7 @@ public final class AttoIndexCfgV1 {
             if(depth>128) throw bad("loop expression depth");
             if(e instanceof Ast.LiteralExpr || e instanceof Ast.NameExpr) return;
             if(e instanceof Ast.BinaryExpr x) {
-                if(!Set.of("+","-","*","/","eq","neq","<","<=",">",">=").contains(x.operator()))
+                if(!Set.of("+","-","*","/","eq","neq","<","<=",">",">=").contains(x.valueOperator()))
                     throw bad("loop binary operator");
                 loopExpression(x.left(),depth+1);loopExpression(x.right(),depth+1);return;
             }
@@ -193,7 +193,7 @@ public final class AttoIndexCfgV1 {
                 current=join; return v;
             }
             if(e instanceof Ast.BinaryExpr b) {
-                String opcode=switch(b.operator()) {
+                String opcode=switch(b.valueOperator()) {
                     case "+" -> "CheckedAdd";
                     case "-" -> "CheckedSubtract";
                     case "*" -> "CheckedMultiply";

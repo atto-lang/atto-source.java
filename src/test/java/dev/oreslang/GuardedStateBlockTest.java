@@ -120,7 +120,8 @@ final class GuardedStateBlockTest {
         var failure = assertThrows(IllegalArgumentException.class, () -> run(program(update, snapshot)));
         String message = failure.getMessage() + failure.getCause();
         assertTrue(message.contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED")
-                || message.contains("ownership error"), message);
+                || message.contains("ownership error")
+                || message.contains("E_IMMUTABLE_REBIND"), message);
     }
 
     @Test

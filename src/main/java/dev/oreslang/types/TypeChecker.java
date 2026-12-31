@@ -5805,12 +5805,9 @@ public final class TypeChecker {
                     yield Primitive.INT;
                 }
                 case "eq", "neq", "==", "!=" -> {
-                    // Revalidate the typed AST: future macro/annotation expansion
-                    // must not synthesize a legacy operator past lexical admission.
-                    if (strictAttoEquality
-                            && (binary.operator().equals("==") || binary.operator().equals("!="))) {
-                        throw new IllegalArgumentException(
-                                "ATTO_STRICT_INVALID_EQUALITY_TOKEN: use eq / neq / !eq");
+                    if (binary.operator().equals("==") || binary.operator().equals("!=")) {
+                        requireKnownIdentity(left, binary.operator());
+                        requireKnownIdentity(right, binary.operator());
                     }
                     requireEqualityComparable(left, right);
                     if (strictAttoEquality && Types.isNumeric(deref(left))
@@ -16590,6 +16587,19 @@ public final class TypeChecker {
         if (typesMayOverlap(a, b) || assignable(a, b) || assignable(b, a)) return;
         throw new IllegalArgumentException(
                 "equality operands have disjoint value domains: " + left + " and " + right);
+    }
+
+    /** `==` means identity for a class and value for a scalar, so a bare T decides neither. */
+    private void requireKnownIdentity(Type type, String operator) {
+        Type value = deref(type);
+        boolean generic = value instanceof Generic
+                || value instanceof Union union && union.options().stream()
+                        .anyMatch(option -> deref(option) instanceof Generic);
+        if (generic) {
+            throw new IllegalArgumentException("E_GENERIC_IDENTITY: '" + operator + "' on generic type "
+                    + value + " would compare identity for a class and value for a scalar; use '"
+                    + (operator.equals("==") ? "eq" : "neq") + "'");
+        }
     }
 
     private void requireIdentityBearing(Type type, String where) {

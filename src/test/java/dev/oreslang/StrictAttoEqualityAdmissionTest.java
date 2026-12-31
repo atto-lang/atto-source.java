@@ -28,15 +28,15 @@ final class StrictAttoEqualityAdmissionTest {
         assertNotNull(checked);
         assertDoesNotThrow(() -> OresCompiler.compileForBuildStrictAtto(
                 VALID, BuildOptions.executable()));
-        for (String op : new String[]{"neq", "!eq"}) {
+        for (String op : new String[]{"neq", "!eq", "==", "!="}) {
             String src = "pub fnc main(): bool { return 7 " + op + " 8; }";
             assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(src), op);
         }
     }
 
     @Test
-    void rejectsCAndErlangEqualityOperatorsWithoutBreakingLegacyParser() {
-        for (String op : new String[]{"==", "!=", "=:=", "=/=", "/="}) {
+    void rejectsErlangEqualityOperatorsInBothProfiles() {
+        for (String op : new String[]{"=:=", "=/=", "/="}) {
             String src = "pub fnc main(): bool { return 7 " + op + " 7; }";
             assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(src), op);
@@ -50,7 +50,7 @@ final class StrictAttoEqualityAdmissionTest {
 
     @Test
     void strictEqualityRequiresExactlyCompatibleNumericTypes() {
-        for (String op : new String[]{"eq", "neq", "!eq"}) {
+        for (String op : new String[]{"eq", "neq", "!eq", "==", "!="}) {
             String expr = "pub fnc main(): bool { return 7 " + op + " 7.0; }";
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(expr), op);
@@ -89,7 +89,7 @@ final class StrictAttoEqualityAdmissionTest {
     @Test
     void templateInterpolationFailsClosedUntilItPropagatesStrictProfile() {
         // A template may contain a reparsed expression. Reject even benign
-        // templates rather than accepting a hidden legacy == or != path.
+        // templates rather than accepting an expression outside the strict checks.
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheckStrictAtto("""
                         pub fnc main(): bool {

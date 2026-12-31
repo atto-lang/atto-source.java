@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class EqualityIdentityOperatorTest {
     @Test
-    void equalityAndIdentityWordsAreReservedOperatorsAndAliasesNormalize() {
+    void equalityAndIdentityOperatorsStayDistinctThroughParsing() {
         var tokens = new Lexer("eq neq is").scan();
         assertEquals(Token.Type.EQ, tokens.get(0).type());
         assertEquals(Token.Type.NEQ, tokens.get(1).type());
@@ -48,8 +48,8 @@ final class EqualityIdentityOperatorTest {
         assertEquals("eq", binary("left eq right").operator());
         assertEquals("neq", binary("left neq right").operator());
         assertEquals("neq", binary("left !eq right").operator());
-        assertEquals("eq", binary("left == right").operator());
-        assertEquals("neq", binary("left != right").operator());
+        assertEquals("==", binary("left == right").operator());
+        assertEquals("!=", binary("left != right").operator());
         assertEquals("is", binary("left is right").operator());
 
         Ast.Expr negated = new Parser(new Lexer("!(left eq right)").scan()).parseExpression();
@@ -164,7 +164,7 @@ final class EqualityIdentityOperatorTest {
                 """;
 
         assertEquals(
-                List.of("true", "false", "true", "false", "true", "true", "false"),
+                List.of("true", "true", "true", "false", "true", "true", "false"),
                 run(program, "identity.ores"));
     }
 

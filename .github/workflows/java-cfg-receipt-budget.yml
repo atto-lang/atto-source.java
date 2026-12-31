@@ -34,7 +34,7 @@ jobs:
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java)" = 18e9ef498673f0002cc158fe5c9cb657201cd017
           test "$(git hash-object verification/AttoIndexCfgReceiptBudgetOracle.java)" = c49d1a067380c096201f22b82429e8e478744e50
           test "$(git hash-object verification/formal/quoted-unit-prefix.smt2)" = a63f40030295e89d00e21b5d6a5edaf9dd52afd3
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = c2c7c493f2d8c40b916965998e4cc613229cef82
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = 7499667594a1fc921e42beef2d72ab98b5817e2a
           test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 12122ee90ac11d71a1babd56e2ab10028a0de821
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java)" = 100341e582c061541fef4dac9a253d42f03fc584
           javac -version

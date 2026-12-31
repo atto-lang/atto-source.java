@@ -290,7 +290,7 @@ public final class DirectTupleNativeAotV1 {
                     return scalar(BOOL,out);
                 }
                 if (e instanceof Ast.BinaryExpr b) {
-                    // Parser normalizes both historical and strict equality spellings.
+                    // Both spellings mean the same on the scalars admitted here.
                     String operator=switch(b.operator()) {
                         case "eq" -> "=="; case "neq" -> "!="; default -> b.operator();
                     };

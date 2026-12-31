@@ -51,7 +51,7 @@ final class StrictImportCacheLifecycleTest {
     @Test
     void overlappingStrictAndLegacyTransactionsKeepIndependentCommittedGraphs() throws Exception {
         var compiler = new IncrementalCompiler();
-        var legacy = Map.of(A, "pub fnc answer(): bool { return 7 == 7; }",
+        var legacy = Map.of(A, "pub fnc answer(): bool { return 7 eq 7.0; }",
                 B, GRAPH.get(B), C, GRAPH.get(C));
         var strictInitial = compiler.compileStrictAtto(GRAPH);
         var legacyInitial = compiler.compile(legacy);
@@ -63,7 +63,7 @@ final class StrictImportCacheLifecycleTest {
                     var failure = assertThrows(SourceUnitDiagnosticException.class,
                             () -> compiler.compileStrictAtto(legacy));
                     assertEquals(A, failure.unitId());
-                    assertTrue(failure.detail().contains("ATTO_STRICT_INVALID_EQUALITY_TOKEN"),
+                    assertTrue(failure.detail().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
                             failure::getMessage);
                     var current = compiler.compileStrictAtto(GRAPH);
                     assertEquals(Set.of(A,B,C), current.reusedUnits());
