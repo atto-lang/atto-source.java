@@ -93,6 +93,41 @@ public final class SharedUntrustedIsolatePool implements AutoCloseable {
         }
     }
 
+    static boolean isVmFatalRetirementFailure(Throwable failure) {
+        return failure instanceof VirtualMachineError
+                || failure instanceof ThreadDeath
+                || failure instanceof LinkageError;
+    }
+
+    static Throwable mergeRetirementFailure(Throwable current, Throwable next) {
+        Objects.requireNonNull(next, "next");
+        if (current == null || current == next) return current == null ? next : current;
+        if (isVmFatalRetirementFailure(next) && !isVmFatalRetirementFailure(current)) {
+            next.addSuppressed(current);
+            return next;
+        }
+        current.addSuppressed(next);
+        return current;
+    }
+
+    static RuntimeException sanitizeGroupRetirementFailure(Throwable failure) {
+        // Do not accidentally convert process-fatal JVM/Linkage failure into
+        // a retryable ordinary exception while closing an untrusted Context.
+        if (isVmFatalRetirementFailure(failure)) {
+            if (failure instanceof Error fatal) throw fatal;
+        }
+        // Keep guest/native error messages and causes out of the trusted
+        // caller; the confirmed-close fence must still report failure.
+        return new IllegalStateException("untrusted group retirement failed");
+    }
+
+    static void rethrowRetirementFailure(Throwable failure) {
+        if (failure == null) return;
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        if (failure instanceof Error error) throw error;
+        throw new IllegalStateException("unexpected checked untrusted-isolate retirement failure", failure);
+    }
+
     /** Create a long-lived group using the separate cumulative CPU budget. */
     public Group createGroup() {
         return createGroup(IsolatePolicy.untrustedActorGroup());
@@ -132,7 +167,24 @@ public final class SharedUntrustedIsolatePool implements AutoCloseable {
     public final class Group implements AutoCloseable {
         private final Context context;
         private volatile boolean groupClosed;
-        private Group(Context context) { this.context = context; }
+        // Exactly-once close task: contenders cannot return a false success
+        // while another thread still executes Context.close(true).
+        private final VerifiedCloseFence closeFence;
+        private Group(Context context) {
+            this.context = context;
+            this.closeFence = new VerifiedCloseFence(() -> {
+                try {
+                    this.context.close(true);
+                    // Only a verified Context.close may release group capacity.
+                    synchronized (SharedUntrustedIsolatePool.this) {
+                        groups.remove(this);
+                    }
+                } catch (RuntimeException | Error error) {
+                    // Preserve VM-fatal identity, redact ordinary guest detail.
+                    throw sanitizeGroupRetirementFailure(error);
+                }
+            });
+        }
 
         /** Host adapter entrypoint; actual actor routing must be supplied separately. */
         public synchronized Context contextForSupervisor() {
@@ -142,48 +194,54 @@ public final class SharedUntrustedIsolatePool implements AutoCloseable {
 
         @Override
         public void close() {
-            synchronized (SharedUntrustedIsolatePool.this) {
-                if (groupClosed) return;
-                groupClosed = true;
-            }
-            // Do not take the group monitor: a currently executing guest call
-            // holds it. Context.close(true) must be able to interrupt that call.
-            // Keep the group counted until physical context close finishes.
-            context.close(true);
-            // Only a confirmed close can release group capacity. If close
-            // failed, retain the exhausted slot until pool retirement.
-            synchronized (SharedUntrustedIsolatePool.this) {
-                groups.remove(this);
-            }
+            // Fence admission immediately, without acquiring the execution
+            // monitor held by a possibly stuck guest. FutureTask serializes
+            // closing; every concurrent caller awaits the same completion.
+            groupClosed = true;
+            closeFence.awaitConfirmedClose("untrusted Context");
         }
     }
 
+    private final VerifiedCloseFence engineCloseFence =
+            new VerifiedCloseFence(this::retirePhysicalIsolate);
+
     @Override
     public void close() {
+        // An independent contender cannot report successful pool retirement
+        // while the first caller is still closing guest Contexts/Engine.
+        synchronized (this) { closed = true; }
+        engineCloseFence.awaitConfirmedClose("shared untrusted Engine");
+    }
+
+    private void retirePhysicalIsolate() {
         Set<Group> snapshot;
-        synchronized (this) {
-            if (closed) return;
-            closed = true;
-            snapshot = Set.copyOf(groups);
-        }
-        RuntimeException failure = null;
+        synchronized (this) { snapshot = Set.copyOf(groups); }
+        Throwable failure = null;
         for (Group group : snapshot) {
             try {
                 group.close();
-            } catch (RuntimeException error) {
-                if (failure == null) failure = error;
-                else failure.addSuppressed(error);
+            } catch (RuntimeException | Error error) {
+                failure = mergeRetirementFailure(failure, error);
             }
         }
         try {
             engine.close(true);
-            // A failed close may leave a live native isolate behind; keep the
-            // slot fenced in that case rather than admitting a second one.
-            ISOLATE_SLOT.set(false);
-        } catch (RuntimeException error) {
-            if (failure == null) failure = error;
-            else failure.addSuppressed(error);
+        } catch (RuntimeException | Error error) {
+            // Preserve the VM-fatal identity when Engine teardown itself
+            // fails, even if an earlier Context close already reported an
+            // ordinary retryable failure.
+            failure = mergeRetirementFailure(
+                    failure,
+                    isVmFatalRetirementFailure(error)
+                            ? error
+                            : new IllegalStateException(
+                                    "untrusted Engine close could not be confirmed"));
         }
-        if (failure != null) throw failure;
+        // A successful Engine.close alone is not sufficient: one failed
+        // Context close leaves its native/guest lifetime unproven. The
+        // process-global slot must remain denied until ALL close fences
+        // were confirmed, otherwise a second isolate can be admitted.
+        rethrowRetirementFailure(failure);
+        ISOLATE_SLOT.set(false);
     }
 }
