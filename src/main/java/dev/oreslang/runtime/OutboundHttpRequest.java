@@ -580,8 +580,19 @@ public final class OutboundHttpRequest {
         ProxyOutboundLoopback.validateTarget(
                 target, method.equals("POST") ? "GET" : method);
         String endpoint = "127.0.0.1:" + target.getPort();
-        context.requirePermission(
-                RuntimePermissions.Permission.NET, endpoint, "http.request");
+        // Without the network capability the whole operation is forbidden, and
+        // that stays terminal. An endpoint outside the grant is the ordinary
+        // PermissionError of atto-spec hosted-async-http-fs-v1.md: refused
+        // before any lookup or socket, and visible to `trap! await`.
+        context.requireCapability(
+                RuntimePermissions.Permission.NET.capability(), "http.request");
+        try {
+            context.requirePermission(
+                    RuntimePermissions.Permission.NET, endpoint, "http.request");
+        } catch (SecurityException denied) {
+            return OresFuture.failed(new IOException(
+                    "PermissionError: http.request is not granted " + endpoint));
+        }
 
         // Resolve permissions before copying up to 1 MiB of guest-owned
         // memory. Unauthorized requests must not incur body traversal or
@@ -615,6 +626,13 @@ public final class OutboundHttpRequest {
         final java.util.concurrent.atomic.AtomicInteger observedStatus =
                 clientSpan == null ? null : new java.util.concurrent.atomic.AtomicInteger();
 
+        // Elapsed time starts here, so it includes waiting for a worker and
+        // for a pooled connection.
+        final OutboundHttpPools.Pool pool = context.outboundHttpPools().admit(target);
+        final long deadlineNanos = PinnedHttpTransport.deadlineAfter(pool == null
+                ? context.outboundHttpPolicy().limits().overallTimeout()
+                : java.time.Duration.ofNanos(pool.timeoutNanos));
+
         Owner owner = Owner.capture(context);
         Revocation revocation = new Revocation(context);
         OresFuture<Response> exposed = new OresFuture<>(revocation::cancel);
@@ -641,7 +659,9 @@ public final class OutboundHttpRequest {
                             revocation,
                             exposed,
                             lifetime,
-                            observedStatus);
+                            observedStatus,
+                            pool,
+                            deadlineNanos);
                     return null;
                 });
 
@@ -657,7 +677,13 @@ public final class OutboundHttpRequest {
             }
             Throwable cause = OresFuture.unwrap(failure);
             revocation.cancel();
-            if (!exposed.isDone()) settleFailure(exposed, cause);
+            if (!exposed.isDone()) {
+                settleFailure(exposed, cause);
+                // No response was published, so the guest cannot observe a body
+                // lifetime. Its request already reports this failure; a second
+                // one here would fail the owning actor.
+                lifetime.completeFromRuntime(null);
+            }
             if (!lifetime.isDone()) {
                 if (cause instanceof CancellationException
                         && revocation.gracefulCloseRequested()) {
@@ -680,7 +706,9 @@ public final class OutboundHttpRequest {
             Revocation revocation,
             OresFuture<Response> exposed,
             OresFuture<Void> lifetime,
-            java.util.concurrent.atomic.AtomicInteger observedStatus) throws IOException {
+            java.util.concurrent.atomic.AtomicInteger observedStatus,
+            OutboundHttpPools.Pool pool,
+            long deadlineNanos) throws IOException {
         if (revocation.requested()) {
             throw new CancellationException(
                     "http.request revoked before native acquisition");
@@ -692,12 +720,13 @@ public final class OutboundHttpRequest {
                         context.outboundHttpPolicy(),
                         64L * 1024 * 1024,
                         context.outboundHttpBudget(),
-                        context.outboundDnsResolver());
+                        context.outboundDnsResolver()).withPool(pool);
         revocation.trackTransport(transport);
         BodyPipe pipe = null;
         try (transport) {
             PinnedHttpTransport.Response upstream =
-                    transport.request(target, method, headers, requestBody);
+                    transport.request(
+                            target, method, headers, requestBody, deadlineNanos);
             if (observedStatus != null) observedStatus.set(upstream.status());
             try (upstream) {
                 if (revocation.requested()) {

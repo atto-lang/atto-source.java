@@ -1794,7 +1794,7 @@ public final class Parser {
             String alias=aliased?consumeImportAlias("expected namespace alias"):last;
             consume(FROM,"expected 'from' in namespace import");
             Ast.ImportDecl library = parseLibraryNamespace(last, alias);
-            if (library != null) return library;
+            if (library != null) return library == HOSTED_NAMESPACE_IMPORT ? null : library;
             boolean packageSource=check(IDENT)&&"pkg".equals(peek().lexeme());
             if(packageSource)advance();
             String identity=consume(STRING,"expected quoted import source").lexeme();
@@ -1866,7 +1866,7 @@ public final class Parser {
             String alias = match(AS) ? consumeImportAlias("expected namespace alias") : selected;
             consume(FROM, "expected 'from' in namespace import");
             Ast.ImportDecl library = parseLibraryNamespace(selected, alias);
-            if (library != null) return library;
+            if (library != null) return library == HOSTED_NAMESPACE_IMPORT ? null : library;
             boolean packageSelector = check(IDENT) && "pkg".equals(peek().lexeme());
             if (packageSelector) advance();
             String path = consume(STRING, "expected quoted namespace source").lexeme();
@@ -1979,11 +1979,40 @@ public final class Parser {
         }
         String path = libraryPath(name);
         String unit = path.substring(path.lastIndexOf('/') + 1);
+        if (path.equals("atto.std/http") && selected.equals("http")) {
+            // The hosted client and server are built in; there is no unit to link.
+            requireNamespaceOnlyUse(alias, unit);
+            if (hostedNamespaces.putIfAbsent(alias, unit) != null)
+                throw error(previous(), "duplicate local import binding '" + alias + "'");
+            consume(SEMICOLON, "expected ';' after library import");
+            return HOSTED_NAMESPACE_IMPORT;
+        }
         if (!selected.equals(unit))
             throw error(previous(), "library '" + name + "' has no namespace '" + selected + "'");
         consume(SEMICOLON, "expected ';' after library import");
         return new Ast.ImportDecl(Ast.ImportKind.MODULE, List.of(unit), false,
                 alias.equals(unit) ? null : alias, path);
+    }
+
+    /** Marks an import that only names a built-in namespace; never linked. */
+    private static final Ast.ImportDecl HOSTED_NAMESPACE_IMPORT = new Ast.ImportDecl(
+            Ast.ImportKind.ALL, List.of(), true, "$hosted", "$hosted");
+    /** Local alias to built-in namespace, for {@code import namespace http as client from std.http;}. */
+    private final java.util.Map<String, String> hostedNamespaces = new java.util.HashMap<>();
+
+    /**
+     * An alias stands for the built-in namespace in the whole file, so the file
+     * may use that name only as {@code alias.member}. A local or parameter of
+     * the same name would silently change meaning.
+     */
+    private void requireNamespaceOnlyUse(String alias, String unit) {
+        if (alias.equals(unit)) return;
+        for (int at = current; at < tokens.size(); at++) {
+            if (typeAt(at) == IDENT && tokens.get(at).lexeme().equals(alias)
+                    && typeAt(at - 1) != DOT && typeAt(at + 1) != DOT) {
+                throw error(tokens.get(at), "'" + alias + "' already names the imported namespace '" + unit + "'");
+            }
+        }
     }
 
     private String consumeImportAlias(String message) {
@@ -13763,6 +13792,8 @@ public final class Parser {
             return new Ast.TupleExpr(items);
         }
         if (match(IDENT, SHARED, UNTRUSTED)) {
+            String hosted = hostedNamespaces.get(previous().lexeme());
+            if (hosted != null) return new Ast.NameExpr(hosted);
             return new Ast.NameExpr(previous().lexeme());
         }
         if (match(SPAWN)) {

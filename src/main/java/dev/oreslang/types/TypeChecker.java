@@ -11123,6 +11123,20 @@ public final class TypeChecker {
             Type contextual = contextualCallableMemberType(member, fn, env, generics, self);
             if (contextual != null) return contextual;
         }
+        if (expr instanceof Ast.ListExpr list && list.explicitArrayConstructor()
+                && !list.elements().isEmpty()
+                && expected instanceof ListType sequence
+                && sequence.element() instanceof Tuple header
+                && header.kind() == TupleKind.TUPLE
+                && header.elements().stream().allMatch(t -> t == Primitive.STRING)
+                && list.elements().stream().allMatch(item ->
+                        typeOf(item, env, generics, self) instanceof Tuple tuple
+                                && tuple.kind() == TupleKind.TUPLE
+                                && tuple.elements().size() == header.elements().size()
+                                && tuple.elements().stream().allMatch(this::isStringLike))) {
+            // Array.of(Tuple.of("a", "b"), ...) is as fresh as the literal below.
+            return expected;
+        }
         if (expr instanceof Ast.ListExpr list && !list.explicitArrayConstructor()) {
             // A fresh literal can be constructed directly at its expected
             // string-tuple element type. Do not widen existing mutable lists
@@ -12621,6 +12635,10 @@ public final class TypeChecker {
                 case "handler" -> new Function(List.of(Primitive.STRING), new Named("HttpHandler", List.of()));
                 case "listen" -> new Function(List.of(Primitive.STRING, Primitive.INT, Primitive.INT, Primitive.INT, Primitive.INT), server);
                 case "claim" -> new Function(List.of(Primitive.STRING), exchange);
+                case "configure_pool" -> new Function(
+                        List.of(Primitive.STRING, Primitive.INT, Primitive.INT,
+                                Primitive.INT, Primitive.INT, Primitive.INT),
+                        new Named("Result", List.of(Primitive.VOID, new Named("Error", List.of()))));
                 case "response" -> new Function(List.of(Primitive.INT, Primitive.STRING, Primitive.STRING), new Named("HttpResponse", List.of()));
                 case "response_empty" -> new Function(List.of(Primitive.INT), new Named("HttpResponse", List.of()));
                 default -> null;

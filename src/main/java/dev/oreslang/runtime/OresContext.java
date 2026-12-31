@@ -80,6 +80,36 @@ public final class OresContext implements AutoCloseable {
             new PinnedHttpTransport.ConnectionBudget(
                     outboundHttpPolicy.limits());
     private BoundedDnsResolver outboundDnsResolver;
+    private OutboundHttpPools outboundHttpPools;
+
+    private boolean outboundHttpPoolsRegistered;
+
+    synchronized OutboundHttpPools outboundHttpPools() {
+        if (outboundHttpPools == null) outboundHttpPools = new OutboundHttpPools(guestTimers);
+        return outboundHttpPools;
+    }
+
+    /** Native I/O closes the pools after every worker that could hold a lease has left. */
+    private synchronized void registerOutboundHttpPools() {
+        if (outboundHttpPoolsRegistered) return;
+        try {
+            nativeIo.register(outboundHttpPools());
+        } catch (Exception closing) {
+            throw new IllegalStateException("HTTP pools need an open native I/O context", closing);
+        }
+        outboundHttpPoolsRegistered = true;
+    }
+
+    /** Root-only, before the first request. Opens no socket and grants nothing. */
+    public void configureOutboundHttpPool(String origin, long maxConnections, long maxWaiters,
+            long idleMs, long maxAgeMs, long timeoutMs) {
+        if (ActorRuntime.inActorExecution()) {
+            throw new IllegalStateException("http.configure_pool belongs to the root");
+        }
+        registerOutboundHttpPools();
+        outboundHttpPools().configure(
+                origin, maxConnections, maxWaiters, idleMs, maxAgeMs, timeoutMs);
+    }
 
     OutboundEgressPolicy.Policy outboundHttpPolicy() {
         return outboundHttpPolicy;

@@ -7115,7 +7115,11 @@ public final class OresEvalRootNode extends RootNode {
                             (t, value, failure) -> {
                                 if (failure == null) {
                                     continuation.accept(t, trapOk(value), null);
-                                } else if (failure instanceof RuntimeException ordinary
+                                } else if ((failure instanceof java.io.IOException io
+                                        // An awaited host operation reports its checked
+                                        // failure directly; a blocking one is wrapped.
+                                        ? new RuntimeException(io) : failure)
+                                        instanceof RuntimeException ordinary
                                         && isTrappableFailure(ordinary)) {
                                     continuation.accept(t, trapErr(ordinary), null);
                                 } else {
@@ -15141,6 +15145,24 @@ public final class OresEvalRootNode extends RootNode {
                         return context.http().listen(requireString(args.get(0), "host"),
                             ((Number) args.get(1)).intValue(), ((Number) args.get(2)).intValue(),
                             ((Number) args.get(3)).intValue(), ((Number) args.get(4)).intValue());
+                    };
+                    case "configure_pool" -> (Invokable) args -> {
+                        if (args.size() != 6) throw new IllegalArgumentException(
+                                "http.configure_pool(origin, max_connections, max_waiters, idle_ms, max_age_ms, timeout_ms)");
+                        String origin = requireString(args.getFirst(), "HTTP pool origin");
+                        long[] bounds = new long[5];
+                        for (int i = 0; i < 5; i++) {
+                            if (!(args.get(i + 1) instanceof Number bound) || !isIntegral(bound))
+                                throw new IllegalArgumentException("http.configure_pool bounds must be integers");
+                            bounds[i] = bound.longValue();
+                        }
+                        try {
+                            context.configureOutboundHttpPool(origin,
+                                    bounds[0], bounds[1], bounds[2], bounds[3], bounds[4]);
+                            return new ResultValue(true, null);
+                        } catch (IllegalArgumentException | IllegalStateException refused) {
+                            return new ResultValue(false, guestErrorValue(refused));
+                        }
                     };
                     case "claim" -> (Invokable) args -> context.http().claim(requireStringArg(args, "http.claim"));
                     case "response_empty" -> (Invokable) args -> {

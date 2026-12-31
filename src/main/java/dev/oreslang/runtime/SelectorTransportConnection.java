@@ -41,7 +41,8 @@ final class SelectorTransportConnection implements AutoCloseable {
     private final SocketChannel channel;
     private final Selector selector;
     private final SelectionKey key;
-    private final long overallDeadlineNanos;
+    // Replaced only between requests, by the holder of an exclusive pool lease.
+    private volatile long overallDeadlineNanos;
     private final AtomicBoolean closed = new AtomicBoolean();
     // This per-connection selector and its TLS buffers are NOT duplex-safe.
     // A real shared pool must arbitrate protocol operations before entry.
@@ -202,6 +203,37 @@ final class SelectorTransportConnection implements AutoCloseable {
 
     boolean tls() {
         return engine != null;
+    }
+
+    /** True when the socket's peer is one of the target's authorized addresses. */
+    boolean connectedTo(OutboundEgressPolicy.ResolvedTarget target) throws IOException {
+        for (int i = 0; i < target.addresses().size(); i++) {
+            if (target.connectAddress(i).equals(channel.getRemoteAddress())) return true;
+        }
+        return false;
+    }
+
+    /** Starts the next request's deadline on a reused connection. */
+    void renewDeadline(long deadlineNanos) {
+        overallDeadlineNanos = deadlineNanos;
+    }
+
+    /**
+     * True when an idle plaintext connection is still open and has sent
+     * nothing. Early bytes or a peer close both make it unusable. Never waits.
+     */
+    boolean quiet() {
+        if (engine != null) return false;
+        try {
+            enterOperation();
+            try {
+                return channel.read(ByteBuffer.allocate(1)) == 0;
+            } finally {
+                leaveOperation();
+            }
+        } catch (IOException | RuntimeException unusable) {
+            return false;
+        }
     }
 
     @Override

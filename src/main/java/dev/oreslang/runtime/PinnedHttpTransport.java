@@ -43,11 +43,12 @@ import javax.net.ssl.SSLContext;
  * available only for TLS SNI and endpoint identification. This prevents a
  * lower networking layer from re-resolving DNS after policy admission.</p>
  *
- * <p>Version one intentionally uses {@code Connection: close}: there is no idle
- * connection pool and therefore no stale DNS authorization that can survive
- * across physical connections. Per-origin and global concurrent connection
- * limits are still enforced. Pooling can be added later only if every newly
- * created pooled connection obtains a fresh resolution generation.</p>
+ * <p>Without a configured origin pool every request uses {@code Connection:
+ * close}, so no DNS authorization survives across physical connections.
+ * Per-origin and global concurrent connection limits are still enforced. An
+ * origin with an explicit {@link OutboundHttpPools} policy may keep clean
+ * connections; each reuse resolves and authorizes the target again and must
+ * match the address the socket is connected to.</p>
  */
 final class PinnedHttpTransport implements AutoCloseable {
     private static final Pattern HEADER_NAME =
@@ -93,6 +94,8 @@ final class PinnedHttpTransport implements AutoCloseable {
     private final SSLContext sslContext;
     private final long maxResponseBytes;
     private final ConnectionBudget budget;
+    /** Null when the target origin has no configured pool. */
+    private OutboundHttpPools.Pool pool;
     private final Set<SelectorTransportConnection> liveConnections =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<Response> liveResponses =
@@ -158,10 +161,20 @@ final class PinnedHttpTransport implements AutoCloseable {
             }
         }
 
+        /** Global share of one pooled socket; its pool bounds the origin. */
+        ConnectionLease acquirePooled() throws IOException {
+            if (!globalConnections.tryAcquire()) {
+                throw new IOException(
+                        "global pinned HTTP connection capacity exhausted");
+            }
+            return new ConnectionLease(this, null, null);
+        }
+
         private void release(
                 String origin,
                 OriginLimiter limiter) {
             globalConnections.release();
+            if (limiter == null) return;
             synchronized (this) {
                 limiter.permits.release();
                 limiter.users--;
@@ -177,7 +190,7 @@ final class PinnedHttpTransport implements AutoCloseable {
         }
     }
 
-    private static final class ConnectionLease {
+    static final class ConnectionLease {
         private final ConnectionBudget budget;
         private final String origin;
         private final OriginLimiter limiter;
@@ -209,13 +222,19 @@ final class PinnedHttpTransport implements AutoCloseable {
             int status,
             List<Map.Entry<String, String>> headers,
             Framing framing,
-            long contentLength) { }
+            long contentLength,
+            boolean persistent) { }
 
     static final class Response implements AutoCloseable {
         private final PinnedHttpTransport owner;
         private final SelectorTransportConnection connection;
         private final BufferedInputStream input;
         private final ConnectionLease lease;
+        /** Set only when this response came from a configured origin pool. */
+        private final OutboundHttpPools.Connection pooled;
+        private final boolean persistent;
+        /** True once the declared framing was read to its verified end. */
+        private volatile boolean complete;
         private final int status;
         private final List<Map.Entry<String, String>> headers;
         private final Framing framing;
@@ -231,6 +250,7 @@ final class PinnedHttpTransport implements AutoCloseable {
                 SelectorTransportConnection connection,
                 BufferedInputStream input,
                 ConnectionLease lease,
+                OutboundHttpPools.Connection pooled,
                 ParsedHead head,
                 long deadlineNanos,
                 Duration bodyIdleTimeout,
@@ -239,6 +259,8 @@ final class PinnedHttpTransport implements AutoCloseable {
             this.connection = connection;
             this.input = input;
             this.lease = lease;
+            this.pooled = pooled;
+            this.persistent = head.persistent();
             this.status = head.status();
             this.headers = head.headers();
             this.framing = head.framing();
@@ -285,6 +307,7 @@ final class PinnedHttpTransport implements AutoCloseable {
             try {
                 switch (framing) {
                     case NONE -> {
+                        complete = true;
                         return 0;
                     }
                     case CONTENT_LENGTH -> {
@@ -303,6 +326,7 @@ final class PinnedHttpTransport implements AutoCloseable {
                             target.write(buffer, 0, read);
                             remaining -= read;
                         }
+                        complete = true;
                         return total;
                     }
                     case CHUNKED -> {
@@ -312,6 +336,7 @@ final class PinnedHttpTransport implements AutoCloseable {
                             long chunk = readChunkSize(input);
                             if (chunk == 0) {
                                 readTrailers(input);
+                                complete = true;
                                 return total;
                             }
                             long remaining = chunk;
@@ -388,14 +413,27 @@ final class PinnedHttpTransport implements AutoCloseable {
             if (!closed.compareAndSet(false, true)) return;
             owner.phase.set(PhysicalPhase.RETIRING);
             IOException failure = null;
+            boolean reusable = false;
             try {
-                connection.close();
+                // Removing the connection is the claim on it: a concurrent
+                // abort that removed it first is closing the socket.
+                reusable = pooled != null && complete && persistent
+                        && input.available() == 0
+                        && owner.liveConnections.remove(connection);
+                if (!reusable) connection.close();
             } catch (IOException closeFailure) {
                 failure = closeFailure;
             } finally {
                 owner.liveResponses.remove(this);
                 owner.liveConnections.remove(connection);
-                lease.release();
+                if (pooled == null) {
+                    lease.release();
+                } else if (reusable) {
+                    owner.pool.giveBack(pooled);
+                } else {
+                    lease.release();
+                    owner.pool.giveUp();
+                }
                 owner.phase.set(PhysicalPhase.RETIRED);
             }
             if (failure != null) throw failure;
@@ -545,6 +583,11 @@ final class PinnedHttpTransport implements AutoCloseable {
         }
     }
 
+    PinnedHttpTransport withPool(OutboundHttpPools.Pool value) {
+        pool = value;
+        return this;
+    }
+
     Response request(
             URI target,
             String method,
@@ -561,6 +604,18 @@ final class PinnedHttpTransport implements AutoCloseable {
             String method,
             List<Map.Entry<String, String>> requestHeaders,
             byte[] requestBody)
+            throws IOException {
+        return request(target, method, requestHeaders, requestBody,
+                deadlineAfter(policy.limits().overallTimeout()));
+    }
+
+    /** The deadline spans admission, transport and body reads. */
+    Response request(
+            URI target,
+            String method,
+            List<Map.Entry<String, String>> requestHeaders,
+            byte[] requestBody,
+            long deadlineNanos)
             throws IOException {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(method, "method");
@@ -599,11 +654,24 @@ final class PinnedHttpTransport implements AutoCloseable {
                 OutboundEgressPolicy.canonicalUri(target.toASCIIString());
         String origin =
                 canonical.getScheme() + "://" + canonical.getRawAuthority();
-        ConnectionLease lease = acquire(origin);
+        ConnectionLease lease = null;
+        boolean slot = false;
+        OutboundHttpPools.Connection pooled = null;
         SelectorTransportConnection connection = null;
         boolean transferred = false;
-        long deadlineNanos = deadlineAfter(policy.limits().overallTimeout());
         try {
+            if (pool == null) {
+                lease = acquire(origin);
+            } else {
+                pooled = pool.lease(deadlineNanos, closed::get);
+                slot = true;
+                if (pooled != null) {
+                    connection = pooled.transport;
+                    lease = pooled.budget;
+                    liveConnections.add(connection);
+                    connection.renewDeadline(deadlineNanos);
+                }
+            }
             phase.set(PhysicalPhase.RESOLVING);
             OutboundEgressPolicy.ResolvedTarget resolved =
                     OutboundEgressPolicy.resolveForConnection(
@@ -613,7 +681,12 @@ final class PinnedHttpTransport implements AutoCloseable {
                             resolver,
                             deadlineNanos,
                             closed::get);
-            connection = connect(resolved, deadlineNanos);
+            if (connection == null) {
+                if (pool != null) lease = budget.acquirePooled();
+                connection = connect(resolved, deadlineNanos);
+            } else if (!connection.connectedTo(resolved)) {
+                throw new IOException("pooled HTTP connection no longer matches its origin");
+            }
             if (closed.get()) {
                 throw new RejectedExecutionException(
                         "pinned HTTP transport closed during connect");
@@ -629,7 +702,8 @@ final class PinnedHttpTransport implements AutoCloseable {
                     resolved,
                     method,
                     requestHeaders,
-                    requestBody.length);
+                    requestBody.length,
+                    pool != null);
             output.flush();
             if (method.equals("POST") && requestBody.length != 0) {
                 phase.set(PhysicalPhase.WRITING_BODY);
@@ -644,8 +718,12 @@ final class PinnedHttpTransport implements AutoCloseable {
             phase.set(PhysicalPhase.READING_HEADERS);
             connection.setReadTimeout(
                     policy.limits().headerTimeout());
-            BufferedInputStream input =
-                    new BufferedInputStream(connection.input());
+            if (pool != null && pooled == null) {
+                pooled = new OutboundHttpPools.Connection(connection,
+                        new BufferedInputStream(connection.input()), lease);
+            }
+            BufferedInputStream input = pooled != null ? pooled.input
+                    : new BufferedInputStream(connection.input());
             ParsedHead head = readFinalHead(
                     input,
                     method,
@@ -656,10 +734,12 @@ final class PinnedHttpTransport implements AutoCloseable {
                     connection,
                     input,
                     lease,
+                    pooled,
                     head,
                     deadlineNanos,
                     policy.limits().bodyIdleTimeout(),
                     maxResponseBytes);
+            slot = false; // The response now gives the pool slot back.
             liveResponses.add(response);
             if (closed.get()) {
                 response.close();
@@ -683,7 +763,8 @@ final class PinnedHttpTransport implements AutoCloseable {
                         // Preserve the primary admission/transport failure.
                     }
                 }
-                lease.release();
+                if (lease != null) lease.release();
+                if (slot) pool.giveUp();
                 phase.set(PhysicalPhase.RETIRED);
             }
         }
@@ -770,7 +851,8 @@ final class PinnedHttpTransport implements AutoCloseable {
             OutboundEgressPolicy.ResolvedTarget target,
             String method,
             List<Map.Entry<String, String>> headers,
-            int bodyLength)
+            int bodyLength,
+            boolean keepAlive)
             throws IOException {
         String path = target.uri().getRawPath();
         if (path == null || path.isEmpty()) path = "/";
@@ -780,7 +862,8 @@ final class PinnedHttpTransport implements AutoCloseable {
 
         writeAscii(output, method + " " + requestTarget + " HTTP/1.1\r\n");
         writeAscii(output, "Host: " + target.authority() + "\r\n");
-        writeAscii(output, "Connection: close\r\n");
+        // HTTP/1.1 connections persist unless a side says otherwise.
+        if (!keepAlive) writeAscii(output, "Connection: close\r\n");
         if (method.equals("POST")) {
             writeAscii(output, "Content-Length: " + bodyLength + "\r\n");
         }
@@ -928,7 +1011,17 @@ final class PinnedHttpTransport implements AutoCloseable {
                 status,
                 filteredResponseHeaders(immutable),
                 framing,
-                length);
+                length,
+                statusLine.startsWith("HTTP/1.1 ") && !closes(immutable));
+    }
+
+    private static boolean closes(List<Map.Entry<String, String>> headers) {
+        for (String connection : values(headers, "connection")) {
+            for (String token : connection.split(",", -1)) {
+                if (token.trim().equalsIgnoreCase("close")) return true;
+            }
+        }
+        return false;
     }
 
     private static List<Map.Entry<String, String>> filteredResponseHeaders(
@@ -1082,7 +1175,7 @@ final class PinnedHttpTransport implements AutoCloseable {
         }
     }
 
-    private static long deadlineAfter(Duration duration) {
+    static long deadlineAfter(Duration duration) {
         long now = System.nanoTime();
         long delta;
         try {
@@ -1148,6 +1241,7 @@ final class PinnedHttpTransport implements AutoCloseable {
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
         phase.set(PhysicalPhase.RETIRING);
+        if (pool != null) pool.wake();
         Exception failure = null;
 
         for (Response response : List.copyOf(liveResponses)) {
@@ -1163,6 +1257,8 @@ final class PinnedHttpTransport implements AutoCloseable {
         // the native-I/O worker still owns physical retirement.
         for (SelectorTransportConnection connection
                 : List.copyOf(liveConnections)) {
+            // A connection that has just gone back to its pool is not ours.
+            if (!liveConnections.remove(connection)) continue;
             try {
                 connection.close();
             } catch (IOException closeFailure) {
