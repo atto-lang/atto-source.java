@@ -302,7 +302,7 @@ define module path as
       self.portable = portable;
     }
 
-    pub fnc text(): String { return self.spelling; }
+    pub fnc text(): String { return copy! self.spelling; }
     pub fnc uses_windows_rules(): bool { return self.windows; }
     pub fnc component_count(): int { return self.depth; }
 

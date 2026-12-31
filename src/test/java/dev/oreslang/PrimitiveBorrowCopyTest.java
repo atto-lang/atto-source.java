@@ -36,9 +36,8 @@ final class PrimitiveBorrowCopyTest {
             assertEquals(42, context.eval(OresLanguage.ID, source).asInt());
         }
     }
-    @Test void detachedPrimitiveCopyMayBeSharedWithoutUpgradingItsOriginalLoan() {
-        // Copy creates a separate scalar value; Share applies to that
-        // independent proven int, not the borrowed parameter's lifetime.
+    @Test void detachedPrimitiveShareCannotMasqueradeAsInt() {
+        // Even a detached scalar cannot turn Shared<int> into int.
         String source = """
                 fnc read(borrow int incoming): int {
                   val int detached = rt copy incoming;
@@ -49,10 +48,8 @@ final class PrimitiveBorrowCopyTest {
                   return read(rt borrow original);
                 }
                 """;
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
-        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
-            assertEquals(42, context.eval(OresLanguage.ID, source).asInt());
-        }
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(source)));
+        assertTrue(failure.getMessage().contains("Shared<T>"), failure.getMessage());
     }
 
     @Test void copyDoesNotEraseContainerLoanCapabilities() {

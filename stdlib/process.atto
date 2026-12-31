@@ -40,7 +40,7 @@ define module process as
     for (let int i = 0; i < value.arguments.size; i = i + 1) {
       args.add(value.arguments.get(i));
     }
-    return new Command(value.executable, rt take args, stdin_mode, stdout_mode, stderr_mode);
+    return new Command(copy! value.executable, rt take args, stdin_mode, stdout_mode, stderr_mode);
   }
 
   pub fnc valid_stdio(Command value): bool {

@@ -34,7 +34,7 @@ define class KvCell as
 
   pub read(String key): String {
     if self.contains(key); then
-      return self.stored_value;
+      return copy! self.stored_value;
     fi
     return "";
   }

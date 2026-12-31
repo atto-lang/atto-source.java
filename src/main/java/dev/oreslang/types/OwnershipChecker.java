@@ -2760,7 +2760,8 @@ public final class OwnershipChecker {
                                 "rt share of move-only values requires the owning Shared<T> convergence; "
                                         + "this current-main patch fails closed instead of manufacturing shared mutable aliasing");
                     }
-                    yield source;
+                    throw error(E_UNSUPPORTED, "share! (rt share) requires Shared<T>; "
+                            + "a shared handle cannot be represented by the original scalar");
                 }
                 case "throw", "raise", "panic", "$caught_rethrow" -> {
                     // The Error payload moves into the failure; it is not borrowed.
@@ -3100,6 +3101,19 @@ public final class OwnershipChecker {
                             ownershipFieldType(target.field()),
                             genericBindings(target.owner().genericParameters(), target.ownerType().arguments()));
                     ValueKind fieldKind = kindOfType(fieldType);
+                    // String is a scalar for ordinary reads. A consuming field
+                    // access through a loan must explicitly detach the value.
+                    // copy! checks its operand non-consumingly and validates policy.
+                    if (consuming && fieldKind == ValueKind.COPY
+                            && ("String".equals(fieldType.name()) || "string".equals(fieldType.name()))
+                            && projectionBase(member.receiver()) instanceof Ast.NameExpr base) {
+                        VarState root = scope.lookup(base.name());
+                        if (root != null && (root.type.isBorrow() || root.kind == ValueKind.IMM_BORROW
+                                || root.kind == ValueKind.MUT_BORROW)) {
+                            throw error(E_BORROW, "E_MOVE_FROM_BORROWED_FIELD: cannot extract string field '"
+                                    + member.member() + "' from a borrow as owned data; use copy! on the field");
+                        }
+                    }
                     if (consuming && isRootedAtActorSelf(member.receiver(), scope) && fieldKind != ValueKind.COPY) {
                         throw error(E_ACTOR_LOAN_ESCAPE, "cannot move actor-owned field '" + member.member()
                                 + "' out of its mailbox turn; return a copy/immutable value or explicit shared snapshot");

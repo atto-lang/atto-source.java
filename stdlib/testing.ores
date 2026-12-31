@@ -180,7 +180,7 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
   let int skipped_count = 0;
   let int filtered_count = 0;
   // Keep borrowed member types explicit at this module boundary.
-  let String suite_name = suite.name;
+  let String suite_name = copy! suite.name;
   let String only = options.only;
   let bool fail_fast = options.fail_fast;
   let bool machine = options.machine;

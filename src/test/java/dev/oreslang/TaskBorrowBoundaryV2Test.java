@@ -736,14 +736,14 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void canonicalRtCopyAndRtShareScalarsRemainSafeInTasks() {
+    void explicitScalarCopiesRemainSafeInTasks() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
                 pub async fnc main(): void {
                   const int original = 40;
                   val int copied = rt copy original;
-                  val int shared = rt share original;
+                  val int second = copy! original;
                   let Future<int> child = task {
-                    return copied + shared - original + 2;
+                    return copied + second - original + 2;
                   };
                   stdio.stdout.write(await child);
                   stdio.stdout.write(original);

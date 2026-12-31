@@ -33,7 +33,7 @@ final class CrossFileLinkedTypingTest {
               }
 
               pub fnc executable_of(borrow Command value): String {
-                return value.executable;
+                return copy! value.executable;
               }
 
               pub fnc first<T>(borrow Array<T> values): Option<T> {

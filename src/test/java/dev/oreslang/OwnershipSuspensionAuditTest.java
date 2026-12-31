@@ -152,7 +152,7 @@ final class OwnershipSuspensionAuditTest {
                   val Box retainedOwner = owner as Box;
                   val int number = 9;
                   val copied = rt copy number;
-                  val shared = rt share number;
+                  val snapshot = copy! number;
                   val optional = number as? int;
                   return;
                 }

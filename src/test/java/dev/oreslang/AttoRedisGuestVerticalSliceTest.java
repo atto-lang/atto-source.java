@@ -58,7 +58,7 @@ final class AttoRedisGuestVerticalSliceTest {
     @Test
     void inMemoryLsnTombstoneRulesCompileAndExecuteAsRealAttoGuest() throws Exception {
         byte[] source = checkedBytes(
-                "kv_cell.atto", "6a075fc0f0f36a4bb04cebc98dabfb183898f43f");
+                "kv_cell.atto", "45d5d6211c8f73ab150b74696c5acc34bf417e72");
         byte[] expected = checkedBytes(
                 "kv_cell.expected", "7334c798cebd19997a8ffe131f633d350d6203bc");
         Path entry = temp.resolve("kv_cell.atto");

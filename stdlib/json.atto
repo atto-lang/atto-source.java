@@ -21,7 +21,7 @@ define module json as
     // Root kinds: null=1, bool=2, number=3, string=4, array=5, object=6.
     pub kind(): int { return self.root_kind; }
     pub node_count(): int { return self.nodes; }
-    pub raw(): String { return self.original; }
+    pub raw(): String { return copy! self.original; }
   end
 
   define class Scanner as

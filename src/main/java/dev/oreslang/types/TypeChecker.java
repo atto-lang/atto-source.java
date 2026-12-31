@@ -5484,9 +5484,9 @@ public final class TypeChecker {
                 }
                 case "copy!!" -> {
                     if (operand != Primitive.INT && operand != Primitive.BOOL
-                            && !(operand instanceof Types.BoolLiteral)) {
+                            && !isStringLike(operand) && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int or bool value");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
                     }
                     yield operand;
                 }

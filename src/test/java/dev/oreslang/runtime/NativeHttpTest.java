@@ -169,7 +169,7 @@ class NativeHttpTest {
                   let String previous = "";
                   receive(ActorMail<String> mail): void {
                     if self.previous != ""; then
-                      try { http.claim(self.previous); stdio.println("STALE TOKEN ACCEPTED"); }
+                      try { http.claim(copy! self.previous); stdio.println("STALE TOKEN ACCEPTED"); }
                       catch (err) { stdio.println("stale-rejected"); }
                     fi
                     self.previous = mail.value;
@@ -228,7 +228,7 @@ class NativeHttpTest {
               receive(ActorMail<String> mail): void {
                 if self.previous != ""; then
                   try {
-                    http.claim(self.previous);
+                    http.claim(copy! self.previous);
                     stdio.println("RECEIPT REPLAY ACCEPTED");
                   } catch (err) {
                     stdio.println("receipt-replay-rejected");
@@ -381,7 +381,7 @@ class NativeHttpTest {
                       await request.respond(409, "text/plain", "overlap"); return;
                     fi
                     self.receiving = true;
-                    request.set_header("X-Worker", self.identity);
+                    request.set_header("X-Worker", copy! self.identity);
                     await request.respond(200, "text/plain", "ok");
                     self.receiving = false;
                     return;

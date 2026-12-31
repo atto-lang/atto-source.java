@@ -247,6 +247,10 @@ public final class AnnotationExpander {
         Ast.Annotation marker = new Ast.Annotation(
                 GENERATED_FROM_JSON_GETTER,
                 List.of(Ast.TypeRef.stringLiteral(jsonKey)));
+        Ast.Expr result = new Ast.MemberExpr(new Ast.NameExpr("self"), field.name());
+        if ("String".equals(field.type().name()) || "string".equals(field.type().name())) {
+            result = new Ast.RuntimeCallExpr("copy", List.of(result));
+        }
         return new Ast.MethodDecl(
                 name,
                 Ast.Visibility.PUBLIC,
@@ -258,7 +262,7 @@ public final class AnnotationExpander {
                 List.of(),
                 field.type(),
                 List.of(marker),
-                List.of(new Ast.ReturnStmt(new Ast.MemberExpr(new Ast.NameExpr("self"), field.name()))));
+                List.of(new Ast.ReturnStmt(result)));
     }
 
     private static Ast.MethodDecl setter(Ast.FieldDecl field, String jsonKey, String name) {
