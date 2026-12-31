@@ -23,6 +23,8 @@ public final class SealedOwnedState implements AutoCloseable {
     private final Map<String, Object> values = new LinkedHashMap<>();
     private boolean retired;
     private boolean guardedCallActive;
+    private final Map<Ast.RuntimeCallExpr, java.util.Optional<GuardedStateBlocks.Site>> blocks =
+            new java.util.IdentityHashMap<>();
 
     private static IllegalArgumentException denied(String detail) {
         return new IllegalArgumentException("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: " + detail);
@@ -49,7 +51,7 @@ public final class SealedOwnedState implements AutoCloseable {
     }
 
     public static boolean slotShape(Ast.TypeRef type) {
-        return scalar(type) || nominalShape(type)
+        return scalar(type) || nominalShape(type) || GuardedStateBlocks.arraySlot(type)
                 || !type.inferArguments() && type.arguments().size() == 1
                    && List.of("Option", "ActorRef").contains(type.name())
                    && nominalShape(type.arguments().getFirst());
@@ -176,6 +178,16 @@ public final class SealedOwnedState implements AutoCloseable {
         if (callback.declaredReturnType() != null && !callback.declaredReturnType().equals(result))
             throw denied("owned critical return type mismatch");
         return new Plan(List.copyOf(assignments), resultField, movesResult, result);
+    }
+
+    /** True when the guard is only checked slot transfers, which {@link #plan} runs. */
+    static boolean transfersOnly(Ast.ClassDecl actor, Ast.RuntimeCallExpr guard) {
+        try {
+            plan(actor, guard);
+            return true;
+        } catch (IllegalArgumentException other) {
+            return false;
+        }
     }
 
     // A failing validation can exit startup before the slot transfer.
@@ -371,6 +383,46 @@ public final class SealedOwnedState implements AutoCloseable {
             return result;
         } finally {
             synchronized (this) { guardedCallActive = false; }
+        }
+    }
+
+    /** The block behind this exact guard expression, resolved once per actor. */
+    public synchronized GuardedStateBlocks.Site block(Ast.RuntimeCallExpr guard) {
+        requireOwner();
+        return blocks.computeIfAbsent(guard,
+                key -> java.util.Optional.ofNullable(GuardedStateBlocks.site(actor, key))).orElse(null);
+    }
+
+    /** As {@link #executeCall}, for a block over several slots. Scalar slots
+     * are stored back even when the block throws: a guard is no transaction. */
+    public Object executeBlock(GuardedStateBlocks.Site site, Function<Map<String, Object>, Object> invoke) {
+        Map<String, Object> loans = new LinkedHashMap<>();
+        synchronized (this) {
+            requireOwner();
+            if (guardedCallActive) throw denied("nested guarded block");
+            for (var slot : site.slots().entrySet()) {
+                if (actor.sealedStateFields().stream().noneMatch(field -> field == slot.getValue()))
+                    throw new SecurityException("guarded state block slot lacks exact schema identity");
+                Object value = values.get(slot.getValue().name());
+                if (value == null) throw new IllegalStateException("guarded block uses uninitialized state slot");
+                loans.put(slot.getKey(), value);
+            }
+            guardedCallActive = true;
+        }
+        try {
+            return invoke.apply(loans);
+        } finally {
+            synchronized (this) {
+                guardedCallActive = false;
+                requireOwner();
+                if (site.write()) for (var slot : site.slots().entrySet()) {
+                    Object value = loans.get(slot.getKey());
+                    if (!scalar(slot.getValue().type())) continue;
+                    if (!scalarValue(slot.getValue().type(), value))
+                        throw new IllegalStateException("guarded block left an invalid scalar state value");
+                    values.put(slot.getValue().name(), value);
+                }
+            }
         }
     }
 

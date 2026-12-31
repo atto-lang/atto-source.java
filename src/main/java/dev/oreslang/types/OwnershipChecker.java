@@ -2940,6 +2940,34 @@ public final class OwnershipChecker {
                             scoped.close();
                         }
                     }
+                    var block = dev.oreslang.runtime.GuardedStateBlocks.site(currentInstanceMethodOwner, runtime);
+                    if (block != null) {
+                        Ast.TypeRef returned = dev.oreslang.runtime.GuardedStateEffects.verifyBlock(block, name -> {
+                            VarState outer = scope.lookup(name);
+                            return outer == null || outer.kind != ValueKind.COPY ? null : outer.type;
+                        }, this::findClass, (name, arity) -> {
+                            int dot = name.indexOf('.');
+                            if (scope.lookup(dot < 0 ? name : name.substring(0, dot)) != null) return null;
+                            return guardedFunction(name, arity);
+                        });
+                        Scope scoped = new Scope(scope);
+                        block.slots().forEach((name, field) -> {
+                            boolean scalar = dev.oreslang.runtime.SealedOwnedState.scalar(field.type());
+                            scoped.define(name, scalar
+                                    ? new VarState(field.type(), block.write(), ValueKind.COPY, Origin.PARAM)
+                                    : new VarState(Ast.TypeRef.borrowed(field.type(), block.write()), block.write(),
+                                            block.write() ? ValueKind.MUT_BORROW : ValueKind.IMM_BORROW, Origin.PARAM));
+                        });
+                        int previousLoops = loopDepth;
+                        loopDepth = 0;
+                        try {
+                            checkBlock(block.body(), scoped, returned);
+                        } finally {
+                            loopDepth = previousLoops;
+                            scoped.close();
+                        }
+                        return new ValueInfo(returned, kindOfType(returned), null);
+                    }
                     var guarded = dev.oreslang.runtime.GuardedStateCalls.site(currentInstanceMethodOwner, runtime);
                     if (guarded != null) {
                         Scope scoped = new Scope(scope);
@@ -8957,6 +8985,13 @@ public final class OwnershipChecker {
         }
         seen.remove(klass);
         return false;
+    }
+
+    /** The function a guarded block calls as {@code name} or {@code module.name}. */
+    private Ast.FunctionDecl guardedFunction(String name, int arity) {
+        if (name.indexOf('.') < 0) return findFunction(name, arity);
+        Map<Integer, Ast.FunctionDecl> family = functions.get(name);
+        return family == null ? null : family.get(arity);
     }
 
     private Ast.FunctionDecl findFunction(String name, int arity) {

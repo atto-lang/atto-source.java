@@ -29,7 +29,10 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
     @Override public ActorRuntime.ActorOwnedGuestState initializeActorWithArgs(
             String type, ActorRuntime.ActorContext<Object> context,
             java.util.List<Object> arguments) throws Exception {
-        return delegate.initializeActorWithArgs(type, context, arguments);
+        // Without arguments this is the ordinary start, which a subclass may
+        // have replaced, for example to load the state a previous owner saved.
+        return arguments.isEmpty() ? initializeActor(type, context)
+                : delegate.initializeActorWithArgs(type, context, arguments);
     }
 
     @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,

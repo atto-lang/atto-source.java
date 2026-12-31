@@ -8341,6 +8341,8 @@ public final class OresEvalRootNode extends RootNode {
             private final ActorRuntime.ActorId actor = ActorRuntime.currentActorId().orElseThrow();
             private final Object domain = ActorRuntime.currentActorExecutionDomain();
             private int remaining = 1_000_000;
+            private final Set<Ast.FunctionDecl> verified =
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>());
             private void tick() {
                 if (ActorRuntime.currentActorExecutionDomain() != domain
                         || !ActorRuntime.currentActorId().filter(actor::equals).isPresent())
@@ -8393,7 +8395,10 @@ public final class OresEvalRootNode extends RootNode {
             if (codeUnitId.startsWith("@std/"))
                 throw new SecurityException("guarded call cannot invoke host functions");
             try {
-                dev.oreslang.runtime.GuardedStateEffects.verifyFunction(function, this::guardedClass);
+                if (GUARDED_CALL.get().verified.contains(function)) return;
+                dev.oreslang.runtime.GuardedStateEffects.verifyFunction(
+                        function, this::guardedClass, this::findFunction);
+                GUARDED_CALL.get().verified.add(function);
             } catch (IllegalArgumentException failure) {
                 throw new SecurityException("guarded function effect proof differs from admitted runtime target", failure);
             }
@@ -8423,6 +8428,40 @@ public final class OresEvalRootNode extends RootNode {
             if (type.name().equals("ActorRef")) return validOwnedStateValue(type, value);
             return value instanceof OresObject object && object.inAllocationDomain(context)
                     && object.klass == guardedClass(type.name());
+        }
+
+        private Object evalGuardedStateBlock(dev.oreslang.runtime.GuardedStateBlocks.Site site,
+                Map<String, Object> slots, Env outer) {
+            Env scoped = new Env(outer);
+            for (var slot : site.slots().entrySet()) {
+                Object value = slots.get(slot.getKey());
+                boolean scalar = dev.oreslang.runtime.SealedOwnedState.scalar(slot.getValue().type());
+                // Array elements were checked when the slot was filled and
+                // every typed write since; do not rescan them per guard.
+                if (guardedCallActive() || !(scalar ? validOwnedStateValue(slot.getValue().type(), value)
+                        : value instanceof NativeAttoSequence sequence && sequence.kind().equals("Array")))
+                    throw new SecurityException("invalid nested or foreign state block loan");
+                scoped.define(slot.getKey(), value,
+                        scalar && site.write() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+            }
+            GuardCallBudget budget = new GuardCallBudget();
+            scoped.guardBudget = budget;
+            GUARDED_CALL.set(budget);
+            try {
+                Object result = null;
+                try {
+                    executeBlock(site.body(), scoped);
+                } catch (ReturnSignal returned) {
+                    result = returned.value;
+                }
+                for (Object value : slots.values())
+                    if (value == result && value instanceof NativeAttoSequence)
+                        throw new SecurityException("guarded block cannot publish a state-owned object");
+                return result;
+            } finally {
+                GUARDED_CALL.remove();
+                slots.replaceAll((name, value) -> scoped.lookup(name));
+            }
         }
 
         private Object evalGuardedStateCall(dev.oreslang.runtime.GuardedStateCalls.Site site,
@@ -8485,6 +8524,10 @@ public final class OresEvalRootNode extends RootNode {
             if (type.name().equals("Option"))
                 return value instanceof OptionValue option && (!option.present()
                         || validOwnedStateValue(type.arguments().getFirst(), option.value()));
+            if (dev.oreslang.runtime.GuardedStateBlocks.arraySlot(type))
+                return value instanceof NativeAttoSequence sequence && sequence.kind().equals("Array")
+                        && sequence.stream().allMatch(item -> dev.oreslang.runtime.SealedOwnedState.scalarValue(
+                                type.arguments().getFirst(), item));
             if (!(value instanceof OresObject object) || !object.inAllocationDomain(context)) return false;
             if (isSqliteCapability(object)) {
                 // A namespace can have a caller-local alias. Resolve it to
@@ -8517,6 +8560,8 @@ public final class OresEvalRootNode extends RootNode {
                             scoped.define(name, value, Ast.BindingKind.VAL));
                     return eval(projection.value(), scoped);
                 }
+                var block = object.ownedState.block(runtime);
+                if (block != null) return object.ownedState.executeBlock(block, slots -> evalGuardedStateBlock(block, slots, env));
                 var call = dev.oreslang.runtime.GuardedStateCalls.site(object.klass, runtime);
                 if (call != null) return object.ownedState.executeCall(call, value -> evalGuardedStateCall(call, value, env));
                 return object.ownedState.execute(runtime, env::lookup, this::validOwnedStateValue,

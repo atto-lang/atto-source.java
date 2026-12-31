@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Collections;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 /**
@@ -26,9 +27,69 @@ public final class GuardedStateEffects {
     private final Set<Object> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
     private int remaining = 20000;
     private String nominalPrefix = "";
+    /** Resolves {@code name} or {@code module.name} by arity; null outside a block. */
+    private BiFunction<String, Integer, Ast.FunctionDecl> functions;
+    private final Set<Ast.FunctionDecl> verified = Collections.newSetFromMap(new IdentityHashMap<>());
+    private List<Ast.TypeRef> blockResults;
 
     private GuardedStateEffects(Function<String, Ast.ClassDecl> classes) {
         this.classes = classes;
+    }
+
+    /**
+     * Verify a guarded block and return its result type: void, a scalar or an
+     * Array of scalars. {@code captures} types the outer names it may read.
+     */
+    public static Ast.TypeRef verifyBlock(GuardedStateBlocks.Site site, Function<String, Ast.TypeRef> captures,
+                                          Function<String, Ast.ClassDecl> classes,
+                                          BiFunction<String, Integer, Ast.FunctionDecl> functions) {
+        GuardedStateEffects effects = new GuardedStateEffects(classes);
+        effects.functions = functions;
+        effects.blockResults = new java.util.ArrayList<>();
+        effects.captures = captures;
+        Map<String, Ast.TypeRef> env = new HashMap<>();
+        site.slots().forEach((name, field) -> env.put(name, SealedOwnedState.scalar(field.type())
+                ? field.type() : Ast.TypeRef.borrowed(field.type(), site.write())));
+        effects.statements(site.body(), env, null, site.write());
+        if (effects.blockResults.isEmpty()) return VOID;
+        Ast.TypeRef result = effects.blockResults.getFirst();
+        if (!SealedOwnedState.scalar(result) && !GuardedStateBlocks.arraySlot(result)
+                || effects.blockResults.stream().anyMatch(next -> !next.equals(result)))
+            throw denied("block requires one independent scalar or Array result");
+        return result;
+    }
+
+    private Function<String, Ast.TypeRef> captures;
+    /** Import name, with its dot, of the module whose function is being verified. */
+    private String modulePrefix = "";
+
+    private Ast.TypeRef sourceFunction(String prefix, String name, Ast.CallExpr call,
+                                       Map<String, Ast.TypeRef> env, Ast.ClassDecl self, boolean write) {
+        Ast.FunctionDecl target = functions.apply(prefix + name, call.arguments().size());
+        if (target == null) throw denied("unresolved source function " + prefix + name);
+        for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
+        if (!verified.contains(target)) {
+            String previousModule = modulePrefix;
+            String previousNominal = nominalPrefix;
+            modulePrefix = prefix;
+            nominalPrefix = prefix;
+            try {
+                function(target);
+            } finally {
+                modulePrefix = previousModule;
+                nominalPrefix = previousNominal;
+            }
+            verified.add(target);
+        }
+        return target.returnType();
+    }
+
+    /** A local, or a scalar the block itself reads from its enclosing method. */
+    private Ast.TypeRef named(String name, Map<String, Ast.TypeRef> env) {
+        Ast.TypeRef type = env.get(name);
+        if (type != null || captures == null || !visiting.isEmpty()) return type;
+        Ast.TypeRef outer = captures.apply(name);
+        return outer != null && SealedOwnedState.scalar(outer) ? outer : null;
     }
 
     public static void verifyMethod(Ast.ClassDecl owner, Ast.MethodDecl method,
@@ -38,6 +99,14 @@ public final class GuardedStateEffects {
 
     public static void verifyFunction(Ast.FunctionDecl function, Function<String, Ast.ClassDecl> classes) {
         new GuardedStateEffects(classes).function(function);
+    }
+
+    /** As above, for a function that may itself call other source functions. */
+    public static void verifyFunction(Ast.FunctionDecl function, Function<String, Ast.ClassDecl> classes,
+                                      BiFunction<String, Integer, Ast.FunctionDecl> functions) {
+        GuardedStateEffects effects = new GuardedStateEffects(classes);
+        effects.functions = functions;
+        effects.function(function);
     }
 
     private static IllegalArgumentException denied(String detail) {
@@ -115,7 +184,8 @@ public final class GuardedStateEffects {
                 declared = Ast.TypeRef.borrowed(declared, false);
             env.put(binding.name(), declared);
         } else if (stmt instanceof Ast.ReturnStmt returned) {
-            if (returned.value() != null) expression(returned.value(), env, self, write);
+            Ast.TypeRef type = returned.value() == null ? VOID : expression(returned.value(), env, self, write);
+            if (blockResults != null && visiting.isEmpty()) blockResults.add(type);
         } else if (stmt instanceof Ast.ExprStmt expr) {
             expression(expr.expression(), env, self, write);
         } else if (stmt instanceof Ast.BlockStmt block) {
@@ -126,12 +196,13 @@ public final class GuardedStateEffects {
                 statements(branch.body(), new HashMap<>(env), self, write);
             }
             statements(conditional.elseBody(), new HashMap<>(env), self, write);
-        } else if (stmt instanceof Ast.ForStmt loop && loop.initializer() != null
-                && loop.condition() != null && loop.update() != null) {
+        } else if (stmt instanceof Ast.LoopStmt loop) {
+            statements(loop.body(), new HashMap<>(env), self, write);
+        } else if (stmt instanceof Ast.ForStmt loop) {
             var inner = new HashMap<>(env);
-            statement(loop.initializer(), inner, self, write);
-            expression(loop.condition(), inner, self, write);
-            expression(loop.update(), inner, self, write);
+            if (loop.initializer() != null) statement(loop.initializer(), inner, self, write);
+            if (loop.condition() != null) expression(loop.condition(), inner, self, write);
+            if (loop.update() != null) expression(loop.update(), inner, self, write);
             statements(loop.body(), new HashMap<>(inner), self, write);
         } else if (stmt instanceof Ast.ForOfStmt loop && !loop.asyncIteration()) {
             Ast.TypeRef sequence = concrete(expression(loop.iterable(), env, self, write));
@@ -188,7 +259,8 @@ public final class GuardedStateEffects {
             throw denied("unsupported literal");
         }
         if (expr instanceof Ast.NameExpr name) {
-            if (env.containsKey(name.name())) return env.get(name.name());
+            Ast.TypeRef known = named(name.name(), env);
+            if (known != null) return known;
             if (name.name().equals("None")) return UNKNOWN;
             throw denied("ambient value " + name.name());
         }
@@ -201,8 +273,26 @@ public final class GuardedStateEffects {
                 default -> throw denied("unverified operator");
             };
         }
+        if (expr instanceof Ast.UnaryExpr loan && Set.of("&", "&mut").contains(loan.operator())) {
+            if (loan.operator().equals("&mut") && !writablePlace(loan.operand(), env, write))
+                throw denied("read-only guard cannot lend a slot for writing");
+            return Ast.TypeRef.borrowed(concrete(expression(loan.operand(), env, self, write)),
+                    loan.operator().equals("&mut"));
+        }
         if (expr instanceof Ast.UnaryExpr unary && Set.of("-", "+", "!").contains(unary.operator())) {
             return expression(unary.operand(), env, self, write);
+        }
+        // Throwing a plain Error cannot wait; it ends the guard.
+        if (expr instanceof Ast.RuntimeCallExpr thrown && thrown.operation().equals("throw")
+                && thrown.arguments().size() == 1 && thrown.arguments().getFirst() instanceof Ast.NewExpr error
+                && error.type().name().equals("Error") && error.type().arguments().isEmpty()
+                && error.arguments().size() == 1) {
+            if (!expression(error.arguments().getFirst(), env, self, write).equals(STRING))
+                throw denied("Error message must be a String");
+            // The prelude's Error has a plain generated constructor, which
+            // the allocation rule accepts; a class with a custom one is not.
+            if (classFor("Error") != null) expression(error, env, self, write);
+            return UNKNOWN;
         }
         if (expr instanceof Ast.RuntimeCallExpr ownership && ownership.arguments().size() == 1
                 && Set.of("take", "borrow", "copy!!", "$binding_transfer").contains(ownership.operation())) {
@@ -222,6 +312,8 @@ public final class GuardedStateEffects {
                 throw denied("read-only call cannot mutate loaned field");
             if (!(assign.target() instanceof Ast.NameExpr || assign.target() instanceof Ast.MemberExpr))
                 throw denied("unverified assignment target");
+            if (assign.target() instanceof Ast.NameExpr local && !env.containsKey(local.name()))
+                throw denied("cannot assign a captured value");
             expression(assign.target(), env, self, write);
             return expression(assign.value(), env, self, write);
         }
@@ -247,6 +339,14 @@ public final class GuardedStateEffects {
                 for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
                 return UNKNOWN;
             }
+            if (functions != null && call.callee() instanceof Ast.NameExpr name
+                    && named(name.name(), env) == null) {
+                return sourceFunction(modulePrefix, name.name(), call, env, self, write);
+            }
+            if (functions != null && visiting.isEmpty() && call.callee() instanceof Ast.MemberExpr qualified
+                    && qualified.receiver() instanceof Ast.NameExpr module && named(module.name(), env) == null) {
+                return sourceFunction(module.name() + ".", qualified.member(), call, env, self, write);
+            }
             if (call.callee() instanceof Ast.MemberExpr member) {
                 Ast.TypeRef receiver = concrete(expression(member.receiver(), env, self, write));
                 for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
@@ -267,6 +367,7 @@ public final class GuardedStateEffects {
                 return method.returnType();
             }
         }
-        throw denied("unknown or parking expression " + expr.getClass().getSimpleName());
+        throw denied("unknown or parking expression " + (expr instanceof Ast.RuntimeCallExpr operation
+                ? operation.operation() : expr.getClass().getSimpleName()));
     }
 }

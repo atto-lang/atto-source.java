@@ -3646,9 +3646,23 @@ public final class TypeChecker {
                 if (actorReceiveHook && method.parameters().size() == 1 && containsReplyStage(method.body()))
                     countReplyStages(method.body(), method.parameters().getFirst().name(), checkedReplySites);
                 currentGenericCaller = method;
+                Type previousReply = narrowedRequestReply;
+                String previousMail = narrowedRequestMail;
                 try {
+                    // With a single request type nothing is left to narrow:
+                    // the reply type is known throughout the receive body.
+                    if (!checkedReplySites.isEmpty()
+                            && env.lookup(method.parameters().getFirst().name()).type() instanceof Named mail
+                            && mail.name().equals("ActorMail") && mail.arguments().size() == 1
+                            && unaryRequestReply(mail.arguments().getFirst()) != null) {
+                        narrowedRequestReply = checkedUnaryRequestActorReply(
+                                new Named("ActorRef", List.of(nominalClassType(klass))), mail.arguments().getFirst());
+                        narrowedRequestMail = method.parameters().getFirst().name();
+                    }
                     checkBlock(method.body(), env, generics, returns, callableSelf);
                 } finally {
+                    narrowedRequestReply = previousReply;
+                    narrowedRequestMail = previousMail;
                     currentGenericCaller = null;
                 }
             } finally {
@@ -5875,6 +5889,8 @@ public final class TypeChecker {
                         recordRequestEffect(runtime, safeRequestEffect("closed Copy projection"));
                         return checked;
                     }
+                    var block = dev.oreslang.runtime.GuardedStateBlocks.site(currentInstanceMethodOwner, runtime);
+                    if (block != null) return checkGuardedStateBlock(runtime, block, env, generics, self);
                     var guarded = dev.oreslang.runtime.GuardedStateCalls.site(currentInstanceMethodOwner, runtime);
                     if (guarded != null) {
                         Type slot = resolve(guarded.field().type(), generics, self);
@@ -10832,6 +10848,41 @@ public final class TypeChecker {
                     name + " scalar argument " + (i + 1));
         }
         return Primitive.BOOL;
+    }
+
+    private Type checkGuardedStateBlock(Ast.RuntimeCallExpr guard, dev.oreslang.runtime.GuardedStateBlocks.Site block,
+                                        Env env, Set<String> generics, Type self) {
+        Ast.TypeRef returned = dev.oreslang.runtime.GuardedStateEffects.verifyBlock(block, name -> {
+            Env.Binding outer = env.lookup(name);
+            Type type = outer == null ? null : outer.type();
+            return type == Primitive.INT ? Ast.TypeRef.simple("int")
+                    : type == Primitive.BOOL || type instanceof Types.BoolLiteral ? Ast.TypeRef.simple("bool")
+                    : type == Primitive.STRING || type instanceof Types.StringLiteral ? Ast.TypeRef.simple("String")
+                    : null;
+        }, this::findClass, (name, arity) -> {
+            int dot = name.indexOf('.');
+            if (env.lookup(dot < 0 ? name : name.substring(0, dot)) != null) return null;
+            return dot < 0 ? findFunction(name, arity) : findQualifiedFunction(name, arity);
+        });
+        Env scoped = new Env(env);
+        block.slots().forEach((name, field) -> {
+            Type slot = resolve(field.type(), generics, self);
+            boolean scalar = dev.oreslang.runtime.SealedOwnedState.scalar(field.type());
+            scoped.define(name, scalar ? slot : new Borrow(slot, block.write()),
+                    scalar && block.write() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+        });
+        Type result = resolve(returned, generics, self);
+        boolean previousMaySuspend = currentMaySuspend;
+        currentMaySuspend = false;
+        try {
+            checkCallableBlock(block.body(), scoped, generics, result, self);
+        } finally {
+            currentMaySuspend = previousMaySuspend;
+        }
+        if (result != Primitive.VOID && !definitelyReturns(block.body()))
+            throw new IllegalArgumentException("guarded state block must return a value on every path");
+        recordRequestEffect(guard, safeRequestEffect("guarded state block"));
+        return result;
     }
 
     private Type checkTaskExpression(
