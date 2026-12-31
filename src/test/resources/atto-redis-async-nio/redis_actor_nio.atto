@@ -3,7 +3,7 @@
 // Bytes are transported as hex-encoded strings until Atto Bytes owns zero-copy.
 // Transitional one-client listener; durable WAL and multi-client actor fan-out
 // are separate certification gates.
-define actor RedisKvNioActor as
+define serial actor RedisKvNioActor as
   let Map<string,string> values;
   let string operation = "";
   let string key = "";

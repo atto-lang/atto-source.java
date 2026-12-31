@@ -3,7 +3,7 @@
 // Each actor owns independent mutable fields; code reuse shares no objects.
 import fnc advance from "./advance.atto";
 
-define actor Counter as
+define serial actor Counter as
   let int total;
 
   on_start(): void {
@@ -22,7 +22,7 @@ end
 
 // A private actor can reuse the same pure function body without inheriting
 // either shared actor's heap or shared-memory capabilities.
-define isoactor PrivateCounter as
+define serial isoactor PrivateCounter as
   let int total;
 
   on_start(): void {

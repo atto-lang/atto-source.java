@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(60)
 final class SourceActorHotUpgradeGuestTest {
     private static final String V1 = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
 
               on_start(): void {
@@ -40,7 +40,7 @@ final class SourceActorHotUpgradeGuestTest {
             """;
 
     private static final String V2 = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
 
               on_start(): void {
@@ -62,7 +62,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     /** Same state, same message type; v2 adds a field, so its schema differs. */
     private static final String V2_NEW_FIELD = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
               let int seen;
 
@@ -86,7 +86,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     /** v2 adds a constant-initialized field and reports both: a derived migration. */
     private static final String V2_CONSTANT_FIELD = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
               let int bonus = 1000;
 
@@ -110,7 +110,7 @@ final class SourceActorHotUpgradeGuestTest {
     /** Each of these v2 schema changes needs more than a derived migration. */
     private static final String[][] REFUSED_SCHEMA_CHANGES = {
             {"non-constant initializer", """
-                    define actor Counter as
+                    define serial actor Counter as
                       let int count;
                       let int bonus = 500 + 500;
                       receive(ActorMail<int> mail): void {
@@ -121,8 +121,29 @@ final class SourceActorHotUpgradeGuestTest {
                     end
                     pub routine main(): void { return; }
                     """, "compile-time constant initializer"},
+            {"new field assigned by on_start", V2_CONSTANT_FIELD.replace("self.count = 999;", "self.bonus = 7;"),
+                    "on_start assigns it"},
+            {"new field assigned by a method on_start calls", V2_CONSTANT_FIELD
+                    .replace("self.count = 999;", "self.prepare();")
+                    .replace("  receive(", "  prepare(): void {\n    self.bonus = 7;\n    return;\n  }\n\n  receive("),
+                    "on_start assigns it"},
+            {"new sealed field assigned by on_start", """
+                    define serial actor Counter as
+                      state { let int count: 0; let int bonus: 5; }
+                      on_start(): void {
+                        self.handle_state(critical-write |s| -> { s.bonus = 7; });
+                        return;
+                      }
+                      receive(ActorMail<int> mail): void {
+                        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value + s.bonus; });
+                        self.send(self.handle_state(critical-read |s| -> s.count));
+                        return;
+                      }
+                    end
+                    pub routine main(): void { return; }
+                    """, "on_start assigns it"},
             {"removed field", """
-                    define actor Counter as
+                    define serial actor Counter as
                       let int total;
                       on_start(): void {
                         self.total = 0;
@@ -137,7 +158,7 @@ final class SourceActorHotUpgradeGuestTest {
                     pub routine main(): void { return; }
                     """, "removed field count"},
             {"retyped field", """
-                    define actor Counter as
+                    define serial actor Counter as
                       let bool count;
                       on_start(): void {
                         self.count = false;
@@ -265,7 +286,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     /** The same field in the spec's sealed form (atto-spec chapter 05); adds 100 per message. */
     private static final String SEALED = """
-            define actor Counter as
+            define serial actor Counter as
               state {
                 let int count: 0
               }
@@ -321,7 +342,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     /** Golden case 2: a let -> val flip changes the descriptor but still carries. */
     private static final String V2_FLIPPED_MUTABILITY = """
-            define actor Counter as
+            define serial actor Counter as
               val int count;
 
               receive(ActorMail<int> mail): void {
@@ -337,7 +358,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     /** Golden case 8: the actor type is gone from the candidate. */
     private static final String V2_OTHER_ACTOR_TYPE = """
-            define actor Gauge as
+            define serial actor Gauge as
               let int count;
 
               on_start(): void {

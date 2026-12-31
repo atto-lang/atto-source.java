@@ -41,7 +41,7 @@ define module slab as
     let mut bool closed = false;
 
     pub constructor(int domain, int limit) {
-      self.owner_token = new OwnerToken();
+      self.owner_token = share! new OwnerToken();
       if domain < 1 || limit < 1 || limit > 1048576 do
         throw! new Error("slab: invalid domain or bounded capacity");
       fi
@@ -72,7 +72,7 @@ define module slab as
     }
 
     pub contains(borrow! Handle handle): bool {
-      if self.closed || !handle.matches_owner(self.owner_token) ||
+      if self.closed || !handle.matches_owner(borrow! self.owner_token) ||
          handle.domain != self.domain ||
          handle.slot < 0 || handle.slot >= self.values.size ||
          handle.generation < 1 do

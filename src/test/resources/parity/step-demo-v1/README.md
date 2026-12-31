@@ -27,7 +27,7 @@ source transfer remains blocked by platform-conformance issue #22.
 | `release-waiting.ores` | `release:waiting` | `2f99ce9bf194689659d49dbac57496cee022a759` |
 | `bounded-retry.ores` | `retry:complete-after-two` | `606f40654c35da572f8ef35fd71f53ed8a9e2508` |
 | `cancel-before-work.ores` | `cancel:stopped-before-work` | `b774babccb52ce4d51eff2d8262f6a5e6eeab0de` |
-| `coordinator-state.ores` | `workflow:state-guarded` | `d91bfa28323d198c0001ece58747e68d9980597f` |
+| `coordinator-state.ores` | `workflow:state-guarded` | `a87a595da9e71ab1a499107ff0610b1b3c8df3a8` |
 
 ## October 29: 13/13 exact source blob parity (NOT executable acceptance)
 
@@ -44,3 +44,7 @@ worker's text on with `value as String`. The trusted profile admits checked cast
 only to local nominal classes, so here they bind it with a declared type
 (`val String stock_text = stock.value;`) first. The pinned blobs in the tests are
 the ones for these edited files.
+
+`coordinator-state.ores` and `../actor-coordinator-fork-join.ores` also declare
+their coordinator `serial`, because it uses its state directly (`E_SEALED`
+otherwise).

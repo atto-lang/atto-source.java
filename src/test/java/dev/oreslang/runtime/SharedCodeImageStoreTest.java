@@ -131,7 +131,7 @@ final class SharedCodeImageStoreTest {
     @Test
     void parsedCodeImageAstContainersAreTransitivelyReadOnly() {
         Ast.Program program = Parser.parse("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count = 0;
 
                   receive(ActorMail<String> mail): void {

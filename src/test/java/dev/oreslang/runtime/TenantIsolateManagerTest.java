@@ -13,7 +13,7 @@ final class TenantIsolateManagerTest {
     }
 
     private static final String TWO_ACTORS = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
               on_start(): void {
                 self.count = 0;

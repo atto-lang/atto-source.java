@@ -40,7 +40,7 @@ define actor AuthorizeWorkflowPayment as
   }
 end
 
-define actor WorkflowCoordinator as
+define serial actor WorkflowCoordinator as
   let String compatibility_phase = "created";
   let bool inventory_done = false;
   let bool payment_done = false;

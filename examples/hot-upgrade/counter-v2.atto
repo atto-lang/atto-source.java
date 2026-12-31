@@ -1,5 +1,5 @@
 // Actual AttoLang guest source: complete v2 actor run, not an actor hot-swap.
-define actor Counter as
+define serial actor Counter as
   let int count;
 
   on_start(): void {

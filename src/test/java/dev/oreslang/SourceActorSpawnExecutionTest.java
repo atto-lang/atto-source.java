@@ -18,7 +18,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void spawnRunsOnStartReceiveAndDoneAcrossActorKinds() throws Exception {
         String program = """
-                define actor SharedWorker as
+                define serial actor SharedWorker as
                   let int started;
 
                   on_start(): void {
@@ -79,7 +79,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void sharedActorsReuseCodeWithoutSharingMutableActorState() throws Exception {
         String program = """
-                define actor Counter as
+                define serial actor Counter as
                   let int count;
 
                   on_start(): void {
@@ -128,9 +128,9 @@ final class SourceActorSpawnExecutionTest {
     void actorPrivateActorRefFieldOwnsChildAndSurvivesReceiveAwait() throws Exception {
         String program = resource("/parity/actorref-child-capability-v1.ores");
         assertEquals(
-                "599d1366b5926e5afc567cb7832d4769ebef6c43cd19b8010aeca22fdf83b585",
+                "fc3e9b4f9e195e774eb45d29a07ebdab9845f4f9d591ebc933f992068098c024",
                 sha256(program),
-                "fixture bytes must match common-source ActorRef child capability v1");
+                "fixture bytes: ActorRef child capability v1, with Producer marked serial");
 
         assertEquals(
                 "42",
@@ -141,7 +141,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void childOutputTypeProofIsIndependentOfDeclarationOrder() throws Exception {
         String program = resource("/parity/actorref-child-capability-v1.ores");
-        int producer = program.indexOf("define actor Producer");
+        int producer = program.indexOf("define serial actor Producer");
         int entry = program.indexOf("pub async routine main");
         assertTrue(producer > 0 && entry > producer);
         String reordered = program.substring(producer, entry) + program.substring(0, producer)
@@ -200,7 +200,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void suspendingReceiveResumesBeforeLaterUserMail() throws Exception {
         String program = """
-                define actor Worker as
+                define serial actor Worker as
                   let int phase;
 
                   on_start(): void {
@@ -266,7 +266,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void awaitSpawnIsAReadinessBarrierThatReturnsTheActorRef() throws Exception {
         String program = """
-                define actor WorkerActor as
+                define serial actor WorkerActor as
                   let int initialized;
 
                   on_start(): void {
@@ -452,7 +452,7 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void emptyGroupedSpawnUsesRealActorReadinessReceiveAndTermination() throws Exception {
         String source = """
-                define actor Worker as
+                define serial actor Worker as
                   let int initialized;
                   on_start(): void {
                     self.initialized = 42;

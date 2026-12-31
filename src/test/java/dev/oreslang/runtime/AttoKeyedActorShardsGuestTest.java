@@ -38,7 +38,7 @@ final class AttoKeyedActorShardsGuestTest {
 
     /** Adds the message. 0 crashes; a negative number announces the turn, then stays busy that long. */
     private static final String COUNTER = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
 
               on_start(): void {
@@ -177,6 +177,42 @@ final class AttoKeyedActorShardsGuestTest {
             assertEquals(upTo(5), c.out(key));
             assertEquals(0, c.table.staleOutputs());
             assertEquals(0, c.table.undeliverable());
+        }
+    }
+
+    /** The runtime refuses an upgrade that changes how an actor admits receives, the last one before a move included. */
+    @Test
+    void guardedAndStatelessActorsMoveToo() throws Exception {
+        String main = "\npub routine main(): void { return; }\n";
+        String guarded = """
+                define actor Counter as
+                  state { let int count = 0; }
+                  receive(ActorMail<int> mail): void {
+                    self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
+                    self.send(self.handle_state(critical-read |s| -> s.count));
+                    return;
+                  }
+                end
+                """;
+        String stateless = """
+                define actor Counter as
+                  receive(ActorMail<int> mail): void {
+                    self.send(mail.value);
+                    return;
+                  }
+                end
+                """;
+        for (String source : List.of(guarded, stateless)) {
+            try (Cluster c = new Cluster(source + main, 64, Duration.ofSeconds(60))) {
+                int shard = c.table.shardOf("k");
+                for (int n = 1; n <= 3; n++) {
+                    assertEquals(Status.OK, c.table.tell("k", 1L));
+                    int seen = n;
+                    await("output " + n, () -> c.out("k").size() == seen);
+                    assertEquals(new Move(Status.OK, n + 1, 1, ""), c.move(shard, c.other(shard)), source);
+                }
+                assertEquals(source.equals(guarded) ? upTo(3) : List.of(1L, 1L, 1L), c.out("k"));
+            }
         }
     }
 

@@ -4,7 +4,7 @@
 // codec. It NEVER uses stdio, blocking sockets, synchronous file IO or host KV.
 // One reply tuple per command (status, hex-payload); no GET double-mail.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
-define actor FramedNioKvActor as
+define serial actor FramedNioKvActor as
   let Map<string,string> values;
 
   on_start(): void {

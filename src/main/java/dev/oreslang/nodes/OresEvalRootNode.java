@@ -1063,7 +1063,11 @@ public final class OresEvalRootNode extends RootNode {
             return out.toString();
         }
 
-        /** Fields whose declared initializer is a compile-time literal of the field's type. */
+        /**
+         * Fields a live actor can be given in an upgrade: the declared initializer
+         * is a compile-time literal of the field's type, and on_start does not
+         * replace it. An upgraded incarnation never runs the candidate's on_start.
+         */
         private java.util.Set<String> constantInitializedFields(Ast.ClassDecl klass) {
             java.util.Set<String> constant = new java.util.LinkedHashSet<>();
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
@@ -1071,6 +1075,8 @@ public final class OresEvalRootNode extends RootNode {
                     constant.add(SealedActorState.sourceName(field.name()));
                 }
             }
+            constant.removeAll(SealedActorState.assignedFields(
+                    findMethod(klass, CallableSelector.instance("on_start", 0)), callableSlots.get(klass).values()));
             return constant;
         }
 

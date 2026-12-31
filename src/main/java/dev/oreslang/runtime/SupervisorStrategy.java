@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -28,8 +29,9 @@ import java.util.function.LongSupplier;
  * <p>Each replacement is a <b>new incarnation</b> (spec chapter 27, section 4):
  * a new ActorId, a new heap and new stacks. Refs to the old incarnation stay
  * fenced. Siblings being replaced are cancelled (non-blocking, structured)
- * in reverse declaration order, then all replacements start in declaration
- * order. Notices from incarnations the supervisor already replaced are stale
+ * in reverse declaration order. Only after every selected child physically
+ * retires are replacements started in declaration order. Notices from
+ * incarnations the supervisor already selected for retirement are stale
  * and ignored, so cancelling a sibling never triggers a second restart.</p>
  *
  * <p>Whether a terminated child is replaced at all depends on its
@@ -132,6 +134,22 @@ public final class SupervisorStrategy {
         public int maxRestarts() { return maxRestarts; }
     }
 
+    /** Supervisor failure when an old child does not release its resources in time. Cause-free by design. */
+    public static final class RetirementTimeoutException extends RuntimeException {
+        private final List<String> children;
+
+        RetirementTimeoutException(List<String> children, Duration limit) {
+            super("children " + children + " did not retire within " + limit
+                    + "; replacements were not started", null, false, false);
+            this.children = List.copyOf(children);
+        }
+
+        public List<String> children() { return children; }
+    }
+
+    /** How long an old child may take to retire unless told otherwise. */
+    static final Duration DEFAULT_RETIREMENT_LIMIT = Duration.ofSeconds(5);
+
     /** Supervisor failure when a child dies HOST_FATAL. Cause-free by design. */
     public static final class FatalChildFailureException extends RuntimeException {
         FatalChildFailureException(String child) {
@@ -197,6 +215,23 @@ public final class SupervisorStrategy {
         return supervisor(mode, maxRestarts, window, specs, System::nanoTime, children);
     }
 
+    /**
+     * As above, with an explicit limit on how long an old child may hold its
+     * resources before the supervisor stops waiting and fails with
+     * {@link RetirementTimeoutException}. No replacement starts in that case,
+     * and the old child's resources stay quarantined until it lets go.
+     */
+    public static <M> SupervisorFactory<M> supervisor(
+            Mode mode,
+            int maxRestarts,
+            Duration window,
+            List<ChildSpec<?>> specs,
+            Children children,
+            Duration retirementLimit) {
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, System::nanoTime, children,
+                retirementLimit);
+    }
+
     /** Test seam: an explicit monotonic clock. */
     static <M> SupervisorFactory<M> supervisor(
             Mode mode,
@@ -205,7 +240,8 @@ public final class SupervisorStrategy {
             List<ChildSpec<?>> specs,
             LongSupplier clock,
             Children children) {
-        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children);
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children,
+                DEFAULT_RETIREMENT_LIMIT);
     }
 
     /**
@@ -220,9 +256,15 @@ public final class SupervisorStrategy {
         private final List<ChildSpec<?>> specs;
         private final LongSupplier clock;
         private final Children children;
+        private final Duration retirementLimit;
 
         private SupervisorFactory(Mode mode, int maxRestarts, Duration window,
-                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children) {
+                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children,
+                                  Duration retirementLimit) {
+            this.retirementLimit = Objects.requireNonNull(retirementLimit, "retirementLimit");
+            if (retirementLimit.isNegative() || retirementLimit.isZero()) {
+                throw new IllegalArgumentException("retirement limit must be positive");
+            }
             this.mode = Objects.requireNonNull(mode, "mode");
             this.window = Objects.requireNonNull(window, "window");
             this.clock = Objects.requireNonNull(clock, "clock");
@@ -254,7 +296,8 @@ public final class SupervisorStrategy {
         @Override
         public ActorRuntime.Behavior<M> create(ActorRuntime.ActorContext<M> context) {
             Supervisor<M> supervisor = new Supervisor<>(mode, specs,
-                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children);
+                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children,
+                    retirementLimit);
             supervisor.startAll(context);
             return supervisor;
         }
@@ -273,13 +316,24 @@ public final class SupervisorStrategy {
         private final Children children;
         /** Live handle per declaration index; null when not running. */
         private final ActorRuntime.ActorHandle<?>[] live;
+        // At most one old incarnation per declaration. Overlapping REST_FOR_ONE
+        // failures extend the pending suffix instead of losing its old pins.
+        private final ActorRuntime.ActorRef<?>[] retiring;
+        /** When each retiring child must have released its resources, by System.nanoTime. */
+        private final long[] retireBy;
+        private final Duration retirementLimit;
+        /** Handle on the runtime clock, or 0 when no deadline is armed. */
+        private long retirementTimer;
+        private int pendingRestarts;
         private final SourceSlot[] sourceSlots;
         private long inventoryEpoch;
         private volatile Inventory inventory;
 
         Supervisor(Mode mode, List<ChildSpec<?>> specs,
                    SupervisorRestartWindow intensity, Duration window, LongSupplier clock,
-                   Children children) {
+                   Children children, Duration retirementLimit) {
+            this.retirementLimit = retirementLimit;
+            this.retireBy = new long[specs.size()];
             this.mode = mode;
             this.specs = specs;
             this.intensity = intensity;
@@ -287,6 +341,7 @@ public final class SupervisorStrategy {
             this.clock = clock;
             this.children = children;
             this.live = new ActorRuntime.ActorHandle<?>[specs.size()];
+            this.retiring = new ActorRuntime.ActorRef<?>[specs.size()];
             this.sourceSlots = new SourceSlot[specs.size()];
         }
 
@@ -298,6 +353,9 @@ public final class SupervisorStrategy {
         Inventory inventory() { return inventory; }
 
         private void publishInventory() {
+            if (pendingRestarts != 0) {
+                return;
+            }
             if (live.length > DirectorInventory.MAX_CHILDREN || inventoryEpoch >= Long.MAX_VALUE - 1) {
                 return;
             }
@@ -333,11 +391,16 @@ public final class SupervisorStrategy {
             handle.ref().ready();
         }
 
-        private void retire(int index) {
+        private void retireSibling(int index) {
             ActorRuntime.ActorHandle<?> handle = live[index];
-            if (handle == null) return;
+            if (handle == null) {
+                return;
+            }
             live[index] = null; // its notices are stale from here on
             children.current.remove(specs.get(index).name(), handle.ref());
+            retiring[index] = handle.ref();
+            retireBy[index] = System.nanoTime() + retirementLimit.toNanos();
+            pendingRestarts++;
             handle.cancel();
         }
 
@@ -362,14 +425,23 @@ public final class SupervisorStrategy {
                                    ActorRuntime.ActorContext<M> context) {
             int failed = indexOf(notice);
             if (failed < 0) {
+                if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
+                    for (int i = 0; i < retiring.length; i++) {
+                        var previous = retiring[i];
+                        if (previous != null && previous.id().equals(notice.actor())
+                                && previous.generation() == notice.generation()) {
+                            throw new FatalChildFailureException(specs.get(i).name());
+                        }
+                    }
+                }
                 children.staleNotices.incrementAndGet();
                 return;
             }
             ChildSpec<?> spec = specs.get(failed);
             inventory = null; // no snapshot while Director replaces part of its tree
-            // The failed incarnation is gone; drop it before deciding anything.
+            var previous = live[failed].ref();
             live[failed] = null;
-            children.current.remove(spec.name());
+            children.current.remove(spec.name(), previous);
             if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
                 throw new FatalChildFailureException(spec.name());
             }
@@ -387,38 +459,80 @@ public final class SupervisorStrategy {
                 throw new RestartIntensityExceededException(spec.name(), intensity.maxRestarts(), window);
             }
             children.restartEvents.incrementAndGet();
-            List<Integer> affected = affected(failed);
-            // Stop the siblings being replaced in reverse declaration order...
-            for (int k = affected.size() - 1; k >= 0; k--) {
-                int index = affected.get(k);
-                if (index != failed) retire(index);
+            retiring[failed] = previous;
+            retireBy[failed] = System.nanoTime() + retirementLimit.toNanos();
+            pendingRestarts++;
+            int first = mode == Mode.ONE_FOR_ALL ? 0 : failed;
+            int last = mode == Mode.ONE_FOR_ONE ? failed : live.length - 1;
+            for (int index = last; index >= first; index--) {
+                retireSibling(index);
             }
-            // ...then start every replacement in declaration order. A TEMPORARY
-            // sibling that was running is stopped but not started again.
-            for (int index : affected) {
-                if (index == failed || specs.get(index).restart() != Restart.TEMPORARY) {
+            armRetirementTimer(context);
+        }
+
+        /** One timer for the earliest deadline still outstanding, or none. */
+        private void armRetirementTimer(ActorRuntime.ActorContext<M> context) {
+            MonotonicTimerDriver clock = MonotonicTimerDriver.shared();
+            if (retirementTimer != 0) clock.cancel(retirementTimer);
+            retirementTimer = 0;
+            long now = System.nanoTime();
+            long wait = Long.MAX_VALUE;
+            for (int i = 0; i < retiring.length; i++) {
+                if (retiring[i] != null) wait = Math.min(wait, Math.max(0, retireBy[i] - now));
+            }
+            if (wait == Long.MAX_VALUE) return;
+            ActorRuntime runtime = context.runtime();
+            ActorRuntime.ActorRef<M> self = context.self();
+            // The clock thread only queues a turn; the decision is made on that turn.
+            retirementTimer = clock.armAfter(wait,
+                    () -> runtime.enqueueOnTurn(self, () -> checkRetirementDeadlines(context)));
+        }
+
+        private void checkRetirementDeadlines(ActorRuntime.ActorContext<M> context) {
+            long now = System.nanoTime();
+            List<String> overdue = new ArrayList<>();
+            for (int i = 0; i < retiring.length; i++) {
+                if (retiring[i] != null && !retiring[i].releasedForRestart() && now - retireBy[i] >= 0) {
+                    overdue.add(specs.get(i).name());
+                }
+            }
+            if (!overdue.isEmpty()) throw new RetirementTimeoutException(overdue, retirementLimit);
+            // A child released in time is waiting for its restart turn, not for this timer.
+            boolean waiting = false;
+            for (var previous : retiring) waiting |= previous != null && !previous.releasedForRestart();
+            if (waiting) armRetirementTimer(context);
+        }
+
+        /** Only called on a runtime wakeup, never from DATA or a child's finalizer. */
+        void resumeRestarts(ActorRuntime.ActorContext<M> context, BooleanSupplier controlPending) {
+            if (pendingRestarts == 0) {
+                return;
+            }
+            if (mode != Mode.ONE_FOR_ONE) {
+                for (var previous : retiring) {
+                    if (previous != null && !previous.releasedForRestart()) {
+                        return;
+                    }
+                }
+                // A sibling may have published CONTROL during the scan. Settle
+                // its slot and check for HOST_FATAL before starting the group.
+                if (controlPending.getAsBoolean()) {
+                    return;
+                }
+            }
+            for (int index = 0; index < retiring.length; index++) {
+                var previous = retiring[index];
+                if (previous == null || !previous.releasedForRestart()) {
+                    continue;
+                }
+                retiring[index] = null;
+                pendingRestarts--;
+                if (specs.get(index).restart() != Restart.TEMPORARY) {
                     start(index, context);
                 }
             }
+            armRetirementTimer(context);
             publishInventory();
-        }
-
-        private List<Integer> affected(int failed) {
-            List<Integer> affected = new ArrayList<>();
-            switch (mode) {
-                case ONE_FOR_ONE -> affected.add(failed);
-                case ONE_FOR_ALL -> {
-                    for (int i = 0; i < specs.size(); i++) {
-                        if (i == failed || live[i] != null) affected.add(i);
-                    }
-                }
-                case REST_FOR_ONE -> {
-                    for (int i = failed; i < specs.size(); i++) {
-                        if (i == failed || live[i] != null) affected.add(i);
-                    }
-                }
-            }
-            return affected;
         }
     }
 }

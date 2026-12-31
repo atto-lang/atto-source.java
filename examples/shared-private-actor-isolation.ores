@@ -3,7 +3,7 @@ import fnc {actor_label} from "./actor-isolation-support.ores";
 // SHARED actor:
 // - owns normal mailbox-confined fields like local_count
 // - may also use explicit synchronized shared memory via SharedMutex<T>
-shared actor SharedCounter {
+define shared serial actor SharedCounter {
   let int local_count = 0;
   // Keep the shared cell's payload statically closed and trivially share-safe.
   // Imported class layouts are intentionally opaque to a single-unit typecheck;
@@ -46,7 +46,7 @@ shared actor SharedCounter {
 // - owns its mutable state exclusively
 // - receives a private actor memory slice at runtime
 // - SHARED_MEMORY capability is stripped from this actor domain
-isoactor PrivateCounter {
+define serial isoactor PrivateCounter {
   let int value = 10;
 
   pub fnc increment(): void {

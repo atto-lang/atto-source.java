@@ -4,7 +4,7 @@
 // state { ... } schema and DOES NOT implement compiler-owned handle_state
 // critical loans. Do not use this as durable Workflow actor conformance.
 // Tenant/run labels below are fixed test data, NOT authentication.
-define actor WorkflowCoordinator as
+define serial actor WorkflowCoordinator as
   let String compatibility_phase = "created";
 
   // Centralized ordinary transitions, not the reserved sealed handle_state.

@@ -26,6 +26,12 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
         return delegate.initializeActor(type, context);
     }
 
+    @Override public ActorRuntime.ActorOwnedGuestState initializeActorWithArgs(
+            String type, ActorRuntime.ActorContext<Object> context,
+            java.util.List<Object> arguments) throws Exception {
+        return delegate.initializeActorWithArgs(type, context, arguments);
+    }
+
     @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
                                        ActorRuntime.ActorInboxMail<Object> mail,
                                        ActorRuntime.ActorContext<Object> context) throws Exception {

@@ -40,7 +40,7 @@ final class AttoActorCohortGuestTest {
 
     static String counter(String fields, String receive) {
         return """
-                define actor Counter as
+                define serial actor Counter as
                   let int count;
                 %s
                   on_start(): void {

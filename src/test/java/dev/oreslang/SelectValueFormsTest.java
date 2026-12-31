@@ -133,7 +133,7 @@ final class SelectValueFormsTest {
     @Test
     void bothFormsWorkInsideAnActorTurn() throws Exception {
         assertEquals("11|22|", run("""
-                define actor Relay as
+                define serial actor Relay as
                   let Channel<int> feed;
 
                   on_start(): void {
