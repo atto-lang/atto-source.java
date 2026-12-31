@@ -122,7 +122,7 @@ final class PanicUnwindDeferTest {
                 receive(ActorMail<int> mail): void { self.end(); return; }
                 """;
         String task = """
-                receive(ActorMail<int> mail): void {
+                susp receive(ActorMail<int> mail): void {
                   let Future<int> child = task {
                     defer stdio.stdout.write("defer|");
                     try { rt cooperate; %s } finally { stdio.stdout.write("finally|"); }
@@ -136,7 +136,7 @@ final class PanicUnwindDeferTest {
         for (String members : new String[] {hook, task}) {
             for (String exit : new String[] {"None.expect(\"p\");", "throw! new Error(\"t\");"}) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
-                assertThrows(PolyglotException.class, () -> run("""
+                var thrown = assertThrows(PolyglotException.class, () -> run("""
                         define actor Worker as
                         %s
                         end
@@ -149,7 +149,7 @@ final class PanicUnwindDeferTest {
                         }
                         """.formatted(members.formatted(exit)), output), exit + members);
                 assertEquals(exit.startsWith("throw") ? "finally|defer|" : "",
-                        output.toString(StandardCharsets.UTF_8), exit + members);
+                        output.toString(StandardCharsets.UTF_8), () -> exit + members + thrown.getMessage());
             }
         }
     }

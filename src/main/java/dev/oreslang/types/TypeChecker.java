@@ -270,6 +270,24 @@ public final class TypeChecker {
         public boolean belongsTo(Ast.Program checked) { return checked == program; }
         public Set<Ast.ClassDecl> actors() { return actors; }
         public RequestCallFact site(Ast.Expr expression) { return resolved.get(expression); }
+
+        /**
+         * Two compilations of one source agree when they reach the same facts
+         * for equal expressions; the expression objects themselves differ.
+         */
+        @Override public boolean equals(Object other) {
+            return other instanceof RequestEffectFacts facts && program.equals(facts.program)
+                    && new HashSet<>(actors).equals(new HashSet<>(facts.actors))
+                    && byValue(resolved).equals(byValue(facts.resolved));
+        }
+        @Override public int hashCode() { return program.hashCode(); }
+
+        private static Map<Map.Entry<Ast.Expr, RequestCallFact>, Integer> byValue(
+                Map<Ast.Expr, RequestCallFact> facts) {
+            Map<Map.Entry<Ast.Expr, RequestCallFact>, Integer> counts = new HashMap<>();
+            facts.forEach((expression, fact) -> counts.merge(Map.entry(expression, fact), 1, Integer::sum));
+            return counts;
+        }
     }
 
     private boolean linkedRequestEffects;
@@ -3970,6 +3988,24 @@ public final class TypeChecker {
         }
     }
 
+    /** Tasks whose Future the very next statement returns to the caller. */
+    private final Set<Ast.TaskExpr> returnedTasks =
+            java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /**
+     * The task bound at {@code index} when the next statement returns that
+     * binding. No statement runs in between, so the child cannot be lost: its
+     * Future, and with it the duty to retire the child, goes to the caller.
+     */
+    private static Ast.TaskExpr taskReturnedNext(List<Ast.Stmt> body, int index) {
+        return index + 1 < body.size()
+                && body.get(index) instanceof Ast.BindingStmt binding
+                && binding.initializer() instanceof Ast.TaskExpr task
+                && body.get(index + 1) instanceof Ast.ReturnStmt returned
+                && returned.value() instanceof Ast.NameExpr name
+                && name.name().equals(binding.name()) ? task : null;
+    }
+
     private void checkBlock(List<Ast.Stmt> body, Env parent, Set<String> generics, Type expectedReturn, Type self) {
         Env env = new Env(parent);
         Env previousTypeScope = currentTypeScope;
@@ -3991,7 +4027,10 @@ public final class TypeChecker {
             // and invert lexical scope. Explicit infer<T> declarations above
             // remain pre-reserved because their name is stated explicitly and
             // must reject forward use before initialization.
-            for (Ast.Stmt stmt : body) {
+            for (int index = 0; index < body.size(); index++) {
+                Ast.Stmt stmt = body.get(index);
+                Ast.TaskExpr returned = taskReturnedNext(body, index);
+                if (returned != null) returnedTasks.add(returned);
                 if (stmt instanceof Ast.BindingStmt binding
                         && isShortNamedAggregateInference(binding, env, generics)) {
                     String name = binding.declaredType().name();
@@ -10807,7 +10846,8 @@ public final class TypeChecker {
                             + "but physical GPU dispatch is not enabled on this backend; "
                             + "no implicit CPU fallback");
         }
-        if (!currentMaySuspend && !task.typedDefaultSelectI64() && !task.typedCountedSelectI64()) {
+        if (!currentMaySuspend && !returnedTasks.contains(task)
+                && !task.typedDefaultSelectI64() && !task.typedCountedSelectI64()) {
             throw new IllegalArgumentException(
                     "E_EFFECT: task scope exit can suspend while retiring unfinished children; declare the enclosing callable susp");
         }

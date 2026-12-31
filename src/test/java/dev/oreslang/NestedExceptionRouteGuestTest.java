@@ -25,7 +25,7 @@ final class NestedExceptionRouteGuestTest {
                 end
                 define class Cat extends Animal as
                 end
-                fnc layer0(Animal animal): void {
+                fnc layer0(take! Animal animal): void {
                   defer stdio.stdout.write("D0|");
                 """);
         p.append(panic ? """
@@ -36,14 +36,14 @@ final class NestedExceptionRouteGuestTest {
                 """);
         p.append("  stdio.stdout.write(\"unreachable|\"); return;\n}\n");
         for (int i = 1; i <= depth; i++) {
-            p.append("fnc layer").append(i).append("(Animal animal): void {\n")
+            p.append("fnc layer").append(i).append("(take! Animal animal): void {\n")
                     .append("  defer stdio.stdout.write(\"D").append(i).append("|\");\n");
             if (i == catchAt) {
-                p.append("  try { layer").append(i - 1).append("(animal); } catch (err) {\n")
+                p.append("  try { layer").append(i - 1).append("(take! animal); } catch (err) {\n")
                         .append("    stdio.stdout.write(\"C").append(i).append("|\");\n")
                         .append("  } finally { stdio.stdout.write(\"F").append(i).append("|\"); }\n");
             } else {
-                p.append("  layer").append(i - 1).append("(animal);\n");
+                p.append("  layer").append(i - 1).append("(take! animal);\n");
             }
             p.append("  stdio.stdout.write(\"R").append(i).append("|\"); return;\n}\n");
         }
@@ -51,7 +51,7 @@ final class NestedExceptionRouteGuestTest {
     }
 
     private static String guard(int depth) {
-        return "trap fnc guarded(Animal animal): int { layer" + depth + "(animal); return 1; }\n";
+        return "trap fnc guarded(take! Animal animal): int { layer" + depth + "(take! animal); return 1; }\n";
     }
 
     private static String cleanup(int first, int last) {

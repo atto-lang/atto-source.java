@@ -6898,6 +6898,16 @@ public final class OresEvalRootNode extends RootNode {
                     // before the await completes or the task finishes
                     // unwinding (atto-spec#935). Any other awaited Future stays
                     // borrowed: observed, never cancelled.
+                    //
+                    // A socket read or write started by this very await has no
+                    // other observer either. Cancelling the task cancels it,
+                    // which closes the socket; otherwise a peer that stops
+                    // reading keeps the socket open for ever.
+                    final boolean ownedSocketOperation = awaited.expression() instanceof Ast.CallExpr started
+                            && started.callee() instanceof Ast.MemberExpr member
+                            && (member.member().startsWith("read_") || member.member().startsWith("write_"))
+                            && member.receiver() instanceof Ast.NameExpr name
+                            && isSocket(env.lookup(name.name()));
                     final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> callees =
                             awaited.expression() instanceof Ast.CallExpr call
                                     && !ActorRuntime.inActorExecution()
@@ -6928,6 +6938,11 @@ public final class OresEvalRootNode extends RootNode {
                                                 t,
                                                 null,
                                                 failure);
+                                    } else if (ownedSocketOperation && !ActorRuntime.inActorExecution()
+                                            && !env.hasLiveMutexGuards()
+                                            && value instanceof OresFuture<?> operation
+                                            && !operation.isDone()) {
+                                        t.suspendChannelOperation(operation, continuation);
                                     } else if (callees == null || callees.isEmpty()) {
                                         suspendOnAwaitable(
                                                 t,
@@ -7939,6 +7954,12 @@ public final class OresEvalRootNode extends RootNode {
                         "HasFuture.get_future() must return a native Future<T>");
             }
             return future;
+        }
+
+        private static boolean isSocket(Object value) {
+            return value instanceof dev.oreslang.runtime.AsyncNioTcp.Connection
+                    || value instanceof dev.oreslang.runtime.AsyncNioTcp.ReadHalf
+                    || value instanceof dev.oreslang.runtime.AsyncNioTcp.WriteHalf;
         }
 
         private void suspendOnAwaitable(
@@ -13830,6 +13851,10 @@ public final class OresEvalRootNode extends RootNode {
                 // nlex discards captured values and private-member authority,
                 // but MUST preserve declaration-origin lexical isolation.
                 Env captured = nonLexical ? env.lexicalBoundaryOnly() : env.snapshot();
+                // A lambda may run later and in another task. A child it
+                // hands back belongs to that caller, never to the call that
+                // created the lambda.
+                captured.implicitTaskScope = null;
                 return tailCallable(given -> {
                     List<Object> args = lambda.discardsRest() ? List.of() : given;
                     List<Ast.Param> formals = lambda.discardsRest() ? List.of() : lambda.parameters();
@@ -14250,14 +14275,14 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "size" -> (Invokable) args -> {
                         requireZero(args, "Bytes.size");
-                        return bytes.size();
+                        return (long) bytes.size();
                     };
                     case "byte_at" -> (Invokable) args -> {
                         requireOne(args, "Bytes.byte_at");
                         if (!(args.getFirst() instanceof Number n) || !isIntegral(n)) {
                             throw new IllegalArgumentException("Bytes.byte_at needs an integer offset");
                         }
-                        return bytes.byteAt(n.intValue());
+                        return (long) bytes.byteAt(n.intValue());
                     };
                     case "take" -> (Invokable) args -> {
                         requireZero(args, "Bytes.take");
@@ -14297,11 +14322,11 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "Bytes." + name);
                         int at = bytesIndex(args.getFirst(), "Bytes." + name + " offset");
                         return switch (name) {
-                            case "read_u16_be" -> bytes.readU16Be(at);
-                            case "read_i16_be" -> bytes.readI16Be(at);
-                            case "read_u32_be" -> bytes.readU32Be(at);
-                            case "read_i32_be" -> bytes.readI32Be(at);
-                            default -> bytes.readI64Be(at);
+                            case "read_u16_be" -> (long) bytes.readU16Be(at);
+                            case "read_i16_be" -> (long) bytes.readI16Be(at);
+                            case "read_u32_be" -> (long) bytes.readU32Be(at);
+                            case "read_i32_be" -> (long) bytes.readI32Be(at);
+                            default -> (long) bytes.readI64Be(at);
                         };
                     };
                     case "read_uvarint", "read_zigzag_varint" -> (Invokable) args -> {
