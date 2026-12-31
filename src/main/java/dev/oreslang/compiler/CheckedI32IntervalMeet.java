@@ -40,4 +40,12 @@ final class CheckedI32IntervalMeet {
         if (b.isEmpty()) return a;
         return Optional.of(hull(a.get(), b.get()));
     }
+    // Widen only at a verified iterative merge point, never at an ordinary join.
+    static Optional<Bounds> widen(Optional<Bounds> previous, Optional<Bounds> incoming) {
+        if (previous.isEmpty()) return incoming;
+        if (incoming.isEmpty()) return previous;
+        Bounds a = previous.get(), b = incoming.get();
+        return Optional.of(new Bounds(b.lo() < a.lo() ? Integer.MIN_VALUE : a.lo(),
+                b.hi() > a.hi() ? Integer.MAX_VALUE : a.hi()));
+    }
 }
