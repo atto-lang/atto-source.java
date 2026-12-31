@@ -1230,6 +1230,11 @@ public final class ActorRuntime implements AutoCloseable {
     private final Object runtimeLifecycleLock = new Object();
     private final Set<SyncCell<?>> syncCells = ConcurrentHashMap.newKeySet();
     private final Set<Shared<?>> sharedValues = ConcurrentHashMap.newKeySet();
+    /** Runtime-owned ETS tables; table storage is never actor-private heap state. */
+    private final Set<EtsTable<?, ?>> etsTables = ConcurrentHashMap.newKeySet();
+    /** Owner-linked ETS tables close when their creating actor retires. */
+    private final Map<ActorId, Set<EtsTable<?, ?>>> etsTablesByOwner =
+            new ConcurrentHashMap<>();
     /** Read-only parent-observable streams retained until drained/runtime close. */
     private final Set<ActorOutputStream<?>> actorOutputStreams =
             ConcurrentHashMap.newKeySet();
@@ -6619,6 +6624,18 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         /**
+         * Runtime-internal join authority for runtime-owned named groups such as
+         * otp/pg. Package-private on purpose: guest actors must receive an
+         * explicit capability rather than minting one from a group id.
+         */
+        ActorGroupJoinCapability runtimeJoinCapability() {
+            synchronized (authorityLock) {
+                requireOpen();
+                return new ActorGroupJoinCapability(id, joinSecret);
+            }
+        }
+
+        /**
          * Invalidates previously issued join capabilities without disturbing
          * actors that are already members. Rotation and join admission are
          * linearized on authorityLock so a stale capability cannot validate
@@ -6737,6 +6754,21 @@ public final class ActorRuntime implements AutoCloseable {
                     && members.contains(actorId);
         }
 
+        /** Trusted runtime-facade observation without guest membership authority. */
+        int runtimeMemberCount() {
+            return groupClosed.get() ? 0 : members.size();
+        }
+
+        /** Trusted runtime-facade membership test without guest observer authority. */
+        boolean runtimeContains(ActorId actorId) {
+            return !groupClosed.get() && members.contains(actorId);
+        }
+
+        /** Trusted runtime-facade teardown for runtime-owned groups. */
+        void runtimeClose() {
+            closeFromRuntime();
+        }
+
         ActorId requireCurrentMember(String operation) {
             requireCallerRuntimeAffinity(operation);
             ActorId actorId = currentActorId().orElseThrow(() ->
@@ -6786,11 +6818,25 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        private void leaveId(ActorId actorId) {
+        /**
+         * Logical membership revocation is serialized with join admission.
+         * This is also used by the runtime-owned pg facade while its registry
+         * lock is held: returning a cleanup instead of running it allows pg to
+         * revoke the handle epoch and member together before another join.
+         *
+         * The returned action may settle Channel/Future callbacks. The caller
+         * MUST run it only after dropping all registry and membership locks.
+         */
+        Runnable runtimeDetachCurrentMembership() {
+            ActorId actorId = requireCurrentMember("leave an ActorGroup");
+            return detachMemberWithoutFinalizing(actorId);
+        }
+
+        private Runnable detachMemberWithoutFinalizing(ActorId actorId) {
             ActorGroupColumnarEpoch revoked = null;
             final Runnable subscriptionCleanup;
             synchronized (groupMembershipLock) {
-                if (!members.remove(actorId)) return;
+                if (!members.remove(actorId)) return () -> { };
                 Set<ActorGroupId> joined = groupMemberships.get(actorId);
                 if (joined != null) {
                     joined.remove(id);
@@ -6803,20 +6849,27 @@ public final class ActorRuntime implements AutoCloseable {
                 // Detach under the membership fence; callbacks run after unlock.
                 subscriptionCleanup = eventBus.detachActorSubscriptions(actorId);
             }
-            Throwable cleanupFailure = null;
-            try { subscriptionCleanup.run(); }
-            catch (Throwable failure) { cleanupFailure = failure; }
-            if (revoked != null) {
-                try { revoked.fail(new IllegalStateException(
-                        "ActorGroup member left or terminated during columnar epoch")); }
-                catch (Throwable failure) {
-                    if (cleanupFailure == null) cleanupFailure = failure;
-                    else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+            final ActorGroupColumnarEpoch revokedEpoch = revoked;
+            return () -> {
+                Throwable cleanupFailure = null;
+                try { subscriptionCleanup.run(); }
+                catch (Throwable failure) { cleanupFailure = failure; }
+                if (revokedEpoch != null) {
+                    try { revokedEpoch.fail(new IllegalStateException(
+                            "ActorGroup member left or terminated during columnar epoch")); }
+                    catch (Throwable failure) {
+                        if (cleanupFailure == null) cleanupFailure = failure;
+                        else if (cleanupFailure != failure) cleanupFailure.addSuppressed(failure);
+                    }
                 }
-            }
-            if (cleanupFailure instanceof RuntimeException failure) throw failure;
-            if (cleanupFailure instanceof Error failure) throw failure;
-            if (cleanupFailure != null) throw new IllegalStateException("ActorGroup leave cleanup failed", cleanupFailure);
+                if (cleanupFailure instanceof RuntimeException failure) throw failure;
+                if (cleanupFailure instanceof Error failure) throw failure;
+                if (cleanupFailure != null) throw new IllegalStateException("ActorGroup leave cleanup failed", cleanupFailure);
+            };
+        }
+
+        private void leaveId(ActorId actorId) {
+            detachMemberWithoutFinalizing(actorId).run();
         }
 
         private void actorTerminated(ActorId actorId) {
@@ -7559,6 +7612,44 @@ public final class ActorRuntime implements AutoCloseable {
         }
         group.currentMemberOrSystem("access ActorGroup " + id);
         return group;
+    }
+
+    /**
+     * Create a runtime-owned cooperation group even when invoked from an actor
+     * turn. Used by trusted runtime facilities (not guest code) that must
+     * outlive whichever actor first discovers or joins the group.
+     */
+    ActorGroup createRuntimeOwnedActorGroup() {
+        requireCallerRuntimeAffinity("create a runtime-owned ActorGroup");
+        requireNotActorGroupMailman("create a runtime-owned ActorGroup");
+        if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+
+        synchronized (runtimeLifecycleLock) {
+            if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+            if (actorGroups.size() >= dispatcherConfig.maxActors()) {
+                throw new IllegalStateException(
+                        "ActorGroup runtime limit exceeded: maximum "
+                                + dispatcherConfig.maxActors());
+            }
+            while (true) {
+                ActorGroupId id = ActorGroupId.create();
+                ActorGroup group = new ActorGroup(id, null, policyCeiling, rootSupervisor);
+                if (actorGroups.putIfAbsent(id, group) == null) {
+                    if (closed.get()) {
+                        group.closeFromRuntime();
+                        throw new IllegalStateException("actor runtime closed during group creation");
+                    }
+                    return group;
+                }
+            }
+        }
+    }
+
+    /** Resolve one live runtime-local ActorRef for trusted runtime facades. */
+    ActorRef<?> resolveLocalActorRef(ActorId id) {
+        Objects.requireNonNull(id, "id");
+        ActorCell<?> cell = actors.get(id);
+        return cell == null || cell.stopped.get() ? null : cell.ref;
     }
 
     public ActorGroup createActorGroup() {
@@ -8817,6 +8908,13 @@ public final class ActorRuntime implements AutoCloseable {
                         accumulateCleanupFailure(deregistrationFailure, failure);
             }
         }
+        try {
+            closeOwnedEtsTables(cell.ref.id());
+        } catch (VirtualMachineError | ThreadDeath fatal) {
+            throw fatal;
+        } catch (Throwable failure) {
+            deregistrationFailure = accumulateCleanupFailure(deregistrationFailure, failure);
+        }
         ActorObservation retiredObservation = observeCell(cell, true);
         synchronized (observationLock) {
             observationRetired.put(cell.ref.id(), retiredObservation);
@@ -8841,6 +8939,70 @@ public final class ActorRuntime implements AutoCloseable {
         // Physical retirement authority must wait for parent child-finalization
         // as well; this method reports only group and actor-map cleanup.
         return physicallyRemoved;
+    }
+
+    /**
+     * Create a bounded runtime-owned ETS-style SET table. Source-level otp/ets
+     * decides the generic K/V types and table kind; this first substrate
+     * intentionally implements SET only and fails closed for future kinds.
+     */
+    public <K, V> EtsTable<K, V> createEtsTable(
+            int capacity,
+            EtsTable.Access access) {
+        requireCallerRuntimeAffinity("create an ETS table");
+        if (closed.get()) throw new IllegalStateException("actor runtime is closed");
+
+        ActorId owner = currentActorId().orElse(null);
+        ActorCell<?> ownerCell = owner == null ? null : actors.get(owner);
+        if (owner != null && (ownerCell == null || ownerCell.stopped.get())) {
+            throw new IllegalStateException("ETS owner actor is no longer alive");
+        }
+
+        EtsTable<K, V> table = new EtsTable<>(this, owner, capacity, access);
+        etsTables.add(table);
+        if (owner != null) {
+            etsTablesByOwner.computeIfAbsent(
+                    owner, ignored -> ConcurrentHashMap.newKeySet()).add(table);
+            // If retirement won the race before owner indexing completed,
+            // unregisterActor either observed the set or this recheck closes it.
+            if (ownerCell.stopped.get() || !actors.containsKey(owner)) {
+                table.closeFromRuntime();
+                throw new IllegalStateException("ETS owner stopped during table creation");
+            }
+        }
+        if (closed.get()) {
+            table.closeFromRuntime();
+            throw new IllegalStateException("actor runtime closed during ETS creation");
+        }
+        return table;
+    }
+
+    void unregisterEtsTable(EtsTable<?, ?> table) {
+        etsTables.remove(table);
+        table.ownerId().ifPresent(owner -> {
+            Set<EtsTable<?, ?>> owned = etsTablesByOwner.get(owner);
+            if (owned == null) return;
+            owned.remove(table);
+            if (owned.isEmpty()) etsTablesByOwner.remove(owner, owned);
+        });
+    }
+
+    private void closeOwnedEtsTables(ActorId owner) {
+        Set<EtsTable<?, ?>> owned = etsTablesByOwner.remove(owner);
+        if (owned == null) return;
+        for (EtsTable<?, ?> table : List.copyOf(owned)) {
+            table.closeFromRuntime();
+        }
+    }
+
+    /**
+     * Materialize a table value for the current caller. Private/untrusted
+     * actors get an isolated immutable copy; shared actors and host code may
+     * reuse the already-deeply-frozen representation.
+     */
+    Object materializeEtsValue(Object frozen) {
+        ActorKind kind = currentActorKind();
+        return isPrivateKind(kind) ? isolateCopy(frozen) : frozen;
     }
 
     public <T> SyncCell<T> syncCell(T initialValue) {
@@ -11512,6 +11674,17 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
         syncCells.clear();
+        for (EtsTable<?, ?> table : List.copyOf(etsTables)) {
+            try {
+                table.closeFromRuntime();
+            } catch (VirtualMachineError | ThreadDeath | LinkageError fatal) {
+                throw preservePriorCleanupFailure(cleanupFailure, fatal);
+            } catch (RuntimeException | Error failure) {
+                cleanupFailure = accumulateCleanupFailure(cleanupFailure, failure);
+            }
+        }
+        etsTables.clear();
+        etsTablesByOwner.clear();
         for (Shared<?> shared : List.copyOf(sharedValues)) {
             try {
                 shared.closeFromRuntime();
