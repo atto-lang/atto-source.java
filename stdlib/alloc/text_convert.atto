@@ -1,3 +1,5 @@
+// Shared AttoLang alloc source: stdlib/alloc/text_convert.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // Atto alloc/text_convert: owned UTF-8 decoding and textual conversions.
 // String.codepoints() creates a bounded owned scalar snapshot, so this MUST
 // NOT live in allocator-independent core. No borrowed pointer or slice escapes.
@@ -16,16 +18,16 @@ define module text_convert as
     if count == 0 || count > 20; do
       return Err("invalid signed decimal length");
     fi
-    let mut int start = 0;
-    let mut bool negative = false;
+    let int start = 0;
+    let bool negative = false;
     if points.get(0) == 45; do
-      negative = true;
-      start = 1;
+      set negative <- true;
+      set start <- 1;
     fi
     if start == count; do return Err("missing decimal digits"); fi
     if count - start > 19; do return Err("too many decimal digits"); fi
-    let mut int accumulator = 0;
-    for (let int index = start; index < count; index = index + 1) {
+    let int accumulator = 0;
+    for (let int index = start; index < count; set index <- index + 1) {
       val int scalar = points.get(index);
       if scalar < 48 || scalar > 57; do
         return Err("invalid ASCII decimal digit");
@@ -38,7 +40,7 @@ define module text_convert as
         if negative && digit > 8; do return Err("signed decimal overflow"); fi
         if !negative && digit > 7; do return Err("signed decimal overflow"); fi
       fi
-      accumulator = accumulator * 10 - digit;
+      set accumulator <- accumulator * 10 - digit;
     }
     if negative; do return Ok(accumulator); fi
     return Ok(-accumulator);

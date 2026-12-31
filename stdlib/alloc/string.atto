@@ -29,13 +29,13 @@ define module alloc_string as
     while i < n do
       let int a = byte_at(borrow! bytes, i);
       if a >= 0 && a <= 127; do
-        i = i + 1;
+        set i <- i + 1;
       else
         if a >= 194 && a <= 223; do
           if n - i < 2 || !continuation(byte_at(borrow! bytes, i + 1)); do
             return false;
           fi
-          i = i + 2;
+          set i <- i + 2;
         else
           if a >= 224 && a <= 239; do
             if n - i < 3; do
@@ -55,7 +55,7 @@ define module alloc_string as
             if a != 224 && a != 237 && !continuation(b); do
               return false;
             fi
-            i = i + 3;
+            set i <- i + 3;
           else
             if a >= 240 && a <= 244; do
               if n - i < 4; do
@@ -75,7 +75,7 @@ define module alloc_string as
                  !continuation(byte_at(borrow! bytes, i + 3)); do
                 return false;
               fi
-              i = i + 4;
+              set i <- i + 4;
             else
               return false;
             fi
@@ -94,13 +94,13 @@ define module alloc_string as
     let mut int i = 0;
     while i < bytes.size do
       let int a = byte_at(borrow! bytes, i);
-      count = count + 1;
-      if a <= 127; do i = i + 1;
+      set count <- count + 1;
+      if a <= 127; do set i <- i + 1;
       else
-        if a <= 223; do i = i + 2;
+        if a <= 223; do set i <- i + 2;
         else
-          if a <= 239; do i = i + 3;
-          else i = i + 4;
+          if a <= 239; do set i <- i + 3;
+          else set i <- i + 4;
           fi
         fi
       fi
@@ -168,13 +168,13 @@ define module alloc_string as
       let int n = self.bytes.size;
       let mut int width = 1;
       if scalar > 127; do
-        width = 2;
+        set width <- 2;
       fi
       if scalar > 2047; do
-        width = 3;
+        set width <- 3;
       fi
       if scalar > 65535; do
-        width = 4;
+        set width <- 4;
       fi
       if n > 9223372036854775807 - width; do
         return false;
@@ -183,7 +183,7 @@ define module alloc_string as
       let mut int i = 0;
       while i < n do
         staged.add(byte_at(borrow! self.bytes, i));
-        i = i + 1;
+        set i <- i + 1;
       done
       if !append_encoded_scalar_unchecked(borrow! mut staged, scalar); do
         return false;
