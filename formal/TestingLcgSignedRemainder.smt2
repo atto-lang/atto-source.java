@@ -1,7 +1,8 @@
 ; Reference arithmetic for stdlib/testing.ores check_fuzz_int_cases.
 ; Signed remainder is truncation toward zero, not mathematical mod for negative seeds.
 ; No claim about compiler lowering or property callback execution.
-(set-logic QF_LIA)
+; Keep the constant-modulus terms admissible on older Z3 releases too.
+(set-logic QF_NIA)
 (set-option :timeout 15000)
 (define-fun m () Int 2147483647)
 (define-fun a () Int 48271)

@@ -29,10 +29,10 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           case "$(git hash-object stdlib/testing.ores)" in
-            1cde3a197a4b441a26f4d97e238bbc23a2da1417|c4764469b0fb1c7999ed63d9976a5b94a01de5d6|330e462aeb9198cc50989d777ba4607d0dd8adac) ;;
+            1cde3a197a4b441a26f4d97e238bbc23a2da1417|c4764469b0fb1c7999ed63d9976a5b94a01de5d6|330e462aeb9198cc50989d777ba4607d0dd8adac|ba903bb364c70ac81a399da61fc5622edf043e47) ;;
             *) echo 'Review changed testing source assumptions'; exit 1 ;;
           esac
-          test "$(git hash-object formal/TestingLcgSignedRemainder.smt2)" = 95b4e912d1512a72a9701a2ebdf2a8a95846d433
+          test "$(git hash-object formal/TestingLcgSignedRemainder.smt2)" = e173bbb479deae9ee0a39973d802e74cce568c9d
           z3 --version
           timeout 150s z3 -smt2 formal/TestingLcgSignedRemainder.smt2 | tee "$RUNNER_TEMP/lcg-proof.txt"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/lcg-expected.txt"
