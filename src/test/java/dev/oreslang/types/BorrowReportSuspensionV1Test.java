@@ -86,7 +86,10 @@ class BorrowReportSuspensionV1Test {
                 + "susp fnc read_later(borrow! Parcel p): int { await process.sleep_async(10); return p.value; }\n"
                 + "pub susp fnc main(): int { val p = new Parcel(21); val pending = read_later(p); "
                 + "val q = take! p; val result = await pending; return result + q.value; }", "deferred.atto", SHA);
-        assertTrue(line(deferred, "<module>").contains("rejected before ownership analysis"), deferred);
-        assertFalse(deferred.contains("\"mir\":{"), deferred);
+        // read_later alone may hold its read loan while suspended. Starting it
+        // without awaiting it, then moving the owner, is the unsafe part.
+        String main = line(deferred, "main");
+        assertTrue(main.contains("\"code\":\"E_LOAN_SUSPEND\""), deferred);
+        assertFalse(main.contains("\"mir\":{"), deferred);
     }
 }
