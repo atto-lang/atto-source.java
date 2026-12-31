@@ -1,0 +1,58 @@
+name: Spin HTTP Native Image guests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/spin-http-native-image.yml'
+      - 'ci/spin_native.py'
+      - 'ci/test_spin_native.py'
+      - 'pom.xml'
+      - 'src/main/java/dev/oreslang/compiler/Http*Aot*.java'
+      - 'src/main/java/dev/oreslang/compiler/StaticNominalAotCompiler.java'
+      - 'src/main/java/dev/oreslang/runtime/*Http*.java'
+      - 'src/main/java/dev/oreslang/runtime/OresVM.java'
+      - 'src/main/java/dev/oreslang/runtime/OresScheduler.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: compiler
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: compiler
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-spin
+          ref: 9c649ada3250c1076e53b563d4fde1745c56608c
+          submodules: recursive
+          path: spin
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - name: Verify exact head, Native Image version and receipt checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          bash scripts/verify-native-image-component-version.sh
+          python3 -B ci/test_spin_native.py
+      - name: Compile Atto guests and execute the original Spin clients
+        run: |
+          set -euo pipefail
+          mvn -B -ntp clean compile dependency:build-classpath -Dmdep.outputFile=target/spin-classpath.txt
+          python3 -B ci/spin_native.py ../spin
