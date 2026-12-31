@@ -16,8 +16,10 @@ final class CheckedI32RewriteEmissionTest {
 
     private void qualify(String id,String guard,String expression,String emitted,
             int[] values,java.util.function.IntUnaryOperator expected) throws Exception {
-        String source="pub fnc main(i32 x): i32 { do if "+guard+" then return "
-                +expression+"; else return 0; fi }";
+        String source="pub fnc main(i32 x): i32 { const i32 low = -10; const i32 high = 10; "
+                +"const i32 minus = -1; const i32 zero = 0; const i32 one = 1; const i32 two = 2; "
+                +"const i32 three = 3; const i32 max = 2147483647; do if "+guard+" then return "
+                +expression+"; else return zero; fi }";
         Path output=root.resolve(id);
         CheckedI32PrimitiveCompiler.compile(source,"main",1,BUDGET,output);
         String java=Files.readString(output.resolve("RtPrimitiveModule.java"));
@@ -32,18 +34,18 @@ final class CheckedI32RewriteEmissionTest {
     @Test
     void provedAdditionAndMultiplicationActuallyEmitAndExecute() throws Exception {
         int[] inputs={Integer.MIN_VALUE,-11,-10,-1,0,1,10,11,Integer.MAX_VALUE};
-        qualify("add","x >= -10 && x <= 10","(x + 2) + 3","(x + (2 + 3))",
+        qualify("add","x >= low && x <= high","(x + two) + three","(x + (two + three))",
                 inputs,x->x>=-10 && x<=10?Math.addExact(Math.addExact(x,2),3):0);
-        qualify("mul","x >= -10 && x <= 10","(x * 2) * 3","(x * (2 * 3))",
+        qualify("mul","x >= low && x <= high","(x * two) * three","(x * (two * three))",
                 inputs,x->x>=-10 && x<=10?Math.multiplyExact(Math.multiplyExact(x,2),3):0);
     }
 
     @Test
     void transformedIntermediateOverflowKeepsOriginal() throws Exception {
         int[] inputs={Integer.MIN_VALUE,-1,0,1,Integer.MAX_VALUE};
-        qualify("add-veto","x == -1","(x + 1) + 2147483647","((x + 1) + 2147483647)",
+        qualify("add-veto","x eq minus","(x + one) + max","((x + one) + max)",
                 inputs,x->x==-1?Integer.MAX_VALUE:0);
-        qualify("mul-veto","x == 0","(x * 2) * 2147483647","((x * 2) * 2147483647)",
+        qualify("mul-veto","x eq zero","(x * two) * max","((x * two) * max)",
                 inputs,x->0);
     }
 }
