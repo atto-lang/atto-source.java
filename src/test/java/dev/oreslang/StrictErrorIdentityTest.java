@@ -38,7 +38,7 @@ final class StrictErrorIdentityTest {
     }
 
     @Test
-    void shadowErrorRemainsAnOrdinaryClassAndLegacyEffectAdmissionIsUnchanged() {
+    void shadowErrorRemainsAnOrdinaryClassButNeverAnEffectPayload() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(SHADOW + """
                 pub fnc main(): int {
                   val Error local = Error("ordinary");
@@ -46,7 +46,9 @@ final class StrictErrorIdentityTest {
                 }
                 """));
         for (String effect : new String[]{"raise", "panic"}) {
-            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program(SHADOW, effect)), effect);
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(program(SHADOW, effect)), effect);
+            assertTrue(failure.getMessage().contains("requires an Error value"), failure::getMessage);
         }
     }
 
