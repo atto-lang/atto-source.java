@@ -3161,8 +3161,8 @@ public final class OwnershipChecker {
                         VarState root = scope.lookup(base.name());
                         if (root != null && (root.type.isBorrow() || root.kind == ValueKind.IMM_BORROW
                                 || root.kind == ValueKind.MUT_BORROW)) {
-                            throw error(E_BORROW, "E_MOVE_FROM_BORROWED_FIELD: cannot extract string field '"
-                                    + member.member() + "' from a borrow as owned data; use copy! on the field");
+                            throw error(E_BORROW, "cannot extract string field '"
+                                    + member.member() + "' from a borrow as owned data; use copy! on the field (E_MOVE_FROM_BORROWED_FIELD)");
                         }
                     }
                     if (consuming && isRootedAtActorSelf(member.receiver(), scope) && fieldKind != ValueKind.COPY) {
