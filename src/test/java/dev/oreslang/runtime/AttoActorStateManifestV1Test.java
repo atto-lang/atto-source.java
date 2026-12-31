@@ -96,6 +96,18 @@ final class AttoActorStateManifestV1Test {
                 refusals(V1, V1.replace("Counter", "Gauge")));
     }
 
+    /** Moving a field into {@code state { }} keeps its name, and refusals use that name. */
+    @Test
+    void sealedStateUsesTheSourceFieldNames() {
+        String sealed = counter("int", "state { let int count: 0 }");
+        assertEquals(identities(V1).get("Counter").stateDescriptor(), identities(sealed).get("Counter").stateDescriptor());
+        assertEquals(List.of(), refusals(V1, sealed));
+        assertEquals(List.of(), refusals(sealed, counter("int", "state { let int count: 0 let int seen: 0 }")));
+        assertEquals(List.of(
+                "E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'count' was removed or renamed, which needs an explicit migrator"),
+                refusals(sealed, counter("int", "state { let int sum: 0 }")));
+    }
+
     @Test
     void aTornOrEditedManifestIsRejected() {
         String text = AttoActorStateManifestV1.render(identities(V1));

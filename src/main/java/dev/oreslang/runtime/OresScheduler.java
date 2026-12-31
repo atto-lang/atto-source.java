@@ -964,6 +964,16 @@ public final class OresScheduler implements AutoCloseable {
         // carriers still execute. Each TaskRunner removes itself only after
         // scheduler-confirmed quiescence, including during shutdown.
 
+        try {
+            // Awaits are detached above, but the channel operations these turns
+            // started still hold process-wide admission slots.
+            ChannelRuntime.cancelOwnedBy(this);
+        } finally {
+            retireOwnedExecutor();
+        }
+    }
+
+    private void retireOwnedExecutor() {
         if (ownedExecutor != null) {
             ownedExecutor.shutdownNow();
             // A terminal Future listener runs after CURRENT has been cleared

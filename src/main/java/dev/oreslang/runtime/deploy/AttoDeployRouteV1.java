@@ -27,6 +27,8 @@ public final class AttoDeployRouteV1 {
     public static final int RESOURCE_LIMIT = 8;
     /** Schema-changing candidate has no reverse migrator (v1): promote-all or abort-before-routing. */
     public static final int ROLLBACK_UNAVAILABLE = 9;
+    /** The member may not take new work: stopped, or on a fenced or failed candidate. */
+    public static final int NO_ELIGIBLE_ROUTE = 10;
 
     public static final int BUCKETS = 10_000;
 

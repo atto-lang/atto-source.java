@@ -6,6 +6,7 @@ import com.oracle.truffle.api.interop.InteropLibrary;
 import com.oracle.truffle.api.nodes.RootNode;
 import dev.oreslang.OresLanguage;
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.SealedActorState;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.stdlib.CoreLibrarySources;
 import dev.oreslang.ast.CallableSelector;
@@ -1028,7 +1029,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "string" -> "String";
                     default -> checkpointScalarType(field.type());
                 };
-                out.append(index++).append(':').append(field.name()).append(':').append(type).append(':')
+                out.append(index++).append(':').append(SealedActorState.sourceName(field.name())).append(':').append(type).append(':')
                         .append(field.bindingKind() == Ast.BindingKind.LET ? "mut" : "let").append('|');
             }
             return out.toString();
@@ -1039,7 +1040,7 @@ public final class OresEvalRootNode extends RootNode {
             java.util.Set<String> constant = new java.util.LinkedHashSet<>();
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
                 if (isConstantInitializer(field.initializer(), checkpointScalarType(field.type()))) {
-                    constant.add(field.name());
+                    constant.add(SealedActorState.sourceName(field.name()));
                 }
             }
             return constant;
@@ -1094,12 +1095,13 @@ public final class OresEvalRootNode extends RootNode {
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             OresObject object = new OresObject(this, klass, fields);
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
-                if (result.carried().containsKey(field.name())) {
-                    fields.put(field.name(), result.carried().get(field.name()));
-                } else if (result.initialize().contains(field.name())) {
+                String name = SealedActorState.sourceName(field.name());
+                if (result.carried().containsKey(name)) {
+                    fields.put(field.name(), result.carried().get(name));
+                } else if (result.initialize().contains(name)) {
                     fields.put(field.name(), eval(field.initializer(), new Env(null, false, klass, object)));
                 } else {
-                    throw new IllegalStateException("migration left field " + field.name() + " unset");
+                    throw new IllegalStateException("migration left field " + name + " unset");
                 }
             }
             return new SourceActorState(actorContext.self().id(), actorTypeName, object);
@@ -1121,8 +1123,9 @@ public final class OresEvalRootNode extends RootNode {
                 throw new SecurityException(
                         "source actor checkpoint must run under its own code image");
             }
-            return SourceActorCheckpointCodecV1.encode(
-                    checkpointFields(state.object().klass), state.object().fields);
+            Map<String, Object> values = new LinkedHashMap<>();
+            state.object().fields.forEach((name, value) -> values.put(SealedActorState.sourceName(name), value));
+            return SourceActorCheckpointCodecV1.encode(checkpointFields(state.object().klass), values);
         }
 
         @Override
@@ -1142,7 +1145,9 @@ public final class OresEvalRootNode extends RootNode {
             LinkedHashMap<String, Object> decoded =
                     SourceActorCheckpointCodecV1.decode(checkpointFields(klass), snapshot);
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
-            decoded.forEach(fields::put);
+            for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
+                fields.put(field.name(), decoded.get(SealedActorState.sourceName(field.name())));
+            }
             return new SourceActorState(
                     actorContext.self().id(), actorTypeName, new OresObject(this, klass, fields));
         }
@@ -1151,7 +1156,7 @@ public final class OresEvalRootNode extends RootNode {
             ArrayList<SourceActorCheckpointCodecV1.Field> fields = new ArrayList<>();
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
                 fields.add(new SourceActorCheckpointCodecV1.Field(
-                        field.name(), checkpointScalarType(field.type())));
+                        SealedActorState.sourceName(field.name()), checkpointScalarType(field.type())));
             }
             return List.copyOf(fields);
         }

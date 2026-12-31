@@ -30,7 +30,7 @@ define pub class SlotPool as
   let mut bool closed = false;
 
   pub constructor(int capacity) {
-    if capacity < 1 || capacity > 65536; do
+    if capacity < 1 || capacity > 65536 do
       throw! new Error("alloc/pool: capacity must be 1..65536");
     fi
     self.limit = capacity;
@@ -42,19 +42,19 @@ define pub class SlotPool as
 
   // Invalid lease (-1, 0) means full, retired or closed.
   pub acquire(mut self)(): PoolLease {
-    if self.closed || self.in_use >= self.limit - self.exhausted; do
+    if self.closed || self.in_use >= self.limit - self.exhausted do
       return new PoolLease(-1, 0);
     fi
     for (let step = 0; step < self.limit; step++) do
       let int index = self.next_slot + step;
-      if index >= self.limit; do
-        index = index - self.limit;
+      if index >= self.limit do
+        set index <- index - self.limit;
       fi
-      if self.states.get(index) == 0; do
+      if self.states.get(index) == 0 do
         self.states.set(index, 1);
         self.in_use = self.in_use + 1;
         self.next_slot = index + 1;
-        if self.next_slot == self.limit; do
+        if self.next_slot == self.limit do
           self.next_slot = 0;
         fi
         return new PoolLease(index, self.generations.get(index));
@@ -65,15 +65,15 @@ define pub class SlotPool as
 
   // Caller MUST finish T's destructor/zeroization and prove no live loans
   // before calling release. This only retires metadata.
-  pub release(mut self)(borrow PoolLease lease): bool {
+  pub release(mut self)(borrow! PoolLease lease): bool {
     if self.closed || !lease.valid() ||
        lease.slot >= self.limit ||
        self.states.get(lease.slot) != 1 ||
-       self.generations.get(lease.slot) != lease.generation; do
+       self.generations.get(lease.slot) != lease.generation do
       return false;
     fi
     self.in_use = self.in_use - 1;
-    if lease.generation >= 2147483647; do
+    if lease.generation >= 2147483647 do
       self.states.set(lease.slot, 2);
       self.exhausted = self.exhausted + 1;
     else
@@ -84,7 +84,7 @@ define pub class SlotPool as
   }
 
   pub close(mut self)(): bool {
-    if self.in_use != 0; do
+    if self.in_use != 0 do
       return false;
     fi
     self.closed = true;
@@ -107,21 +107,21 @@ pub fnc slot_pool(int capacity): SlotPool {
 pub fnc self_test(): bool {
   let mut SlotPool slots = new SlotPool(1);
   let PoolLease first = slots.acquire();
-  if !first.valid() || first.slot != 0 || first.generation != 1; do
+  if !first.valid() || first.slot != 0 || first.generation != 1 do
     return false;
   fi
-  if slots.acquire().valid() || slots.available() != 0; do
+  if slots.acquire().valid() || slots.available() != 0 do
     return false;
   fi
-  if !slots.release(rt borrow first) || slots.release(rt borrow first); do
+  if !slots.release(borrow! first) || slots.release(borrow! first) do
     return false;
   fi
   let PoolLease second = slots.acquire();
   if !second.valid() || second.generation != 2 ||
-     slots.release(rt borrow first) || slots.close(); do
+     slots.release(borrow! first) || slots.close() do
     return false;
   fi
-  if !slots.release(rt borrow second) || !slots.close(); do
+  if !slots.release(borrow! second) || !slots.close() do
     return false;
   fi
   return !slots.acquire().valid() && slots.active() == 0;

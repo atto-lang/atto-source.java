@@ -20,7 +20,7 @@ define module linked_list as
 
     // No live node is reachable via free_head. All references are indices.
     acquire_slot(mut self)(int value): int {
-      if self.free_head != -1; do
+      if self.free_head != -1 do
         let int index = self.free_head;
         self.free_head = self.next.get(index);
         self.values.set(index, value);
@@ -28,7 +28,7 @@ define module linked_list as
         self.prev.set(index, -1);
         return index;
       fi
-      if self.values.size >= 1048576; do
+      if self.values.size >= 1048576 do
         throw! new Error("linked_list: node quota exceeded");
       fi
       let int index = self.values.size;
@@ -41,12 +41,12 @@ define module linked_list as
     unlink(mut self)(int index): int {
       let int before = self.prev.get(index);
       let int after = self.next.get(index);
-      if before == -1; do
+      if before == -1 do
         self.head = after;
       else
         self.next.set(before, after);
       fi
-      if after == -1; do
+      if after == -1 do
         self.tail = before;
       else
         self.prev.set(after, before);
@@ -63,7 +63,7 @@ define module linked_list as
     pub push_front(mut self)(int value): void {
       let int index = self.acquire_slot(value);
       self.next.set(index, self.head);
-      if self.head == -1; do
+      if self.head == -1 do
         self.tail = index;
       else
         self.prev.set(self.head, index);
@@ -76,7 +76,7 @@ define module linked_list as
     pub push_back(mut self)(int value): void {
       let int index = self.acquire_slot(value);
       self.prev.set(index, self.tail);
-      if self.tail == -1; do
+      if self.tail == -1 do
         self.head = index;
       else
         self.next.set(self.tail, index);
@@ -89,7 +89,7 @@ define module linked_list as
     // Checks logical quota before mutation. This does not claim recovery
     // from a physical allocation-provider failure.
     pub try_push_front(mut self)(int value): Result<int, String> {
-      if self.free_head == -1 && self.values.size >= 1048576; do
+      if self.free_head == -1 && self.values.size >= 1048576 do
         return Err("CapacityExceeded");
       fi
       self.push_front(value);
@@ -97,7 +97,7 @@ define module linked_list as
     }
 
     pub try_push_back(mut self)(int value): Result<int, String> {
-      if self.free_head == -1 && self.values.size >= 1048576; do
+      if self.free_head == -1 && self.values.size >= 1048576 do
         return Err("CapacityExceeded");
       fi
       self.push_back(value);
@@ -105,28 +105,28 @@ define module linked_list as
     }
 
     pub front(): Option<int> {
-      if self.head == -1; do
+      if self.head == -1 do
         return None;
       fi
       return Some(self.values.get(self.head));
     }
 
     pub back(): Option<int> {
-      if self.tail == -1; do
+      if self.tail == -1 do
         return None;
       fi
       return Some(self.values.get(self.tail));
     }
 
     pub pop_front(mut self)(): Option<int> {
-      if self.head == -1; do
+      if self.head == -1 do
         return None;
       fi
       return Some(self.unlink(self.head));
     }
 
     pub pop_back(mut self)(): Option<int> {
-      if self.tail == -1; do
+      if self.tail == -1 do
         return None;
       fi
       return Some(self.unlink(self.tail));
@@ -135,30 +135,30 @@ define module linked_list as
     // Deletes first matching node; stable for all other list entries.
     pub remove_first(mut self)(int value): bool {
       let mut int index = self.head;
-      for (let int step = 0; step < self.length; step = step + 1) {
-        if self.values.get(index) == value; do
+      for (let int step = 0; step < self.length; set step <- step + 1) {
+        if self.values.get(index) == value do
           self.unlink(index);
           return true;
         fi
-        index = self.next.get(index);
+        set index <- self.next.get(index);
       }
       return false;
     }
 
     pub contains(int value): bool {
       let mut int index = self.head;
-      for (let int step = 0; step < self.length; step = step + 1) {
-        if self.values.get(index) == value; do
+      for (let int step = 0; step < self.length; set step <- step + 1) {
+        if self.values.get(index) == value do
           return true;
         fi
-        index = self.next.get(index);
+        set index <- self.next.get(index);
       }
       return false;
     }
 
     pub clear(mut self)(): void {
       let int n = self.length;
-      for (let int i = 0; i < n; i = i + 1) {
+      for (let int i = 0; i < n; set i <- i + 1) {
         self.pop_front();
       }
       return;
@@ -168,9 +168,9 @@ define module linked_list as
     pub to_array(): Array<int> {
       let mut Array<int> result = new Array<int>();
       let mut int index = self.head;
-      for (let int step = 0; step < self.length; step = step + 1) {
+      for (let int step = 0; step < self.length; set step <- step + 1) {
         result.add(self.values.get(index));
-        index = self.next.get(index);
+        set index <- self.next.get(index);
       }
       return result;
     }

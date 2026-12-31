@@ -2759,7 +2759,12 @@ public final class OwnershipChecker {
                             copied = new ValueInfo(proven, ValueKind.COPY, null);
                         }
                     } else if (runtime.operation().equals("copy!!") || runtime.operation().equals("set_copy")) {
-                        throw error(E_COPY_GRAPH_UNPROVEN, "copy!! requires a proven independent value");
+                        Ast.TypeRef scalar = primitiveElementRead(argument, scope);
+                        if (scalar == null) scalar = integerIntrinsicResult(argument, scope);
+                        if (scalar == null) {
+                            throw error(E_COPY_GRAPH_UNPROVEN, "copy!! requires a proven independent value");
+                        }
+                        copied = new ValueInfo(scalar, ValueKind.COPY, null);
                     } else if (source.type != null && withCopyEligibleClass(source.type)
                             && source.kind != ValueKind.MUT_BORROW
                             && !scope.hasLiveMutexGuard()) {
@@ -9089,6 +9094,45 @@ public final class OwnershipChecker {
                     || hasLocalTypeAliasNamed(slot.name())) return false;
         }
         return true;
+    }
+
+    /**
+     * The element type of `sequence.get(index)` when the sequence is built in
+     * and its elements are primitive Copy values; otherwise null. Such a read
+     * leaves the sequence untouched and yields an independent value.
+     */
+    private Ast.TypeRef primitiveElementRead(Ast.Expr expr, Scope scope) {
+        if (!(expr instanceof Ast.CallExpr call) || call.arguments().size() != 1
+                || call.typeArgumentsPresent()
+                || !(call.callee() instanceof Ast.MemberExpr member)
+                || !member.member().equals("get")) return null;
+        CopyPolicyProjection policy = copyProjectionPolicy(member.receiver(), scope);
+        if (policy != null && policy.noCopy()) return null;
+        Ast.TypeRef sequence = receiverType(member.receiver(), scope);
+        if (sequence != null && sequence.isBorrow()) sequence = sequence.borrowedTarget();
+        if (!isBuiltinSequence(sequence)) return null;
+        Ast.TypeRef element = sequence.arguments().getFirst();
+        return isPrimitiveCopyType(element) && isCopyType(element)
+                && !hasLocalTypeAliasNamed(element.name()) ? element : null;
+    }
+
+    /**
+     * The result type of a sealed `Integer.*` function, such as
+     * `Integer.rem(x, 10)`; otherwise null. A local, class, module or import
+     * named Integer takes precedence, as it does in the type checker.
+     */
+    private Ast.TypeRef integerIntrinsicResult(Ast.Expr expr, Scope scope) {
+        if (!(expr instanceof Ast.CallExpr call)
+                || !(call.callee() instanceof Ast.MemberExpr member)
+                || !(member.receiver() instanceof Ast.NameExpr owner)
+                || !owner.name().equals("Integer")
+                || scope.lookup("Integer") != null || modules.contains("Integer")
+                || importedFncs.contains("Integer") || findClass("Integer") != null) return null;
+        return switch (member.member()) {
+            case "rem", "mod", "pow", "bitXor", "abs", "neg" -> Ast.TypeRef.simple("int");
+            case "toFloatExact" -> Ast.TypeRef.simple("float");
+            default -> null;
+        };
     }
 
     /** A built-in growable sequence whose elements are all Copy. */
