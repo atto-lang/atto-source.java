@@ -3051,7 +3051,7 @@ public final class OwnershipChecker {
                             Ast.FieldDecl slot = findField(
                                     ownerClass, member.member(), new LinkedHashSet<>());
                             if (argument == member) {
-                                ValueInfo payload = takeSolePayload(member, ownerClass, slot, scope);
+                                ValueInfo payload = takeRecordField(member, ownerClass, slot, scope);
                                 if (payload != null) yield payload;
                             }
                             if (slot != null && slot.bindingKind() != Ast.BindingKind.LET) {
@@ -8262,12 +8262,14 @@ public final class OwnershipChecker {
     }
 
     /**
-     * A direct take of the sole affine payload of a plain fixed record can
-     * consume the entire local. No other slot needs a destructor or retains
-     * independent ownership. The normal move ledger handles aliases, loan
-     * conflicts, joins, loop edges and exceptional exits.
+     * A direct take of an owned field of a plain fixed record consumes the
+     * local. The normal move ledger then handles aliases, loan conflicts,
+     * joins, loop edges and exceptional exits. Afterwards only the fields that
+     * are still in place may be taken, each once, and only by statements of the
+     * block that took the first one, so no branch, loop or callback can repeat
+     * a take. Every other use of the record is a use of a moved value.
      */
-    private ValueInfo takeSolePayload(Ast.MemberExpr member, Ast.ClassDecl owner,
+    private ValueInfo takeRecordField(Ast.MemberExpr member, Ast.ClassDecl owner,
                                       Ast.FieldDecl slot, Scope scope) {
         if (!(member.receiver() instanceof Ast.NameExpr name) || slot == null
                 || slot.bindingKind() != Ast.BindingKind.VAL || owner.isAbstract()
@@ -8285,15 +8287,44 @@ public final class OwnershipChecker {
                     || field.bindingKind() != Ast.BindingKind.VAL
                     || field.type() == null || containsBorrowType(field.type())
                     || containsMutexGuardType(field.type())
-                    || field != slot && !isCopyType(field.type())) return null;
+                    || field != slot && !isCopyType(field.type())
+                            && !needsNoCleanup(field.type())) return null;
         }
         if (kindOfType(slot.type()) != ValueKind.MOVE_ONLY) return null;
         requireNoLinePlanAlias(binding, scope);
-        ValueInfo payload = checkExpr(member, scope, false);
+        boolean continuing = binding.moved;
+        if (continuing) {
+            if (binding.takenWhole || binding.takenFields == null || binding.takenIn != scope
+                    || binding.takenFields.contains(member.member())) {
+                throw error(E_MOVED, "use of moved value '" + name.name() + "." + member.member() + "'");
+            }
+            binding.moved = false;
+        }
+        ValueInfo payload;
+        try {
+            payload = checkExpr(member, scope, false);
+        } finally {
+            if (continuing) binding.moved = true;
+        }
         if (payload.kind != ValueKind.MOVE_ONLY || isBorrowValue(payload)
                 || !slot.type().equals(payload.type)) return null;
-        move(binding, name.name());
+        if (!continuing) {
+            boolean takenWhole = binding.takenWhole;
+            move(binding, name.name());
+            binding.takenWhole = takenWhole;
+        }
+        // Keep fields another path of the same block took: a conditional
+        // expression checks both sides in one scope.
+        if (binding.takenFields == null || binding.takenIn != scope) binding.takenFields = new LinkedHashSet<>();
+        binding.takenIn = scope;
+        binding.takenFields.add(member.member());
         return new ValueInfo(payload.type, ValueKind.MOVE_ONLY, null);
+    }
+
+    /** Byte strings are runtime values, so a record can leave them behind without running code. */
+    private boolean needsNoCleanup(Ast.TypeRef type) {
+        return type.name().equals("Bytes") && type.arguments().isEmpty()
+                && findClass("Bytes") == null && !hasLocalTypeAliasNamed("Bytes");
     }
 
     private Ast.ClassDecl classOfReceiver(Ast.Expr receiver, Scope scope) {
@@ -8948,6 +8979,7 @@ public final class OwnershipChecker {
 
         for (Set<VarState> observer : tryMoveObservers) observer.add(root);
         root.moved = true;
+        root.takenWhole = true;
         shadowEvent("MOVE", root);
     }
 
@@ -10651,6 +10683,10 @@ public final class OwnershipChecker {
         private ValueKind kind;
         private final Origin origin;
         private boolean moved;
+        /** Fields taken from this record so far, all by statements of {@link #takenIn}. */
+        private Set<String> takenFields;
+        private Scope takenIn;
+        private boolean takenWhole;
         private boolean taskResultTaken;
         private boolean taskResultReceipt;
         private boolean linePlan, lineStdin;
