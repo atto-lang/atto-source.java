@@ -277,7 +277,14 @@ public final class IncrementalCompiler {
             String id = entry.getKey();
             var linked = linkedPublicClasses(id, entry.getValue(), parsed, normalizedImportResolutions, origins);
             linkedById.put(id, linked);
-            var reads = OwnershipChecker.exportedMethodReads(entry.getValue(), linked.ownershipClasses());
+            Map<String, Ast.ModuleDecl> modules;
+            try {
+                modules = linkedImportedModules(id, entry.getValue(), parsed, normalizedImportResolutions);
+            } catch (IllegalArgumentException invalid) {
+                modules = Map.of(); // the check below reports it with its source unit
+            }
+            var reads = OwnershipChecker.exportedMethodReads(
+                    entry.getValue(), linked.ownershipClasses(), modules);
             readSlots.addAll(reads);
             abiHashes.put(id, abiDigest(entry.getValue(), reads));
         }

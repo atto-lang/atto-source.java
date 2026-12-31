@@ -23,10 +23,6 @@ final class TemplateLiterals {
         return TemplateBoundaries.holeEnd(source, from, nesting, new TemplateBoundaries.Budget(), false);
     }
 
-    static Ast.Expr lower(String raw) {
-        return lower(raw, Parser::parseInterpolatedExpression);
-    }
-
     static Ast.Expr lowerStaticKey(String raw) {
         if (raw.length() > 4096) throw syntax("static template key length limit");
         return lower(raw, source -> {
@@ -37,7 +33,7 @@ final class TemplateLiterals {
         });
     }
 
-    private static Ast.Expr lower(String raw, java.util.function.Function<String, Ast.Expr> interpolation) {
+    static Ast.Expr lower(String raw, java.util.function.Function<String, Ast.Expr> interpolation) {
         List<Ast.Expr> pieces = new ArrayList<>();
         StringBuilder literal = new StringBuilder();
         int interpolations = 0;
