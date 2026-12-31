@@ -188,7 +188,7 @@ public final class ByvalPairSource {
         if (token().line() != arrow.line() || token().column() != arrow.column() + 1)
             throw error("ARROW");
         need(MINUS);
-        borrow();
+        readMarker(false);
         requireWord(next);
         need(SEMICOLON);
         if (conditional) need(FI);
@@ -312,15 +312,18 @@ public final class ByvalPairSource {
         } while (token().type() != EOF);
     }
 
-    private void borrow() {
-        if (!word("borrow") || tokens.get(position + 1).type() != BANG) return;
+    // A copy can be elided only at a read argument: every leaf is a
+    // primitive, no identity escapes and the temporary has no destructor.
+    private void readMarker(boolean argument) {
+        boolean copy = argument && word("copy");
+        if ((!copy && !word("borrow")) || tokens.get(position + 1).type() != BANG) return;
         Token marker = token();
         position++;
         Token bang = token();
         position++;
-        if (marker.line() != bang.line() || bang.column() != marker.column() + 6 ||
+        if (marker.line() != bang.line() || bang.column() != marker.column() + marker.lexeme().length() ||
                 (token().line() == bang.line() && token().column() <= bang.column() + 1))
-            throw error("BORROW");
+            throw error(copy ? "COPY" : "BORROW");
     }
 
     private String product(String parameter, String next, Map<String, String> scalars, String resultType) {
@@ -352,7 +355,7 @@ public final class ByvalPairSource {
                 if (target.scalars() != 0) need(COMMA);
                 for (int i = 0; i < target.loans(); i++) {
                     if (i > 0) need(COMMA);
-                    borrow();
+                    readMarker(true);
                     if (!word(parameter) && !word(next)) throw error("ORIGIN");
                     boolean second = name().equals(next);
                     for (int field = 0; field < paths.size(); field++) args.add(slot(second, field));
