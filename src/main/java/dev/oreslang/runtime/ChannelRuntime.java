@@ -47,6 +47,30 @@ public final class ChannelRuntime {
     private static int activeArmRegistrations;
     private static long nextTicket;
 
+    /** Runtime-only, single-operation, thread-confined publication owner.
+     * Commit under the caller's authority lock; close outside that lock.
+     * The receipt records the commit outcome before any notification runs.
+     */
+    static final class DeferredCommit implements AutoCloseable {
+        private final ArrayList<Runnable> completions = new ArrayList<>();
+        private boolean started;
+        private boolean published;
+        private SelectResult committedResult;
+        private Throwable failure;
+
+        private void begin() {
+            if (started || published) throw new IllegalStateException("deferred commit already used");
+            started = true;
+        }
+
+        @Override public void close() {
+            if (published) return;
+            published = true;
+            try { runCompletions(completions); }
+            finally { completions.clear(); }
+        }
+    }
+
     public enum SelectPolicy {
         /** Deterministic rotating fairness on a reusable SelectSet. */
         FAIR,
@@ -404,6 +428,24 @@ public final class ChannelRuntime {
             return Optional.of(value);
         }
 
+        /** Commit an immediate read without publishing channel notifications under a caller lock. */
+        Optional<T> tryReadDeferred(DeferredCommit publication) {
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred read requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(read(this)), SelectPolicy.PRIORITY);
+            registration.deferredCommit = publication;
+            registration.commitStart(true, publication.completions);
+            if (publication.failure != null) {
+                throw new java.util.concurrent.CompletionException(publication.failure);
+            }
+            if (publication.committedResult == null) return Optional.empty();
+            @SuppressWarnings("unchecked")
+            T value = (T) publication.committedResult.value();
+            return Optional.of(value);
+        }
+
         /** Runtime-only drain of committed mailbox values, including after close. */
         boolean drainOne(java.util.function.Consumer<? super T> consumer) {
             Objects.requireNonNull(consumer, "consumer");
@@ -466,6 +508,22 @@ public final class ChannelRuntime {
             return SelectSet.of(write(this, value))
                     .trySelect(SelectPolicy.PRIORITY)
                     .isPresent();
+        }
+
+        /** Commit one normal channel write, leaving notification ownership with the caller. */
+        boolean tryWriteDeferred(T value, DeferredCommit publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            registration.deferredCommit = publication;
+            registration.commitStart(true, publication.completions);
+            if (publication.failure != null) {
+                throw new java.util.concurrent.CompletionException(publication.failure);
+            }
+            return publication.committedResult != null;
         }
 
         /**
@@ -545,6 +603,35 @@ public final class ChannelRuntime {
                     SelectSet.of(write(this, value))
                             .selectAsync(SelectPolicy.PRIORITY);
             return mapSelection(selected, ignored -> null);
+        }
+
+        /** Single-write registration with notifications drained by the caller after unlocking. */
+        OresFuture<Void> writeAsyncDeferred(T value, DeferredCommit publication) {
+            requireValue(value);
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred write requires select channel");
+            publication.begin();
+            SelectRegistration registration = new SelectRegistration(
+                    SelectSet.of(write(this, value)), SelectPolicy.PRIORITY);
+            // A single write has no Future arms to attach. Do not set deferredCommit:
+            // that immediate-only receipt belongs to the synchronous probe path.
+            registration.commitStart(false, publication.completions);
+            return mapSelection(registration.future, ignored -> null);
+        }
+
+        /** Close and commit drainage before caller-owned notification publication. */
+        void closeDeferred(DeferredCommit publication) {
+            Objects.requireNonNull(publication, "publication");
+            if (runtimePrivateMailbox) throw new IllegalStateException("deferred close requires select channel");
+            publication.begin();
+            COORDINATOR.lock();
+            try {
+                if (closed) return;
+                closed = true;
+                pumpLocked(publication.completions);
+            } finally {
+                COORDINATOR.unlock();
+            }
         }
 
         private void requireValue(T value) {
@@ -1245,6 +1332,7 @@ public final class ChannelRuntime {
         private final Runnable beforeLateWaiterDetachedForTesting;
         private boolean decided;
         private boolean registered;
+        private DeferredCommit deferredCommit;
         /** Registrations that can still return after a selection was committed. */
         private int attachingFutureWaiters;
         /** Completion publication is held until in-flight listener attachments detach. */
@@ -1292,8 +1380,7 @@ public final class ChannelRuntime {
             }
         }
 
-        private void start(boolean immediateOnly) {
-            ArrayList<Runnable> completions = new ArrayList<>();
+        private void commitStart(boolean immediateOnly, ArrayList<Runnable> completions) {
             COORDINATOR.lock();
             try {
                 // Even when the retained-waiter quota is full, a ready
@@ -1345,6 +1432,11 @@ public final class ChannelRuntime {
             } finally {
                 COORDINATOR.unlock();
             }
+        }
+
+        private void start(boolean immediateOnly) {
+            ArrayList<Runnable> completions = new ArrayList<>();
+            commitStart(immediateOnly, completions);
             Throwable publicationFailure = null;
             try {
                 runCompletions(completions);
@@ -1874,6 +1966,8 @@ public final class ChannelRuntime {
                 writer.index,
                 SelectOperation.WRITE,
                 null);
+        if (reader.selection.deferredCommit != null) reader.selection.deferredCommit.committedResult = readResult;
+        if (writer.selection.deferredCommit != null) writer.selection.deferredCommit.committedResult = writeResult;
 
         completions.add(() -> reader.selection.publishAfterAttachment(
                 () -> reader.selection.future.completeFromRuntime(readResult)));
@@ -1889,6 +1983,7 @@ public final class ChannelRuntime {
         if (selection.decided) return;
 
         selection.decided = true;
+        if (selection.deferredCommit != null) selection.deferredCommit.committedResult = result;
         selection.set.selected(result.index(), selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(
@@ -1906,6 +2001,7 @@ public final class ChannelRuntime {
         // past it exactly as it does after a successful read/write; otherwise a
         // permanently closed arm can monopolize a reusable SelectSet forever.
         selection.decided = true;
+        if (selection.deferredCommit != null) selection.deferredCommit.failure = failure;
         selection.set.selected(registration.index, selection.policy);
         unregisterLocked(selection, completions);
         completions.add(() -> selection.publishAfterAttachment(
@@ -1950,16 +2046,53 @@ public final class ChannelRuntime {
      * the original exception as primary rather than masking it with a later
      * listener, cleanup, or notification failure.
      */
-    private static void runAfterPreservingFailure(
+    static void runAfterPreservingFailure(
             Throwable primaryFailure, Runnable requiredAction) {
         try {
             requiredAction.run();
         } catch (RuntimeException | Error laterFailure) {
-            if (primaryFailure == null) throw laterFailure;
-            if (primaryFailure != laterFailure) {
-                primaryFailure.addSuppressed(laterFailure);
+            Throwable merged = mergeCompletionFailure(primaryFailure, laterFailure);
+            if (primaryFailure == null || merged != primaryFailure) {
+                throwUnchecked(merged);
             }
         }
+    }
+
+    private static boolean isVmFatalCompletionFailure(Throwable failure) {
+        return failure instanceof VirtualMachineError
+                || failure instanceof ThreadDeath
+                || failure instanceof LinkageError;
+    }
+
+    /** Select a VM-fatal failure over an ordinary earlier notification failure. */
+    private static Throwable mergeCompletionFailure(Throwable current, Throwable next) {
+        Objects.requireNonNull(next, "next");
+        if (current == null || current == next) return current == null ? next : current;
+        if (isVmFatalCompletionFailure(next) && !isVmFatalCompletionFailure(current)) {
+            if (!hasSuppressedIdentity(next, current)
+                    && !hasSuppressedIdentity(current, next)) {
+                next.addSuppressed(current);
+            }
+            return next;
+        }
+        if (!hasSuppressedIdentity(current, next)
+                && !hasSuppressedIdentity(next, current)) {
+            current.addSuppressed(next);
+        }
+        return current;
+    }
+
+    private static boolean hasSuppressedIdentity(Throwable parent, Throwable candidate) {
+        for (Throwable suppressed : parent.getSuppressed()) {
+            if (suppressed == candidate) return true;
+        }
+        return false;
+    }
+
+    private static void throwUnchecked(Throwable failure) {
+        if (failure instanceof Error error) throw error;
+        if (failure instanceof RuntimeException runtime) throw runtime;
+        throw new IllegalStateException("unexpected checked completion failure", failure);
     }
 
     /**
@@ -1972,17 +2105,15 @@ public final class ChannelRuntime {
      * original failure after running all remaining callbacks, rather than
      * silently treating a broken internal completion hook as success.</p>
      */
-    private static void runCompletions(List<Runnable> completions) {
+    static void runCompletions(List<Runnable> completions) {
         Throwable firstFailure = null;
         for (Runnable completion : completions) {
             try {
                 completion.run();
             } catch (RuntimeException | Error failure) {
-                if (firstFailure == null) firstFailure = failure;
-                else if (firstFailure != failure) firstFailure.addSuppressed(failure);
+                firstFailure = mergeCompletionFailure(firstFailure, failure);
             }
         }
-        if (firstFailure instanceof RuntimeException failure) throw failure;
-        if (firstFailure instanceof Error failure) throw failure;
+        if (firstFailure != null) throwUnchecked(firstFailure);
     }
 }

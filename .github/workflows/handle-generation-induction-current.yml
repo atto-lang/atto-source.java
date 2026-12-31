@@ -1,0 +1,28 @@
+name: formal - prove monotonic handle generation and absorbing quarantine
+on:
+  pull_request:
+    paths:
+      - 'formal/HandleGenerationInduction.smt2'
+      - '.github/workflows/handle-generation-induction-current.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object formal/HandleGenerationInduction.smt2)" = e256854a3f14e74b269ef2a0499df3b08e487711
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          actual="$(timeout 90 z3 formal/HandleGenerationInduction.smt2 | paste -sd ' ' -)"
+          echo "$actual"
+          test "$actual" = 'unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          git diff --exit-code HEAD --

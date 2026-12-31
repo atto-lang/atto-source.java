@@ -296,7 +296,20 @@ final class TreeShakerTest {
                 .map(Ast.BindingStmt.class::cast)
                 .filter(binding -> binding.name().equals("local"))
                 .findFirst().orElseThrow();
-        assertEquals(Ast.BindingKind.CONST, local.kind());
+        // Local const mut is deliberately normalized to val by Parser.
+        // Compare the admitted AST against the optimized AST, rather than
+        // expecting TreeShaker to reconstruct a discarded source spelling.
+        Ast.FunctionDecl parsed = (Ast.FunctionDecl) dev.oreslang.parser.Parser.parse("""
+                pub routine main(): void {
+                  const mut local = struct{foo: string}{foo: "a"};
+                  local.foo = "b";
+                  return;
+                }
+                """).modules().getFirst().declarations().getFirst();
+        Ast.BindingStmt admitted = assertInstanceOf(Ast.BindingStmt.class, parsed.body().getFirst());
+        assertEquals(Ast.BindingKind.VAL, admitted.kind());
+        assertTrue(admitted.mutableReferent());
+        assertEquals(admitted.kind(), local.kind());
         assertTrue(local.mutableReferent());
 
         Ast.ForOfStmt loop = main.body().stream()
@@ -452,7 +465,24 @@ final class TreeShakerTest {
     }
 
     @Test
-    void treeShakingPreservesStructuralFieldDomainForRewrittenReceiver() {
+    void borrowedStructuralReceiverCannotEscapeConditionalJoin() {
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
+                define class Product as
+                    pub val float x = 3.0;
+                    pub val float y = 4.0;
+                    private val string hidden = "secret";
+                end
+                pub fnc read(structural Product value, bool chooseLeft, string key): float {
+                    return (chooseLeft ? value : value)[key];
+                }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_LIFETIME"), failure::getMessage);
+    }
+
+    @Test
+    void treeShakingPreservesStructuralFieldDomainAcrossScalarConditional() {
         TreeShaker.Result result = OresCompiler.compileForBuild("""
                 define class Product as
                     pub val float x = 3.0;
@@ -461,7 +491,7 @@ final class TreeShakerTest {
                 end
 
                 pub fnc read(structural Product value, bool chooseLeft, string key): float {
-                    return (chooseLeft ? value : value)[key];
+                    return chooseLeft ? value[key] : value[key];
                 }
                 """, BuildOptions.library(Map.of()));
 
@@ -478,13 +508,13 @@ final class TreeShakerTest {
                 .map(Ast.ReturnStmt.class::cast)
                 .findFirst()
                 .orElseThrow();
-        Ast.IndexExpr indexed = assertInstanceOf(Ast.IndexExpr.class, returned.value());
-        assertInstanceOf(Ast.ConditionalExpr.class, indexed.receiver());
-
-        assertEquals(
-                Set.of("x", "y"),
-                Ast.CheckedStructuralFieldDomain.lookup(indexed.receiver()),
-                "optimizer must transfer the checked structural field domain");
+        var conditional = assertInstanceOf(Ast.ConditionalExpr.class, returned.value());
+        for (var branch : List.of(conditional.whenTrue(), conditional.whenFalse())) {
+            var indexed = assertInstanceOf(Ast.IndexExpr.class, branch);
+            assertEquals(Set.of("x", "y"),
+                    Ast.CheckedStructuralFieldDomain.lookup(indexed.receiver()),
+                    "optimizer must preserve each checked structural field domain");
+        }
     }
 
     @Test

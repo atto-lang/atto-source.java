@@ -331,4 +331,43 @@ final class SealedActorStateAdmissionTest {
                 "critical state loan cannot await or cooperate");
     }
 
+
+    @Test void sealedScalarBindingSurvivesParsingAndCannotEnableCodegen() {
+        var parsed = Parser.parse("""
+                define actor Ledger as
+                  state { let int count = 0; val bool ready = true; val int seed = 7; }
+                end
+                """);
+        var actor = (dev.oreslang.ast.Ast.ClassDecl) parsed.modules().getFirst()
+                .declarations().getFirst();
+        var fields = actor.sealedStateFields();
+        assertEquals(3, fields.size());
+        assertEquals(dev.oreslang.ast.Ast.BindingKind.LET, fields.get(0).bindingKind());
+        assertTrue(fields.get(0).rebindable());
+        assertEquals(dev.oreslang.ast.Ast.BindingKind.VAL, fields.get(1).bindingKind());
+        assertFalse(fields.get(1).rebindable());
+        assertFalse(fields.get(2).rebindable());
+        assertTrue(actor.fields().isEmpty());
+        var legacy = new dev.oreslang.ast.Ast.ProtectedStateField(
+                fields.get(0).name(), fields.get(0).type(), fields.get(0).initializer());
+        assertEquals(fields.get(0), legacy);
+        assertThrows(IllegalArgumentException.class, () ->
+                new dev.oreslang.ast.Ast.ProtectedStateField(
+                        "x", fields.get(0).type(), fields.get(0).initializer(),
+                        dev.oreslang.ast.Ast.BindingKind.CONST));
+        rejected("define actor Ledger as state { val int x = true; } end",
+                "initializer type must match int");
+        rejected("define actor Ledger as state { val bool x; } end",
+                "needs a literal initializer");
+        rejected("define actor Ledger as state { val int x = 1; let int x = 2; } end",
+                "duplicate sealed actor state field");
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.checkTypesWithDiagnostics(parsed));
+        assertTrue(error.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+        var linked = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
+                        parsed, java.util.Map.of(), java.util.Map.of(), java.util.Map.of()));
+        assertTrue(linked.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"));
+    }
+
 }

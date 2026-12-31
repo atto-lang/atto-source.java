@@ -51,8 +51,12 @@ final class UntrustedLogicalQuotaTest {
             AtomicReference<OresFuture<Integer>> task,
             java.util.concurrent.CountDownLatch entered,
             java.util.concurrent.CountDownLatch release,
-            AtomicReference<Throwable> siblingRejected,
-            java.util.concurrent.CountDownLatch siblingAttempted) { }
+            java.util.concurrent.atomic.AtomicBoolean guestExited,
+            java.util.concurrent.atomic.AtomicBoolean overlappingMailbox,
+            java.util.concurrent.CountDownLatch siblingAttempted,
+            AtomicReference<OresFuture<Integer>> freshTask,
+            AtomicReference<Throwable> freshRejected,
+            java.util.concurrent.CountDownLatch freshAttempted) { }
     private static volatile BlockedCarrierProbe blockedCarrierProbe;
 
     private record ActorSingleWriterProbe(
@@ -320,6 +324,66 @@ final class UntrustedLogicalQuotaTest {
     }
 
     @Test
+    void foreignCarrierCannotChargeSampleOrReleaseActiveSegment() throws Exception {
+        AtomicLong wall = new AtomicLong();
+        AtomicInteger samples = new AtomicInteger();
+        ThreadLocal<Long> cpu = ThreadLocal.withInitial(() -> 100L);
+        var quota = new ActorRuntime.UntrustedLogicalQuota(
+                10, 3, 0, 0, wall::get, () -> {
+                    samples.incrementAndGet();
+                    return cpu.get();
+                });
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        quota.enter();
+        try {
+            int before = samples.get();
+            Thread foreign = Thread.ofPlatform().start(() -> {
+                try {
+                    cpu.set(1_000L);
+                    assertThrows(IllegalStateException.class, quota::check);
+                    assertThrows(IllegalStateException.class, quota::chargeSafepoint);
+                    assertThrows(IllegalStateException.class, quota::leave);
+                    assertThrows(IllegalStateException.class, quota::enter);
+                } catch (Throwable unexpected) {
+                    failure.set(unexpected);
+                } finally { cpu.remove(); }
+            });
+            foreign.join(3_000);
+            assertTrue(!foreign.isAlive(), "foreign carrier must not block");
+            if (failure.get() != null) throw new AssertionError(failure.get());
+            assertEquals(before, samples.get(), "foreign carrier must not sample CPU");
+            cpu.set(106L);
+            quota.chargeSafepoint();
+        } finally { quota.leave(); cpu.remove(); }
+
+        // A legitimate handoff starts a fresh carrier-local CPU sample, but
+        // preserves consumed CPU and fuel from the previous segment.
+        Thread next = Thread.ofPlatform().start(() -> {
+            try {
+                cpu.set(900L);
+                quota.enter();
+                try {
+                    cpu.set(904L);
+                    quota.chargeSafepoint();
+                    quota.chargeSafepoint();
+                    assertEquals(ActorRuntime.UntrustedActorQuotaExceededException.Resource.FUEL,
+                            assertThrows(ActorRuntime.UntrustedActorQuotaExceededException.class,
+                                    quota::chargeSafepoint).resource());
+                    cpu.set(905L);
+                    assertEquals(ActorRuntime.UntrustedActorQuotaExceededException.Resource.CPU_TIME,
+                            assertThrows(ActorRuntime.UntrustedActorQuotaExceededException.class,
+                                    quota::check).resource());
+                } finally { quota.leave(); }
+            } catch (Throwable unexpected) {
+                failure.set(unexpected);
+            } finally { cpu.remove(); }
+        });
+        next.join(3_000);
+        assertTrue(!next.isAlive(), "legitimate handoff must complete");
+        if (failure.get() != null) throw new AssertionError(failure.get());
+    }
+
+    @Test
     void untrustedActorCannotMintSiblingRootQuotasWhileTaskIsSuspended()
             throws Exception {
         AtomicReference<OresFuture<Integer>> retained = new AtomicReference<>();
@@ -530,49 +594,54 @@ final class UntrustedLogicalQuotaTest {
     @Test
     void timedActorSlotCannotBeReusedBeforeCancelledGuestCarrierExits()
             throws Exception {
-        AtomicReference<OresFuture<Integer>> sourceTask = new AtomicReference<>();
-        java.util.concurrent.CountDownLatch entered =
-                new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CountDownLatch release =
-                new java.util.concurrent.CountDownLatch(1);
-        AtomicReference<Throwable> siblingRejected = new AtomicReference<>();
-        java.util.concurrent.CountDownLatch siblingAttempted =
-                new java.util.concurrent.CountDownLatch(1);
-        blockedCarrierProbe = new BlockedCarrierProbe(
-                sourceTask, entered, release, siblingRejected, siblingAttempted);
+        var probe = new BlockedCarrierProbe(
+                new AtomicReference<>(),
+                new java.util.concurrent.CountDownLatch(1),
+                new java.util.concurrent.CountDownLatch(1),
+                new java.util.concurrent.atomic.AtomicBoolean(),
+                new java.util.concurrent.atomic.AtomicBoolean(),
+                new java.util.concurrent.CountDownLatch(1),
+                new AtomicReference<>(), new AtomicReference<>(),
+                new java.util.concurrent.CountDownLatch(1));
+        blockedCarrierProbe = probe;
         int originalGlobal = OresScheduler.availableWallDeadlineAdmissions();
         try (ActorRuntime runtime = new ActorRuntime()) {
             var actor = runtime.<String>spawnUntrusted(context -> (message, turn) -> {
-                BlockedCarrierProbe probe = blockedCarrierProbe;
+                BlockedCarrierProbe active = blockedCarrierProbe;
                 if (message.equals("start")) {
-                    probe.task().set(turn.runtime().startActorTask(resume -> {
-                        probe.entered().countDown();
+                    active.task().set(turn.runtime().startActorTask(resume -> {
+                        active.entered().countDown();
                         try {
-                            if (!probe.release().await(3, TimeUnit.SECONDS)) {
+                            if (!active.release().await(5, TimeUnit.SECONDS)) {
                                 throw new IllegalStateException("test carrier not released");
                             }
                         } catch (InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                             throw new IllegalStateException(interrupted);
+                        } finally {
+                            active.guestExited().set(true);
                         }
                         return OresScheduler.done(42);
                     }));
                 } else if (message.equals("sibling")) {
+                    if (!active.guestExited().get()) active.overlappingMailbox().set(true);
+                    active.siblingAttempted().countDown();
+                } else if (message.equals("fresh")) {
                     try {
-                        turn.runtime().startActorTask(
-                                resume -> OresScheduler.done(99));
+                        active.freshTask().set(turn.runtime().startActorTask(
+                                resume -> OresScheduler.done(99)));
                     } catch (Throwable failure) {
-                        probe.siblingRejected().set(failure);
+                        active.freshRejected().set(failure);
                     } finally {
-                        probe.siblingAttempted().countDown();
+                        active.freshAttempted().countDown();
                     }
                 }
             });
             try {
                 actor.send("start");
-                assertTrue(entered.await(3, TimeUnit.SECONDS),
+                assertTrue(probe.entered().await(3, TimeUnit.SECONDS),
                         "test must enter a physical source actor carrier");
-                OresFuture<Integer> task = sourceTask.get();
+                OresFuture<Integer> task = probe.task().get();
                 assertTrue(task != null);
                 assertEquals(1, actorTimedAdmissions(runtime, actor));
                 assertTrue(task.cancel(false),
@@ -583,26 +652,38 @@ final class UntrustedLogicalQuotaTest {
                 assertEquals(originalGlobal - 1,
                         OresScheduler.availableWallDeadlineAdmissions(),
                         "global admission must likewise wait for physical quiescence");
-                actor.send("sibling");
-                assertTrue(siblingAttempted.await(3, TimeUnit.SECONDS),
-                        "mailbox must process the competing source-task admission");
-                assertTrue(siblingRejected.get() instanceof SecurityException,
-                        () -> "cancellation must not retire the logical quota while its carrier runs: "
-                                + siblingRejected.get());
-                assertEquals(1, actorTimedAdmissions(runtime, actor),
-                        "rejected sibling must not consume another timed admission");
+                assertTrue(actor.trySend("sibling"), "competing mailbox message admitted");
+                // The single-writer actor cannot process this message until
+                // its blocked physical source carrier exits. The suspended
+                // sibling-quota denial is tested separately with a real await.
+                assertTrue(!probe.siblingAttempted().await(50, TimeUnit.MILLISECONDS),
+                        "a second mailbox turn cannot overlap the held carrier");
+                assertTrue(!probe.guestExited().get(), "carrier must still be held");
+                assertEquals(1, actorTimedAdmissions(runtime, actor));
+                assertEquals(originalGlobal - 1, OresScheduler.availableWallDeadlineAdmissions());
             } finally {
-                release.countDown();
+                probe.release().countDown();
             }
+            assertTrue(probe.siblingAttempted().await(3, TimeUnit.SECONDS),
+                    "admitted mailbox message must run after physical release");
+            assertTrue(!probe.overlappingMailbox().get(), "no overlapping mailbox turn");
             long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (actorTimedAdmissions(runtime, actor) != 0
+            while ((actorTimedAdmissions(runtime, actor) != 0
+                    || OresScheduler.availableWallDeadlineAdmissions() != originalGlobal)
                     && System.nanoTime() < limit) Thread.sleep(1);
             assertEquals(0, actorTimedAdmissions(runtime, actor),
                     "actor timed slot must retire after the physical carrier exits");
+            assertEquals(originalGlobal, OresScheduler.availableWallDeadlineAdmissions());
+            actor.send("fresh");
+            assertTrue(probe.freshAttempted().await(3, TimeUnit.SECONDS));
+            if (probe.freshRejected().get() != null)
+                throw new AssertionError("fresh cohort rejected after retirement", probe.freshRejected().get());
+            assertTrue(probe.freshTask().get() != null);
+            assertEquals(99, probe.freshTask().get().get(3, TimeUnit.SECONDS));
             actor.stop();
             assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
         } finally {
-            release.countDown();
+            probe.release().countDown();
             blockedCarrierProbe = null;
         }
         assertEquals(originalGlobal, OresScheduler.availableWallDeadlineAdmissions());

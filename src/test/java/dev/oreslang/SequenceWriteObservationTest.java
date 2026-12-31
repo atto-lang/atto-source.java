@@ -28,9 +28,9 @@ final class SequenceWriteObservationTest {
             var ctor = type.getDeclaredConstructor(Ast.Program.class, OresContext.class,
                     String.class, long.class, boolean.class);
             ctor.setAccessible(true);
-            var program = OresCompiler.parseAndTypeCheck("pub fnc main(): void { return; }");
+            var program = OresCompiler.parseAndTypeCheckNumericProfile("pub fnc main(): void { return; }", true);
             // No imports; these sequence branches do not use context or env.
-            var evaluator = ctor.newInstance(program, null, "sequence-frame-test", 0L, true);
+            var evaluator = ctor.newInstance(program, null, "sequence-observation.atto", 0L, true);
             var read = type.getDeclaredMethod("indexValue", Object.class, Object.class,
                     env, Ast.Expr.class);
             var write = type.getDeclaredMethod("assignIndexValue", Object.class, Object.class,

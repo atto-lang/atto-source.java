@@ -1,0 +1,27 @@
+name: Receipt concurrent host history
+on:
+  pull_request:
+    paths: ['verification/receipt-concurrent-history/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-concurrent-history.yml']
+  push:
+    branches: [main]
+    paths: ['verification/receipt-concurrent-history/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-concurrent-history.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Real host history and independent linearizability checker
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          d=verification/receipt-concurrent-history
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/history-java" src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java "$d/ReceiptHistoryAdapter.java"
+          python3 "$d/check.py" java -cp "$RUNNER_TEMP/history-java" ReceiptHistoryAdapter
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

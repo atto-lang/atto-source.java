@@ -61,6 +61,46 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
+    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+        String declarations = """
+                define class ParityCell as
+                  pub let int value = 0;
+                end
+                fnc change(ParityCell cell): void {
+                  cell.value = 42;
+                  return;
+                }
+                fnc inspect(ParityCell cell): int {
+                  return cell.value;
+                }
+                """;
+        String bare = declarations + """
+                pub routine main(): void {
+                  let mut ParityCell cell = new ParityCell();
+                  change(cell);
+                  stdio.stdout.write(cell.value);
+                  return;
+                }
+                """;
+        IllegalArgumentException denied = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(bare)));
+        assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
+                denied::getMessage);
+        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        assertEquals("42", run(bare.replace("change(cell);", "change(mut cell);")));
+        assertEquals("42", run(bare.replace("change(cell);", "change(cell: mut cell);")));
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                bare.replace("let mut ParityCell", "const ParityCell")
+                        .replace("change(cell);", "change(mut cell);"))));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                bare.replace("change(cell);", "change(mut cell.value);")));
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
+                bare.replace("change(cell);", "change(mut cell + 1);")));
+        assertEquals("0", run(bare.replace("change(cell);", "val int observed = inspect(cell);")
+                .replace("write(cell.value)", "write(observed + cell.value)")));
+    }
+
+    @Test
     void ownedMutParameterMayMutateAndReturnOwnership() throws Exception {
         String output = run("""
                 define class Bar as
@@ -584,8 +624,10 @@ final class OwnershipAndClosureTest {
 
 
     @Test
-    void ordinaryClassFieldProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyClassFieldCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 define class Child as
                   pub let String value = "a";
                 end
@@ -601,7 +643,9 @@ final class OwnershipAndClosureTest {
                   holder.child.value = "owner";
                   return;
                 }
-                """)));
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
     }
 
     @Test
@@ -621,8 +665,10 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void ordinaryIndexedProjectionIsAReadNotAnImplicitPartialMove() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void consumingMoveOnlyIndexedElementCannotCreateSecondOwner() {
+        // A consuming projection does not invalidate the original slot.
+        // Preserve the historical fixture as a negative ownership control.
+        var parsed = assertDoesNotThrow(() -> Parser.parse("""
                 fnc seed(): string { return "a"; }
 
                 fnc ok(): void {
@@ -631,6 +677,38 @@ final class OwnershipAndClosureTest {
                   alias.value = "alias";
                   items[0].value = "owner";
                   return;
+                }
+                """));
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure::getMessage);
+    }
+
+    @Test
+    void nonconsumingNestedClassFieldReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Child as
+                  pub let int value = 41;
+                end
+                define class Holder as
+                  pub val Child child = new Child();
+                end
+                fnc ok(): int {
+                  val Holder holder = new Holder();
+                  val int first = holder.child.value;
+                  holder.child.value = 1;
+                  return first + holder.child.value;
+                }
+                """)));
+    }
+
+    @Test
+    void nonconsumingNestedIndexedReadKeepsOwnerUsable() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                fnc ok(): int {
+                  val items = arr[struct{value: int}{value: 41}];
+                  val int first = items[0].value;
+                  items[0].value = 1;
+                  return first + items[0].value;
                 }
                 """)));
     }

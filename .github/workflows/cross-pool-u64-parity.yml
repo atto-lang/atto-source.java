@@ -1,0 +1,33 @@
+name: Java cross-pool u64 parity
+on:
+  pull_request:
+    paths: ['verification/CrossPoolU64Parity.java','verification/run_cross_pool_u64.py','.github/workflows/cross-pool-u64-parity.yml','src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact candidate and six negative controls
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          h=src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java
+          test "$(git hash-object --no-filters "$h")" = 316cf61e29f7dc42355d9d99633d376d560cac5c
+          test "$(git hash-object --no-filters verification/CrossPoolU64Parity.java)" = 5802f3e98d59f234d4859ffeb4207084f3433eb2
+          test "$(git hash-object --no-filters verification/run_cross_pool_u64.py)" = 9af1fd63b8f6c0841430997cfaa00a0e307275f4
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          javac -version
+          python3 verification/run_cross_pool_u64.py "$h" verification/CrossPoolU64Parity.java | tee "$RUNNER_TEMP/parity.log"
+          grep -Fx 'JAVA_CROSS_POOL_MATRIX_PASS modes=2 cases=128000 mutants=6' "$RUNNER_TEMP/parity.log"
+          git diff --exit-code HEAD --

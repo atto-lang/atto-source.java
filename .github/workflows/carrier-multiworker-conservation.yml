@@ -1,0 +1,26 @@
+name: Multiworker carrier STOP model
+on:
+  pull_request:
+    paths: ['formal/carrier-multiworker-conservation.mjs', '.github/workflows/carrier-multiworker-conservation.yml', 'src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java']
+  push:
+    branches: [main]
+    paths: ['formal/carrier-multiworker-conservation.mjs', '.github/workflows/carrier-multiworker-conservation.yml', 'src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exhaustive bounded abstract model and mutation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          node formal/carrier-multiworker-conservation.mjs | tee "$RUNNER_TEMP/reference.log"
+          grep -Fx 'MULTIWORKER_STOP_CONSERVATION_PASS {"states":44211,"edges":187158,"attempts":2608449,"postStopClaims":9666,"dualWorkerClaims":1422,"dualDrainers":792,"transientRelease":15588,"returnedWithOtherReceipt":4284,"mutants":7}' "$RUNNER_TEMP/reference.log"
+          test "$(grep -c '^MUTANT ' "$RUNNER_TEMP/reference.log")" = 7

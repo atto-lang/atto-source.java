@@ -1,0 +1,4 @@
+Vendored verbatim from atto-lang/atto-common-source@24fc23d872929f661d1fd44e538b23c1781cb695
+contracts/v1/hot-deploy/ (normative). Do not edit; re-vendor and update the hashes.
+8e5a737a5bd043fbfc5a1a9b26509eaa454e0afcfcdd396841b01aa427c29254  bucket-vectors-v1.txt
+4d862192bae4d179a691ab16eef08ccc33fe987ae1d54b9084b61b255339aefe  lease-vectors-v1.json

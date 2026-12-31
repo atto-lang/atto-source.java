@@ -459,12 +459,10 @@ public final class NativeHttp implements AutoCloseable {
             for (Worker worker : existing) {
                 try { worker.actor.gracefulStop(); }
                 catch (RuntimeException | Error failure) {
-                    if (firstFailure == null) firstFailure = failure;
-                    else firstFailure.addSuppressed(failure);
+                    firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure);
                 }
             }
-            if (firstFailure instanceof Error fatal) throw fatal;
-            if (firstFailure instanceof RuntimeException runtime) throw runtime;
+            if (firstFailure != null) CleanupFailurePrecedence.throwUnchecked(firstFailure);
         }
 
         private synchronized long nextDispatchSequence() {

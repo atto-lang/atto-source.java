@@ -1,0 +1,30 @@
+name: Scalar MIR immutable local reference
+on:
+  pull_request:
+    paths:
+      - 'formal/ScalarMirImmutableLocalReference.mjs'
+      - '.github/workflows/scalar-mir-immutable-local.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact independent finite model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/ScalarMirImmutableLocalReference.mjs)" = 2d0d72b194d8f974e14fd0b32fae181404db7bc6
+          node --version
+          actual="$(node formal/ScalarMirImmutableLocalReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"cases":18522,"accepted":9729,"traps":{"x":5418,"y":3375},"mutants":{"lazyUnused":4959,"reorderIndependent":1110,"wrapOverflow":8793}}'
+          test -z "$(git status --porcelain --untracked-files=all)"

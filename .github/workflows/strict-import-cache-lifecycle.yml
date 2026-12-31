@@ -1,0 +1,39 @@
+name: Strict import cache lifecycle reference
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'formal/CacheLifecycleIdentityReference.js'
+      - '.github/workflows/strict-import-cache-lifecycle.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/main/java/dev/oreslang/types/**'
+      - 'formal/CacheLifecycleIdentityReference.js'
+      - '.github/workflows/strict-import-cache-lifecycle.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact portable reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/CacheLifecycleIdentityReference.js)" = 5a7cc06f42e8f0ac6f2f537eb8b269c5cc448e9c
+          actual="$(timeout 60s node formal/CacheLifecycleIdentityReference.js)"
+          test "$actual" = 'CACHE_LIFECYCLE_REFERENCE_PASS {"checks":177155,"failed":32210,"clears":16105,"witnesses":{"retainRemoved":40740,"reuseAcrossProfiles":26128,"failedEvicts":17460,"clearOne":8730}}'
+          printf '%s\n' "$actual"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

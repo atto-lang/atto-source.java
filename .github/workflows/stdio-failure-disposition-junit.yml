@@ -1,0 +1,54 @@
+name: Stdio failure disposition exact-head JUnit
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/AsyncStdioLogs.java'
+      - 'src/main/java/dev/oreslang/runtime/OresFuture.java'
+      - 'src/test/java/dev/oreslang/runtime/AsyncStdioLogsTest.java'
+      - '.github/workflows/stdio-failure-disposition-junit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stdio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record exact checkout
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          version: '25.3'
+          distribution: graalvm
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: maven
+      - name: Compile current main and run full stdio host suite
+        run: mvn -B -ntp '-P!native-thread-unix' -Dtest=AsyncStdioLogsTest -Dsurefire.failIfNoSpecifiedTests=true clean test
+      - name: Verify exact regression inventory and non-skipped results
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('target/surefire-reports/TEST-dev.oreslang.runtime.AsyncStdioLogsTest.xml').getroot()
+          expected = {'failedWriterCannotPoisonIndependentHealthyWriter', 'synchronousOnlyFinalFlushFailureIsReportedAndSticky', 'admittedBarrierSurvivesSealWhileLateBarrierFails'}
+          cases = root.findall('testcase')
+          if len(cases) < 23 or len({x.get('name') for x in cases}) != len(cases):
+              raise SystemExit('missing or duplicated test inventory')
+          if not expected <= {x.get('name') for x in cases}:
+              raise SystemExit('missing new regressions')
+          if any(int(root.get(k, '-1')) != 0 for k in ('failures','errors','skipped')):
+              raise SystemExit('suite did not pass completely')
+          if any(x.find(tag) is not None for x in cases for tag in ('failure','error','skipped')):
+              raise SystemExit('nonpassing testcase')
+          print('HOST_ONLY STDIO JUNIT PASS', len(cases))
+          PY

@@ -1,0 +1,35 @@
+name: Named range partition reference
+on:
+  pull_request:
+    paths: ['formal/NamedRangePartitionReference.mjs', '.github/workflows/named-range-partition-reference.yml']
+  push:
+    branches: [main]
+    paths: ['formal/NamedRangePartitionReference.mjs', '.github/workflows/named-range-partition-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/NamedRangePartitionReference.mjs)" = efc488f286ece34761976511ce036f9ab78f9dd8
+          timeout 60s node formal/NamedRangePartitionReference.mjs > "$RUNNER_TEMP/partition.out"
+          printf '%s\n' '{"templates":838,"partitions":47038,"accepted":611,"rejected":46427,"pointChecks":2217,"mutants":{"touchingOverlap":888,"wrappedFrontier":124,"redundantWildcard":62}}' | diff - "$RUNNER_TEMP/partition.out"
+          cat "$RUNNER_TEMP/partition.out"
+          echo NAMED_RANGE_PARTITION_PASS
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

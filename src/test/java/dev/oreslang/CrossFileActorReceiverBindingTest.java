@@ -92,7 +92,8 @@ final class CrossFileActorReceiverBindingTest {
         var error = assertThrows(IllegalArgumentException.class, () -> resolve(
                 "namespace foo; define actor Bar as end",
                 "namespace other; define mtd (Bar b) do_x(): void { return; }"));
-        assertTrue(error.getMessage().contains("has no nominal actor"), error.getMessage());
+        assertTrue(error.getMessage().contains("EXTERNAL_RECEIVER_NAMESPACE_MISMATCH"), error.getMessage());
+        assertTrue(error.getMessage().contains("namespace 'other'") && error.getMessage().contains("receiver 'Bar'") && error.getMessage().contains("[foo]"), error.getMessage());
     }
 
     @Test

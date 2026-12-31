@@ -180,11 +180,15 @@ public final class VmNioTcpListener implements AutoCloseable {
         }
         if (!report) return;
 
+        // The close receipt includes removal from the VM's listener inventory.
+        // Do not wake observers while the terminated listener is still registered.
         try {
-            listenerClosed.completeFromRuntime(null);
-        } finally {
             onTerminated.run();
+        } catch (RuntimeException | Error failure) {
+            listenerClosed.failFromRuntime(failure);
+            throw failure;
         }
+        listenerClosed.completeFromRuntime(null);
     }
 
     public OresFuture<Connection> acceptAsync() {
@@ -305,7 +309,16 @@ public final class VmNioTcpListener implements AutoCloseable {
             OresFuture<Connection> exported,
             Throwable failure) {
         try {
-            if (!exported.isDone()) exported.failFromRuntime(failure);
+            if (!exported.isDone()) {
+                boolean locallyClosed;
+                synchronized (gate) {
+                    locallyClosed = closed;
+                }
+                if (locallyClosed && isClosedDescriptorFailure(failure))
+                    exported.cancel(false);
+                else
+                    exported.failFromRuntime(failure);
+            }
         } finally {
             clearPendingAccept(exported);
         }
@@ -319,6 +332,11 @@ public final class VmNioTcpListener implements AutoCloseable {
             }
         }
         reportTerminationIfQuiesced();
+    }
+
+    private static boolean isClosedDescriptorFailure(Throwable failure) {
+        return failure instanceof java.nio.channels.ClosedChannelException
+                || failure instanceof java.nio.channels.CancelledKeyException;
     }
 
     private static void cancelWatch(
@@ -434,6 +452,21 @@ public final class VmNioTcpListener implements AutoCloseable {
             return future;
         }
 
+        private void settleSocketFailure(OresFuture<?> exported, Throwable failure) {
+            boolean locallyClosed;
+            synchronized (gate) {
+                locallyClosed = closed || terminated;
+            }
+            // Closing a descriptor can race the selector's registration or
+            // readiness callback before close() reaches explicit cancellation.
+            // Preserve genuine I/O failure while reporting our own shutdown as
+            // cancellation; do not loosen terminal CAS or physical credit.
+            if (locallyClosed && isClosedDescriptorFailure(failure))
+                exported.cancel(false);
+            else
+                exported.failFromRuntime(failure);
+        }
+
         public OresFuture<List<Long>> readBytesAsync(int maximum) {
             if (maximum < 1 || maximum > MAX_IO_BYTES) {
                 return OresFuture.failed(new IllegalArgumentException(
@@ -474,7 +507,7 @@ public final class VmNioTcpListener implements AutoCloseable {
                     return;
                 }
             } catch (IOException | RuntimeException failure) {
-                exported.failFromRuntime(failure);
+                settleSocketFailure(exported, failure);
                 return;
             }
 
@@ -489,7 +522,7 @@ public final class VmNioTcpListener implements AutoCloseable {
                 watchRef.compareAndSet(watch, null);
                 if (exported.isDone()) return;
                 if (failure != null) {
-                    exported.failFromRuntime(failure);
+                    settleSocketFailure(exported, failure);
                     return;
                 }
                 armRead(buffer, exported, watchRef);
@@ -543,7 +576,7 @@ public final class VmNioTcpListener implements AutoCloseable {
                     return;
                 }
             } catch (IOException | RuntimeException failure) {
-                exported.failFromRuntime(failure);
+                settleSocketFailure(exported, failure);
                 return;
             }
 
@@ -558,7 +591,7 @@ public final class VmNioTcpListener implements AutoCloseable {
                 watchRef.compareAndSet(watch, null);
                 if (exported.isDone()) return;
                 if (failure != null) {
-                    exported.failFromRuntime(failure);
+                    settleSocketFailure(exported, failure);
                     return;
                 }
                 armWrite(buffer, total, exported, watchRef);

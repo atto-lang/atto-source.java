@@ -1,0 +1,25 @@
+name: formal - exhaustively check two-slot generation histories
+on:
+  pull_request:
+    paths:
+      - 'formal/HandleGenerationFiniteReference.mjs'
+      - '.github/workflows/handle-generation-finite-current.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          test "$(git hash-object formal/HandleGenerationFiniteReference.mjs)" = eda21888212a2859e736b321d35924fc67a58f6f
+          node formal/HandleGenerationFiniteReference.mjs | tee "$RUNNER_TEMP/result"
+          node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1])); if(r.histories!==279936||r.checks!==11757312||r.issued<=0||r.quarantines<=0||r.retiredChecks<=0)throw Error("coverage")' "$RUNNER_TEMP/result"
+          git diff --exit-code HEAD --

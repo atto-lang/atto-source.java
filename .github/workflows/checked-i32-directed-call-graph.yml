@@ -1,0 +1,29 @@
+name: Checked i32 directed call graph reference
+on:
+  pull_request:
+    paths:
+      - 'formal/CheckedI32DirectedCallGraphReference.mjs'
+      - '.github/workflows/checked-i32-directed-call-graph.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact finite call graph oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/CheckedI32DirectedCallGraphReference.mjs)" = 8b3ef468063bfd32916f4fc3ade9763aed7caa53
+          actual="$(node formal/CheckedI32DirectedCallGraphReference.mjs)"
+          printf '%s\n' "$actual"
+          test "$actual" = '{"cases":393216,"accepted":23568,"rejected":369648,"mutantMismatch":12552}'
+          test -z "$(git status --porcelain --untracked-files=all)"

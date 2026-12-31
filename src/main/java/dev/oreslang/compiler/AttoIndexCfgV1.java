@@ -117,19 +117,38 @@ public final class AttoIndexCfgV1 {
                 join.params.add("{\"id\":"+v.id()+",\"type\":"+q(v.type())+"}");
                 current=join; return v;
             }
-            // Do not label arithmetic checked until Java's checked-i64
-            // semantics are independently qualified on the same revision.
+            if(e instanceof Ast.BinaryExpr b) {
+                String opcode=switch(b.operator()) {
+                    case "+" -> "CheckedAdd";
+                    case "-" -> "CheckedSubtract";
+                    case "*" -> "CheckedMultiply";
+                    case "/" -> "CheckedDivide";
+                    default -> throw bad("unsupported binary operator");
+                };
+                Value left=lower(b.left(),depth+1);
+                Value right=lower(b.right(),depth+1);
+                if(!left.type().equals("int") || !right.type().equals("int"))
+                    throw bad("unsupported arithmetic type");
+                return op("int",opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
+            }
+            if(e instanceof Ast.UnaryExpr u && u.operator().equals("-")) {
+                Value zero=op("int","ConstantI64",",\"integer\":\"0\"",0);
+                Value operand=lower(u.operand(),depth+1);
+                if(!operand.type().equals("int")) throw bad("unsupported negation type");
+                return op("int","CheckedSubtract",",\"left\":"+zero.id()+",\"right\":"+operand.id(),2);
+            }
             throw bad("unsupported expression");
         }
     }
     public static String emit(String source,String unit) {
         if(!AttoIndexFactsV1.exactUtf8Text(source) || source.length()>1048576 ||
             source.startsWith("\uFEFF") || source.indexOf('\0')>=0 ||
-            !AttoIndexFactsV1.validUnitPath(unit) || unit.length()>1024 ||
-            !unit.endsWith(".atto") || unit.getBytes(StandardCharsets.UTF_8).length>1024)
+            !AttoIndexFactsV1.validUnitPath(unit))
             throw bad("source or unit identity");
         byte[] bytes=source.getBytes(StandardCharsets.UTF_8);
         if(bytes.length>1048576) throw bad("source byte budget");
+        if(!dev.oreslang.runtime.AttoCheckedI64Profile.select(source,"index-input.atto"))
+            throw bad("checked integer profile required");
         Ast.Program p=OresCompiler.parseAndTypeCheckStrictAtto(source);
         if((p.namespace()!=null && !p.namespace().isEmpty()) || !p.imports().isEmpty() ||
             !p.exports().isEmpty() || p.modules().size()!=1) throw bad("root profile");

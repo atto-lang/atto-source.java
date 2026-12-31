@@ -1,0 +1,33 @@
+name: Historical 547 proposed authority reference matrix
+on:
+  pull_request:
+    paths:
+      - 'formal/SharedActorAuthority547.mjs'
+      - '.github/workflows/shared-actor-authority-547.yml'
+      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
+      - 'src/main/java/dev/oreslang/runtime/CapabilityChecker.java'
+      - 'src/main/java/dev/oreslang/runtime/OresMutex.java'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run proposed policy reference (not implementation)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/SharedActorAuthority547.mjs)" = 6f87873b27614fcc60a055a6ba58108d8fde7863
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 07c6def93ae46268474a30525a302dd65128eae8
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/CapabilityChecker.java)" = 38bc19ec1502572d66455f8e78b5f930b8b674a6
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresMutex.java)" = 9ec7b00df5d5787dd8b0d450ec73b37085017740
+          test "$(node formal/SharedActorAuthority547.mjs)" = '{"cases":448,"allowed":40,"denied":408,"mutants":[20,4,4]}'
+          git diff --exit-code HEAD --
+          echo 'PROPOSED_AUTHORITY_REFERENCE_PASS; implementation_refinement=false'

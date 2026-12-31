@@ -92,3 +92,25 @@ The CI gate on this branch is
 and retains Surefire output when a runner actually executes. No successful
 exact-head CI or compiled `.atto` guest evidence is implied merely by writing
 this workflow.
+
+
+## Candidate scalar guest bridge (PR #2534, execution pending)
+
+The guest evaluator's actual NominalEnumValue now has a trusted-local
+transport slice for nullary values and exact int/bool/string scalar
+payloads. An explicit receives declaration names one closed scalar enum
+family as a type-only protocol dependency. It does not authorize unrelated
+same-file declarations, ambient state, untrusted schema import or CONTROL.
+All declared variants must fit the supported slice even if inactive.
+Named multi-field payloads, recursive ADT transport, cross-source nominal
+imports, hot-load schema evolution and sends-effect checking remain out of
+scope. The source syntax currently exercised uses the existing
+`define enum Work as ... end` constructor syntax, not the proposed
+named-product grammar.
+
+The exact-head workflow now selects the actual guest representation tests,
+compiler diagnostics, existing nominal enum regressions and the new
+NominalEnumActorGuestTest. The latter sends one payload-bearing and one
+nullary value to independent SHARED and PRIVATE actors, projects each
+through an exhaustive match, and checks returned values after physical
+termination. This is a test target until stepful JUnit results are observed.

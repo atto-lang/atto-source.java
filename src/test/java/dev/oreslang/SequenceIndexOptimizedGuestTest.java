@@ -87,6 +87,8 @@ final class SequenceIndexOptimizedGuestTest {
         String prior = null;
         for (boolean optimized : new boolean[]{false, true}) {
             var failure = assertThrows(PolyglotException.class, () -> execute(source, optimized));
+            assertFalse(failure.isInternalError(), "ordinary index denial must not be an engine fault");
+            assertTrue(failure.isGuestException(), "expected a guest exception");
             assertTrue(failure.getMessage() != null && failure.getMessage().contains(diagnostic),
                     () -> "unexpected failure for " + index + " write=" + write
                             + " optimized=" + optimized + ": " + failure.getMessage());

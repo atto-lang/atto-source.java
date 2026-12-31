@@ -11,6 +11,56 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class InvertedColumnStoreTest {
     @Test
+    void concurrentCallerMutationCannotSubstituteUnvalidatedRowValues() throws InterruptedException {
+        try (var store = new InvertedColumnStore(
+                InvertedColumnStore.Kind.I64, InvertedColumnStore.Kind.I64)) {
+            store.reserve(1);
+            var row = store.push(11L, 12L);
+            Object[] input = {42L, 12L};
+            var running = new AtomicBoolean(true);
+            var mutator = new Thread(() -> {
+                while (running.get()) {
+                    input[1] = "wrong type";
+                    input[1] = 12L;
+                }
+            });
+            mutator.start();
+            try {
+                for (int i = 0; i < 20000; i++) {
+                    store.updateRow(row, 11L, 12L);
+                    try {
+                        store.updateRow(row, input);
+                        assertArrayEquals(new Object[]{42L, 12L}, store.snapshot(row));
+                    } catch (IllegalArgumentException rejected) {
+                        assertArrayEquals(new Object[]{11L, 12L}, store.snapshot(row));
+                    }
+                }
+            } finally {
+                running.set(false);
+                mutator.join();
+            }
+        }
+    }
+
+    @Test
+    void transactionSnapshotsOwnRecordPayloads() {
+        try (var store = new InvertedColumnStore(
+                InvertedColumnStore.ColumnSpec.scalar(InvertedColumnStore.Kind.I64),
+                InvertedColumnStore.ColumnSpec.record(2))) {
+            byte[] bytes = {1, 2};
+            Object[] input = {11L, bytes};
+            var row = store.push(input);
+            bytes[0] = 9;
+            input[0] = "wrong type";
+            assertEquals(11L, store.get(row, 0));
+            assertArrayEquals(new byte[]{1, 2}, (byte[]) store.get(row, 1));
+            assertThrows(IllegalArgumentException.class, () -> store.updateRow(row, input));
+            assertEquals(11L, store.get(row, 0));
+            assertArrayEquals(new byte[]{1, 2}, (byte[]) store.get(row, 1));
+        }
+    }
+
+    @Test
     void independentTypedColumnsAndGenerationalRows() {
         try (var store = new InvertedColumnStore(
                 InvertedColumnStore.Kind.F32,

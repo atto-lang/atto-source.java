@@ -88,4 +88,48 @@ final class SequenceIndexArrayGuestTest {
         System.out.println("SEQUENCE_INDEX_GUEST_BOUNDARIES_PASS");
     }
 
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static String recoverWrite(String index) throws Exception {
+        var root = java.nio.file.Path.of("contracts/sequence-write-recovery-v1");
+        byte[] manifest = java.nio.file.Files.readAllBytes(root.resolve("cases.tsv"));
+        assertEquals("63f6a42cdf17f9d760dc0dd5698be4f819b8e36e5f7266a7b0d77478da1434ab", sha256(manifest), "shared corpus identity");
+        var lines = new String(manifest, StandardCharsets.UTF_8).lines().toList();
+        assertEquals(6, lines.size());
+        String[] selected = null;
+        for (String line : lines) {
+            String[] cells = line.split("\\|", -1);
+            assertEquals(4, cells.length);
+            if (cells[1].equals(index)) {
+                assertNull(selected, "duplicate index");
+                selected = cells;
+            }
+        }
+        assertNotNull(selected, "missing corpus index " + index);
+        byte[] source = java.nio.file.Files.readAllBytes(root.resolve(selected[0] + ".atto"));
+        byte[] expected = java.nio.file.Files.readAllBytes(root.resolve(selected[0] + ".stdout"));
+        assertEquals(selected[2], sha256(source), "source identity");
+        assertEquals(selected[3], sha256(expected), "stdout identity");
+        String actual = execute(new String(source, StandardCharsets.UTF_8));
+        assertEquals(new String(expected, StandardCharsets.UTF_8), actual, selected[0]);
+        return actual;
+    }
+
+    @Test
+    void caughtRejectedWritePreservesGuestStorageAndAllowsRecovery() throws Exception {
+        for (String index : new String[]{"-1", "3", "2147483648", "4294967296", "-4294967296"}) {
+            assertEquals("caught\nfinally\n11\n22\n33\n11\n99\n33\n", recoverWrite(index), index);
+        }
+        System.out.println("SEQUENCE_GUEST_REJECTED_WRITE_RECOVERY_PASS cases=5");
+    }
+
+    @Test
+    void admittedWriteBypassesCatchAndRunsFinallyOnce() throws Exception {
+        assertEquals("accepted\nfinally\n11\n42\n33\n11\n99\n33\n", recoverWrite("1"));
+        System.out.println("SEQUENCE_GUEST_ACCEPTED_WRITE_RECOVERY_PASS cases=1");
+    }
+
 }

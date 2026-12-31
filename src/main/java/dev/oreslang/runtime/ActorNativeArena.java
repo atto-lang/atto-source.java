@@ -868,6 +868,34 @@ public final class ActorNativeArena implements AutoCloseable {
         }
     }
 
+    /**
+     * Internal lowering substrate for a compiler-certified primitive byte region.
+     * This is not a class/object graph copy, and it never transfers ownership
+     * across arenas. The caller must retain and explicitly close the result.
+     */
+    synchronized Region copyPrimitiveRegion(Region source) {
+        checkAccess();
+        Objects.requireNonNull(source, "source region");
+        if (source.nativeArena() != this) {
+            throw new IllegalArgumentException("primitive copy requires the same actor arena");
+        }
+        ByteBuffer original = source.checked();
+        Region destination = region(source.capacity);
+        try {
+            // Absolute bulk copy: neither buffer's position changes, and no
+            // per-element boxing or heap-backed intermediate array is needed.
+            destination.memory.put(0, original, 0, source.capacity);
+            return destination;
+        } catch (RuntimeException | Error failure) {
+            try {
+                destination.close();
+            } catch (RuntimeException | Error cleanupFailure) {
+                if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
     public final class Region implements AutoCloseable, NativeValue {
         private ByteBuffer memory;
         private final int capacity;

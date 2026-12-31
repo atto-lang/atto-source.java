@@ -1,0 +1,29 @@
+name: Java checked atomic wide oracle
+on:
+  pull_request:
+    paths: ['src/main/java/dev/oreslang/runtime/AtomicI64Cell.java','experiments/AtomicI64WideOracle.java','experiments/AtomicI64BoundaryContention.java','.github/workflows/checked-atomic-wide-oracle.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute independent BigInteger oracle
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/AtomicI64Cell.java)" = 1c970498345b0723f193ed7dfe36326797d40d1d
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/AtomicI64Cell.java experiments/AtomicI64WideOracle.java experiments/AtomicI64BoundaryContention.java
+          for mode in -Xint -Xmixed; do
+            java "$mode" -cp "$RUNNER_TEMP/classes" AtomicI64WideOracle | grep -Fx 'JAVA_ATOMIC_WIDE_ORACLE_PASS cases=1694'
+            java "$mode" -cp "$RUNNER_TEMP/classes" AtomicI64BoundaryContention
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"

@@ -1,0 +1,24 @@
+name: Java typed ADT logical mailbox
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/ActorAdtLogicalMailboxV1.java'
+      - 'src/main/java/dev/oreslang/runtime/LogicalActorProxyMailboxV1.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorAdtDataWireV1.java'
+      - 'tests/ActorAdtLogicalMailboxV1Smoke.java'
+      - '.github/workflows/actor-adt-logical-mailbox-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          javac -d /tmp/adt-java src/main/java/dev/oreslang/runtime/{ActorAdtDataWireV1,LogicalActorProxyMailboxV1,ActorAdtLogicalMailboxV1}.java tests/ActorAdtLogicalMailboxV1Smoke.java
+          java -cp /tmp/adt-java dev.oreslang.runtime.ActorAdtLogicalMailboxV1Smoke
