@@ -3,12 +3,20 @@ on:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowV1.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorRestartCohortFenceStandalone.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorFailureEscrowV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorFailureEscrowRuntimeBridgeV1.java'
+      - 'src/main/java/dev/oreslang/runtime/SupervisorControlIdentityV1.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorControlIdentityV1Standalone.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryV1.java'
       - 'src/main/java/dev/oreslang/runtime/ActorSupervisorRestartCircuit.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowSubtreeRecoveryIntegrationTest.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowDataAdmissionRaceStandalone.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorAtomicChildAdmissionStandalone.java'
+      - 'src/main/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1.java'
+      - 'src/test/java/dev/oreslang/runtime/SupervisorRecoveryQueueV1Standalone.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowAdmissionLinearizationIntegrationTest.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorEscrowInheritedChildRaceIntegrationTest.java'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
@@ -16,6 +24,11 @@ on:
       - 'scripts/verify-supervisor-escrow-runtime-bridge-v1.sh'
       - 'scripts/verify-supervisor-failure-escrow-v1.sh'
       - '.github/workflows/supervisor-failure-escrow-host-v1.yml'
+      - 'contracts/v1/ACTOR_SUPERVISOR_RESTART_V1.md'
+      - 'src/main/java/dev/oreslang/runtime/ActorRestartActivation.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorRestartActivationSmoke.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartCircuitTest.java'
+      - 'src/test/java/dev/oreslang/runtime/ActorSupervisorRestartSignedWrapTest.java'
   workflow_dispatch:
 
 permissions:

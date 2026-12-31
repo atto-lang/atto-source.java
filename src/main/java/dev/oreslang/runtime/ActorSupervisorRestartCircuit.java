@@ -121,6 +121,7 @@ final class ActorSupervisorRestartCircuit {
     private boolean escalated;
     private boolean hasNowNanos;
     private long lastNowNanos;
+    private long clockElapsedNanos;
     private long nextDecisionSequence = 1L;
     private long acceptedReplacementRestarts;
     private long escalations;
@@ -192,10 +193,31 @@ final class ActorSupervisorRestartCircuit {
             }
         }
 
+        long admittedEpisode = restartEpisode[childIndex];
         generation[childIndex] = actorGeneration;
         startedAtNanos[childIndex] = nowNanos;
         live[childIndex] = true;
         clearRestartState(childIndex);
+        if (admittedEpisode != 0) {
+            boolean incomplete = false;
+            for (int i = 0; i < config.childCount(); ++i) {
+                if (restartPending[i] && restartEpisode[i] == admittedEpisode) {
+                    incomplete = true;
+                    break;
+                }
+            }
+            if (incomplete) {
+                // A live replacement remains part of its original episode
+                // until the final selected child has been admitted.
+                restartEpisode[childIndex] = admittedEpisode;
+            } else {
+                for (int i = 0; i < config.childCount(); ++i) {
+                    if (restartEpisode[i] == admittedEpisode) {
+                        restartEpisode[i] = 0L;
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -269,6 +291,18 @@ final class ActorSupervisorRestartCircuit {
                     0, 0, 0, decisionSequence, "supervisor-already-escalated");
         }
 
+        if (restartEpisode[childIndex] != 0) {
+            // A replacement failed before its group completed. Even a
+            // non-restart exit cannot silently complete that episode.
+            escalated = true;
+            escalations = saturatingIncrement(escalations);
+            overlappingEpisodeEscalations =
+                    saturatingIncrement(overlappingEpisodeEscalations);
+            return new RestartPlan(
+                    DecisionKind.ESCALATE, childIndex, childIndex,
+                    0, 0, 0, decisionSequence, "overlapping-restart-episode");
+        }
+
         if (!shouldRestart(policy, exitClass)) {
             noRestartDecisions = saturatingIncrement(noRestartDecisions);
             consecutiveAttempts[childIndex] = 0;
@@ -300,7 +334,7 @@ final class ActorSupervisorRestartCircuit {
         // child fails before that episode completes. Coalescing would require a
         // new budget/order proof; fail closed by escalating instead.
         for (int i = first; i < end; ++i) {
-            if (restartPending[i]) {
+            if (restartEpisode[i] != 0) {
                 escalated = true;
                 escalations = saturatingIncrement(escalations);
                 overlappingEpisodeEscalations =
@@ -314,6 +348,24 @@ final class ActorSupervisorRestartCircuit {
                         0,
                         decisionSequence,
                         "overlapping-restart-episode");
+            }
+        }
+
+        // The v1 planner has no authority to resurrect an inactive roster
+        // slot or invent a physical-finalization receipt for it. Fail closed
+        // before reserving any budget; a parent must reconcile the roster.
+        for (int i = first; i < end; ++i) {
+            if (i != childIndex && !live[i]) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "inactive-restart-member");
+            }
+            if (generation[i] == Long.MAX_VALUE) {
+                escalated = true;
+                escalations = saturatingIncrement(escalations);
+                return new RestartPlan(DecisionKind.ESCALATE, first, end,
+                        0, 0, 0, decisionSequence, "restart-generation-exhausted");
             }
         }
 
@@ -497,11 +549,22 @@ final class ActorSupervisorRestartCircuit {
     }
 
     private void requireMonotonicTime(long nowNanos) {
-        // nanoTime has an arbitrary signed origin. A separate presence bit
-        // avoids reserving Long.MIN_VALUE as an impossible timestamp.
-        if (hasNowNanos && nowNanos - lastNowNanos < 0) {
-            clockRegressions = saturatingIncrement(clockRegressions);
-            throw new IllegalArgumentException("supervisor monotonic clock regressed");
+        // Preserve the parent's bounded cumulative elapsed-time contract while
+        // keeping raw modulo-long timestamps for the v2 ring and backoff.
+        if (hasNowNanos) {
+            long delta = nowNanos - lastNowNanos;
+            if (delta < 0) {
+                clockRegressions = saturatingIncrement(clockRegressions);
+                throw new IllegalArgumentException("supervisor monotonic clock regressed");
+            }
+            final long nextElapsed;
+            try {
+                nextElapsed = Math.addExact(clockElapsedNanos, delta);
+            } catch (ArithmeticException exhausted) {
+                // Do not publish the rejected raw sample or partial elapsed time.
+                throw new IllegalStateException("supervisor elapsed-time sequence exhausted", exhausted);
+            }
+            clockElapsedNanos = nextElapsed;
         }
         hasNowNanos = true;
         lastNowNanos = nowNanos;

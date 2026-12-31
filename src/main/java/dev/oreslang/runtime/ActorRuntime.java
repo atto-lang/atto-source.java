@@ -4783,7 +4783,7 @@ public final class ActorRuntime implements AutoCloseable {
             SupervisorEscrowBinding inheritedControl = parent == null ? null
                     : supervisorEscrowBindings.get(parent.ref.id());
             if (inheritedControl != null && !inheritedControl.bridge().hasRecoveryCoordinatorFromRuntime()) {
-                throw new IllegalStateException("supervised nested spawn requires CONTROL recovery coordinator");
+                throw new IllegalStateException("supervised nested spawn requires CONTROL recovery coordinator for atomic CONTROL child registration");
             }
             reserveActorSlot();
 
