@@ -43,7 +43,8 @@ public final class BorrowReportV1 {
     private static final int MAX_BLOCKS = 1024;
 
     /** Result of the check-only production lane. */
-    record Checked(List<String> order, String failure, Predicate<Ast.TypeRef> isCopy) { }
+    record Checked(List<String> order, String failure, Predicate<Ast.TypeRef> isCopy,
+                   Predicate<Ast.MethodDecl> writesReceiver) { }
 
     private BorrowReportV1() { }
 
@@ -99,7 +100,7 @@ public final class BorrowReportV1 {
             String local = failing ? localReject(checked.failure()) : "{\"verdict\":\"accept\",\"code\":null}";
             String mir;
             try {
-                mir = "\"mir\":" + new Lowering(checked.isCopy(), functions, classes,
+                mir = "\"mir\":" + new Lowering(checked.isCopy(), checked.writesReceiver(), functions, classes,
                         typed.shortInferredAliases()).lower(fn, compilerGitSha, sha, functionId);
             } catch (Unsupported u) {
                 mir = "\"mirUnavailable\":" + json(u.getMessage());
@@ -119,6 +120,7 @@ public final class BorrowReportV1 {
     /** Structured lowering of one function to canonical MIR. */
     private static final class Lowering {
         private final Predicate<Ast.TypeRef> isCopy;
+        private final Predicate<Ast.MethodDecl> writesReceiver;
         private final Map<String, Ast.FunctionDecl> functions;
         private final Map<String, Ast.ClassDecl> classes;
         /** Static type of each named local, when known (method receivers). */
@@ -157,9 +159,11 @@ public final class BorrowReportV1 {
         private int nextLoan = 1;
         private boolean returnsCopy;
 
-        Lowering(Predicate<Ast.TypeRef> isCopy, Map<String, Ast.FunctionDecl> functions,
-                 Map<String, Ast.ClassDecl> classes, Map<Ast.BindingStmt, String> aliases) {
+        Lowering(Predicate<Ast.TypeRef> isCopy, Predicate<Ast.MethodDecl> writesReceiver,
+                 Map<String, Ast.FunctionDecl> functions, Map<String, Ast.ClassDecl> classes,
+                 Map<Ast.BindingStmt, String> aliases) {
             this.isCopy = isCopy;
+            this.writesReceiver = writesReceiver;
             this.functions = functions;
             this.classes = classes;
             this.aliases = aliases;
@@ -685,14 +689,13 @@ public final class BorrowReportV1 {
         }
 
         /** The production checker's receiver rule (OwnershipChecker method calls). */
-        private static boolean mutatesReceiver(Ast.MethodDecl m) {
+        private boolean mutatesReceiver(Ast.MethodDecl m) {
             if (m.explicitReceiverType() != null) {
                 if (!m.explicitReceiverType().isBorrow()) throw new Unsupported("by-value method receiver");
                 return m.explicitReceiverType().isBorrow() && m.explicitReceiverType().mutableBorrow();
             }
             return dev.oreslang.ast.AnnotationExpander.isGeneratedFromJsonSetter(m)
-                    || m.annotations().stream().noneMatch(a -> a.name().equals("$ReadonlySelf"))
-                    && OwnershipChecker.assignsSelfField(m.body());
+                    || writesReceiver.test(m);
         }
 
         /**

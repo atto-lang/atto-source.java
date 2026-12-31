@@ -1852,7 +1852,20 @@ public final class Ast {
     public record LiteralExpr(Object value) implements Expr { }
     public record Imaginary(double coefficient) { }
     public record NameExpr(String name) implements Expr { }
-    public record BinaryExpr(String operator, Expr left, Expr right) implements Expr { }
+    public record BinaryExpr(String operator, Expr left, Expr right) implements Expr {
+        /**
+         * The operator with {@code ==} and {@code !=} read as {@code eq} and {@code neq}.
+         * Only correct where both operands are proven scalars or strings: on class
+         * instances and arrays {@code ==} compares identity and {@code eq} values.
+         */
+        public String valueOperator() {
+            return switch (operator) {
+                case "==" -> "eq";
+                case "!=" -> "neq";
+                default -> operator;
+            };
+        }
+    }
 
     /** Internal scalar operations produced after quantity checking and unit erasure. */
     public static final class VerifiedI64 {

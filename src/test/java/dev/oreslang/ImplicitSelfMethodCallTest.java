@@ -135,7 +135,7 @@ final class ImplicitSelfMethodCallTest {
                           pub bump(mut self Counter)(): void {
                             self.count = self.count + 1;
                           }
-                          pub read_only(): void {
+                          pub read_only(self): void {
                             bump();
                           }
                         end

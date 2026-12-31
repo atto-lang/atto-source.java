@@ -859,10 +859,6 @@ public final class Parser {
                         + token.line() + ":" + token.column()
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
             }
-            if (token.type() == EQUAL_EQUAL || token.type() == BANG_EQUAL) {
-                throw new IllegalArgumentException("ATTO_STRICT_INVALID_EQUALITY_TOKEN at "
-                        + token.line() + ":" + token.column() + ": use eq / neq / !eq");
-            }
         }
         Parser parser = new Parser(LocalConstantPair.lower(scanned), null, true, false);
         parser.strictStaticTemplateKeys = true;
@@ -4430,6 +4426,28 @@ public final class Parser {
         }
     }
 
+    /**
+     * A method has one receiver. In the parameter list starting at {@code at},
+     * {@code mut self}, or {@code self} with no name after it, is a second one;
+     * {@code self other} is a parameter of the enclosing class type.
+     */
+    private void rejectSecondReceiver(int at) {
+        int depth = 0;
+        for (int i = at; i < tokens.size(); i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == EOF || type == RPAREN && depth == 0) return;
+            if (type == LPAREN || type == LBRACKET || type == LBRACE) depth++;
+            if (type == RPAREN || type == RBRACKET || type == RBRACE) depth--;
+            if (type != SELF || depth != 0 || i + 1 >= tokens.size()) continue;
+            Token.Type next = tokens.get(i + 1).type();
+            boolean starts = i == at || tokens.get(i - 1).type() == COMMA || tokens.get(i - 1).type() == MUT;
+            if (starts && (next == COMMA || next == RPAREN)) {
+                throw error(tokens.get(i), "a method has one receiver; '" + tokens.get(i).lexeme()
+                        + "' is a second one");
+            }
+        }
+    }
+
     /** Renaming the receiver does not leave {@code self} behind as a second name for it. */
     private void rejectSelfInRenamedMethod(int start) {
         for (int i = start; i < current; i++) {
@@ -4510,6 +4528,7 @@ public final class Parser {
             }
         }
 
+        if (inlineReceiver || explicitReceiver) rejectSecondReceiver(explicitReceiver ? current + 2 : current);
         if (inlineReceiver) {
             if (inlineReceiverComma && check(RPAREN)) {
                 throw error(peek(), "receiver 'self' must be followed by a value parameter after ','");
@@ -6591,7 +6610,7 @@ public final class Parser {
             return "int".equals(conditionalScalarCandidate(unary.operand(), depth + 1)) ? "int" : null;
         if (colonSwitchInteger(operand) != null) return "int";
         if (operand instanceof Ast.BinaryExpr binary) {
-            return switch (binary.operator()) {
+            return switch (binary.valueOperator()) {
                 // Integer division is an int candidate in checked units. The
                 // typed binding still rejects float and legacy real division.
                 case "+", "-", "*", "/", "^^" -> "int";
@@ -7828,7 +7847,7 @@ public final class Parser {
                             || literal.value() instanceof String;
             // Only operators that compute a new scalar or string. An operator
             // that can yield one of its operands must stay on the copy lane.
-            case Ast.BinaryExpr binary -> FRESH_UPDATE_OPERATORS.contains(binary.operator());
+            case Ast.BinaryExpr binary -> FRESH_UPDATE_OPERATORS.contains(binary.valueOperator());
             case Ast.UnaryExpr unary -> java.util.Set.of("-", "!", "~").contains(unary.operator());
             default -> false;
         };
@@ -10467,7 +10486,7 @@ public final class Parser {
 
     private static boolean colonSwitchComparison(Ast.Expr expr) {
         return expr instanceof Ast.BinaryExpr binary
-                && java.util.Set.of("eq", "neq", "<", "<=", ">", ">=").contains(binary.operator())
+                && java.util.Set.of("eq", "neq", "<", "<=", ">", ">=").contains(binary.valueOperator())
                 && colonSwitchScalarOperand(binary.left()) && colonSwitchScalarOperand(binary.right());
     }
 
@@ -10880,8 +10899,10 @@ public final class Parser {
             String op = previous().lexeme();
             return new Ast.BinaryExpr(op, receiver, parseShift());
         }
-        if (match(EQ, EQUAL_EQUAL)) return new Ast.BinaryExpr("eq", receiver, parseComparison());
-        if (match(NEQ, BANG_EQUAL)) return new Ast.BinaryExpr("neq", receiver, parseComparison());
+        if (match(EQ)) return new Ast.BinaryExpr("eq", receiver, parseComparison());
+        if (match(EQUAL_EQUAL)) return new Ast.BinaryExpr("==", receiver, parseComparison());
+        if (match(NEQ)) return new Ast.BinaryExpr("neq", receiver, parseComparison());
+        if (match(BANG_EQUAL)) return new Ast.BinaryExpr("!=", receiver, parseComparison());
         return receiver;
     }
 
@@ -11175,8 +11196,10 @@ public final class Parser {
         Ast.Expr expr = parseComparison();
         while (true) {
             String op;
-            if (match(EQ, EQUAL_EQUAL)) op = "eq";
-            else if (match(NEQ, BANG_EQUAL)) op = "neq";
+            if (match(EQ)) op = "eq";
+            else if (match(EQUAL_EQUAL)) op = "==";
+            else if (match(NEQ)) op = "neq";
+            else if (match(BANG_EQUAL)) op = "!=";
             else if (matchAdjacentBangEqKeyword()) op = "neq";
             else if (!suppressRefinementOperators && check(IS) && isTypeTestAfterIs()) {
                 advance();

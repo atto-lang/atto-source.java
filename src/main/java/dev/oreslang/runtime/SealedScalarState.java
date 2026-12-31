@@ -216,7 +216,7 @@ public final class SealedScalarState implements AutoCloseable {
                 String left = type(binary.left(), locals, depth + 1);
                 String right = type(binary.right(), locals, depth + 1);
                 require(left, right);
-                return switch (binary.operator()) {
+                return switch (binary.valueOperator()) {
                     case "+", "-", "*", "/", "%" -> { require(left, "int"); yield left; }
                     case "<", "<=", ">", ">=" -> { require(left, "int"); yield "bool"; }
                     case "eq", "neq" -> "bool";
@@ -301,7 +301,7 @@ public final class SealedScalarState implements AutoCloseable {
             if (binary.operator().equals("&&") && !(Boolean) left) return false;
             if (binary.operator().equals("||") && (Boolean) left) return true;
             Object right = eval(binary.right(), locals);
-            return switch (binary.operator()) {
+            return switch (binary.valueOperator()) {
                 case "+" -> Math.addExact((Long) left, (Long) right);
                 case "-" -> Math.subtractExact((Long) left, (Long) right);
                 case "*" -> Math.multiplyExact((Long) left, (Long) right);

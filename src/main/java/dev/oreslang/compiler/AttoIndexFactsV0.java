@@ -123,7 +123,7 @@ public final class AttoIndexFactsV0 {
             if(!(l.value() instanceof Number || l.value() instanceof Boolean))throw unsupported("literal");
             nodes.add(new Node(site,"literal","literal",site));
         } else if(expr instanceof Ast.BinaryExpr b){
-            nodes.add(new Node(site,"expression",b.operator(),site));
+            nodes.add(new Node(site,"expression",b.valueOperator(),site));
             String left=expression(b.left(),site+"/left",root,env,calls,nodes,edges,depth+1);
             String right=expression(b.right(),site+"/right",root,env,calls,nodes,edges,depth+1);
             // Syntactic data dependencies are conservative, including short circuit.

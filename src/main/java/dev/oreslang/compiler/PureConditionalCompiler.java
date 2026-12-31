@@ -177,7 +177,7 @@ public final class PureConditionalCompiler {
                 left = new Literal(flag ? 1 : 0);
                 right = new Literal(1);
             } else if (c.condition() instanceof Ast.BinaryExpr b) {
-                cmp = switch (b.operator()) {
+                cmp = switch (b.valueOperator()) {
                     case "eq" -> Compare.EQ;
                     case "neq" -> Compare.NE;
                     case "<" -> Compare.LT;

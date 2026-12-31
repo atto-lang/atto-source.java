@@ -26,8 +26,8 @@ final class StrictAttoPrimitiveBytecodeTest {
 
     @Test
     void canonicalEqualityAndInequalityEmitStaticPrimitiveClassfiles() throws Exception {
-        String[] operators = {"eq", "neq", "!eq"};
-        String[] expected = {"true|false", "false|true", "false|true"};
+        String[] operators = {"eq", "neq", "!eq", "==", "!="};
+        String[] expected = {"true|false", "false|true", "false|true", "true|false", "false|true"};
         for (int i = 0; i < operators.length; i++) {
             Path output = root.resolve("compiled" + i);
             var artifact = OresCompiler.compileRealtimePrimitiveStrictAtto(
@@ -49,7 +49,7 @@ final class StrictAttoPrimitiveBytecodeTest {
                     artifact.bytecodeSha256());
             String intermediate = Files.readString(
                     output.resolve("RtPrimitiveModule.java"), StandardCharsets.UTF_8);
-            assertTrue(intermediate.contains(i == 0 ? " == " : " != "));
+            assertTrue(intermediate.contains(expected[i].startsWith("true") ? " == " : " != "));
             assertFalse(intermediate.contains(" eq "));
             assertFalse(intermediate.contains(" neq "));
             assertFalse(intermediate.contains(" !eq "));
@@ -93,9 +93,9 @@ final class StrictAttoPrimitiveBytecodeTest {
     }
 
     @Test
-    void strictRejectedLegacySourceCannotLeaveCompilationArtifacts() {
-        for (String operator : new String[]{"==", "!="}) {
-            Path output = root.resolve("legacy" + operator.length() + operator.charAt(0));
+    void strictRejectedSourceCannotLeaveCompilationArtifacts() {
+        for (String operator : new String[]{"=:=", "/="}) {
+            Path output = root.resolve("rejected" + operator.length() + operator.charAt(0));
             assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.compileRealtimePrimitiveStrictAtto(
                             source(operator), "check", 2,

@@ -95,6 +95,30 @@ final class RenamedReceiverTest {
         assertTrue(rejection(COUNTER.replace("(mut this)", "(mut _)")).contains("cannot name a mutable receiver"));
     }
 
+    @Test void aMethodHasOneReceiver() throws Exception {
+        String source = """
+                define class Counter as
+                  pub let int value = 1;
+                  pub change%s: int { %s.value = 9; return %s.value; }
+                end
+                pub fnc main(): int { val c = new Counter(); return c.change() + 33; }
+                """;
+        for (String once : new String[]{"()", "(mut self) ()", "(mut self)"}) {
+            assertEquals(42, run(source.formatted(once, "self", "self")), once);
+        }
+        for (String twice : new String[]{"(mut self) (mut self)", "(mut self) (self)", "(mut self, mut self)",
+                "(mut self) (mut self, int n)", "(mut self) (int n, mut self)", "(self, self)"}) {
+            String message = rejection(source.formatted(twice, "self", "self"));
+            assertTrue(message.contains("a method has one receiver"), twice + ": " + message);
+        }
+        for (String twice : new String[]{"(mut this) (mut self)", "(mut this) (mut this)"}) {
+            String message = rejection(source.formatted(twice, "this", "this"));
+            assertTrue(message.contains("a method has one receiver"), twice + ": " + message);
+        }
+        rejection(source.formatted("(mut self) (mut this)", "self", "self"));
+        assertNotNull(Parser.parse(source.formatted("(mut self) (self other)", "self", "self")));
+    }
+
     @Test void aMutableParameterIsStillAParameter() throws Exception {
         assertEquals(42, run("""
                 define class Box as

@@ -30,6 +30,10 @@ The old Truffle interpreter is still in this repository. It belongs to the sibli
 - Startup time and memory for a small CLI haven't been measured.
 - **`main` still runs most programs with the old Truffle interpreter.** It stays until the direct compiler is on `main` and runs what the interpreter runs there today. Send new interpreter work to [atto-source.graal](https://github.com/atto-lang/atto-source.graal).
 
+## iPhone and Android
+
+The plan is to use [atto-source.llvm](https://github.com/atto-lang/atto-source.llvm) for both. This compiler could be an extra for Android only, later, for example to call Android APIs directly. Android can convert Java bytecode to its own format, but the runtime needs porting first: it uses virtual threads, which Android doesn't have, and a small native library. No work has started. See the [phone plan](https://github.com/atto-lang/atto-platform.mobile/blob/main/docs/IPHONE_ANDROID_PLAN.md).
+
 ## Build and run
 
 Use Oracle GraalVM 25.3.4.1 to build this repository and its Native Images.
