@@ -1985,6 +1985,100 @@ public final class ActorRuntime implements AutoCloseable {
         nativeIoLoanRetired = Objects.requireNonNull(gate);
     }
 
+    /**
+     * Trusted host driver enrollment, before acquiring/publishing a resource.
+     * This initial profile deliberately disallows post-STOP enrollment.
+     * No guest-facing API exports the receipt authority.
+     */
+    ActorPhysicalRetirementRegistry.Receipt registerHostPhysicalResource(
+            ActorRef<?> owner, ActorPhysicalRetirementRegistry.Kind kind) {
+        requireSupervisorContext("register host physical resource");
+        requireCallerRuntimeAffinity("register host physical resource");
+        requireBlockingHostContext("register host physical resource");
+        Objects.requireNonNull(owner);
+        Objects.requireNonNull(kind);
+        if (!owner.ownedBy(this)) throw new IllegalArgumentException("foreign resource owner");
+        ActorCell<?> cell = actors.get(owner.id());
+        if (cell == null || cell.ref != owner) throw terminated(owner);
+        synchronized (cell.lifecycleLock) {
+            if (closed.get() || cell.stopped.get() || cell.finalized
+                    || actors.get(owner.id()) != cell) throw terminated(owner);
+            if (cell.physicalResources == null)
+                cell.physicalResources = new ActorPhysicalRetirementRegistry(
+                        ActorPhysicalRetirementRegistry.MAX_PENDING);
+            return cell.physicalResources.register(kind);
+        }
+    }
+
+    /** Preflight before a synchronous driver mutates the physical resource. */
+    void requirePhysicalResourceSettlementContext() {
+        requireSupervisorContext("settle host physical resource");
+        requireCallerRuntimeAffinity("settle host physical resource");
+        requireBlockingHostContext("settle host physical resource");
+    }
+
+    /**
+     * Called by the trusted host observer AFTER the physical close/worker
+     * exit, never as a logical cancellation or from the still-live callback.
+     * A non-null release failure quarantines the incarnation. No new
+     * enrollment is permitted after STOP, but settlement remains possible
+     * during runtime shutdown. This is not automatic driver instrumentation.
+     */
+    boolean settleHostPhysicalResource(ActorRef<?> owner,
+            ActorPhysicalRetirementRegistry.Receipt receipt, Throwable releaseFailure) {
+        requirePhysicalResourceSettlementContext();
+        Objects.requireNonNull(owner);
+        Objects.requireNonNull(receipt);
+        if (!owner.ownedBy(this)) throw new IllegalArgumentException("foreign resource owner");
+        ActorCell<?> cell = actors.get(owner.id());
+        if (cell == null || cell.ref != owner) return false;
+        synchronized (cell.lifecycleLock) {
+            if (cell.finalized || actors.get(owner.id()) != cell || cell.physicalResources == null)
+                return false;
+            boolean settled = cell.physicalResources.settle(receipt, releaseFailure);
+            if (cell.stopped.get()) cell.finalizeStopLocked();
+            cell.lifecycleLock.notifyAll();
+            return settled;
+        }
+    }
+
+    /**
+     * Runtime-only ordinary data-I/O admission. Capture the physical ActorCell
+     * before publishing work, never recover authority from a numeric ID.
+     * Already STOPPED cleanup turns retain the existing native-loan gate;
+     * this initial profile does not introduce new post-STOP receipt admission.
+     * The returned settlement closure belongs to the native operation only.
+     */
+    java.util.function.Consumer<Throwable> enrollCurrentNativePhysicalOperation() {
+        requireCallerRuntimeAffinity("enroll native physical data operation");
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null || currentActorRuntime() != this
+                || !currentThreadOwnsActorExecutionLease()) {
+            throw new IllegalStateException("native data receipt requires the actor carrier");
+        }
+        synchronized (cell.lifecycleLock) {
+            if (cell.stopped.get()) return null;
+            if (closed.get() || cell.finalized || actors.get(cell.ref.id()) != cell)
+                throw terminated(cell.ref);
+            if (cell.physicalResources == null)
+                cell.physicalResources = new ActorPhysicalRetirementRegistry(
+                        ActorPhysicalRetirementRegistry.MAX_PENDING);
+            var receipt = cell.physicalResources.register(ActorPhysicalRetirementRegistry.Kind.NATIVE_IO);
+            return failure -> {
+                synchronized (cell.lifecycleLock) {
+                    // The exact cell and receipt are captured at admission.
+                    if (cell.finalized || actors.get(cell.ref.id()) != cell)
+                        throw new IllegalStateException("native receipt after actor retirement");
+                    boolean settled = cell.physicalResources.settle(receipt, failure);
+                    if (failure == null && !settled)
+                        throw new IllegalStateException("native physical receipt not accepted");
+                    if (cell.stopped.get()) cell.finalizeStopLocked();
+                    cell.lifecycleLock.notifyAll();
+                }
+            };
+        }
+    }
+
     /** Wake an already-stopping actor when its final native loan retires. */
     void onNativeIoLoanRetired(ActorId id) {
         ActorCell<?> cell = actors.get(Objects.requireNonNull(id));
@@ -2100,14 +2194,19 @@ public final class ActorRuntime implements AutoCloseable {
      * hidden cross-actor scheduler counter.</p>
      */
     public long nextActorLocalSelectTicket(Object selectSite) {
+        return actorLocalSelectCursor(selectSite).advanceLegacyTicket();
+    }
+
+    /** Host/compiler-only cursor for an admitted actor incarnation. */
+    public ChannelRuntime.StaticSiteCursor actorLocalSelectCursor(Object selectSite) {
         Objects.requireNonNull(selectSite, "selectSite");
-        requireCallerRuntimeAffinity("advance actor-local select fairness");
+        requireCallerRuntimeAffinity("access actor-local select fairness");
         ActorCell<?> cell = currentActor.get();
         if (cell == null) {
             throw new IllegalStateException(
                     "actor-local select fairness is only available during an actor turn");
         }
-        return cell.nextStaticSelectTicket(selectSite);
+        return cell.staticSelectCursor(selectSite);
     }
 
     /**
@@ -3652,6 +3751,67 @@ public final class ActorRuntime implements AutoCloseable {
                     && cell.carrierActive && cell.scheduled.get()
                     && cell.carrierOwnerThread == Thread.currentThread()
                     && cell.activeTurns == 1;
+        }
+    }
+
+    /**
+     * Host-only authority for one exact DATA receive, not merely the actor
+     * incarnation. It may migrate carriers only while the same receive is
+     * still admitted. No guest callback executes under the lifecycle monitor.
+     */
+    static final class CombinationTurnAuthority {
+        private final ContinuationTarget target;
+        private final long mailSequence;
+        private CombinationTurnAuthority(ContinuationTarget target, long mailSequence) {
+            this.target = target;
+            this.mailSequence = mailSequence;
+        }
+
+        private ActorCell<?> cell() {
+            var runtime = target.originatingRuntime.get();
+            var cell = runtime == null ? null : target.currentCell(runtime);
+            if (cell == null || runtime.currentActor.get() != cell)
+                throw new IllegalStateException("foreign combination receive");
+            return cell;
+        }
+
+        private void checkLocked(ActorCell<?> cell) {
+            if (cell.stopped.get() || cell.finalized || cell.sealing || cell.endRequested)
+                throw new java.util.concurrent.CancellationException("combination receive stopped");
+            if (cell.codeGeneration != target.codeGeneration
+                    || cell.activeMail == null || cell.activeMail.sequence() != mailSequence
+                    || cell.activeReceivePermit == null
+                    || !cell.carrierActive || !cell.scheduled.get()
+                    || cell.carrierOwnerThread != Thread.currentThread() || cell.activeTurns != 1)
+                throw new IllegalStateException("stale combination receive");
+        }
+
+        void check() {
+            var cell = cell();
+            synchronized (cell.lifecycleLock) { checkLocked(cell); }
+        }
+
+        // Exactly one host channel/policy commit; publication remains the
+        // caller's responsibility after this monitor has been released.
+        ChannelRuntime.PolicyCombinationProbe.Outcome commit(
+                java.util.function.Supplier<ChannelRuntime.PolicyCombinationProbe.Outcome> operation) {
+            var cell = cell();
+            synchronized (cell.lifecycleLock) {
+                checkLocked(cell);
+                return operation.get();
+            }
+        }
+    }
+
+    CombinationTurnAuthority captureCombinationTurnAuthority() {
+        var target = captureCurrentContinuationTarget();
+        var cell = target.currentCell(this);
+        if (cell == null) throw new IllegalStateException("missing combination actor");
+        synchronized (cell.lifecycleLock) {
+            if (cell.activeMail == null) throw new IllegalStateException("combination requires DATA receive");
+            var authority = new CombinationTurnAuthority(target, cell.activeMail.sequence());
+            authority.checkLocked(cell);
+            return authority;
         }
     }
 
@@ -11097,7 +11257,7 @@ public final class ActorRuntime implements AutoCloseable {
          * Mutable scheduler metadata belongs to this actor, never to the shared
          * AST/evaluator. Keys are immutable shared code-site identities.
          */
-        private final IdentityHashMap<Object, Long> staticSelectCursors =
+        private final IdentityHashMap<Object, ChannelRuntime.StaticSiteCursor> staticSelectCursors =
                 new IdentityHashMap<>();
         /** Settles only after the actor has fully crossed its TurnExecutor boundary. */
         private final OresFuture<Void> finalizedFuture = new OresFuture<>();
@@ -11194,6 +11354,8 @@ public final class ActorRuntime implements AutoCloseable {
         /** True while one source receive owns actor state across suspension. */
         private boolean sourceReceiveSuspended;
         private final Object lifecycleLock = new Object();
+        // Lazy, actor-incarnation-local physical resource receipts; guarded by lifecycleLock.
+        private ActorPhysicalRetirementRegistry physicalResources;
         private final Object executionDomain = new Object();
         private int activeTurns;
         /** Payload/credit state retained by sendAsync before mailbox publication. Guarded by lifecycleLock. */
@@ -11630,12 +11792,10 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
 
-        private long nextStaticSelectTicket(Object selectSite) {
+        private ChannelRuntime.StaticSiteCursor staticSelectCursor(Object selectSite) {
             synchronized (lifecycleLock) {
                 if (stopped.get() || finalized) throw terminated(ref);
-                long ticket = staticSelectCursors.getOrDefault(selectSite, 0L);
-                staticSelectCursors.put(selectSite, Math.addExact(ticket, 1L));
-                return ticket;
+                return staticSelectCursors.computeIfAbsent(selectSite, ignored -> new ChannelRuntime.StaticSiteCursor());
             }
         }
 
@@ -12249,6 +12409,18 @@ public final class ActorRuntime implements AutoCloseable {
                         "actor continuation receipts not retired; quarantine arena"));
                 lifecycleLock.notifyAll();
                 return;
+            }
+            if (physicalResources != null) {
+                Throwable physicalFailure = physicalResources.failure();
+                if (physicalFailure != null) {
+                    sourceStopCleanupAborted = true;
+                    recordFinalizationFailure(new OresScheduler.CleanupIncompleteError(
+                            "actor host physical resource release incomplete; quarantine arena",
+                            physicalFailure));
+                    lifecycleLock.notifyAll();
+                    return;
+                }
+                if (!physicalResources.tryRetire()) return;
             }
             abortUpgradesLocked();
             finalized = true;
@@ -13394,6 +13566,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // STOP is single-shot. Reentrant supervisor/host requests must
                 // not re-close a channel or reset the cleanup admission fence.
                 if (!stopped.compareAndSet(false, true)) return;
+                if (physicalResources != null) physicalResources.seal();
                 receiveAdmission.fence();
                 // Capture only the sealed compiler-owned region. This is a
                 // non-guest STOP fence; do not hold lifecycleLock while

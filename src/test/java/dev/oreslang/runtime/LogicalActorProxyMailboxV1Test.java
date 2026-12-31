@@ -14,6 +14,65 @@ import static org.junit.jupiter.api.Assertions.*;
 final class LogicalActorProxyMailboxV1Test {
 
     @Test
+    void atomicTurnBatchSnapshotsCallerListExactlyOnce() {
+        try (var mailbox = new LogicalActorProxyMailboxV1(2, 4, 4)) {
+            var reads = new java.util.concurrent.atomic.AtomicInteger();
+            List<byte[]> switching = new java.util.AbstractList<>() {
+                @Override public int size() { return 1; }
+                @Override public byte[] get(int index) {
+                    if (index != 0) throw new IndexOutOfBoundsException(index);
+                    return reads.incrementAndGet() == 1 ? bytes("x") : bytes("oversized");
+                }
+            };
+            var admitted = mailbox.admitTurnAtomic(switching);
+            assertEquals(1, reads.get(), "validate and copy the same list element");
+            assertArrayEquals(bytes("x"), admitted.get(0).payload());
+            assertEquals(1, mailbox.snapshot().retainedBytes());
+            assertArrayEquals(bytes("x"), mailbox.pollDispatch().payload());
+            mailbox.complete(1L);
+            assertEquals(0, mailbox.snapshot().retainedBytes());
+        }
+    }
+
+    @Test
+    void atomicTurnBatchRejectsSizeDisagreementWithoutPublishing() {
+        try (var mailbox = new LogicalActorProxyMailboxV1(3, 4, 8)) {
+            var before = mailbox.snapshot();
+            for (var actual : List.of(List.<byte[]>of(), List.of(bytes("x"), bytes("y")))) {
+                List<byte[]> inconsistent = new java.util.AbstractList<>() {
+                    @Override public int size() { return 1; }
+                    @Override public byte[] get(int index) { return actual.get(index); }
+                    @Override public java.util.Iterator<byte[]> iterator() { return actual.iterator(); }
+                };
+                assertThrows(IllegalArgumentException.class,
+                        () -> mailbox.admitTurnAtomic(inconsistent));
+                assertEquals(before, mailbox.snapshot());
+            }
+            assertEquals(1L, mailbox.admitTurnAtomic(List.of(bytes("ok"))).get(0).messageSequence());
+        }
+    }
+
+    @Test
+    void atomicTurnBatchRechecksLiveCapacityAfterCallerTraversal() {
+        try (var mailbox = new LogicalActorProxyMailboxV1(1, 4, 4)) {
+            List<byte[]> reentrant = new java.util.AbstractList<>() {
+                @Override public int size() { return 1; }
+                @Override public byte[] get(int index) {
+                    if (index != 0) throw new IndexOutOfBoundsException(index);
+                    mailbox.admitTurnAtomic(List.of(bytes("a")));
+                    return bytes("b");
+                }
+            };
+            assertThrows(IllegalStateException.class, () -> mailbox.admitTurnAtomic(reentrant));
+            assertEquals(1, mailbox.snapshot().retainedMessages());
+            assertEquals(1, mailbox.snapshot().retainedBytes());
+            assertArrayEquals(bytes("a"), mailbox.pollDispatch().payload());
+            mailbox.complete(1L);
+            assertEquals(0, mailbox.snapshot().retainedMessages());
+        }
+    }
+
+    @Test
     void atomicTurnBatchPreservesFifoAndDoesNotLeakPartialAdmission() {
         try (var mailbox = new LogicalActorProxyMailboxV1(3, 4, 7)) {
             byte[] borrowed = bytes("one");

@@ -24,27 +24,36 @@ final class ConfiguredSqlLiteralV1 {
         expect('>');
         // The opener must be adjacent to the completed angle list.
         int start = at;
-        int q = at;
-        while (q < source.length() && source.charAt(q) == '|') q++;
-        if (q >= source.length()) throw error("missing literal");
-        char quote = source.charAt(q);
-        if (quote != '\'' && quote != '"' && (q == start || quote != '`'))
-            throw error("expected quoted or raw-fenced literal");
         String value;
-        if (q > start) {
-            var span = RawStringFence.scan(source, start, q);
-            value = source.substring(span.payloadStart(), span.payloadEnd());
+        if (PipeTemplateText.hasOpener(source, start)) {
+            // The enclosing inspection unit owns source admission, schema
+            // identity and checked query parsing. This is a lexical slice:
+            // dynamic holes must not become executable SQL text.
+            var span = PipeTemplateText.scan(source, start);
+            value = span.value();
             at = span.end();
         } else {
-            at++;
-            int body = at;
-            while (at < source.length() && source.charAt(at) != quote) {
-                // This restricted inspection profile does not decode escapes.
-                if (source.charAt(at) == '\\') throw error("use raw fence for escapes");
+            int q = at;
+            while (q < source.length() && source.charAt(q) == '|') q++;
+            if (q >= source.length()) throw error("missing literal");
+            char quote = source.charAt(q);
+            if (quote != '\'' && quote != '"' && (q == start || quote != '`'))
+                throw error("expected quoted, raw-fenced or pipe template literal");
+            if (q > start) {
+                var span = RawStringFence.scan(source, start, q);
+                value = source.substring(span.payloadStart(), span.payloadEnd());
+                at = span.end();
+            } else {
                 at++;
+                int body = at;
+                while (at < source.length() && source.charAt(at) != quote) {
+                    // This restricted inspection profile does not decode escapes.
+                    if (source.charAt(at) == '\\') throw error("use raw fence for escapes");
+                    at++;
+                }
+                if (at == source.length()) throw error("unterminated literal");
+                value = source.substring(body, at++);
             }
-            if (at == source.length()) throw error("unterminated literal");
-            value = source.substring(body, at++);
         }
         if (trim) {
             int left = 0, right = value.length();

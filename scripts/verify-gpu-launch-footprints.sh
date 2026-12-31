@@ -14,7 +14,10 @@ fi
 
 source_path="src/main/java/dev/oreslang/compiler/GpuLaunchFootprints.java"
 smoke_path="tests/gpu-launch-footprints/GpuLaunchFootprintsSmoke.java"
-for path in "$source_path" "$smoke_path"; do
+capacity_path="src/main/java/dev/oreslang/compiler/GpuKernelCapacityPreflightV1.java"
+capacity_smoke_path="tests/gpu-launch-footprints/GpuKernelIntegratedCapacitySmoke.java"
+exhaustive_path="tests/gpu-launch-footprints/GpuLaunchFootprintsExhaustiveOracle.java"
+for path in "$source_path" "$smoke_path" "$capacity_path" "$capacity_smoke_path" "$exhaustive_path"; do
   expected_blob="$(git rev-parse "HEAD:$path")"
   actual_blob="$(git hash-object "$path")"
   if [[ "$expected_blob" != "$actual_blob" ]]; then
@@ -34,6 +37,8 @@ echo "source_head $head"
 echo "source_tree $tree"
 java -version 2>&1
 javac -version
-javac -encoding UTF-8 -d "$temp_dir" "$source_path" "$smoke_path"
+javac -encoding UTF-8 -d "$temp_dir" "$source_path" "$smoke_path" "$capacity_path" "$capacity_smoke_path" "$exhaustive_path"
 java -ea -cp "$temp_dir" GpuLaunchFootprintsSmoke
+java -ea -cp "$temp_dir" GpuKernelIntegratedCapacitySmoke
+java -ea -cp "$temp_dir" GpuLaunchFootprintsExhaustiveOracle
 echo "GPU_HOST_PREFLIGHT_PASS: compiled exact checkout source and ran host oracle; NOT GPU execution"

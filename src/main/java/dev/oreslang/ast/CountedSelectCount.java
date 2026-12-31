@@ -22,6 +22,10 @@ public final class CountedSelectCount {
             names.add(name.name());
             return;
         }
+        if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-")) {
+            visit(unary.operand(), names, budget);
+            return;
+        }
         if (expression instanceof Ast.BinaryExpr binary
                 && (binary.operator().equals("+") || binary.operator().equals("-") || binary.operator().equals("*"))) {
             visit(binary.left(), names, budget);
@@ -39,6 +43,8 @@ public final class CountedSelectCount {
     private static long evaluateChecked(Ast.Expr expression, ToLongFunction<String> lookup) {
         if (expression instanceof Ast.LiteralExpr literal) return (Long) literal.value();
         if (expression instanceof Ast.NameExpr name) return lookup.applyAsLong(name.name());
+        if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+            return Math.negateExact(evaluateChecked(unary.operand(), lookup));
         Ast.BinaryExpr binary = (Ast.BinaryExpr) expression;
         long left = evaluateChecked(binary.left(), lookup);
         long right = evaluateChecked(binary.right(), lookup);

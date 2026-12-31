@@ -14,6 +14,9 @@ final class ActorRetirementLedgerV1 {
         Stage stage; final long bytes;
         Entry(Stage stage, long bytes) { this.stage=stage; this.bytes=bytes; }
     }
+    // Stable identity without retaining the ledger through a pooled association.
+    private final Object pool_identity = new Object();
+    Object pool_identity(){return pool_identity;}
     private final int limit;
     private final long byte_limit;
     private long used_bytes;

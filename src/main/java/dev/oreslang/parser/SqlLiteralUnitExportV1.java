@@ -24,6 +24,7 @@ public final class SqlLiteralUnitExportV1 {
         String text;
         try { text=StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(snapshot)).toString(); }
         catch (CharacterCodingException e) { throw new IllegalArgumentException("source UTF-8",e); }
+        SourceAdmissionV1.validate(text);
         var identity = new SqlSourceCensusV1.Source(pkg,path,snapshot);
         var literals = new ArrayList<SqlSourceCensusV1.Literal>();
         int cursor=0, offset=0;

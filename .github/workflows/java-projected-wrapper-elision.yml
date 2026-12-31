@@ -1,0 +1,45 @@
+name: Java linked scalar projected wrapper elision
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/compiler/**'
+      - 'src/test/java/dev/oreslang/ScalarProjectedWrapperGuestTest.java'
+      - 'tools/formal-standalone/ScalarWrapperSlotsHarness.java'
+      - 'formal/ScalarProjectedWrapperElision.smt2'
+      - '.github/workflows/java-projected-wrapper-elision.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Exact slot helper and native differential
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/ScalarWrapperSlots.java)" = 57bd0d7c02fcef6631eb91ddf3a0a7a23cbc1f42
+          test "$(git hash-object tools/formal-standalone/ScalarWrapperSlotsHarness.java)" = 452ab53a23a05f26cef7f73f564c87c07a4dc555
+          mkdir -p "$RUNNER_TEMP/wrapper"
+          javac --release 21 -Xlint:all -Werror -d "$RUNNER_TEMP/wrapper" src/main/java/dev/oreslang/compiler/ScalarWrapperSlots.java tools/formal-standalone/ScalarWrapperSlotsHarness.java
+          java -cp "$RUNNER_TEMP/wrapper" dev.oreslang.compiler.ScalarWrapperSlotsHarness | grep -Fx 'JAVA_WRAPPER_SLOTS_PASS cases=5706 aliased=5290 dropped=5071 denials=5'
+          test "$(git hash-object formal/ScalarProjectedWrapperElision.smt2)" = 6764ee83d2d9e3217b7a4018206072adbe4db1a5
+          timeout 60s z3 formal/ScalarProjectedWrapperElision.smt2 > "$RUNNER_TEMP/proof.log" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          cat "$RUNNER_TEMP/proof.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/proof.log"
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=ScalarProjectedWrapperGuestTest test | tee "$RUNNER_TEMP/wrapper.log"
+          grep -Fx 'JAVA_WRAPPER_NATIVE_PASS outcomes=20' "$RUNNER_TEMP/wrapper.log"

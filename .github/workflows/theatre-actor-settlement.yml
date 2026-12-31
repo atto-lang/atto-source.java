@@ -1,0 +1,23 @@
+name: Theatre ActorRuntime settlement (HOST ONLY)
+on:
+  pull_request:
+    paths: ['src/test/java/dev/oreslang/runtime/TheatreActorSettlementTest.java','src/main/java/dev/oreslang/runtime/ActorRuntime.java','.github/workflows/theatre-actor-settlement.yml']
+permissions:
+  contents: read
+jobs:
+  actor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          export JAVA_HOME="${JAVA_HOME_25_X64:?JDK 25 required}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mvn -B -ntp -Dores.runtime.carriers=native -Dtest=TheatreActorSettlementTest -DfailIfNoTests=true test
+          grep -F 'tests="1"' target/surefire-reports/TEST-dev.oreslang.runtime.TheatreActorSettlementTest.xml
+          for marker in 'failures="0"' 'errors="0"' 'skipped="0"'; do grep -F "$marker" target/surefire-reports/TEST-dev.oreslang.runtime.TheatreActorSettlementTest.xml; done

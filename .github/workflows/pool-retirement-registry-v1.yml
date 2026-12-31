@@ -1,0 +1,40 @@
+name: Java multi-pool retirement (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/runtime/PoolRetirementRegistryV1.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorPooledIoV1.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorRetirementLedgerV1.java'
+      - 'tests/PoolRetirementRegistryV1Smoke.java'
+      - 'tests/PoolPhysicalTailV1Smoke.java'
+      - 'tests/PoolHeapFailureV1Smoke.java'
+      - '.github/workflows/pool-retirement-registry-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export JAVA_HOME="${JAVA_HOME_21_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/pooled"
+          javac -Xlint:all -Werror -d "$RUNNER_TEMP/pooled" src/main/java/dev/oreslang/runtime/{ActorRetirementLedgerV1,ActorPooledIoV1,PoolRetirementRegistryV1}.java tests/{PoolPhysicalTailV1Smoke,PoolRetirementRegistryV1Smoke,ActorPooledAssociationSmoke,ActorPooledCompositionSmoke,ActorPooledIoV1Smoke,PoolHeapFailureV1Smoke}.java
+          for test in PoolPhysicalTailV1Smoke PoolRetirementRegistryV1Smoke ActorPooledAssociationSmoke ActorPooledCompositionSmoke ActorPooledIoV1Smoke; do
+            timeout 90 java -cp "$RUNNER_TEMP/pooled" "dev.oreslang.runtime.$test"
+          done
+          timeout 90 java -Xint -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolRetirementRegistryV1Smoke
+          timeout 90 java -Xint -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolPhysicalTailV1Smoke
+          timeout 90 java -Xmx64m -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolHeapFailureV1Smoke | grep -Fx 'JAVA_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'
+          timeout 90 java -Xint -Xmx64m -cp "$RUNNER_TEMP/pooled" dev.oreslang.runtime.PoolHeapFailureV1Smoke | grep -Fx 'JAVA_POOL_HEAP_FAILURE_PASS actual_oom=1 retry=1 physical_fence=1'

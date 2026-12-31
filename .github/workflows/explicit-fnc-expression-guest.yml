@@ -1,0 +1,45 @@
+name: Explicit fnc Java exact-head JVM guest
+on:
+  pull_request:
+    paths:
+      - 'src/main/java/dev/oreslang/parser/Parser.java'
+      - 'src/test/java/dev/oreslang/AttoExplicitFncExpressionTest.java'
+      - 'src/test/java/dev/oreslang/LambdaParameterOrderTest.java'
+      - '.github/workflows/explicit-fnc-expression-guest.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: graalvm
+          java-version: '25'
+      - name: Exact-source parser and JVM guest
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=AttoExplicitFncExpressionTest,LambdaParameterOrderTest,AttoExplicitPipeLambdaHeadParityTest,NamedCallableBindingSignatureTest clean test
+          python3 - <<'PY'
+          import xml.etree.ElementTree as E
+          from pathlib import Path
+          names = ["AttoExplicitFncExpressionTest","LambdaParameterOrderTest","AttoExplicitPipeLambdaHeadParityTest","NamedCallableBindingSignatureTest"]
+          for name in names:
+              root = E.parse(Path("target/surefire-reports") / ("TEST-dev.oreslang."+name+".xml")).getroot()
+              cases = root.findall("testcase")
+              if not cases or any(root.findall(".//"+tag) for tag in ("failure","error","skipped")):
+                  raise SystemExit("missing or unexecuted suite "+name)
+              if name == names[0] and len(cases) != 3:
+                  raise SystemExit("explicit fnc case count mismatch")
+              print(name, len(cases))
+          PY
+          git diff --exit-code
