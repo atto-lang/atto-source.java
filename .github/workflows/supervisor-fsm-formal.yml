@@ -9,6 +9,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/SupervisorShutdownTree.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorLifecycleFsmOracle.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorLifecycleTraceOracle.java'
+      - 'tools/formal-standalone/supervisor-lifecycle/CheckSupervisorChildGenerationFence.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorLifecycleFsmIntegrationTest.java'
       - 'src/test/java/dev/oreslang/runtime/ActorDefaultChildScopeTest.java'
       - 'src/test/java/dev/oreslang/runtime/SupervisorShutdownDeadlineFenceTest.java'
@@ -64,6 +65,15 @@ jobs:
             src/test/java/dev/oreslang/runtime/SupervisorLifecycleTraceOracle.java
           java -ea -Xmx512m -cp target/supervisor-formal \
             dev.oreslang.runtime.SupervisorLifecycleTraceOracle
+      - name: Exhaustive actual child generation fence (component only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          javac --release 21 -Xlint:all -Werror -d target/supervisor-formal \
+            src/main/java/dev/oreslang/runtime/SupervisorChildGenerationFence.java \
+            tools/formal-standalone/supervisor-lifecycle/CheckSupervisorChildGenerationFence.java
+          java -ea -cp target/supervisor-formal CheckSupervisorChildGenerationFence
       - name: TLA+ safety invariant model check
         shell: bash
         run: |
@@ -77,3 +87,7 @@ jobs:
             tlc2.TLC -workers 2 -config SupervisorTree.cfg SupervisorTree.tla
           java -XX:+UseParallelGC -Xmx1024m -cp /tmp/tla2tools.jar \
             tlc2.TLC -workers 2 -config SupervisorTreeDepth3.cfg SupervisorTree.tla
+          java -XX:+UseParallelGC -Xmx1024m -cp /tmp/tla2tools.jar \
+            tlc2.TLC -workers 2 -config SupervisorEpochReceipts.cfg SupervisorEpochReceipts.tla
+          java -XX:+UseParallelGC -Xmx1024m -cp /tmp/tla2tools.jar \
+            tlc2.TLC -workers 2 -config SupervisorEpochReceipts3.cfg SupervisorEpochReceipts.tla
