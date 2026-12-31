@@ -4411,6 +4411,8 @@ public final class OresEvalRootNode extends RootNode {
                 ArrayDeque<RegisteredDefer> defers,
                 SourceFlow currentFlow,
                 SourceFlowCont continuation) {
+            // Checked before each one, so a panicking defer also stops the rest.
+            if (skipsGuestCleanup(currentFlow)) defers.clear();
             RegisteredDefer registration = defers.pollFirst();
             if (registration == null) {
                 SourceFlow completed = currentFlow;
@@ -4821,6 +4823,10 @@ public final class OresEvalRootNode extends RootNode {
                                 // finally below. Cancellation of a suspended
                                 // try body owns it via the heap cleanup stack.
                                 t.disarmSourceCleanup(pendingFinally);
+                                if (skipsGuestCleanup(flow)) {
+                                    continuation.accept(t, flow);
+                                    return;
+                                }
                                 if (flow.kind() == SourceFlowKind.THROW
                                         && attempted.hasCatch()
                                         && isGuestCatchableFailure(flow.failure())) {
@@ -4833,15 +4839,20 @@ public final class OresEvalRootNode extends RootNode {
                                             t,
                                             attempted.catchBody(),
                                             caught,
-                                            (t2, catchFlow) ->
-                                                    runBlock(
-                                                            t2,
-                                                            attempted.finallyBody(),
-                                                            env,
-                                                            (t3, finallyFlow) ->
-                                                                    continuation.accept(
-                                                                            t3,
-                                                                            mergeFinallyFlow(catchFlow, finallyFlow))));
+                                            (t2, catchFlow) -> {
+                                                if (skipsGuestCleanup(catchFlow)) {
+                                                    continuation.accept(t2, catchFlow);
+                                                    return;
+                                                }
+                                                runBlock(
+                                                        t2,
+                                                        attempted.finallyBody(),
+                                                        env,
+                                                        (t3, finallyFlow) ->
+                                                                continuation.accept(
+                                                                        t3,
+                                                                        mergeFinallyFlow(catchFlow, finallyFlow)));
+                                            });
                                 } else {
                                     runBlock(
                                             t,
@@ -9054,6 +9065,22 @@ public final class OresEvalRootNode extends RootNode {
                     failure, OresPanic.class);
         }
 
+        /**
+         * A panic inside an actor skips guest {@code defer} and {@code finally}:
+         * the actor is torn down and its supervisor takes over. This holds in
+         * ordinary functions the actor calls. Outside an actor both still run.
+         * Runtime-owned releases, such as mutex guards, happen either way.
+         */
+        private boolean skipsGuestCleanup(Throwable failure) {
+            return failure != null
+                    && ActorRuntime.currentActorId().isPresent()
+                    && dev.oreslang.runtime.TrapFailurePolicy.isPanic(failure, OresPanic.class);
+        }
+
+        private boolean skipsGuestCleanup(SourceFlow flow) {
+            return flow.kind() == SourceFlowKind.THROW && skipsGuestCleanup(flow.failure());
+        }
+
         // Cleanup may add suppressed diagnostics but must not replace a
         // process exit, panic, cancellation, authority failure, or host error.
         // Use the same bounded classifier as trap, including wrapped failures.
@@ -9385,9 +9412,10 @@ public final class OresEvalRootNode extends RootNode {
                 throw failure;
             } finally {
                 Throwable originalFailure = pendingFailure;
-                // Always run the entire LIFO cleanup stack. In particular,
-                // a failed defer must not prevent remaining resource cleanup.
-                while (!deferred.isEmpty()) {
+                // Run the entire LIFO cleanup stack: a failed defer must not
+                // prevent remaining resource cleanup. A panic inside an actor
+                // is the exception.
+                while (!deferred.isEmpty() && !skipsGuestCleanup(pendingFailure)) {
                     RegisteredDefer registration = deferred.pop();
                     try {
                         if (registration.bound() != null) {
@@ -9697,7 +9725,9 @@ public final class OresEvalRootNode extends RootNode {
                     throw failure;
                 } finally {
                     try {
-                        executeBlock(tried.finallyBody(), env, true);
+                        if (!skipsGuestCleanup(pendingTryFailure)) {
+                            executeBlock(tried.finallyBody(), env, true);
+                        }
                     } catch (RuntimeException | Error cleanupFailure) {
                         if (pendingTryFailure != null
                                 && (isUnmaskableFailure(pendingTryFailure)
