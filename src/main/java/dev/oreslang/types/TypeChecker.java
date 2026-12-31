@@ -2274,7 +2274,9 @@ public final class TypeChecker {
             // A suspending function keeps its caller's execution. Independent
             // tasks and generators still require the normal transfer proof.
             if (fn.async() || asyncGeneratorProtocol
-                    || (fn.suspends() && !fitsContinuationFrame(parameterType))) {
+                    || (fn.suspends() && !fitsContinuationFrame(
+                            param.type().isBorrow() && !param.type().mutableBorrow() && !param.structural()
+                                    ? deref(parameterType) : parameterType))) {
                 validateAsyncBoundaryType(
                         parameterType,
                         false,
@@ -8706,6 +8708,7 @@ public final class TypeChecker {
                 return switch (member.member()) {
                     case "close" -> new Function(List.of(), Primitive.VOID);
                     case "is_closed" -> new Function(List.of(), Primitive.BOOL);
+                    case "depth" -> Primitive.INT;
                     default -> throw new IllegalArgumentException(
                             "unknown Channel member '" + member.member() + "'");
                 };

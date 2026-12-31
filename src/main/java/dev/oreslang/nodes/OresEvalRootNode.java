@@ -15527,6 +15527,7 @@ public final class OresEvalRootNode extends RootNode {
                         requireZero(args, "Channel.is_closed");
                         return channel.isClosed();
                     };
+                    case "depth" -> (long) channel.depth();
                     default -> throw new IllegalArgumentException(
                             "unknown Channel member " + name);
                 };

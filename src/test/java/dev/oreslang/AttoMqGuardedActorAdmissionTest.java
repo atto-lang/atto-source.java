@@ -116,7 +116,7 @@ final class AttoMqGuardedActorAdmissionTest {
         assertEquals("String", actor.sealedStateFields().getFirst().type().name());
         var rejected = assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define serial actor GuardedPartitionOwner as
-                  state { let Array<int> tickets = Array.of(1); }
+                  state { let Array<float> tickets = Array.of(1); }
                 end
                 """));
         assertTrue(rejected.getMessage().contains("scalar int/bool/String fields"));

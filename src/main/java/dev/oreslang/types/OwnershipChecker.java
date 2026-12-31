@@ -649,6 +649,7 @@ public final class OwnershipChecker {
         }
         for (Ast.Param param : fn.parameters()) {
             VarState value = stateForParam(effectiveParam(param));
+            value.awaitedReadLoan = fn.suspends() && !fn.async() && !fn.generator() && readLoanFormal(param);
             scope.define(param.name(), value);
             if (loanV3 != null && loanV3.active()) {
                 if (value.type.isBorrow() || value.kind != ValueKind.COPY && value.kind != ValueKind.MOVE_ONLY
@@ -665,6 +666,11 @@ public final class OwnershipChecker {
             }
         }
         defineImplicitArguments(scope, fn.parameters());
+        VarState implicit = scope.lookup("arguments");
+        if (implicit != null && implicit.origin == Origin.PARAM && fn.suspends() && !fn.async() && !fn.generator()) {
+            implicit.awaitedReadLoan = fn.parameters().stream()
+                    .allMatch(param -> !param.type().isBorrow() && !param.structural() || readLoanFormal(param));
+        }
         boolean previousAsyncGenerator = currentAsyncGenerator;
         currentAsyncGenerator = fn.generator() && (fn.async() || fn.suspends());
         Object previousParkingCallable = currentParkingCallable;
@@ -2325,6 +2331,25 @@ public final class OwnershipChecker {
                 && method.suspends() && TypeChecker.isHttpDispatchMethod(method);
     }
 
+    /** The directly awaited call being checked, and its arguments once it names a suspending function. */
+    private Ast.CallExpr awaitedCall;
+    private List<Ast.Expr> readLoanArguments;
+
+    private static boolean readLoanFormal(Ast.Param param) {
+        return param.type().isBorrow() && !param.type().mutableBorrow() && !param.structural() && !param.mutable();
+    }
+
+    /**
+     * {@code await f(borrow! x)} keeps x in the suspended caller's frame until
+     * f returns, so a read-only loan of a local owner outlives every
+     * suspension in f. Mutable loans, actor state and unawaited calls do not
+     * have that proof.
+     */
+    private void admitReadLoans(Ast.FunctionDecl fn, Ast.CallExpr call) {
+        readLoanArguments = call == awaitedCall && fn.suspends() && !fn.async() && !fn.generator()
+                ? call.arguments() : null;
+    }
+
     private String suspensionLoanViolation(Scope scope, String operation) {
         if (scope.hasTemporaryReadLoan()) {
             return "cannot " + operation + " while a temporary invocation borrow is live";
@@ -2335,13 +2360,18 @@ public final class OwnershipChecker {
         // Actor self is retained by the mailbox continuation under the same
         // execution lease. Ordinary user borrows (including aliases of self)
         // still cannot cross suspension.
-        if (scope.visibleStates().stream().anyMatch(state -> !state.moved
+        VarState live = scope.visibleStates().stream().filter(state -> !state.moved
+                && !(state.awaitedReadLoan && state.immutableBorrows == 0 && !state.mutableBorrowed)
                 && !("self".equals(state.debugName) && (isActorConfinedBorrow(state)
                         || isSnapshotDispatcherSelf(state)) && state.immutableBorrows == 0 && !state.mutableBorrowed)
                 && (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW
                     || state.immutableBorrows > 0 || state.mutableBorrowed
-                    || (!state.captureFreeCallbackSignature && containsBorrowType(state.type))))) {
-            return "cannot " + operation + " while an ordinary borrow is live; end the lexical borrow before suspension";
+                    || (!state.captureFreeCallbackSignature && containsBorrowType(state.type))))
+                .findFirst().orElse(null);
+        if (live != null) {
+            return "cannot " + operation + " while an ordinary borrow is live"
+                    + ("<value>".equals(live.debugName) ? "" : " (" + live.debugName + ")")
+                    + "; end the lexical borrow before suspension";
         }
         return null;
     }
@@ -2369,11 +2399,14 @@ public final class OwnershipChecker {
                 suspensionLoanViolation(scope, "call potentially runtime-parking " + label));
     }
 
+    /** Inside a guard body whose every operation GuardedStateEffects has proved cannot wait. */
+    private boolean verifiedNonparking;
+
     private void recordUnresolvedRuntimeParkingCall(Scope scope, String label) {
         // Do not change existing production ownership rules while canonical
         // stdout remains gated. A check-only program with typed parking sites
         // must not infer nonparking through an opaque dispatch/callback.
-        if (typedParkingSites == null || typedParkingSites.isEmpty()) return;
+        if (verifiedNonparking || typedParkingSites == null || typedParkingSites.isEmpty()) return;
         runtimeParking.markParking(unresolvedParkingTarget);
         recordRuntimeParkingCall(unresolvedParkingTarget, scope, label);
     }
@@ -3025,10 +3058,13 @@ public final class OwnershipChecker {
                                             block.write() ? ValueKind.MUT_BORROW : ValueKind.IMM_BORROW, Origin.PARAM));
                         });
                         int previousLoops = loopDepth;
+                        boolean previousNonparking = verifiedNonparking;
                         loopDepth = 0;
+                        verifiedNonparking = true;
                         try {
                             checkBlock(block.body(), scoped, returned);
                         } finally {
+                            verifiedNonparking = previousNonparking;
                             loopDepth = previousLoops;
                             scoped.close();
                         }
@@ -4020,8 +4056,13 @@ public final class OwnershipChecker {
             }
             boolean borrowCapability = hasFutureResult(
                     operandType, new LinkedHashSet<>()) != null;
-            ValueInfo awaitedValue = checkExpr(
-                    awaited.expression(), scope, borrowCapability ? false : consuming);
+            Ast.CallExpr outerAwaited = awaitedCall;
+            awaitedCall = !awaited.coreAdapter() && awaited.expression() instanceof Ast.CallExpr direct ? direct : null;
+            ValueInfo awaitedValue;
+            try {
+                awaitedValue = checkExpr(
+                        awaited.expression(), scope, borrowCapability ? false : consuming);
+            } finally { awaitedCall = outerAwaited; }
             rejectRetainedOperandLoan(awaitedValue, "cannot await a borrowed operand");
             if ((awaitedValue.type.name().equals("Future") || isTaskFuture(awaitedValue.type))
                     && awaitedValue.type.arguments().size() == 1) {
@@ -4958,6 +4999,7 @@ public final class OwnershipChecker {
                         fn.parameters(), fn.returnType(), call, scope, Map.of(), fn.genericSpecs());
                 if (!fn.async() && !fn.generator()) recordRuntimeParkingCall(fn, scope, fn.name());
                 if (fn.suspends() && !fn.generator()) checkExplicitSuspension(scope, "suspends call " + fn.name());
+                admitReadLoans(fn, call);
                 if (!checkProductArguments(call, fn, signature, scope))
                     checkArguments(call.arguments(), signature.parameters(), scope, "function " + fn.name(), fn.suspends() && !fn.generator());
                 Ast.TypeRef callResult = callableResultType(signature.result(), fn.async() || (fn.generator() && fn.suspends()), fn.generator());
@@ -5001,6 +5043,7 @@ public final class OwnershipChecker {
                         fn.parameters(), fn.returnType(), call, scope, Map.of(), fn.genericSpecs());
                 if (!fn.async() && !fn.generator()) recordRuntimeParkingCall(fn, scope, fn.name());
                 if (fn.suspends() && !fn.generator()) checkExplicitSuspension(scope, "suspends call " + fn.name());
+                admitReadLoans(fn, call);
                 if (!checkProductArguments(call, fn, signature, scope)) {
                     checkArguments(call.arguments(), signature.parameters(), scope,
                             "function " + namespace.name() + "." + qualified.member(), fn.suspends() && !fn.generator());
@@ -6472,6 +6515,8 @@ public final class OwnershipChecker {
     }
 
     private void checkArguments(List<Ast.Expr> arguments, List<Ast.Param> params, Scope scope, String callable, boolean suspends) {
+        boolean readLoans = arguments == readLoanArguments;
+        readLoanArguments = null;
         int parameterIndex = 0;
         Map<VarState, Boolean> invocationLoans = new IdentityHashMap<>();
         List<CallArgumentLoan> activeLoans = new ArrayList<>();
@@ -6573,6 +6618,18 @@ public final class OwnershipChecker {
             // Explicit argument loans must not survive entry into a suspending
             // callable, including local retained and forwarded loans. Leave
             // the separate implicit receiver/actor continuation policy intact.
+            if (readLoans && params.stream().allMatch(p -> !p.structural()
+                            && (!p.type().isBorrow() || readLoanFormal(p)))
+                    && temporaryReadLoans == 0
+                    && invocationLoans.size() == params.stream().filter(p -> p.type().isBorrow()).count()
+                    && invocationLoans.keySet().stream().allMatch(owner -> {
+                        VarState root = ownershipRoot(owner);
+                        return !root.moved && !"self".equals(root.debugName) && !isActorConfinedBorrow(root)
+                                && (root.awaitedReadLoan
+                                    || root.kind != ValueKind.IMM_BORROW && root.kind != ValueKind.MUT_BORROW);
+                    })) {
+                return;
+            }
             if (suspends && (!invocationLoans.isEmpty()
                     || params.stream().anyMatch(p -> p.type().isBorrow() || p.structural()))) {
                 throw error(E_LOAN_SUSPEND, callable
@@ -7075,6 +7132,13 @@ public final class OwnershipChecker {
                                 genericBindings(target.owner().genericParameters(),
                                         target.ownerType().arguments()));
                     }
+                } else if (!mutablePath && type.name().equals("ActorMail")
+                        && type.arguments().size() == 1
+                        && member.member().equals("value")
+                        && !hasLocalTypeAliasNamed("ActorMail")) {
+                    // The mail owns its message for the whole receive, so a
+                    // read-only loan of a message field is rooted in the mail.
+                    fieldType = type.arguments().getFirst();
                 } else if (!mutablePath && type.name().equals("IteratorResult")
                         && type.arguments().size() == 1
                         && !hasLocalTypeAliasNamed("IteratorResult")) {
@@ -10955,6 +11019,8 @@ public final class OwnershipChecker {
         private boolean sourceRequestFuture;
         private int immutableBorrows;
         private boolean mutableBorrowed;
+        /** Read loan of a suspending function: its awaiting caller holds the owner until it returns. */
+        private boolean awaitedReadLoan;
         private VarState borrowSource;
         private boolean borrowLease;
         private boolean inferredFieldView;

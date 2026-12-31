@@ -685,6 +685,19 @@ public final class ChannelRuntime {
             return size() == 0;
         }
 
+        /** Committed values still buffered; pending reads and writes are not counted. */
+        public int depth() {
+            if (runtimePrivateMailbox) {
+                synchronized (runtimeMailboxLock) { return buffer.size(); }
+            }
+            COORDINATOR.lock();
+            try {
+                return buffer.size();
+            } finally {
+                COORDINATOR.unlock();
+            }
+        }
+
         public boolean isClosed() {
             if (runtimePrivateMailbox) {
                 synchronized (runtimeMailboxLock) { return closed; }
