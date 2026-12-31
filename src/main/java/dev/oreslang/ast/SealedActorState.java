@@ -2,6 +2,7 @@ package dev.oreslang.ast;
 
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -35,6 +36,9 @@ public final class SealedActorState {
     public static String sourceName(String field) {
         return field.startsWith(PREFIX) ? field.substring(PREFIX.length()) : field;
     }
+
+    /** Whether {@code field} is a hidden field that only a lowered guard can name. */
+    public static boolean isHidden(String field) { return field.startsWith(PREFIX); }
 
     /** Whether {@code field} is part of the sealed state of a lowered {@code actor}. */
     public static boolean seals(Ast.ClassDecl actor, String field) {
@@ -230,6 +234,33 @@ public final class SealedActorState {
                     + "self.handle_state(critical-write |s| -> ...)");
         }
         for (Object child : children(node)) checkReferences(actor, child);
+    }
+
+    /**
+     * Fields of self that {@code method} may assign, itself or through the
+     * actor's own methods it calls, under their source names.
+     */
+    public static Set<String> assignedFields(Ast.MethodDecl method, Collection<Ast.MethodDecl> own) {
+        Set<String> fields = new HashSet<>();
+        if (method != null) collectAssigned(method.body(), own, new HashSet<>(Set.of(method.name())), fields);
+        return fields;
+    }
+
+    private static void collectAssigned(Object node, Collection<Ast.MethodDecl> own, Set<String> seen, Set<String> fields) {
+        if (node instanceof Ast.AssignExpr assign && assign.target() instanceof Ast.MemberExpr member
+                && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals("self")) {
+            fields.add(sourceName(member.member()));
+        }
+        if (node instanceof Ast.CallExpr call) {
+            String name = call.callee() instanceof Ast.MemberExpr member ? member.member()
+                    : call.callee() instanceof Ast.NameExpr direct ? direct.name() : null;
+            if (name != null && seen.add(name)) {
+                for (Ast.MethodDecl callee : own) {
+                    if (callee.name().equals(name)) collectAssigned(callee.body(), own, seen, fields);
+                }
+            }
+        }
+        for (Object child : children(node)) collectAssigned(child, own, seen, fields);
     }
 
     private static List<?> children(Object node) {

@@ -1,4 +1,4 @@
-define actor SourceStage implements StreamOperator<int, int> as
+define serial actor SourceStage implements StreamOperator<int, int> as
   let int count;
   on_start(): void {
     self.count = 0;

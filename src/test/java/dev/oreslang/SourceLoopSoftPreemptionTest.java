@@ -96,7 +96,7 @@ final class SourceLoopSoftPreemptionTest {
     void synchronousReceiveLoopAutoPreemptsWithoutOvertakingLaterMailboxMessages()
             throws Exception {
         String output = run("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count;
 
                   on_start(): void {
@@ -402,7 +402,7 @@ final class SourceLoopSoftPreemptionTest {
         System.setProperty(setting, "1");
         try {
             String output = run("""
-                    define actor Greedy as
+                    define serial actor Greedy as
                       let int spins;
 
                       on_start(): void {
@@ -468,7 +468,7 @@ final class SourceLoopSoftPreemptionTest {
         // call/loop continuation through the same actor SourceTask trampoline.
         // This tests a transitive loop, rather than a loop directly in receive.
         String output = run("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count;
                   count_in_helper(n: int): int {
                     let result = 0;
@@ -655,7 +655,7 @@ final class SourceLoopSoftPreemptionTest {
                       }
                     end
 
-                    define actor Peer as
+                    define serial actor Peer as
                       let int count;
                       on_start(): void {
                         self.count = 0;
@@ -818,7 +818,7 @@ final class SourceLoopSoftPreemptionTest {
                           }
                         end
 
-                        define actor Peer as
+                        define serial actor Peer as
                           let int count;
                           on_start(): void {
                             self.count = 0;

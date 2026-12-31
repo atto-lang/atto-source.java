@@ -4,7 +4,7 @@
 // Actor owns the actual map and applies SET / GET / DEL exclusively.
 // TODO: migrate legacy fields to sealed state{} + critical handle_state once
 // the exact compiler/runtime branch executes that contract.
-define actor RedisKvActor as
+define serial actor RedisKvActor as
   let Map<string,string> values;
   let string operation = "";
   let string key = "";

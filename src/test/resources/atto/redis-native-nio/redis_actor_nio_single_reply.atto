@@ -5,7 +5,7 @@
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
 // Optimized reply ABI: one actor output per command. VALUE:<lowercase hex>
 // is only a transport envelope; bounded NIO2 codec validates and emits RESP.
-define actor FramedNioKvActor as
+define serial actor FramedNioKvActor as
   let Map<string,string> values;
 
   on_start(): void {

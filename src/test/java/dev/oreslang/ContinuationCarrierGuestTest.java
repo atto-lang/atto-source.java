@@ -96,7 +96,7 @@ final class ContinuationCarrierGuestTest {
     @RepeatedTest(5)
     void actorsAwaitChannelsInsideReceiveAndReplyInOrder() throws Exception {
         String program = """
-                define actor Doubler as
+                define serial actor Doubler as
                   let Channel<int> feed;
                   let int seen;
 

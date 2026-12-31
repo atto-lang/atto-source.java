@@ -31,6 +31,23 @@ final class ActorStructuredCancellationTest {
         }
     }
 
+    /** The actor is already running, and the stop lands at varying points while it picks up the message. */
+    @Test
+    void stopWhileAMessageIsBeingAdmittedIsNotAFailure() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            for (int attempt = 0; attempt < 2_000; attempt++) {
+                var actor = runtime.<String>spawnShared(() -> (message, context) -> { });
+                actor.ready().get(2, TimeUnit.SECONDS);
+                actor.send("work");
+                long stopAt = System.nanoTime() + attempt % 200 * 500L;
+                while (System.nanoTime() < stopAt) Thread.onSpinWait();
+                actor.stop();
+                assertTrue(actor.awaitTermination(2, TimeUnit.SECONDS));
+                assertTrue(actor.failure().isEmpty(), () -> actor.failure().toString());
+            }
+        }
+    }
+
     @Test
     void actorSpawnedFromActorTurnIsAChildAndParentStopCancelsIt() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {

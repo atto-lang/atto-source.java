@@ -903,7 +903,7 @@ final class ParserTest {
     @Test
     void parsesSharedActorAndAllowsMailboxOwnedStateMutation() {
         String source = """
-                shared actor Account {
+                define shared serial actor Account {
                   let balance = 100;
 
                   pub fnc withdraw(int amount): void {
@@ -974,7 +974,7 @@ final class ParserTest {
                 """)));
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                shared actor Account {
+                define shared serial actor Account {
                   let int balance = 100;
 
                   pub fnc read(): int {
@@ -1057,7 +1057,7 @@ final class ParserTest {
 
         assertThrows(IllegalArgumentException.class, () -> {
             Ast.Program typed = TypeChecker.check(Parser.parse("""
-                    shared actor Account {
+                    define shared serial actor Account {
                       let Array<int> items = [1, 2, 3];
 
                       pub fnc leak(): Array<int> {
@@ -1073,7 +1073,7 @@ final class ParserTest {
     void actorMayReturnCopyLikeStateButCannotPassSelfBorrowToOrdinaryFunction() {
         assertDoesNotThrow(() -> {
             Ast.Program typed = TypeChecker.check(Parser.parse("""
-                    shared actor Account {
+                    define shared serial actor Account {
                       let balance = 100;
 
                       pub fnc current(): int {

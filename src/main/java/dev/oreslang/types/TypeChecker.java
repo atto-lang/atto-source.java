@@ -7468,6 +7468,7 @@ public final class TypeChecker {
                             if (field != null) {
                                 requireClassMemberVisible(
                                         field.field().visibility(), field.owner(), "field", field.field().name());
+                                requireDirectActorState(klass, field);
                                 if (call.typeArgumentsPresent()) {
                                     throw new IllegalArgumentException(
                                             "function-valued field '" + member.member()
@@ -8290,6 +8291,7 @@ public final class TypeChecker {
                     if (field != null) {
                         requireClassMemberVisible(
                                 field.field().visibility(), field.owner(), "field", field.field().name());
+                        requireDirectActorState(klass, field);
                         Type pattern = classFieldType(field.owner(), field.field());
                         return substituteGenerics(pattern, classGenericBindings(field.owner(), field.ownerType()));
                     }
@@ -10563,6 +10565,21 @@ public final class TypeChecker {
         return -1;
     }
 
+    /**
+     * Only an actor that handles one message at a time may name its state
+     * directly. Any other actor may have several receives in flight, so it goes
+     * through handle_state, in its methods and lifecycle hooks as well.
+     */
+    private static void requireDirectActorState(Ast.ClassDecl actor, ResolvedField field) {
+        if (actor.actorKind() == Ast.ActorKind.NONE || actor.actorConcurrency().serialReceive()
+                || dev.oreslang.ast.SealedActorState.isHidden(field.field().name())) return;
+        String name = field.field().name();
+        throw new IllegalArgumentException("E_SEALED: actor '" + actor.name() + "' may handle several messages at once, "
+                + "so its state '" + name + "' cannot be read or written directly; declare it in state { ... } and use "
+                + "self.handle_state(critical-read |s| -> s." + name + ") or self.handle_state(critical-write |s| -> ...), "
+                + "or handle one message at a time with 'define serial actor " + actor.name() + "'");
+    }
+
     private Type objectDestructureMemberType(Type source, String memberName) {
         source = deref(source);
         if (source instanceof Record record) {
@@ -10581,6 +10598,7 @@ public final class TypeChecker {
             }
             requireClassMemberVisible(
                     field.field().visibility(), field.owner(), "field", field.field().name());
+            requireDirectActorState(klass, field);
             Type pattern = classFieldType(field.owner(), field.field());
             return substituteGenerics(
                     pattern,
@@ -11586,6 +11604,7 @@ public final class TypeChecker {
                 if (field != null) {
                     requireClassMemberVisible(
                             field.field().visibility(), field.owner(), "field", field.field().name());
+                    requireDirectActorState(klass, field);
                     if (writing && field.field().bindingKind() != Ast.BindingKind.LET) {
                         // Preserve the pre-existing constructor assignment path
                         // for fields declared without an initializer. A field

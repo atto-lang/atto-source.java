@@ -116,7 +116,7 @@ final class AttoActorStateFieldsTest {
 
     private static String counter(String fields, String output, int salt) {
         return """
-                define actor Counter as
+                define serial actor Counter as
                   %s
                   on_start(): void {
                     self.count = 5;

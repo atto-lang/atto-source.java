@@ -145,6 +145,22 @@ final class SourceActorEndCleanupExecutionTest {
     }
 
     @Test
+    void actorSelfCannotEscapeThroughFinalCleanup() {
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
+                        define actor Worker as
+                          receive(ActorMail<String> mail): void {
+                            self.endWithCleanup(|| -> {
+                              val escaped = self;
+                            });
+                            return;
+                          }
+                        end
+                        """)));
+        assertTrue(failure.getMessage().contains("E_ACTOR_LOAN_ESCAPE"), failure.getMessage());
+    }
+
+    @Test
     void finalCleanupMayCaptureActorSelfButNotAnOrdinaryBorrow() {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,

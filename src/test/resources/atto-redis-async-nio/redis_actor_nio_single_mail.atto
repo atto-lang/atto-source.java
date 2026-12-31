@@ -4,7 +4,7 @@
 // GET returns one result message VALUE|hex-value, not separate envelope+body.
 // Transport and binary RESP2 decoding stay in the real Atto NIO runtime.
 // Ephemeral/single-client: WAL, sealed state, and shared multi-client remain gated.
-define actor RedisKvSingleMail as
+define serial actor RedisKvSingleMail as
   let Map<string,string> values;
 
   on_start(): void {

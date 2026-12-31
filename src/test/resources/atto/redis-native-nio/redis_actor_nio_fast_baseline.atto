@@ -3,7 +3,7 @@
 // This route deliberately trades an Atto-written RESP parser for a bounded host
 // codec. It NEVER uses stdio, blocking sockets, synchronous file IO or host KV.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
-define actor FramedNioKvActor as
+define serial actor FramedNioKvActor as
   let Map<string,string> values;
 
   on_start(): void {

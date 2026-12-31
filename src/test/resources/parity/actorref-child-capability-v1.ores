@@ -6,7 +6,7 @@ define actor Consumer as
   }
 end
 
-define actor Producer as
+define serial actor Producer as
   val ActorRef<Consumer> child = spawn Consumer();
 
   receive(ActorMail<int> mail): void {

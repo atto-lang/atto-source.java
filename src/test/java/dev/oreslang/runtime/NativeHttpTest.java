@@ -284,7 +284,7 @@ class NativeHttpTest {
     void pooledActorsReuseMailboxWithoutRetainingExchangeAdmission() throws Exception {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
-                define %s Worker as
+                define serial %s Worker as
                   let int uses = 0;
                   let String previous = "";
                   receive(ActorMail<String> mail): void {
@@ -343,7 +343,7 @@ class NativeHttpTest {
     @org.junit.jupiter.api.Timeout(30)
     void scopedDispatchReceiptBindsHandlerPurposeAndActorIncarnationAcrossPoolReuse() throws Exception {
         String output = run("""
-            define isoactor Worker as
+            define serial isoactor Worker as
               let String previous = "";
               receive(ActorMail<String> mail): void {
                 if self.previous != ""; then
@@ -492,7 +492,7 @@ class NativeHttpTest {
     @Test void pooledReceiveRemainsExclusiveAcrossAwaitUnderConcurrentRequests() throws Exception {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
-                define %s Worker as
+                define serial %s Worker as
                   let bool receiving = false;
                   val String identity = process.unique_id();
                   receive(ActorMail<String> mail): void {

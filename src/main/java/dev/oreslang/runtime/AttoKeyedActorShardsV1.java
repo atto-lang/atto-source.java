@@ -701,7 +701,9 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
      * included.
      */
     private static final class HandedOffExecutor extends AttoDelegatingActorExecutorV1 {
-        private record Moved(ActorRuntime.ActorId ownerActorId) implements ActorRuntime.ActorOwnedGuestState { }
+        /** Keeps the actor's receive policy: the runtime refuses an upgrade that changes it. */
+        private record Moved(ActorRuntime.ActorId ownerActorId, boolean serialReceive, boolean reentrantSourceReceive)
+                implements ActorRuntime.ActorOwnedGuestState { }
 
         private final Handoff handoff;
 
@@ -711,9 +713,16 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
         }
 
         @Override public ActorRuntime.ActorOwnedGuestState restoreActorState(
-                String type, byte[] snapshot, ActorRuntime.ActorContext<Object> context) {
+                String type, byte[] snapshot, ActorRuntime.ActorContext<Object> context) throws Exception {
+            var state = super.restoreActorState(type, snapshot.clone(), context);
+            Moved moved;
+            try {
+                moved = new Moved(state.ownerActorId(), state.serialReceive(), state.reentrantSourceReceive());
+            } finally {
+                state.releaseState();
+            }
             handoff.checkpoint = snapshot;
-            return new Moved(context.self().id());
+            return moved;
         }
         @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
                 String type, ActorRuntime.ActorContext<Object> context) {

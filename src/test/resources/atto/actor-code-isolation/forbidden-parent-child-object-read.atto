@@ -1,7 +1,7 @@
 // Negative: parent/supervisor code can spawn, message, and monitor an actor
 // but cannot reach directly into an actor-owned field via ActorRef. The same
 // compiled class/method code does not confer heap-object capabilities.
-define actor Counter as
+define serial actor Counter as
   let int total;
 
   on_start(): void {

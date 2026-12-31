@@ -73,7 +73,7 @@ final class AttoNegativeDiagnosticsAdmissionTest {
                 () -> OwnershipChecker.check(Parser.parse(source)), source);
         assertTrue(failure.getMessage().contains("E_SHARE_ALIAS"),
                 failure::toString);
-        assertTrue(failure.getMessage().contains("move-only"),
+        assertTrue(failure.getMessage().contains("immutable payload and unique owner"),
                 failure::toString);
     }
 

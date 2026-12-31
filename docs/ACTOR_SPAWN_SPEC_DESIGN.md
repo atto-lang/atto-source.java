@@ -32,7 +32,7 @@ capability or bypass isolation/actor lexical dependency restrictions.
 ## Proposed code
 
 ```ores
-define actor Worker as
+define serial actor Worker as
   let int initial_count = 0;
 
   constructor(int initial_count) {

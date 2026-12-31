@@ -48,7 +48,7 @@ final class SourceActorStepWorkflowExecutionTest {
     void executesCoordinatorActorWithGuardedForkJoinAndDuplicateReceipt() throws Exception {
         assertEquals("workflow:actor-fork-join", runResource(
                 "/parity/actor-coordinator-fork-join.ores",
-                "a7890b389b1d7244d1f68108957fcad7ca78743f"));
+                "47370bcb46508f0140dd24d8300b96dce6854aaa"));
     }
 
     private static String runResource(String resourceName, String expectedGitBlob)

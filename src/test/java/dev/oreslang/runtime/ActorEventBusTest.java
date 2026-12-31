@@ -375,17 +375,20 @@ final class ActorEventBusTest {
             group.events().defineTopic("bounds", ActorEventBus.DeliveryPolicy.LATEST, 1);
 
             ActorRuntime.ActorRef<Object> privateActor =
-                    runtime.spawnPrivateTrusted(factoryContext -> (message, context) -> {
-                        group.events().subscribe("bounds");
+                    runtime.spawnPrivate(factoryContext -> (message, context) -> {
+                        context.actorGroup((ActorRuntime.ActorGroupId) message)
+                                .events().subscribe("bounds");
                     });
 
             assertThrows(IllegalArgumentException.class, () -> privateActor.send(capability));
             group.join(privateActor, capability);
-            privateActor.send("subscribe");
+            privateActor.send(group.id());
 
             assertTrue(privateActor.awaitTermination(2, TimeUnit.SECONDS));
             Throwable failure = privateActor.failure().orElseThrow();
             assertTrue(failure instanceof SecurityException, failure.toString());
+            assertTrue(failure.getMessage().contains("cannot subscribe to the zero-copy ActorGroup"),
+                    failure::getMessage);
             assertEquals(0, group.memberCount(),
                     "failed private subscriber must be removed when the actor terminates");
         }

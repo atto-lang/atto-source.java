@@ -145,16 +145,8 @@ final class ActorReceiveCompletionAccountingTest {
         Map<Object, Object> actors = (Map<Object, Object>) actorsField.get(runtime);
         Object cell = actors.get(actorId);
         assertNotNull(cell, "the actor cell must remain live while its observer is called");
-        Object frames = field(cell, "receives");
-        Map<Long, Object> live = (Map<Long, Object>) field(frames, "live");
-        if (live.isEmpty()) return null;
-        assertEquals(1, live.size(), "a serial actor has at most one DATA frame");
-        return (ActorReceiveAdmission.Permit) field(live.values().iterator().next(), "permit");
-    }
-
-    private static Object field(Object owner, String name) throws Exception {
-        Field field = owner.getClass().getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(owner);
+        Field permitField = cell.getClass().getDeclaredField("activeReceivePermit");
+        permitField.setAccessible(true);
+        return (ActorReceiveAdmission.Permit) permitField.get(cell);
     }
 }

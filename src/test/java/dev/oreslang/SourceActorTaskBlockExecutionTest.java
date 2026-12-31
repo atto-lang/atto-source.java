@@ -82,7 +82,7 @@ final class SourceActorTaskBlockExecutionTest {
     @Test
     void actorStateCannotEscapeThroughTaskCapture() {
         PolyglotException error = assertThrows(PolyglotException.class, () -> run("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count;
                   on_start(): void { self.count = 7; return; }
                   receive(ActorMail<String> mail): void {
