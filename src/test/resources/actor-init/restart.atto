@@ -1,4 +1,4 @@
-define actor Counter as
+define serial actor Counter as
   init { int seed; }
   let int total;
   on_start(): void {

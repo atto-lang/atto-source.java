@@ -57,12 +57,12 @@ final class ActorInitTest {
     }
 
     @Test void privateActors() throws Exception {
-        assertEquals("42|49", run(fixture().replace("define actor", "define isoactor")));
+        assertEquals("42|49", run(fixture().replace("define serial actor", "define serial isoactor")));
     }
 
     @Test void childSpawnFromActorTurn() throws Exception {
         String program = fixture().split("pub async routine main")[0] + """
-                define actor Parent as
+                define serial actor Parent as
                   let int step = 2;
                   receive(ActorMail<int> mail): void {
                     val child = spawn Worker() with { init { seed = mail.value; step = self.step; } };
@@ -86,8 +86,8 @@ final class ActorInitTest {
                 """;
         for (var parent : new String[]{"actor", "isoactor"}) {
             for (var child : new String[]{"actor", "isoactor"}) {
-                String variant = program.replace("define actor Parent", "define " + parent + " Parent")
-                        .replace("define actor Worker", "define " + child + " Worker");
+                String variant = program.replace("define serial actor Parent", "define serial " + parent + " Parent")
+                        .replace("define serial actor Worker", "define serial " + child + " Worker");
                 if (parent.equals("isoactor") && child.equals("actor")) {
                     // An init block cannot grant SHARED_MEMORY to an isolated parent.
                     var denied = assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> run(variant));

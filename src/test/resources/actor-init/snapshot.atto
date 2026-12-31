@@ -1,4 +1,4 @@
-define actor Worker as
+define serial actor Worker as
   init { int seed; int step; }
   let int count;
 
