@@ -114,7 +114,7 @@ final class ReturnedDestructuringTest {
                   return;
                 }
 
-                fnc inlineKinds(): void {
+                fnc inline_kinds(): void {
                   {const foo, const bar} = result();
                   stdio.println(foo);
                   stdio.println(bar);
@@ -123,7 +123,7 @@ final class ReturnedDestructuringTest {
 
                 pub fnc main(): void {
                   prefixed();
-                  inlineKinds();
+                  inline_kinds();
                   return;
                 }
                 """)));
@@ -289,7 +289,7 @@ final class ReturnedDestructuringTest {
         String program = """
                 type Scalar = int | bool | string;
 
-                fnc tupleVariant(bool flag): [int, string] | [bool, string] {
+                fnc tuple_variant(bool flag): [int, string] | [bool, string] {
                   if flag; do
                     return [3, "number"];
                   else
@@ -302,7 +302,7 @@ final class ReturnedDestructuringTest {
                 }
 
                 pub fnc main(): void {
-                  const [value, label] = tupleVariant(false);
+                  const [value, label] = tuple_variant(false);
                   [const number, flag, answer] = values();
                   stdio.println(value);
                   stdio.println(label);
@@ -389,7 +389,7 @@ final class ReturnedDestructuringTest {
                   return [7, true, "tail"];
                 }
 
-                fnc acceptsInts(Array<int> values): void {
+                fnc accepts_ints(Array<int> values): void {
                   stdio.println(values[0]);
                   return;
                 }
@@ -400,7 +400,7 @@ final class ReturnedDestructuringTest {
 
                 pub fnc main(): void {
                   const [v, ...rest] = values();
-                  acceptsInts(rest);
+                  accepts_ints(rest);
 
                   [const first, const ...tail] = fixed();
                   val [bool, string] typedTail = tail;
@@ -427,7 +427,7 @@ final class ReturnedDestructuringTest {
                   return record{v: 5, label: "x", ok: true};
                 }
 
-                fnc acceptsRest({label: string, ok: bool} value): void {
+                fnc accepts_rest({label: string, ok: bool} value): void {
                   stdio.println(value.label);
                   stdio.println(value.ok);
                   return;
@@ -435,21 +435,21 @@ final class ReturnedDestructuringTest {
 
                 fnc prefixed(): void {
                   const {v, ...rest} = row();
-                  acceptsRest(rest);
+                  accepts_rest(rest);
                   stdio.println(v);
                   return;
                 }
 
-                fnc inlineKinds(): void {
+                fnc inline_kinds(): void {
                   {const v, const ...rest} = row();
-                  acceptsRest(rest);
+                  accepts_rest(rest);
                   stdio.println(v);
                   return;
                 }
 
                 pub fnc main(): void {
                   prefixed();
-                  inlineKinds();
+                  inline_kinds();
                   return;
                 }
                 """)));
@@ -577,14 +577,14 @@ final class ReturnedDestructuringTest {
                   return values;
                 }
 
-                fnc acceptsInts(Array<int> values): void {
+                fnc accepts_ints(Array<int> values): void {
                   stdio.println(values[0]);
                   return;
                 }
 
                 pub fnc main(): void {
                   const [first, ...rest] = vector();
-                  acceptsInts(rest);
+                  accepts_ints(rest);
                   stdio.println(first);
                   return;
                 }
@@ -621,12 +621,12 @@ final class ReturnedDestructuringTest {
                   return record{v: 5, active: true};
                 }
 
-                fnc acceptsAllInts(Array<int> values): void {
+                fnc accepts_all_ints(Array<int> values): void {
                   stdio.println(values[0]);
                   return;
                 }
 
-                fnc acceptsWholeRow({v: int, active: bool} value): void {
+                fnc accepts_whole_row({v: int, active: bool} value): void {
                   stdio.println(value.v);
                   stdio.println(value.active);
                   return;
@@ -635,8 +635,8 @@ final class ReturnedDestructuringTest {
                 pub fnc main(): void {
                   const [...all] = values();
                   const {...whole} = row();
-                  acceptsAllInts(all);
-                  acceptsWholeRow(whole);
+                  accepts_all_ints(all);
+                  accepts_whole_row(whole);
                   return;
                 }
                 """)));
@@ -668,14 +668,14 @@ final class ReturnedDestructuringTest {
                   pub val Array<int> values;
                 end
 
-                fnc acceptsInts(Array<int> values): void {
+                fnc accepts_ints(Array<int> values): void {
                   stdio.println(values[0]);
                   return;
                 }
 
                 fnc inspect(borrow Holder holder): void {
                   const [first, ...rest] = holder.values;
-                  acceptsInts(rest);
+                  accepts_ints(rest);
                   stdio.println(first);
                   return;
                 }

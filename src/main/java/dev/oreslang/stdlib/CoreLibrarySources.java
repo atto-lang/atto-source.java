@@ -271,7 +271,8 @@ public final class CoreLibrarySources {
         String stem = v1Stem(selected.rest());
         if (stem == null || !V1_UNITS.get(selected.layer()).contains(stem)) {
             throw new IllegalArgumentException("unknown compiler-owned atto."
-                    + selected.layer().label() + " module '" + importPath + "'");
+                    + selected.layer().label() + " module '" + importPath + "' (" + selected.layer().label()
+                    + "." + selected.rest().replace('/', '.') + " is not registered)");
         }
         String file = stem;
         if (selected.layer() == Layer.STD && stem.equals("path")) {

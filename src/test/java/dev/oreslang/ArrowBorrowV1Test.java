@@ -23,7 +23,7 @@ final class ArrowBorrowV1Test {
 
     @TestFactory Stream<DynamicTest> java() throws IOException { return programs("java", JAVA_PROGRAMS); }
 
-    @TestFactory Stream<DynamicTest> paths() throws IOException { return programs("paths", 100); }
+    @TestFactory Stream<DynamicTest> paths() throws IOException { return programs("paths", 107); }
 
     private static final int JAVA_PROGRAMS = 181;
 

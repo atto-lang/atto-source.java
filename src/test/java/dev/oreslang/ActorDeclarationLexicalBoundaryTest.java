@@ -191,11 +191,11 @@ final class ActorDeclarationLexicalBoundaryTest {
     @Test
     void ordinaryClassNonlexicalLambdaRetainsSameFileAmbientVisibility() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc globalHelper(): int { return 4; }
+                fnc global_helper(): int { return 4; }
 
                 define class Worker as
                   pub callback(): (() => int) {
-                    return nlex || -> { return globalHelper(); };
+                    return nlex || -> { return global_helper(); };
                   }
                 end
                 """)));
@@ -645,19 +645,19 @@ final class ActorDeclarationLexicalBoundaryTest {
     @Test
     void ordinaryClassAndModuleCanReadTheirNormalSameFileLexicalEnvironment() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc rootHelper(): int { return 5; }
+                fnc root_helper(): int { return 5; }
 
                 define module services as
-                  fnc localHelper(): int { return rootHelper(); }
+                  fnc local_helper(): int { return root_helper(); }
 
                   define class Worker as
                     pub calculate(): int {
-                      return localHelper() + rootHelper();
+                      return local_helper() + root_helper();
                     }
                   end
 
                   pub fnc run(): int {
-                    return rootHelper();
+                    return root_helper();
                   }
                 end
                 """)));

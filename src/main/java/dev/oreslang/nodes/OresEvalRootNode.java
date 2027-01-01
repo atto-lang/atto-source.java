@@ -21146,6 +21146,9 @@ public final class OresEvalRootNode extends RootNode {
         if (payload instanceof OresObject object && object.fields.get("message") instanceof String text) {
             return text;
         }
+        // A caught runtime failure or a trapped one, thrown again.
+        if (payload instanceof RuntimeException failure) return TrapError.of(failure).message();
+        if (payload instanceof TrapError trapped) return trapped.message();
         return String.valueOf(payload);
     }
 

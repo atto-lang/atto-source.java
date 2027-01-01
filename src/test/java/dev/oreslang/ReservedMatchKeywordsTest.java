@@ -43,8 +43,8 @@ final class ReservedMatchKeywordsTest {
     @Test
     void structuralParameterSpellingsRemainAccepted() {
         assertDoesNotThrow(() -> Parser.parse("""
-                fnc typeFirst(structural string value): void { return; }
-                fnc nameFirst(value structural string): void { return; }
+                fnc type_first(structural string value): void { return; }
+                fnc name_first(value structural string): void { return; }
                 """));
     }
 }

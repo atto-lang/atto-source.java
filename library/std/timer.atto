@@ -62,8 +62,8 @@ define module timer as
 
   // Deliver an item only once `quiet` has passed with no newer one, which would
   // replace it. The time counts from when the item is read. When the source
-  // ends, the last item is delivered at once. A source failure fails that
-  // next() and keeps the waiting item for the following one.
+  // ends, the last item is delivered at once. If the source fails, this
+  // stream fails at once and drops the waiting item.
   pub fnc debounce<T: Sendable>(rebind stream.Stream<T> source, time.Duration quiet): stream.Stream<T> {
     val int quiet_ns = positive(quiet.nanos);
     // The waiting item, if any. A list, because a lambda may take an element out

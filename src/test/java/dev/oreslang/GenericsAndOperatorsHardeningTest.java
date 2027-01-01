@@ -138,18 +138,18 @@ final class GenericsAndOperatorsHardeningTest {
                     return child.get();
                   }
 
-                  fnc reuseInheritedGenericResult(Child<int> child): void {
+                  fnc reuse_inherited_generic_result(Child<int> child): void {
                     val value = child.get();
                     stdio.println(value);
                     stdio.println(value);
                     return;
                   }
 
-                  fnc readField(IntChild child): int {
+                  fnc read_field(IntChild child): int {
                     return child.value;
                   }
 
-                  fnc reuseInheritedGenericField(IntChild child): void {
+                  fnc reuse_inherited_generic_field(IntChild child): void {
                     val value = child.value;
                     stdio.println(value);
                     stdio.println(value);
@@ -306,12 +306,12 @@ final class GenericsAndOperatorsHardeningTest {
                   define class Child<T> extends Parent<T> implements ExtendedValue<T> as
                   end
 
-                  fnc takeParentInt(Parent<int> value): void { return; }
-                  fnc takeValueInt(HasValue<int> value): void { return; }
+                  fnc take_parent_int(Parent<int> value): void { return; }
+                  fnc take_value_int(HasValue<int> value): void { return; }
 
                   fnc ok(Child<int> parentValue, Child<int> interfaceValue): void {
-                    takeParentInt(parentValue);
-                    takeValueInt(interfaceValue);
+                    take_parent_int(parentValue);
+                    take_value_int(interfaceValue);
                     return;
                   }
                 end
@@ -326,10 +326,10 @@ final class GenericsAndOperatorsHardeningTest {
                   define class Child<T> extends Parent<T> as
                   end
 
-                  fnc takeString(Parent<String> value): void { return; }
+                  fnc take_string(Parent<String> value): void { return; }
 
                   fnc bad(Child<int> value): void {
-                    takeString(value);
+                    take_string(value);
                     return;
                   }
                 end
@@ -348,10 +348,10 @@ final class GenericsAndOperatorsHardeningTest {
                     pub val T value;
                   end
 
-                  fnc takeString(HasValue<String> value): void { return; }
+                  fnc take_string(HasValue<String> value): void { return; }
 
                   fnc bad(Box<int> value): void {
-                    takeString(value);
+                    take_string(value);
                     return;
                   }
                 end
@@ -396,7 +396,7 @@ final class GenericsAndOperatorsHardeningTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define module app
                           define class Bad<T> as
-                            pub static fnc leakInside(): void {
+                            pub static fnc leak_inside(): void {
                               val T value = process.dynamic;
                               return;
                             }

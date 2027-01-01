@@ -1092,7 +1092,7 @@ final class ParserTest {
                     shared actor Account {
                       let balance = 100;
 
-                      pub fnc inspectSelf(): int {
+                      pub fnc inspect_self(): int {
                         return inspect(rt borrow self);
                       }
                     }

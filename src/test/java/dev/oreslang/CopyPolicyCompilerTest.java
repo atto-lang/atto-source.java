@@ -93,7 +93,7 @@ final class CopyPolicyCompilerTest {
                   @WarnOnCopy
                   pub val int version = 1;
                 end
-                fnc copyVersion(Config config): int {
+                fnc copy_version(Config config): int {
                   return rt copy config.version;
                 }
                 """;
@@ -185,7 +185,7 @@ final class CopyPolicyCompilerTest {
                   @WarnOnCopy
                   pub val int version = 1;
                 end
-                fnc readVersion(Config config): int {
+                fnc read_version(Config config): int {
                   return config.version;
                 }
                 """;

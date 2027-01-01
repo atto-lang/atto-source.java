@@ -95,7 +95,7 @@ final class MonotonicTimerDriver {
     }
 
     private void run() {
-        for (;;) {
+        while (!NativeBuildMode.isolateEnds()) {
             int fired;
             long wakeAt;
             synchronized (lock) {

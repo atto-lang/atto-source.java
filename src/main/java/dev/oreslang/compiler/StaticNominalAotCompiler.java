@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Closed synchronous nominal/classfile lowering of production-checked source.
@@ -28,6 +30,7 @@ public final class StaticNominalAotCompiler {
     private static final String GENERATED_PACKAGE = "dev.oreslang.generated";
     /** Failures are guest errors, which generated catch blocks see. */
     private static final String ARITHMETIC = "dev.oreslang.runtime.GuestIntegerArithmetic.";
+    private static final String CLEANUP = "dev.oreslang.runtime.GuestFinally.";
     private static final int MAX_CALLABLES = 128, MAX_CLASSES = 64, MAX_DEPTH = 64, MAX_STATEMENTS = 4096;
 
     public record ScalarAccessor(String javaName, String kind) { }
@@ -850,6 +853,8 @@ public final class StaticNominalAotCompiler {
         /** Whether the innermost open loop has a `break` that can run. */
         boolean leavesLoop;
         boolean selfTail;
+        /** Open `try` and `finally` bodies. A call in one returns to it, so it is not a tail call. */
+        int guarded;
         Frame(Callable callable, Code function) { this.callable = callable; this.function = function; }
         void cover(int site) { line("$cover(" + site + ");"); }
         void line(String text) { java.append("            ").append(text).append('\n'); }
@@ -916,17 +921,7 @@ public final class StaticNominalAotCompiler {
                     if (callable.constructor != null) throw unsupported("constructor control exit");
                     completes = false;
                     if (ret.value() == null) { require(VOID, function.result); line("return;"); }
-                    else {
-                        if (emitSelfTail(ret.value(), depth + 1)) continue;
-                        // `return x` hands an owned x over, like `return take! x`.
-                        Value value = function.resultMode == ValueMode.OWNER && ownedName(ret.value())
-                                ? stored(ret.value(), depth + 1, function.result)
-                                : expression(ret.value(), true, depth + 1, function.result);
-                        require(function.result, value.type);
-                        if (value.type.reference() && value.mode != function.resultMode)
-                            throw unsupported("returned reference has the wrong ownership mode");
-                        line("return " + value.code + ";");
-                    }
+                    else returned(ret.value(), depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                     assignment(assign, depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr) {
@@ -990,23 +985,191 @@ public final class StaticNominalAotCompiler {
                     line(stmt instanceof Ast.BreakStmt ? "break;" : "continue;");
                     completes = false;
                 } else if (stmt instanceof Ast.TryStmt attempt) {
-                    if (callable.constructor != null || !attempt.finallyBody().isEmpty()
-                            || attempt.errorName() == null || locals.containsKey(attempt.errorName()))
-                        throw unsupported("unsupported checked try/catch shape");
-                    line("try {"); boolean reachesEnd = scoped(attempt.body(), depth + 1);
-                    String error = "caught" + nextLocal++;
-                    line("} catch (dev.oreslang.runtime.GuestOrdinaryThrow " + error + ") {");
-                    locals.put(attempt.errorName(), new Local(ERROR, error + ".error()", false, false, false));
-                    reachesEnd |= scoped(attempt.catchBody(), depth + 1);
-                    locals.remove(attempt.errorName());
-                    line("}");
-                    if (!reachesEnd) completes = false;
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    if (!attempt(attempt, depth + 1)) completes = false;
+                } else if (stmt instanceof Ast.MatchStmt matched) {
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    List<Arm> arms = new ArrayList<>();
+                    for (Ast.MatchArm arm : matched.arms()) arms.add(new Arm(arm.pattern(), arm.guard(), arm.body(), null, null));
+                    if (!matched.ordered()) arms.sort(Comparator.comparing(Arm::fallback));
+                    if (!match(matched.subject(), arms, depth + 1, arm -> block(arm.body, depth + 1))) completes = false;
                 } else if (stmt instanceof Ast.BlockStmt nested && !nested.localStreamTerminal()) {
                     line("{"); if (!scoped(nested.body(), depth + 1)) completes = false; line("}");
                 } else throw unsupported("unsupported statement " + stmt.getClass().getSimpleName());
             }
             if (live >= 0) { java.setLength(live); selfTail = tailBeforeDead; leavesLoop = leftBeforeDead; }
             return completes;
+        }
+        private void returned(Ast.Expr result, int depth) {
+            if (result instanceof Ast.MatchExpr choice) {
+                // Each arm returns, so a call in an arm is a tail call like any other.
+                match(choice.subject(), valueArms(choice), depth, arm -> {
+                    if (arm.type != null) require(function.result, type(callable.module, arm.type));
+                    prefix(arm, depth);
+                    returned(arm.value, depth + 1);
+                    return false;
+                });
+                return;
+            }
+            if (emitSelfTail(result, depth)) return;
+            // `return x` hands an owned x over, like `return take! x`.
+            Value value = function.resultMode == ValueMode.OWNER && ownedName(result)
+                    ? stored(result, depth, function.result)
+                    : expression(result, guarded == 0, depth, function.result);
+            require(function.result, value.type);
+            if (value.type.reference() && value.mode != function.resultMode)
+                throw unsupported("returned reference has the wrong ownership mode");
+            line("return " + value.code + ";");
+        }
+        /** @return whether execution can go on after the statement. */
+        private boolean attempt(Ast.TryStmt attempt, int depth) {
+            boolean cleans = !attempt.finallyBody().isEmpty();
+            String pending = "pending" + nextLocal++;
+            if (cleans) { line("Throwable " + pending + " = null;"); line("try {"); guarded++; }
+            boolean reachesEnd;
+            if (attempt.hasCatch()) {
+                if (locals.containsKey(attempt.errorName())) throw unsupported("catch binder hides a local");
+                line("try {");
+                guarded++;
+                reachesEnd = scoped(attempt.body(), depth);
+                guarded--;
+                String error = "caught" + nextLocal++;
+                line("} catch (dev.oreslang.runtime.GuestOrdinaryThrow " + error + ") {");
+                line("if (!" + CLEANUP + "catches(" + error + ")) throw " + error + ";");
+                locals.put(attempt.errorName(), new Local(ERROR, error + ".error()", false, false, false));
+                reachesEnd |= scoped(attempt.catchBody(), depth);
+                locals.remove(attempt.errorName());
+                line("}");
+            } else reachesEnd = scoped(attempt.body(), depth);
+            if (!cleans) return reachesEnd;
+            String failure = "failure" + nextLocal++;
+            line("} catch (RuntimeException | Error " + failure + ") { " + pending + " = " + failure + "; throw " + failure + "; }");
+            line("finally { if (!" + CLEANUP + "skipped(" + pending + ")) {");
+            line("try {");
+            // Cleanup cannot leave through a loop around it.
+            int loops = loopDepth;
+            loopDepth = 0;
+            if (!scoped(attempt.finallyBody(), depth)) throw unsupported("finally never ends");
+            loopDepth = loops;
+            line("} catch (RuntimeException | Error " + failure + ") { throw " + CLEANUP + "failed(" + pending + ", " + failure + "); }");
+            line("} }");
+            guarded--;
+            return reachesEnd;
+        }
+
+        /** An arm of a statement match, which has no value, or of a value match. */
+        private record Arm(Ast.Pattern pattern, Ast.Expr guard, List<Ast.Stmt> body, Ast.Expr value, Ast.TypeRef type) {
+            boolean fallback() {
+                return guard == null && (pattern instanceof Ast.WildcardPattern || pattern instanceof Ast.BindingPattern);
+            }
+        }
+        private static List<Arm> valueArms(Ast.MatchExpr choice) {
+            return choice.arms().stream().map(arm -> new Arm(arm.pattern(), arm.guard(), arm.prefixStatements(),
+                    arm.value(), arm.resultType() == null ? choice.resultType() : arm.resultType())).toList();
+        }
+        /** The statements before an arm's value. They cannot leave through a loop around the match. */
+        private void prefix(Arm arm, int depth) {
+            int loops = loopDepth;
+            loopDepth = 0;
+            if (!block(arm.body, depth)) throw unsupported("match arm never gives its value");
+            loopDepth = loops;
+        }
+        /**
+         * Tests the arms in order. {@code body} lowers an arm in the scope of its names.
+         * @return whether execution can go on after the match.
+         */
+        private boolean match(Ast.Expr subjectExpr, List<Arm> arms, int depth, Predicate<Arm> body) {
+            Value subject = expression(subjectExpr, false, depth);
+            if (subject.type == VOID) throw unsupported("match on a void value");
+            String label = "match" + nextLocal++, value = "v" + nextLocal++;
+            line(label + ": {");
+            line(javaType(subject.type) + " " + value + " = " + subject.code + ";");
+            boolean completes = false, covered = false;
+            for (Arm arm : arms) {
+                if (covered) throw unsupported("match arm after one that always matches");
+                Set<String> prior = Set.copyOf(locals.keySet());
+                List<String> tests = new ArrayList<>(), names = new ArrayList<>();
+                pattern(arm.pattern, new Value(subject.type, value, subject.mode), arm.guard != null, tests, names);
+                line(tests.isEmpty() ? "{" : "if (" + String.join(" && ", tests) + ") {");
+                names.forEach(this::line);
+                if (arm.guard != null) {
+                    Value guard = expression(arm.guard, false, depth + 1); require(BOOL, guard.type);
+                    line("if (" + guard.code + ") {");
+                }
+                covered = tests.isEmpty() && arm.guard == null;
+                if (body.test(arm)) { completes = true; if (!covered) line("break " + label + ";"); }
+                line(arm.guard != null ? "} }" : "}");
+                locals.keySet().retainAll(prior);
+            }
+            // The checker has proved that one arm matches.
+            if (!covered) line("throw new IllegalStateException(\"no match arm accepts the value\");");
+            line("}");
+            return completes;
+        }
+        /** Adds the tests for {@code pattern}, and the declarations of the names it binds. */
+        private void pattern(Ast.Pattern pattern, Value value, boolean guarded, List<String> tests, List<String> names) {
+            switch (pattern) {
+                case Ast.WildcardPattern any -> { }
+                case Ast.LiteralPattern literal -> {
+                    Value wanted = expression(new Ast.LiteralExpr(literal.value()), false, 0);
+                    require(wanted.type, value.type);
+                    tests.add(value.type == TEXT ? "(" + value.code + ").equals(" + wanted.code + ")"
+                            : value.code + " == " + wanted.code);
+                }
+                case Ast.BindingPattern binding -> {
+                    if (locals.containsKey(binding.name()) || Set.of("Some", "None", "Ok", "Err").contains(binding.name()))
+                        throw unsupported("match name hides a local or a constructor");
+                    String name = "v" + nextLocal++;
+                    // A match on a value of its own gives the arm the object; a match on a local lends it.
+                    boolean slot = value.mode == ValueMode.OWNER;
+                    if (slot && guarded) throw unsupported("guard on an owned object");
+                    String java = javaType(value.type);
+                    names.add((slot ? "Slot<" + java + ">" : java) + " " + name + " = "
+                            + (slot ? "new Slot<>(" + value.code + ")" : value.code) + ";");
+                    locals.put(binding.name(), new Local(value.type, name, slot, false, false));
+                }
+                case Ast.ConstructorPattern sum -> {
+                    String test = switch (sum.constructor()) {
+                        case "Some", "None" -> value.type.kind == Kind.OPTION ? "present" : null;
+                        case "Ok", "Err" -> value.type.kind == Kind.RESULT ? "success" : null;
+                        default -> null;
+                    };
+                    if (test == null) throw unsupported("unsupported constructor pattern " + sum.constructor());
+                    boolean holds = Set.of("Some", "Ok").contains(sum.constructor()), error = sum.constructor().equals("Err");
+                    if (sum.arguments().size() != (sum.constructor().equals("None") ? 0 : 1))
+                        throw unsupported("constructor pattern arity");
+                    tests.add((holds ? "" : "!") + value.code + "." + test);
+                    if (sum.arguments().isEmpty()) return;
+                    Type payload = error ? value.type.error : value.type.element;
+                    ValueMode mode = !payload.reference() ? ValueMode.COPY
+                            : value.mode == ValueMode.OWNER ? ValueMode.OWNER : ValueMode.BORROW;
+                    pattern(sum.arguments().getFirst(), new Value(payload, value.code + "." + (error ? "error" : "value"), mode),
+                            guarded, tests, names);
+                }
+                default -> throw unsupported("unsupported pattern " + pattern.getClass().getSimpleName());
+            }
+        }
+        /** A match that gives a value, as one Java expression, so that what stands before it runs first. */
+        private Value matchValue(Ast.MatchExpr choice, int depth, Type expected) {
+            Type[] result = {choice.resultType() == null ? expected : type(callable.module, choice.resultType())};
+            int start = java.length();
+            match(choice.subject(), valueArms(choice), depth, arm -> {
+                prefix(arm, depth);
+                Value value = expression(arm.value, false, depth + 1, result[0]);
+                if (arm.type != null) require(type(callable.module, arm.type), value.type);
+                if (result[0] == null) result[0] = value.type;
+                require(result[0], value.type);
+                if (value.type == VOID) throw unsupported("match arm without a value");
+                if (value.type.reference() && value.mode != ValueMode.OWNER)
+                    throw unsupported("match arm needs an owned object");
+                String name = "v" + nextLocal++;
+                line(javaType(result[0]) + " " + name + " = " + value.code + ";");
+                line("yield " + name + ";");
+                return false;
+            });
+            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
+            java.setLength(start);
+            return new Value(result[0], code, mode(result[0]));
         }
         /** @return whether the loop can end, other than by leaving the function. */
         private boolean whileLoop(Ast.Expr condition, List<Ast.Stmt> body, int depth) {
@@ -1039,6 +1202,8 @@ public final class StaticNominalAotCompiler {
                             && constant(choice.whenTrue()) && constant(choice.whenFalse());
         }
         private boolean emitSelfTail(Ast.Expr expr, int depth) {
+            // The next turn of the tail loop would be outside the `try`.
+            if (guarded > 0) return false;
             if (!(expr instanceof Ast.CallExpr call) || call.typeArgumentsPresent()
                     || call.origin() != Ast.CallOrigin.DIRECT || call.arguments().size() != function.params.size()) return false;
             boolean direct = callable.function != null && call.callee() instanceof Ast.NameExpr name
@@ -1212,6 +1377,7 @@ public final class StaticNominalAotCompiler {
                 }
             }
             if (expr instanceof Ast.BinaryExpr binary) return binary(binary, depth);
+            if (expr instanceof Ast.MatchExpr choice) return matchValue(choice, depth + 1, expected);
             if (expr instanceof Ast.ConditionalExpr choice) {
                 Value test = expression(choice.condition(), false, depth + 1); require(BOOL, test.type);
                 Value yes = expression(choice.whenTrue(), false, depth + 1, expected);

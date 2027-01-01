@@ -87,6 +87,8 @@ public final class TypeChecker {
     private AutomaticPrelude.Profile preludeProfile = AutomaticPrelude.Profile.HOSTED;
     /** Exact return spelling scoped to the checked source callable. */
     private Ast.TypeRef strictCallableReturnSource;
+    /** The method declared {@code : this} whose own returns are being checked, or null. */
+    private Ast.MethodDecl receiverReturningMethod;
 
     // Reserved non-overridable actor pipeline operations. Until the typed
     // scheduler lowering is present they must be rejected explicitly, never
@@ -2629,6 +2631,8 @@ public final class TypeChecker {
         boolean previousMaySuspend = currentMaySuspend;
         Ast.TypeRef previousStrictReturnSource = strictCallableReturnSource;
         strictCallableReturnSource = strictAttoEquality && !fn.generator() ? fn.returnType() : null;
+        Ast.MethodDecl previousReceiverReturn = receiverReturningMethod;
+        receiverReturningMethod = null;
         currentMaySuspend = fn.async() || fn.suspends();
         boolean previousTaskHandoff = currentTaskHandoff;
         currentTaskHandoff = handsBackTasks(returns);
@@ -2642,6 +2646,7 @@ public final class TypeChecker {
             currentGenericCaller = null;
             currentFunction = previousFunction;
             strictCallableReturnSource = previousStrictReturnSource;
+            receiverReturningMethod = previousReceiverReturn;
             currentActorKind = previousActorKind;
             currentGenerator = previousGenerator;
             currentAsyncCallable = previousAsync;
@@ -2700,6 +2705,10 @@ public final class TypeChecker {
                         if (parentMethod.genericParameters().size() != local.genericParameters().size()) {
                             throw new IllegalArgumentException("incompatible generic arity for method slot '"
                                     + klass.name() + "." + local.name() + "' with arity " + local.arity());
+                        }
+                        if (parentMethod.returnType().isReceiver() && !local.returnType().isReceiver()) {
+                            throw new IllegalArgumentException("E_RETURN_THIS: '" + klass.name() + "." + local.name()
+                                    + "' must return ': this', as " + methodOriginLabel(origin) + " promises");
                         }
                         // Dispatch selects the child's declaration, but inherited public
                         // contracts still advertise this slot to callers (including through
@@ -3917,6 +3926,7 @@ public final class TypeChecker {
             // receiver-polymorphic type, not merely the enclosing nominal class.
             // This rejects `return new Foo()` because the runtime receiver may
             // be a subtype, while allowing values already typed as `self`.
+            requireReceiverReturnAllowed(klass, method);
             Type callableSelf = method.isStatic() ? null : new SelfType(self);
             Env env = new Env(null);
             if (!method.isStatic()) env.define("self", callableSelf, Ast.BindingKind.VAL);
@@ -4004,6 +4014,8 @@ public final class TypeChecker {
             boolean previousMaySuspend = currentMaySuspend;
             Ast.TypeRef previousStrictReturnSource = strictCallableReturnSource;
             strictCallableReturnSource = strictAttoEquality ? method.returnType() : null;
+            Ast.MethodDecl previousReceiverReturn = receiverReturningMethod;
+            receiverReturningMethod = method.returnType().isReceiver() ? method : null;
             currentMaySuspend = method.async() || method.suspends();
             boolean previousTaskHandoff = currentTaskHandoff;
             currentTaskHandoff = handsBackTasks(returns);
@@ -4037,6 +4049,7 @@ public final class TypeChecker {
             } finally {
                 checkedReplySites = previousReplySites;
                 strictCallableReturnSource = previousStrictReturnSource;
+                receiverReturningMethod = previousReceiverReturn;
                 currentActorKind = previousActorKind;
                 currentClassOwner = previousClassOwner;
                 currentInstanceMethodOwner = previousInstanceMethodOwner;
@@ -4519,6 +4532,8 @@ public final class TypeChecker {
         boolean previousDiscard = inDiscardingSelectArm;
         Ast.TypeRef previousStrictReturnSource = strictCallableReturnSource;
         strictCallableReturnSource = null; // isolated task/lambda/select arm has its own return contract
+        Ast.MethodDecl previousReceiverReturn = receiverReturningMethod;
+        receiverReturningMethod = null;
         loopDepth = 0;
         currentGenerator = false;
         currentAsyncCallable = false;
@@ -4531,6 +4546,7 @@ public final class TypeChecker {
             currentAsyncCallable = previousAsync;
             inDiscardingSelectArm = previousDiscard;
             strictCallableReturnSource = previousStrictReturnSource;
+            receiverReturningMethod = previousReceiverReturn;
         }
     }
 
@@ -5022,6 +5038,12 @@ public final class TypeChecker {
                 throw new IllegalArgumentException("Atto ownership error: E_LIFETIME: "
                         + "borrowed result requires a verified input or receiver lifetime");
             }
+            if (receiverReturningMethod != null && !isReceiverItself(ret.value(), env, self)) {
+                throw new IllegalArgumentException("E_RETURN_THIS: method '" + receiverReturningMethod.name()
+                        + "' returns ': this', so every return must give back the object it was called on: "
+                        + "its receiver, or a call on the receiver to another ': this' method. "
+                        + "Use ': self' to return any object of this type");
+            }
             requireAssignable(actual, expectedReturn, "return value");
             if (strictAttoEquality && ret.value() != null && strictCallableReturnSource != null) {
                 requireStrictNumericSourceAssignment(
@@ -5245,7 +5267,8 @@ public final class TypeChecker {
             Map<Env.Binding, Set<String>> caughtExit = before;
             if (attempted.hasCatch()) {
                 Env caught = new Env(env);
-                caught.define(attempted.errorName(), Unknown.INSTANCE, Ast.BindingKind.VAL);
+                // `catch (e)` and `catch (Error e)` both bind the original Error (imperative-try-blocks-v1).
+                caught.define(attempted.errorName(), TRAP_ERROR, Ast.BindingKind.VAL);
                 Ast.RuntimeCallExpr rethrow = boundedCaughtRethrow(attempted);
                 if (rethrow != null) checkedCaughtRethrows.add(rethrow);
                 try {
@@ -6506,7 +6529,7 @@ public final class TypeChecker {
             }
             if (runtime.operation().equals("$caught_rethrow")) {
                 if (!checkedCaughtRethrows.contains(runtime) || runtime.arguments().size() != 1
-                        || typeOf(runtime.arguments().getFirst(), env, generics, self) != Unknown.INSTANCE)
+                        || !TRAP_ERROR.equals(typeOf(runtime.arguments().getFirst(), env, generics, self)))
                     throw new IllegalArgumentException("strict rethrow requires the original checked catch binding");
                 return Primitive.VOID;
             }
@@ -10116,7 +10139,8 @@ public final class TypeChecker {
                             // A direct explicitly typed arm-local binding has passed its
                             // own strict initializer check in this exact lexical scope.
                             Ast.Expr value = arm.value();
-                            boolean eligible = exactTrappedInt || exactIntMatchArmValue(value, arm, armEnv);
+                            boolean eligible = closedAotNominals || exactTrappedInt
+                                    || exactIntMatchArmValue(value, arm, armEnv);
                             allExactInt = eligible && "int".equals(strictNumericSource(value, armEnv));
                         }
                         // The arm contributes its checked declared type to the
@@ -14394,6 +14418,9 @@ public final class TypeChecker {
         if (pattern instanceof Ast.WildcardPattern) return;
         if (pattern instanceof Ast.BindingPattern binding) {
             bindings.define(binding.name(), subject, Ast.BindingKind.VAL);
+            // The closed compiler refuses every other integer width, so here INT is exactly `int`.
+            if (closedAotNominals && subject == Primitive.INT)
+                bindings.defineStrictSourceType(binding.name(), Ast.TypeRef.simple("int"));
             return;
         }
         if (pattern instanceof Ast.SequencePattern sequence) {
@@ -15243,11 +15270,13 @@ public final class TypeChecker {
         }
 
         if (a instanceof Named an && b instanceof Named bn) {
-            if (checkedI64Arithmetic && an.arguments().isEmpty() && bn.arguments().isEmpty()
+            if (an.arguments().isEmpty() && bn.arguments().isEmpty()
                     && ((an.name().equals("Error") && isNumericErrorName(bn.name()))
                         || (bn.name().equals("Error") && isNumericErrorName(an.name())))) return true;
-            boolean aNominal = findClass(an.name()) != null || findInterface(an.name()) != null;
-            boolean bNominal = findClass(bn.name()) != null || findInterface(bn.name()) != null;
+            // The parser adds the Error class only to programs that construct one,
+            // but `catch (e)` binds an Error in every program.
+            boolean aNominal = an.equals(TRAP_ERROR) || findClass(an.name()) != null || findInterface(an.name()) != null;
+            boolean bNominal = bn.equals(TRAP_ERROR) || findClass(bn.name()) != null || findInterface(bn.name()) != null;
             if (aNominal && bNominal) {
                 // Oreslang permits interface composition and multiple class
                 // parents. Without sealed/final proof metadata, unrelated open
@@ -18364,10 +18393,60 @@ public final class TypeChecker {
         return parent;
     }
 
+    /**
+     * Proves that an expression is the receiver object. Anything else is refused,
+     * including a local name for the receiver: the type alone cannot tell it from
+     * another object of the same type.
+     */
+    private boolean isReceiverItself(Ast.Expr value, Env env, Type self) {
+        if (value instanceof Ast.NameExpr name) return name.name().equals("self");
+        if (value instanceof Ast.ConditionalExpr choice) {
+            return isReceiverItself(choice.whenTrue(), env, self)
+                    && isReceiverItself(choice.whenFalse(), env, self);
+        }
+        if (!(value instanceof Ast.CallExpr call)
+                || !(receiverDispatchType(self) instanceof Named owner)) return false;
+        String called;
+        if (call.callee() instanceof Ast.MemberExpr member && isReceiverItself(member.receiver(), env, self)) {
+            called = member.member();
+        } else if (call.callee() instanceof Ast.NameExpr bare && lexicalMethodOwnsCallName(call, env, bare.name())) {
+            called = bare.name();
+        } else {
+            return false;
+        }
+        Ast.ClassDecl klass = findClass(owner.name());
+        ResolvedMethod target = klass == null ? null : findMethodTarget(
+                klass, owner, called, call.arguments().size(), new LinkedHashSet<>());
+        return target != null && !target.method().isStatic() && target.method().returnType().isReceiver();
+    }
+
+    private void requireReceiverReturnAllowed(Ast.ClassDecl klass, Ast.MethodDecl method) {
+        if (!method.returnType().isReceiver()) return;
+        String label = "E_RETURN_THIS: '" + klass.name() + "." + method.name() + "' cannot return ': this': ";
+        if (method.isStatic()) throw new IllegalArgumentException(label + "a static function has no receiver");
+        if (klass.actorKind() != Ast.ActorKind.NONE) {
+            throw new IllegalArgumentException(label + "an actor's object never leaves the actor");
+        }
+        if (method.async() || method.suspends()) {
+            throw new IllegalArgumentException(label + "a method that can wait is not supported here yet; use ': self'");
+        }
+    }
+
+    /** {@code : this} keeps the promise of {@code : self} and adds to it. */
+    private static boolean strengthensReceiverResult(Type existing, Type type) {
+        return existing instanceof Function weak && type instanceof Function strong
+                && weak.result() instanceof SelfType && RECEIVER_SLOT.equals(strong.result())
+                && weak.equals(new Function(strong.parameters(), strong.mutableParameters(), strong.async(),
+                        weak.result(), strong.effects()));
+    }
+
+    /** Result of a {@code : this} method when two method contracts are compared. */
+    private static final SelfType RECEIVER_SLOT = new SelfType(new Named("$this", List.of()));
+
     private void mergeMember(Map<String, Type> members, String name, Type type, String owner) {
         Type existing = members.get(name);
         boolean methodSlot = name.contains("$arity") && existing instanceof Function && type instanceof Function;
-        boolean compatible = methodSlot ? existing.equals(type)
+        boolean compatible = methodSlot ? existing.equals(type) || strengthensReceiverResult(existing, type)
                 : existing == null || (assignable(existing, type) && assignable(type, existing));
         if (!compatible) {
             throw new IllegalArgumentException("conflicting member '" + name + "' in " + owner + ": " + existing + " vs " + type);
@@ -18518,6 +18597,9 @@ public final class TypeChecker {
         // as the same slot shape while concrete (...): Foo remains distinct.
         if (self instanceof SelfType) {
             raw = (Function) bindReceiverSelf(raw, new SelfType(Unknown.INSTANCE));
+            if (returns.isReceiver()) {
+                raw = new Function(raw.parameters(), raw.mutableParameters(), raw.async(), RECEIVER_SLOT, raw.effects());
+            }
         }
         if (callableGenerics.isEmpty()) return raw;
 
@@ -20285,7 +20367,11 @@ public final class TypeChecker {
                     + ref.name().substring("$int$".length()) + "' has no checked value rule yet");
         }
         if (ref.name().equals("$infer$")) return Unknown.INSTANCE;
-        if (ref.name().equals("self")) {
+        if (ref.name().equals("self") || ref.isReceiver()) {
+            if (self == null && ref.isReceiver()) {
+                throw new IllegalArgumentException(
+                        "E_RETURN_THIS: only a method called on an object can return ': this'");
+            }
             if (self == null) {
                 throw new IllegalArgumentException(
                         "'self' type is only available in an instance receiver context");
@@ -20756,6 +20842,7 @@ public final class TypeChecker {
         if (expected instanceof Types.Not) return Types.isAssignable(actual, expected);
         if (expected instanceof SelfType expectedSelf) {
             if (!(actual instanceof SelfType actualSelf)) return false;
+            if (expectedSelf.equals(RECEIVER_SLOT)) return actualSelf.equals(RECEIVER_SLOT);
             return assignable(actualSelf.bound(), expectedSelf.bound())
                     && assignable(expectedSelf.bound(), actualSelf.bound());
         }
@@ -20942,7 +21029,8 @@ public final class TypeChecker {
                 if (!candidate.equals(required.getValue())
                         && (Types.containsUncertainType(candidate)
                                 || !assignable(candidate, required.getValue()))) return false;
-            } else if (!candidate.equals(required.getValue())) {
+            } else if (!candidate.equals(required.getValue())
+                    && !strengthensReceiverResult(required.getValue(), candidate)) {
                 return false;
             }
         }

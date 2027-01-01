@@ -193,10 +193,10 @@ public final class OresContext implements AutoCloseable {
         this.env = env;
         this.guestArguments = GuestProcessArguments.forNewContext();
         this.input = new BufferedReader(new InputStreamReader(env.in(), StandardCharsets.UTF_8));
-        this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
+        this.output = new PrintWriter(new OutputStreamWriter(IsolateHostStream.of(env.out()), StandardCharsets.UTF_8), true);
         this.asyncStdio = AsyncStdioLogs.standardOutput(this.output);
         this.asyncStderr = new AsyncStdioLogs(new PrintWriter(
-                new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true));
+                new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true));
         this.bufferedOutputs = new BufferedStdioOutputs(asyncStdio, asyncStderr, null);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
         if (isolatePolicy.adversarial()
@@ -976,7 +976,7 @@ public final class OresContext implements AutoCloseable {
         // exporter, no guest hot-path I/O, and never enabled by default.
         if (autoTraceReceipt) {
             java.io.PrintWriter diagnostics = new java.io.PrintWriter(
-                    new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true);
+                    new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true);
             autoTrace.dumpNumericReceipt(diagnostics);
         }
         QUARANTINED_CONTEXTS.remove(this);

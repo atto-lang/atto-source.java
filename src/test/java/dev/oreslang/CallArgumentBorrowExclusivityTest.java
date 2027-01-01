@@ -14,15 +14,15 @@ final class CallArgumentBorrowExclusivityTest {
               pub let int value = 1;
             end
 
-            fnc writePair(borrow mut Cell a, borrow mut Cell b) -> int {
+            fnc write_pair(borrow mut Cell a, borrow mut Cell b) -> int {
               return a.value + b.value;
             }
 
-            fnc readPair(borrow Cell a, borrow Cell b) -> int {
+            fnc read_pair(borrow Cell a, borrow Cell b) -> int {
               return a.value + b.value;
             }
 
-            fnc readWritePair(borrow Cell a, borrow mut Cell b) -> int {
+            fnc read_write_pair(borrow Cell a, borrow mut Cell b) -> int {
               return a.value + b.value;
             }
 
@@ -61,7 +61,7 @@ final class CallArgumentBorrowExclusivityTest {
         rejectsAsConflictingLoan("""
                 fnc bad(): int {
                   val Cell cell = new Cell();
-                  return writePair(rt mut borrow cell, rt mut borrow cell);
+                  return write_pair(rt mut borrow cell, rt mut borrow cell);
                 }
                 """);
     }
@@ -71,7 +71,7 @@ final class CallArgumentBorrowExclusivityTest {
         rejectsAsConflictingLoan("""
                 fnc bad(): int {
                   val Cell cell = new Cell();
-                  return readWritePair(rt borrow cell, rt mut borrow cell);
+                  return read_write_pair(rt borrow cell, rt mut borrow cell);
                 }
                 """);
     }
@@ -80,7 +80,7 @@ final class CallArgumentBorrowExclusivityTest {
     void rejectsDuplicateMutableParameterAliasWithinOneCall() {
         rejectsAsConflictingLoan("""
                 fnc forward(borrow mut Cell ref): int {
-                  return writePair(ref, ref);
+                  return write_pair(ref, ref);
                 }
                 """);
     }
@@ -91,8 +91,8 @@ final class CallArgumentBorrowExclusivityTest {
                 fnc good(): int {
                   val Cell left = new Cell();
                   val Cell right = new Cell();
-                  val first = writePair(rt mut borrow left, rt mut borrow right);
-                  val second = writePair(rt mut borrow left, rt mut borrow right);
+                  val first = write_pair(rt mut borrow left, rt mut borrow right);
+                  val second = write_pair(rt mut borrow left, rt mut borrow right);
                   return first + second;
                 }
                 """);
@@ -103,9 +103,9 @@ final class CallArgumentBorrowExclusivityTest {
         accepts("""
                 fnc good(): int {
                   val Cell cell = new Cell();
-                  val result = readPair(rt borrow cell, rt borrow cell);
+                  val result = read_pair(rt borrow cell, rt borrow cell);
                   val other = new Cell();
-                  return writePair(rt mut borrow cell, rt mut borrow other) + result;
+                  return write_pair(rt mut borrow cell, rt mut borrow other) + result;
                 }
                 """);
     }

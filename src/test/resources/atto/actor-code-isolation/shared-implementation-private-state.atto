@@ -51,25 +51,25 @@ pub async routine main(): void {
   // Ordered output makes an illicit global/shared counter deterministically
   // observable (3|10 instead of 3|7).
   left.send(3);
-  val leftOutput = (await left.outputs.next()).value.unwrap();
-  stdio.stdout.write(leftOutput.value);
+  val left_output = (await left.outputs.next()).value.unwrap();
+  stdio.stdout.write(left_output.value);
   stdio.stdout.write("|");
 
   right.send(7);
-  val rightOutput = (await right.outputs.next()).value.unwrap();
-  stdio.stdout.write(rightOutput.value);
+  val right_output = (await right.outputs.next()).value.unwrap();
+  stdio.stdout.write(right_output.value);
   stdio.stdout.write("|");
 
   isolated.send(11);
-  val privateOutput = (await isolated.outputs.next()).value.unwrap();
-  stdio.stdout.write(privateOutput.value);
+  val private_output = (await isolated.outputs.next()).value.unwrap();
+  stdio.stdout.write(private_output.value);
   stdio.stdout.write("|");
 
   await left.get_done();
   await right.get_done();
   await isolated.get_done();
 
-  val int supervisorTotal = imports::advance(40, 2);
-  stdio.stdout.write(supervisorTotal);
+  val int supervisor_total = imports::advance(40, 2);
+  stdio.stdout.write(supervisor_total);
   return;
 }

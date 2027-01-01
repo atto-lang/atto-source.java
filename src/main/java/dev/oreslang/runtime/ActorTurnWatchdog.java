@@ -87,7 +87,7 @@ final class ActorTurnWatchdog {
     }
 
     private static void monitorLoop() {
-        for (;;) {
+        while (!NativeBuildMode.isolateEnds()) {
             if (ACTIVE.isEmpty()) {
                 idle = true;
                 if (ACTIVE.isEmpty()) LockSupport.parkNanos(IDLE_PARK_NANOS);

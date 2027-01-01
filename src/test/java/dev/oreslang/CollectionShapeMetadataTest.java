@@ -253,22 +253,22 @@ final class CollectionShapeMetadataTest {
     @Test
     void tupleAndFixedArrayRemainNominallyDistinctFiniteSequences() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                pub fnc takesTuple(Tuple[int, string] value): void { return; }
+                pub fnc takes_tuple(Tuple[int, string] value): void { return; }
 
                 pub fnc main(): void {
                   val pair: Tuple[int, string] = (7, "seven");
-                  takesTuple(pair);
+                  takes_tuple(pair);
                   return;
                 }
                 """)));
 
         IllegalArgumentException fixedArrayIsNotTuple = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
-                        pub fnc takesTuple(Tuple[int, string] value): void { return; }
+                        pub fnc takes_tuple(Tuple[int, string] value): void { return; }
 
                         pub fnc main(): void {
                           val pair: FixedArray[int, string] = [7, "seven"];
-                          takesTuple(pair);
+                          takes_tuple(pair);
                           return;
                         }
                         """)));
@@ -276,11 +276,11 @@ final class CollectionShapeMetadataTest {
 
         IllegalArgumentException tupleIsNotFixedArray = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
-                        pub fnc takesFixed(FixedArray[int, string] value): void { return; }
+                        pub fnc takes_fixed(FixedArray[int, string] value): void { return; }
 
                         pub fnc main(): void {
                           val pair: Tuple[int, string] = (7, "seven");
-                          takesFixed(pair);
+                          takes_fixed(pair);
                           return;
                         }
                         """)));

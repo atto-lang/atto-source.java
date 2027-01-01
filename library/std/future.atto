@@ -1,4 +1,4 @@
-// std/future: combining Futures, and running functions with a limit.
+// std.future: combining Futures, and running functions with a limit.
 //
 // Contract: atto-spec language/std-async-composition-v1.md.
 //
@@ -18,7 +18,7 @@
 define module future as
   // Every input's own outcome, in input order: Ok(value), Err(error) or
   // Err(#cancelled).
-  pub fnc all_settled<T>(List<Future<T>> inputs): Future<List<Result<T, Error>>> {
+  pub fnc all_settled<T>(rebind List<Future<T>> inputs): Future<List<Result<T, Error>>> {
     let mut List<Future<T>> rest = reversed<Future<T>>(take! inputs);
     let mut List<Future<Result<T, Error>>> outcomes = [];
     while (rest.length > 0) { outcomes.push(Future.settle(rest.pop().unwrap())); }
@@ -29,7 +29,7 @@ define module future as
 
   // The first input to succeed. Cancelled if every input was cancelled, and
   // fails if none succeeded for any other reason.
-  pub fnc any<T: Sendable>(List<Future<T>> inputs): Future<T> {
+  pub fnc any<T: Sendable>(rebind List<Future<T>> inputs): Future<T> {
     val int count = inputs.length;
     if count == 0; do return refused<T>("future.any requires at least one Future"); fi
     // One slot per input, so a watcher never waits to report.
@@ -38,26 +38,30 @@ define module future as
     let mut List<Future<int>> watchers = [];
     while (rest.length > 0) { watchers.push(watch<T>(rest.pop().unwrap(), won)); }
     val Future<int> cancelled = count_cancelled<T>(take! watchers, won);
-    // None means that every input was cancelled.
-    val Future<Option<T>> winner = task {
+    // Holds the value that wins. false means that every input was cancelled.
+    val Channel<T> winner = Channel.new<T>(1);
+    val Future<bool> found = task {
       val Future<T> success = nb readch won;
       val Result<T, Error> first = trap await success;
-      if first.is_ok(); do return Some(first.unwrap()); fi
+      if first.is_ok(); do
+        writech winner, first.unwrap();
+        return true;
+      fi
       // Nobody succeeded. Waiting here raises a panic if that is why.
       val int gone = await cancelled;
-      if gone == count; do return None; fi
+      if gone == count; do return false; fi
       val int failed = count - gone;
       throw new Error("future.any: none of " + count.to_string() + " inputs succeeded (" + failed.to_string()
         + " failed, " + gone.to_string() + " cancelled)");
     };
-    return winner.flat_map(|Option<T> value| : Future<T> -> {
-      if value.is_some(); do return ready<T>(value.unwrap()); fi
+    return found.flat_map(|bool has_value| : Future<T> -> {
+      if has_value; do return next_of<T>(winner); fi
       return cancelled_future<T>();
     });
   }
 
   // Sends a success on. Returns 1 for a cancelled input and 0 for any other.
-  fnc watch<T: Sendable>(Future<T> input, Channel<T> won): Future<int> {
+  fnc watch<T: Sendable>(rebind Future<T> input, Channel<T> won): Future<int> {
     return task {
       val Result<T, Error> outcome = await Future.settle(input);
       if outcome.is_ok(); do
@@ -70,7 +74,7 @@ define module future as
   }
 
   // Closes `won` once every watcher is done, or one has panicked.
-  fnc count_cancelled<T: Sendable>(List<Future<int>> watchers, Channel<T> won): Future<int> {
+  fnc count_cancelled<T: Sendable>(rebind List<Future<int>> watchers, Channel<T> won): Future<int> {
     return task {
       defer won.close();
       let mut int total = 0;
@@ -85,8 +89,8 @@ define module future as
     return task { throw new Error(reason); };
   }
 
-  fnc ready<T: Sendable>(T value): Future<T> {
-    return task { return value; };
+  fnc next_of<T: Sendable>(Channel<T> ch): Future<T> {
+    return task { return readch ch; };
   }
 
   // The read never completes, so the task can only end by being cancelled.
@@ -98,7 +102,7 @@ define module future as
   }
 
   // pop() is the only way to move a Future out of a list, and it takes the last.
-  fnc reversed<T>(List<T> items): List<T> {
+  fnc reversed<T>(rebind List<T> items): List<T> {
     let mut List<T> rest = take! items;
     let mut List<T> out = [];
     while (rest.length > 0) { out.push(rest.pop().unwrap()); }
@@ -109,7 +113,7 @@ define module future as
   // still running, waits for them to end, and then fails the result. Cancelling
   // the result does the same.
   pub fnc map_limit<T: Sendable, U: Sendable>(
-      List<T> items, int limit, Sendable<fnc(T) -> U> worker): Future<List<U>> {
+      rebind List<T> items, int limit, Sendable<fnc(T) -> U> worker): Future<List<U>> {
     return task {
       if limit < 1; do
         throw new Error("future.map_limit requires a limit of at least 1, got " + limit.to_string());
@@ -132,7 +136,7 @@ define module future as
               if next.is_none(); do return; fi
               val (at, item) = next.unwrap();
               val U result = worker(item);
-              val kept = try writech finished, (at, result);
+              val kept = try writech finished, (at, take! result);
             }
             return;
           };
@@ -207,13 +211,12 @@ define module future as
     try { return Some(readch ch); }
     catch (e) {
       if ch.is_closed(); do return None; fi
-      val Error failure = e;
-      throw failure;
+      throw! e;
     }
   }
 
   // Runs every step, at most `limit` at a time, under the rules of map_limit.
-  pub fnc parallel_limit<U: Sendable>(List<Sendable<fnc() -> U>> steps, int limit): Future<List<U>> {
+  pub fnc parallel_limit<U: Sendable>(rebind List<Sendable<fnc() -> U>> steps, int limit): Future<List<U>> {
     return map_limit<Sendable<fnc() -> U>, U>(take! steps, limit, susp |Sendable<fnc() -> U> step| : U -> step());
   }
 
@@ -224,7 +227,7 @@ define module future as
       val Option<(int, U)> next = try readch finished;
       if next.is_none(); do break; fi
       val (at, result) = next.unwrap();
-      slots[count - 1 - at] = Some(result);
+      slots[count - 1 - at] = Some(take! result);
     }
     let mut List<U> out = [];
     while (slots.length > 0) { out.push(slots.pop().unwrap().unwrap()); }

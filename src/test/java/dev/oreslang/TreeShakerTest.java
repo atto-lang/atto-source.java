@@ -372,12 +372,12 @@ final class TreeShakerTest {
                     pub let int id = 7;
                 end
 
-                fnc inlineRead(): int {
+                fnc inline_read(): int {
                     return (new Parent())["id"];
                 }
 
                 pub fnc read(): int {
-                    return inlineRead();
+                    return inline_read();
                 }
                 """, BuildOptions.library(Map.of()));
 
@@ -434,12 +434,12 @@ final class TreeShakerTest {
     @Test
     void treeShakingPreservesCheckedOptionDepthThroughConstantCallInlining() {
         TreeShaker.Result result = OresCompiler.compileForBuild("""
-                fnc inlineRead(): int {
+                fnc inline_read(): int {
                     return Some(Some(42)).unwrap_all();
                 }
 
                 pub fnc read(): int {
-                    return inlineRead();
+                    return inline_read();
                 }
                 """, BuildOptions.library(Map.of()));
 

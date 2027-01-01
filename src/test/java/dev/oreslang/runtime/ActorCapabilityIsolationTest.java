@@ -39,13 +39,13 @@ final class ActorCapabilityIsolationTest {
     @Test
     void sharedActorCannotLaunderProcessExitThroughAnOrdinaryHelper() {
         Ast.Program program = Parser.parse("""
-                fnc attemptExit(): void {
+                fnc attempt_exit(): void {
                     std.process.exit(0);
                     return;
                 }
                 define actor Worker as
                     receive(ActorMail<String> mail): void {
-                        attemptExit();
+                        attempt_exit();
                         self.end();
                         return;
                     }

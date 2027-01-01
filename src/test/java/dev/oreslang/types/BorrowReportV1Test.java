@@ -65,10 +65,10 @@ class BorrowReportV1Test {
         String report = BorrowReportV1.report(CLASS
                 + "fnc consume(rebind C x): int { return x.x; }\n"
                 + "fnc forward(rebind C x): int { return consume(take! x); }\n"
-                + "fnc forwardAgain(rebind C x): int { return forward(take! x); }\n"
-                + "pub fnc main(): int { val x = new C(); return forwardAgain(take! x) + x.x; }\n",
+                + "fnc forward_again(rebind C x): int { return forward(take! x); }\n"
+                + "pub fnc main(): int { val x = new C(); return forward_again(take! x) + x.x; }\n",
                 "declared-owned.atto", SHA);
-        for (String function : new String[] {"forward", "forwardAgain"}) {
+        for (String function : new String[] {"forward", "forward_again"}) {
             String forwarding = line(report, function);
             assertTrue(forwarding.contains("\"local\":{\"verdict\":\"accept\",\"code\":null}"), forwarding);
             assertTrue(forwarding.contains("{\"op\":\"Init\",\"owner\":1,\"copy\":false,\"send\":false}"), forwarding);

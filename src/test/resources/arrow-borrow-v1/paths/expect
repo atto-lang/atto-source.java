@@ -98,3 +98,10 @@ if-and rejects E_BORROW
 if-type-other accepts -
 choose-view rejects E_LIFETIME
 choose-arrow rejects E_LIFETIME
+match-gives-back runs 6
+match-gives-back-name runs 2
+match-gives-back-bool runs 2
+match-gives-back-option runs 2
+match-gives-back-or-leaves runs 2
+match-gives-back-once rejects E_MOVED
+match-takes-once rejects E_MOVED

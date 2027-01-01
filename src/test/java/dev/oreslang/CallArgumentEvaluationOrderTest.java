@@ -19,7 +19,7 @@ final class CallArgumentEvaluationOrderTest {
             fnc consume(borrow mut Cell owner, int value) -> int {
               return value;
             }
-            fnc consumeRead(borrow Cell owner, int value) -> int {
+            fnc consume_read(borrow Cell owner, int value) -> int {
               return value;
             }
             """;
@@ -53,7 +53,7 @@ final class CallArgumentEvaluationOrderTest {
         var program = Parser.parse(HEAD + """
                 fnc bad(): int {
                   val Cell q = new Cell();
-                  return consumeRead(rt borrow q, q.bump());
+                  return consume_read(rt borrow q, q.bump());
                 }
                 """);
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program),

@@ -61,14 +61,9 @@ final class StaticNominalLoansTest {
     private static final Map<String, String> NOT_BUILT = Map.ofEntries(
             Map.entry("array-either", "ListExpr"),
             Map.entry("catch-lends-fin-writes-ok", "ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"),
-            Map.entry("fin-sets-on-break-ok", "try/catch shape"),
-            Map.entry("fin-sets-on-continue", "try/catch shape"),
             Map.entry("forin-after", "ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),
             Map.entry("forin-other", "ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH"),
             Map.entry("if-type-other", "bare imperative"),
-            Map.entry("lit-match", "E_LIFETIME"),
-            Map.entry("match-arms-set", "E_LIFETIME"),
-            Map.entry("ret-fin-reads", "try/catch shape"),
             Map.entry("try-set-read", "ATTO_STRICT_TYPED_TRAP_UNSUPPORTED"));
 
     @ParameterizedTest(name = "{0}")
@@ -77,6 +72,8 @@ final class StaticNominalLoansTest {
         // The strict build refuses an untyped throw, also in a function that nothing calls.
         String source = Files.readString(PROGRAMS.resolve(folder).resolve(name + ".atto"));
         if (source.indexOf("stop(") == source.lastIndexOf("stop(")) source = source.replaceAll("(?m)^fnc stop\\(.*\\n", "");
+        // The strict build reads a `match` without `do` as a value.
+        if (name.startsWith("match-") || name.equals("lit-match")) source = source.replaceAll("([;\\n]) *match ", "$1 do match ");
         if (kind.equals("rejects")) {
             String program = source;
             assertThrows(IllegalArgumentException.class, () -> run(name, program));

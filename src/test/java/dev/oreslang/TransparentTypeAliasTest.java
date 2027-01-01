@@ -37,7 +37,7 @@ final class TransparentTypeAliasTest {
                 type Entry<K, V> = record { key: K, value: V };
                 define type alias Pair<K, V> as Entry<K, V>;
                 fnc get(Pair<string, int> entry): int { return entry.value; }
-                fnc fromOriginal(Entry<string, int> entry): int {
+                fnc from_original(Entry<string, int> entry): int {
                     return get(entry);
                 }
                 """);

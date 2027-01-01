@@ -379,6 +379,11 @@ jobs:
         run: |
           timeout 180s mvn -B -ntp -Dpolyglot.engine.IsolateLibrary="${{ steps.isolate.outputs.path }}" -DskipTests exec:java -Dexec.args="--strict-isolate --mode=hybrid --platform=linux examples/strict-root-await.ores" | tee /tmp/ores-strict-root-await.out
           grep -x "42" /tmp/ores-strict-root-await.out
+      - name: End the threads of a strict isolate after a timer
+        run: |
+          set -euo pipefail
+          timeout 180s mvn -B -ntp -Dpolyglot.engine.IsolateLibrary="${{ steps.isolate.outputs.path }}" -DskipTests exec:java -Dexec.args="--strict-isolate --mode=hybrid --platform=linux examples/strict-timer.atto" | tee /tmp/ores-strict-timer.out
+          grep -x "5" /tmp/ores-strict-timer.out
       - name: Reject JVM JIT mode inside the native polyglot isolate
         shell: bash
         run: |

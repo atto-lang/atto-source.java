@@ -123,9 +123,9 @@ final class ValuePipeOperatorTest {
     void rejectsErrorTypeMutationByAndThen() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
-                fnc badNext(int n): Result<int,int> { return Err(5); }
+                fnc bad_next(int n): Result<int,int> { return Err(5); }
                 fnc broken(Result<int,String> input): Result<int,String> {
-                  return input |> Result.and_then(badNext);
+                  return input |> Result.and_then(bad_next);
                 }
                 """)));
         assertTrue(failure.getMessage().contains("invariant"), failure::toString);

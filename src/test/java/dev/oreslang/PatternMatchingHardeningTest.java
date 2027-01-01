@@ -28,7 +28,7 @@ final class PatternMatchingHardeningTest {
         assertTrue(tokens.stream().anyMatch(t -> t.type() == Token.Type.IDENT && t.lexeme().equals("first")));
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc contextualNames(): int {
+                fnc contextual_names(): int {
                   val int on = 1;
                   val int case = 2;
                   val int when = 3;
@@ -37,7 +37,7 @@ final class PatternMatchingHardeningTest {
                 """)));
 
         assertDoesNotThrow(() -> Parser.parse("""
-                fnc contextualArms(int value): void {
+                fnc contextual_arms(int value): void {
                   do select {
                     when readch input: {
                     }
@@ -98,13 +98,13 @@ final class PatternMatchingHardeningTest {
                     define class Dog extends Animal as
                     end
 
-                    fnc acceptDog(Dog dog): int {
+                    fnc accept_dog(Dog dog): int {
                       return 7;
                     }
 
                     fnc classify(Animal animal): int {
                       if animal is type Dog dog then
-                        return acceptDog(dog);
+                        return accept_dog(dog);
                       else
                         return 0;
                       fi
@@ -118,7 +118,7 @@ final class PatternMatchingHardeningTest {
     void matchesCanDestructureSumTypesInsideIfFi() {
         assertDoesNotThrow(() -> {
             var typed = TypeChecker.check(Parser.parse("""
-                    fnc valueOrZero(Option<int> value): int {
+                    fnc value_or_zero(Option<int> value): int {
                       if value matches Some(inner) then
                         return inner;
                       else
@@ -133,7 +133,7 @@ final class PatternMatchingHardeningTest {
     @Test
     void orderedMatchUsesFirstMatchAndRejectsProvablyDeadLaterArms() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc valueOrZero(Option<int> value): int {
+                fnc value_or_zero(Option<int> value): int {
                   match value over
                     on Some(inner) -> { return inner; }
                     on None -> { return 0; }
@@ -576,14 +576,14 @@ final class PatternMatchingHardeningTest {
                   fi
                 }
 
-                fnc fromOption(Option<int> value): int {
+                fnc from_option(Option<int> value): int {
                   match value over
                     on Some(inner) -> { return inner; }
                     on None -> { return 0; }
                   end
                 }
 
-                fnc fromSwitch(int value): int {
+                fnc from_switch(int value): int {
                   switch value
                     case 1 -> { return 11; }
                     case 2 -> { return 22; }
@@ -594,8 +594,8 @@ final class PatternMatchingHardeningTest {
                 pub fnc main(): void {
                   val Animal animal = new Dog();
                   stdio.println(classify(animal));
-                  stdio.println(fromOption(Some(42)));
-                  stdio.println(fromSwitch(2));
+                  stdio.println(from_option(Some(42)));
+                  stdio.println(from_switch(2));
                   return;
                 }
                 """;
@@ -630,7 +630,7 @@ final class PatternMatchingHardeningTest {
                   end
                 }
 
-                fnc optionCase(Option<bool> value): int {
+                fnc option_case(Option<bool> value): int {
                   match value over
                     on Some(true) -> { return 31; }
                     on Some(false) -> { return 32; }
@@ -641,9 +641,9 @@ final class PatternMatchingHardeningTest {
                 pub fnc main(): void {
                   stdio.println(classify(7));
                   stdio.println(classify(1.5));
-                  stdio.println(optionCase(Some(true)));
-                  stdio.println(optionCase(Some(false)));
-                  stdio.println(optionCase(None));
+                  stdio.println(option_case(Some(true)));
+                  stdio.println(option_case(Some(false)));
+                  stdio.println(option_case(None));
                   return;
                 }
                 """;

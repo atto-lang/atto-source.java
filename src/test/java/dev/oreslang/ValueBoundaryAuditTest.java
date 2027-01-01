@@ -42,7 +42,7 @@ final class ValueBoundaryAuditTest {
                   return record{right: 23, left: 19};
                 }
                 fnc add(int a, int b): int { return a+b; }
-                fnc recordArg({right: int, left: int} value): int {
+                fnc record_arg({right: int, left: int} value): int {
                   const {right, left} = value;
                   return left+right;
                 }
@@ -51,7 +51,7 @@ final class ValueBoundaryAuditTest {
                   stdio.stdout.write(add(a,b));
                   const [x,...rest] = (7,8,9);
                   stdio.stdout.write(x);
-                  stdio.stdout.write(recordArg(record()));
+                  stdio.stdout.write(record_arg(record()));
                   return;
                 }
                 """));

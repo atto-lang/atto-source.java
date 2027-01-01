@@ -19,12 +19,15 @@
 // Several readers of one channel share its items; this is not a broadcast. A
 // next() that is cancelled takes nothing from the channel.
 //
+// A stream whose source or callback throws has failed, and it stays failed: every
+// later next() throws too, and nothing more is read. For items that may fail one by
+// one, use a stream of Result.
+//
 // Known limits:
 // - Atto cannot withdraw a sleep. A channel stream that is asked to give up at a
 //   due time leaves at most one sleep behind, which ends by itself.
-// - A callback that throws fails that next(). The next call continues with the
-//   following item. fold, collect and `for await` stop at the first failure.
-// - zip and zip_all pass a failure on by message, as a new Error.
+// - An Error has one owner. The next() that fails first throws the original one;
+//   each later next() throws a new Error with the same message.
 // - merge can only wait for several streams at once if each of them answers a
 //   bell, see Stream. Every stream made here does, except one from from_pull.
 define module stream as
@@ -46,8 +49,9 @@ define module stream as
 
   define pub class Stream<T> as
     let (susp fnc(int, Option<Channel<int>>) => Step<T>) pull;
-    // `pull` gives the next step. Once it has ended, it must stay ended. Its
-    // arguments are a due time and a bell:
+    let (fnc(Option<string>) => void) failure;
+    // `pull` gives the next step. Once it has ended, it must stay ended. Once it
+    // has thrown, it is not called again. Its arguments are a due time and a bell:
     // - Without a bell it waits for an item, but not past the due time on the
     //   clock of process.monotonic_ns(). 0 means no due time. When that passes
     //   first it gives late() and keeps its place.
@@ -58,16 +62,30 @@ define module stream as
     // See from_pull for a source that has no use for either.
     pub constructor(rebind (susp fnc(int, Option<Channel<int>>) => Step<T>) pull) {
       self.pull = take! pull;
+      self.failure = remember_failure();
     }
     pub susp fnc next(): Step<T> {
-      return await self.pull(0, None);
+      return await self.read(0);
     }
     pub susp fnc next_until(int due_ns): Step<T> {
-      return await self.pull(due_ns, None);
+      return await self.read(due_ns);
     }
-    // For operators: hand on what the reader asked for.
+    // For operators: hand on what the reader asked for. It throws if this stream
+    // has failed before, but does not record a new failure: the stream that the
+    // operator makes does that, and then asks no more. One record per read, not one
+    // per operator, keeps a chain of operators cheap.
     pub susp fnc next_for(int due_ns, Option<Channel<int>> bell): Step<T> {
+      self.failure(None);
       return await self.pull(due_ns, bell);
+    }
+    susp fnc read(int due_ns): Step<T> {
+      self.failure(None);
+      // A pull that is cancelled does not get to `catch`, so the stream goes on.
+      try { return await self.pull(due_ns, None); }
+      catch (e) {
+        self.failure(Some(e.message));
+        throw! e;
+      }
     }
     // Every item left, or Err if there are more than `max_items`. One extra item
     // is read to find out, and is dropped. Never returns a shortened list as Ok.
@@ -76,7 +94,7 @@ define module stream as
       let mut Array<T> items = new Array<T>();
       let mut int left = max_items;
       while true {
-        val step = await self.pull(0, None);
+        val step = await self.read(0);
         match step.item over
           on Some(v) -> {
             if left <= 0; do return Err(new Error("E_COLLECT_LIMIT: the stream has more items")); fi
@@ -91,7 +109,7 @@ define module stream as
     pub susp fnc fold<A>(rebind A initial, (fnc(A, T) => A) f): A {
       let mut A acc = take! initial;
       while true {
-        val step = await self.pull(0, None);
+        val step = await self.read(0);
         match step.item over
           on Some(v) -> { set acc = f(acc, v); }
           on None -> { return acc; }
@@ -99,6 +117,23 @@ define module stream as
       }
     }
   end
+
+  // The memory of one stream: Some(reason) records a failure, and None throws if
+  // there was one.
+  fnc remember_failure(): (fnc(Option<string>) => void) {
+    let mut bool failed = false;
+    let mut string reason = "";
+    return |Option<string> news| : void -> {
+      match news over
+        on Some(why) -> {
+          set reason <- why;
+          set failed <- true;
+        }
+        on None -> { if failed; do throw! new Error(reason); fi }
+      end
+      return;
+    };
+  }
 
   pub fnc yielded<T>(rebind T value): Step<T> {
     return new Step<T>(false, false, Some(take! value), 0);
@@ -282,10 +317,9 @@ define module stream as
     let mut int left = count;
     return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
       if left <= 0; do return ended<T>(); fi
-      // Counted before the pull, so an item that fails counts too.
-      set left <- left - 1;
       val step = await source.next_for(due_ns, bell);
-      if step.late; do set left <- left + 1; fi
+      // Counted after the pull, so one that is cancelled or late does not count.
+      if step.item.is_some(); do set left <- left - 1; fi
       return step;
     });
   }
@@ -322,7 +356,7 @@ define module stream as
       // A cancelled pull does not get to `catch`: `right` then still has its item,
       // so the left one must wait for it.
       try { set b_step = await right.next_for(due_ns, bell); }
-      catch (e) { val dropped = held.pop(); throw! new Error(e.message); }
+      catch (e) { val dropped = held.pop(); throw! e; }
       match b_step.item over
         on Some(b) -> { return yielded<(A, B)>((held.pop().unwrap(), take! b)); }
         on None -> { return no_item<(A, B)>(b_step.late, b_step.again_ns); }
@@ -359,7 +393,7 @@ define module stream as
         val int at = row.size;
         let mut Step<T> step = ended<T>();
         try { set step = await sources[at].next_for(due_ns, bell); }
-        catch (e) { set row = new Array<T>(); throw! new Error(e.message); }
+        catch (e) { set row = new Array<T>(); throw! e; }
         match step.item over
           on Some(v) -> { row.add(take! v); }
           on None -> {

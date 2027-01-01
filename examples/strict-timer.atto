@@ -1,0 +1,6 @@
+// Uses the timer thread of the isolate, which has to end together with the isolate.
+pub susp routine main(): void {
+  await process.sleep_async(20);
+  stdio.println(5);
+  return;
+}

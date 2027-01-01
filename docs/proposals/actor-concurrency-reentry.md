@@ -16,15 +16,15 @@ Serial actors guarantee one *logical* handler at a time across await, select, rt
 is the same immutable actor execution configuration as:
 
     define http actor CriticalSectionActor as
-      int requestConcurrency = 1;
-      int messageConcurrency = 1;
+      int request_concurrency = 1;
+      int message_concurrency = 1;
     end
 
 The following config parses into immutable AST metadata but is NOT currently admitted for source actor execution:
 
     define http actor ConcurrentActor as
-      int requestConcurrency = 3;
-      int messageConcurrency = 4;
+      int request_concurrency = 3;
+      int message_concurrency = 4;
     end
 
 The contextual modifiers serial, http, tcp, websocket and ws do not globally prohibit those words as identifiers. Configuration values are positive constant integers; duplicate declarations or serial actors with other values are rejected. Transport and concurrency policy must not silently change across inheritance. These fields are VM metadata, not ordinary mutable instance state.
@@ -45,7 +45,7 @@ In a serial actor, await/rt cooperate relinquishes the physical carrier but DOES
 
 For future concurrent actors, a request handler must own separate request-local state or receive an exclusive loan for shared actor fields; message handlers within one connection must similarly partition/guard per-connection state. Mutable loan aliasing is forbidden. The runtime may re-enter at compiler-declared safepoints ONLY when the loan state is compatible; suspending with an unsafe mutable state loan must either hold the logical loan across await (preventing conflicting re-entry) or be rejected at compile time. Never silently unlock a critical section on an implicit yield.
 
-Parallel actor handlers may enter concurrently up to requestConcurrency and messageConcurrency only once the borrow/effect checker, request-local state partitions, actor scheduling and supervisor lifecycle support it. No blanket implicit mutex for whole parallel actors, and no implicit shared-memory access across untrusted or isolated actors; serialize/copy cross-domain transport.
+Parallel actor handlers may enter concurrently up to request_concurrency and message_concurrency only once the borrow/effect checker, request-local state partitions, actor scheduling and supervisor lifecycle support it. No blanket implicit mutex for whole parallel actors, and no implicit shared-memory access across untrusted or isolated actors; serialize/copy cross-domain transport.
 
 ## Exclusive state loans (preparatory runtime implementation)
 

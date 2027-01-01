@@ -338,6 +338,9 @@ public final class Ast {
             arguments = List.copyOf(arguments);
         }
         public static TypeRef simple(String name) { return new TypeRef(name, List.of(), false); }
+        /** The result {@code : this}: the method gives back the object it was called on. */
+        public static TypeRef receiver() { return simple("$this"); }
+        public boolean isReceiver() { return name.equals("$this"); }
         /** A compile-time, binding-derived type; never a runtime typeof call. */
         public static TypeRef typeQuery(String binding) {
             if (binding == null || binding.isBlank()) {
