@@ -41,72 +41,31 @@ Calling `Future.all_settled`, `Future.any`, `Future.map_limit` or
 
 ## Streams
 
+Streams, timers and observables are library code too, in
+[`stdlib/std/stream.atto`](https://github.com/atto-lang/atto-common-source/blob/main/stdlib/std/stream.atto),
+`timer.atto` and `observable.atto`. The header of each file says what it does.
+
 ```atto
-val it = Stream.from_ch(output).async_iter();
-for await const v of it {
-  process(v);
+import module stream from "atto.std/stream";
+
+val evens = stream.filter(stream.from_ch(numbers), |int x| -> x % 2 == 0);
+val total = await stream.take<int>(take! evens, 100).fold(0, |int acc, int x| -> acc + x);
+
+for await const event of stream.merge([stream.from_ch(clicks), stream.from_ch(keys)]) {
+  handle(event);
 }
 ```
 
-- `Stream.from_ch(ch): Stream<T>` is a view, not a buffer. Nothing is read until
-  it is pulled, so channel backpressure is unchanged.
-- `async_iter(): AsyncIterator<T>` takes the exclusive read lease. A second call
-  fails with `E_STREAM_LEASE` until the first iterator is closed.
-- `next(): Future<IteratorResult<T>>` has `.done` and `.value`. An item that is
-  `None` is data, never the end. Overlapping pulls fail with `E_CONCURRENT_PULL`.
-- Closing the iterator, leaving `for await` early or cancelling the reader
-  cancels only the pending read. The borrowed channel stays open.
-- An iterator cannot be captured by another task. Pass the channel instead.
-- The lease covers one Stream value. Direct `readch` calls, or a second Stream
-  over the same channel, compete for items.
+This backend supplies only what the library cannot write for itself:
 
-### Operators
+- `for await` over an object. The object has a suspending `next()` that returns a
+  step with a field `item: Option<T>`; the loop ends at `None`. Leaving the loop
+  early leaves the object usable.
+- A suspending function called through a field or a local owns the task it started,
+  so cancelling the caller cancels the callee and no item is lost.
 
-```atto
-val total = await Stream.from_ch(ch)
-    .filter(|int x| -> x > 0)
-    .map(|int x| -> x * 2)
-    .take(100)
-    .fold(0, |int acc, int x| -> acc + x);
-```
-
-| Operator | Result | Notes |
-| --- | --- | --- |
-| `map(f)`, `filter(p)` | `Stream` | One callback per item it inspects |
-| `take(n)`, `skip(n)` | `Stream` | `take` never pulls past `n` |
-| `flat_map(f)` | `Stream` | `f` returns a `Stream` or `AsyncIterator`; one layer, in order |
-| `fold(init, f)` | `Future<A>` | Sequential |
-| `collect(max_items)` | `Future<Result<List<T>, E>>` | Too many items is an `Err`, never a cut-off list |
-
-- Adapters are lazy: nothing is read and no callback runs before the first pull.
-- All stages run in one cancellable task per pull, with at most one item in transit.
-- Callbacks must be synchronous. For asynchronous work use a `future.map_limit` stage.
-- A callback failure is sticky until the iterator is closed. `fold` and `collect`
-  close the source before they settle, and fail if a callback fails.
-- Derived Streams share the source's single read lease.
-- Pipelines with operators are rejected inside actor turns. A plain
-  `async_iter()` is not.
-- `collect(max_items=n)` is not accepted yet: this backend has no named arguments
-  for built-in calls.
-
-### Combining Streams
-
-```atto
-val events = Stream.merge([Stream.from_ch(clicks), Stream.from_ch(keys)]);
-val rows = Stream.zip(Stream.from_ch(ids), Stream.from_ch(names));   // Stream<(int, string)>
-```
-
-- `Stream.merge([a, b, ...])` takes 1 to 64 Streams of one element type and yields
-  whichever is ready, rotating so that no ready source starves. It ends when all
-  sources end.
-- `Stream.zip(a, b, ...)` takes 2 to 64 Streams and yields tuples. It pulls left to
-  right, one source at a time, and ends with the shortest.
-- A failure in any source fails the combined Stream.
-- While it waits, `merge` keeps one pull open per source, so it can hold up to one
-  item per source. Closing it then drops those items.
-- When `zip` ends or closes partway through a row, the items already taken for that
-  row are dropped.
-- Cancelling the consumer revokes the open pulls. The channels stay open.
+`Stream.from_ch`, `Stream.merge` and `Stream.zip` are compile errors that name the
+module to import.
 
 ### Runtime-only qualification
 

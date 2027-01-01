@@ -7,13 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
-import org.graalvm.polyglot.Context;
-import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -46,11 +49,12 @@ final class ChannelOwnerCloseReleaseTest {
                           };
                         """ + SPIN),
                 Arguments.of("task stalled on a merged stream", """
+                        import module stream from "atto.std/stream";
                         pub susp fnc main(): void {
                           val Channel<int> a = Channel.new<int>(0);
                           val Channel<int> b = Channel.new<int>(0);
                           let Future<void> t = task {
-                            val n = await Stream.merge([Stream.from_ch(a), Stream.from_ch(b)]).fold(0, |int s, int x| -> s + x);
+                            val n = await stream.merge([stream.from_ch(a), stream.from_ch(b)]).fold(0, |int s, int x| -> s + x);
                             return;
                           };
                         """ + SPIN));
@@ -58,13 +62,13 @@ final class ChannelOwnerCloseReleaseTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("programs")
-    void endedProgramReleasesItsSlots(String name, String text) throws Exception {
+    void endedProgramReleasesItsSlots(String name, String text, @TempDir Path directory) throws Exception {
         int before = ChannelRuntime.activeArmRegistrationsForTesting();
         for (int run = 0; run < 3; run++) {
             var output = new ByteArrayOutputStream();
-            try (var context = Context.newBuilder("ores").out(output).build()) {
-                context.eval(Source.newBuilder("ores", text, "pending.ores").build());
-            }
+            Path entry = Files.writeString(directory.resolve("main.atto"), text);
+            LinkedProgramRunner.run(entry, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                    Set.of(), Map.of(), output, new ByteArrayOutputStream());
             assertEquals("end", output.toString(StandardCharsets.UTF_8));
         }
         assertEquals(before, ChannelRuntime.activeArmRegistrationsForTesting());

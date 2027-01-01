@@ -67,4 +67,132 @@ final class SharedStreamModulesTest {
                 """));
         assertTrue(refused.getMessage().contains("no admitted local terminal plan"), refused.getMessage());
     }
+
+    /** One item is ready only after the first read was cancelled; the second read must still get it. */
+    @Test
+    void aCancelledReadLeavesTheItemInPlace() throws Exception {
+        for (String source : new String[] {"stream.from_ch(ch)", "stream.map(stream.from_ch(ch), twice)",
+                "stream.merge([stream.from_ch(ch)])"}) {
+            String item = source.contains("twice") ? "14" : "7";
+            assertEquals("Err(#cancelled)Some(" + item + ")", LinkedGuest.run(
+                    "import module stream from \"atto.std/stream\";\n" + CALLBACKS + """
+                    pub susp fnc main(): void {
+                      val Channel<int> ch = Channel.new<int>(1);
+                      val s = %s;
+                      task scope {
+                        let Future<int> reader = task { val late = await Future.settle(task { return readch ch; }); return 0; };
+                        reader.cancel();
+                        stdio.stdout.write(await Future.settle(reader));
+                      }
+                      writech ch, 7;
+                      val step = await s.next();
+                      stdio.stdout.write(step.item);
+                    }
+                    """.formatted(source)));
+        }
+    }
+
+    /** Calling a suspending function held in a field owns the callee, as calling one by name does. */
+    @Test
+    void cancellingACallThroughAFieldCancelsTheCallee() throws Exception {
+        assertEquals("Err(#cancelled)Some(7)", LinkedGuest.run("""
+                define pub class Holder as
+                  (susp fnc() => int) pull;
+                  pub constructor(rebind (susp fnc() => int) pull) { self.pull = pull; return; }
+                  pub susp fnc call(): int { return await self.pull(); }
+                end
+                pub susp fnc main(): void {
+                  val Channel<int> ch = Channel.new<int>(1);
+                  let Future<int> reader = task {
+                    val h = new Holder(susp || : int -> { return readch ch; });
+                    return await h.call();
+                  };
+                  let mut int i = 0;
+                  while i < 20 { rt cooperate; i = i + 1; }
+                  reader.cancel();
+                  stdio.stdout.write(await Future.settle(reader));
+                  writech ch, 7;
+                  i = 0;
+                  while i < 20 { rt cooperate; i = i + 1; }
+                  stdio.stdout.write(try readch ch);
+                }
+                """));
+    }
+
+    /** `for await` reads any object whose next() suspends and returns a step with item: Option<T>. */
+    @Test
+    void forAwaitReadsAnObjectWithASuspendingNext() throws Exception {
+        assertEquals("12|Some(3)", LinkedGuest.run("import module stream from \"atto.std/stream\";\n" + """
+                pub susp fnc main(): void {
+                  val Channel<int> ch = Channel.new<int>(4);
+                  writech ch, 1; writech ch, 2; writech ch, 3;
+                  val s = stream.from_ch(ch);
+                  for await const v of s { stdio.stdout.write(v); if v == 2; do break; fi }
+                  stdio.stdout.write("|");
+                  val step = await s.next();
+                  stdio.stdout.write(step.item);
+                }
+                """));
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> LinkedGuest.run("""
+                define pub class Words as
+                  pub constructor() { return; }
+                  pub susp fnc next(): int { return 1; }
+                end
+                pub susp fnc main(): void {
+                  val w = new Words();
+                  for await const v of w { stdio.stdout.write(v); }
+                }
+                """));
+        assertTrue(refused.getMessage().contains("needs next() to return a step with a field item: Option<T>"),
+                refused.getMessage());
+    }
+
+    /** An imported function that takes a susp fnc is checked like any other, type arguments included. */
+    @Test
+    void importedFunctionsMayTakeASuspendingFunction() throws Exception {
+        assertEquals("true", LinkedGuest.run("import module stream from \"atto.std/stream\";\n" + """
+                pub susp fnc main(): void {
+                  val s = stream.from_pull<int>(susp || : stream.Step<int> -> { return stream.ended<int>(); });
+                  val step = await s.next();
+                  stdio.stdout.write(step.ended);
+                }
+                """));
+    }
+
+    /** A chained call used to check `take! s` twice when the type arguments were left out. */
+    @Test
+    void aChainMayTakeAStreamWithoutTypeArguments() throws Exception {
+        assertEquals("Ok([1, 2])", LinkedGuest.run("import module stream from \"atto.std/stream\";\n" + """
+                pub susp fnc main(): void {
+                  val Channel<int> ch = Channel.new<int>(4);
+                  writech ch, 1; writech ch, 2; ch.close();
+                  val s = stream.from_ch(ch);
+                  stdio.stdout.write(await stream.take(take! s, 5).collect(5));
+                }
+                """));
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> LinkedGuest.run(
+                "import module stream from \"atto.std/stream\";\n" + """
+                pub susp fnc main(): void {
+                  val Channel<int> ch = Channel.new<int>(4);
+                  val s = stream.from_ch(ch);
+                  stdio.stdout.write(await stream.take(take! s, 5).collect(5));
+                  stdio.stdout.write(await stream.take(take! s, 5).collect(5));
+                }
+                """));
+        assertTrue(refused.getMessage().contains("E_MOVED"), refused.getMessage());
+    }
+
+    @Test
+    void theOldBuiltInNamesSayWhereTheyWent() {
+        for (String old : new String[] {"Stream.from_ch(ch)", "Stream.merge([ch])", "Stream.zip(ch, ch)"}) {
+            RuntimeException refused = assertThrows(RuntimeException.class, () -> LinkedGuest.run("""
+                    pub susp fnc main(): void {
+                      val Channel<int> ch = Channel.new<int>(1);
+                      val s = %s;
+                    }
+                    """.formatted(old)));
+            assertTrue(refused.getMessage().contains("import module stream from \"atto.std/stream\""),
+                    refused.getMessage());
+        }
+    }
 }

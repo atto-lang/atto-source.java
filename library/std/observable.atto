@@ -29,23 +29,29 @@ import module timer from "atto.std/timer";
 
 define module observable as
   define pub class Observation<T> as
-    // Owns the state. `cancel` ends it; otherwise it waits for a signal until the
-    // due time, and gives None if that passes first. 0 means no due time.
-    let (susp fnc(bool, int) => Option<Result<Option<T>, Option<Error>>>) drive;
-    pub constructor(rebind (susp fnc(bool, int) => Option<Result<Option<T>, Option<Error>>>) drive) {
+    // Owns the state. `cancel` ends it; otherwise it gives the next signal, or
+    // None for a late step together with its again_ns. The due time and the bell
+    // are those of a stream's pull.
+    let (susp fnc(bool, int, Option<Channel<int>>) => (int, Option<Result<Option<T>, Option<Error>>>)) drive;
+    pub constructor(rebind (susp fnc(bool, int, Option<Channel<int>>) => (int, Option<Result<Option<T>, Option<Error>>>)) drive) {
       self.drive = take! drive;
     }
     pub susp fnc next_signal(): Result<Option<T>, Option<Error>> {
-      val signal = await self.drive(false, 0);
+      val (again_ns, signal) = await self.drive(false, 0, None);
       return signal.unwrap();
     }
     // None if `due_ns`, on the clock of process.monotonic_ns(), passes first.
     pub susp fnc next_signal_until(int due_ns): Option<Result<Option<T>, Option<Error>>> {
-      return await self.drive(false, due_ns);
+      val (again_ns, signal) = await self.drive(false, due_ns, None);
+      return signal;
+    }
+    // For operators: hand on what the reader asked for.
+    pub susp fnc next_signal_for(int due_ns, Option<Channel<int>> bell): (int, Option<Result<Option<T>, Option<Error>>>) {
+      return await self.drive(false, due_ns, bell);
     }
     // Stop receiving. Safe to repeat. Never affects other subscribers.
     pub susp fnc cancel(): void {
-      val last = await self.drive(true, 0);
+      val last = await self.drive(true, 0, None);
       return;
     }
   end
@@ -53,11 +59,11 @@ define module observable as
   // The values as a Stream. It ends on complete or cancel, and next() fails with
   // the source's error.
   pub fnc values<T: Sendable>(rebind Observation<T> source): stream.Stream<T> {
-    return new stream.Stream<T>(susp |int due_ns| : stream.Step<T> -> {
-      val signal = await source.next_signal_until(due_ns);
+    return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
+      val (again_ns, signal) = await source.next_signal_for(due_ns, bell);
       match signal over
         on Some(given) -> { return value_step<T>(take! given); }
-        on None -> { return stream.late<T>(); }
+        on None -> { return stream.late_until<T>(again_ns); }
       end
     });
   }
@@ -84,14 +90,14 @@ define module observable as
     // 0 open, 1 complete, 2 cancelled, 3 failed
     let mut int state = 0;
     let mut string reason = "";
-    return new Observation<T>(susp |bool cancel, int due_ns| : Option<Result<Option<T>, Option<Error>>> -> {
-      if state != 0; do return Some(final_signal<T>(state, reason)); fi
+    return new Observation<T>(susp |bool cancel, int due_ns, Option<Channel<int>> bell| : (int, Option<Result<Option<T>, Option<Error>>>) -> {
+      if state != 0; do return (0, Some(final_signal<T>(state, reason))); fi
       if cancel; do set state <- 2; else
         try {
-          val step = await source.next_until(due_ns);
-          if step.late; do return None; fi
+          val step = await source.next_for(due_ns, bell);
+          if step.late; do return (step.again_ns, None); fi
           match step.item over
-            on Some(v) -> { return Some(Ok(Some(take! v))); }
+            on Some(v) -> { return (0, Some(Ok(Some(take! v)))); }
             on None -> { set state <- 1; }
           end
         } catch (e) {
@@ -100,7 +106,7 @@ define module observable as
         }
       fi
       stop();
-      return Some(final_signal<T>(state, reason));
+      return (0, Some(final_signal<T>(state, reason)));
     });
   }
 
@@ -135,11 +141,11 @@ define module observable as
   }
 
   fnc map_items<T: Sendable, U: Sendable>(rebind stream.Stream<T> items, Sendable<fnc(T) -> U> f): stream.Stream<U> {
-    return new stream.Stream<U>(susp |int due_ns| : stream.Step<U> -> {
-      val step = await items.next_until(due_ns);
+    return new stream.Stream<U>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<U> -> {
+      val step = await items.next_for(due_ns, bell);
       match step.item over
         on Some(v) -> { return stream.yielded<U>(f(v)); }
-        on None -> { return if step.late then stream.late<U>() else stream.ended<U>() fi; }
+        on None -> { return stream.no_item<U>(step.late, step.again_ns); }
       end
     });
   }
@@ -153,12 +159,12 @@ define module observable as
   }
 
   fnc filter_items<T: Sendable>(rebind stream.Stream<T> items, Sendable<fnc(T) -> bool> keep): stream.Stream<T> {
-    return new stream.Stream<T>(susp |int due_ns| : stream.Step<T> -> {
+    return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
       while true {
-        val step = await items.next_until(due_ns);
+        val step = await items.next_for(due_ns, bell);
         match step.item over
           on Some(v) -> { if keep(v); do return stream.yielded<T>(take! v); fi }
-          on None -> { return if step.late then stream.late<T>() else stream.ended<T>() fi; }
+          on None -> { return stream.no_item<T>(step.late, step.again_ns); }
         end
       }
     });
@@ -234,8 +240,8 @@ define module observable as
 
   fnc feed_items<T: Sendable>(Channel<T> values, Channel<Error> failure): stream.Stream<T> {
     val items = stream.from_ch<T>(values);
-    return new stream.Stream<T>(susp |int due_ns| : stream.Step<T> -> {
-      val step = await items.next_until(due_ns);
+    return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
+      val step = await items.next_for(due_ns, bell);
       if step.ended; do
         match (try readch failure) over
           on Some(cause) -> { throw! cause; }

@@ -304,8 +304,9 @@ final class ActorHotUpgradeTest {
                     .admits_queued(message -> !message.startsWith("legacy:"))
                     .on_rejected(mail -> rejected.add(mail.value())));
             assertThrows(ActorRuntime.ActorMessageClosedException.class, () -> ref.send("legacy:3"));
-            queued.countDown();
+            // Complete the message first: once its turn ends, the actor takes the next one from its queue.
             held.get().completeFromRuntime("done");
+            queued.countDown();
             ActorUpgrade.Result result = upgrade.get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, result.outcome());
             assertEquals(0, result.rejectedMail());

@@ -11,13 +11,22 @@
 //   val odd = stream.filter<int>(stream.from_ch<int>(ch), |int n| -> Integer.rem(n, 2) == 1);
 //   val sum = await stream.take<int>(take! odd, 3).fold<int>(0, |int a, int n| -> a + n);
 //
-// Several readers of one channel share its items; this is not a broadcast.
+// `for await` reads a Stream too. After a `break` the Stream is still there and
+// goes on with the next item:
+//
+//   for await (const n of odd) { stdio.stdout.write(n); }
+//
+// Several readers of one channel share its items; this is not a broadcast. A
+// next() that is cancelled takes nothing from the channel.
 //
 // Known limits:
 // - Atto cannot withdraw a sleep. A channel stream that is asked to give up at a
 //   due time leaves at most one sleep behind, which ends by itself.
 // - A callback that throws fails that next(). The next call continues with the
-//   following item. fold and collect stop at the first failure.
+//   following item. fold, collect and `for await` stop at the first failure.
+// - zip and zip_all pass a failure on by message, as a new Error.
+// - merge can only wait for several streams at once if each of them answers a
+//   bell, see Stream. Every stream made here does, except one from from_pull.
 define module stream as
   // One pull: an item, the end, or neither because the due time came first.
   // `ended` is separate from the item, so an item may itself be None.
@@ -25,35 +34,49 @@ define module stream as
     pub let bool ended;
     pub let bool late;
     pub let Option<T> item;
-    pub constructor(bool ended, bool late, rebind Option<T> item) {
+    // With `late`: when to ask again even if nothing rings, or 0 for never.
+    pub let int again_ns;
+    pub constructor(bool ended, bool late, rebind Option<T> item, int again_ns) {
       self.ended = ended;
       self.late = late;
       self.item = take! item;
+      self.again_ns = again_ns;
     }
   end
 
   define pub class Stream<T> as
-    let (susp fnc(int) => Step<T>) pull;
-    // `pull` gives the next step. Its argument is a due time on the clock of
-    // process.monotonic_ns(), or 0 for none. When that passes first, `pull` gives
-    // late() and keeps its place. Once it has ended, it must stay ended.
-    // See from_pull for a source that has no use for due times.
-    pub constructor(rebind (susp fnc(int) => Step<T>) pull) {
+    let (susp fnc(int, Option<Channel<int>>) => Step<T>) pull;
+    // `pull` gives the next step. Once it has ended, it must stay ended. Its
+    // arguments are a due time and a bell:
+    // - Without a bell it waits for an item, but not past the due time on the
+    //   clock of process.monotonic_ns(). 0 means no due time. When that passes
+    //   first it gives late() and keeps its place.
+    // - With a bell it must not wait, and the due time is 0. If nothing is ready
+    //   it gives late() at once, and writes to the bell later, or names a time in
+    //   `again_ns`. Whoever finds a ring in the bell or finds it closed stops
+    //   waiting on its behalf, and puts the ring back.
+    // See from_pull for a source that has no use for either.
+    pub constructor(rebind (susp fnc(int, Option<Channel<int>>) => Step<T>) pull) {
       self.pull = take! pull;
     }
     pub susp fnc next(): Step<T> {
-      return await self.pull(0);
+      return await self.pull(0, None);
     }
     pub susp fnc next_until(int due_ns): Step<T> {
-      return await self.pull(due_ns);
+      return await self.pull(due_ns, None);
+    }
+    // For operators: hand on what the reader asked for.
+    pub susp fnc next_for(int due_ns, Option<Channel<int>> bell): Step<T> {
+      return await self.pull(due_ns, bell);
     }
     // Every item left, or Err if there are more than `max_items`. One extra item
     // is read to find out, and is dropped. Never returns a shortened list as Ok.
     pub susp fnc collect(int max_items): Result<Array<T>, Error> {
+      need_count(max_items, "collect");
       let mut Array<T> items = new Array<T>();
       let mut int left = max_items;
       while true {
-        val step = await self.pull(0);
+        val step = await self.pull(0, None);
         match step.item over
           on Some(v) -> {
             if left <= 0; do return Err(new Error("E_COLLECT_LIMIT: the stream has more items")); fi
@@ -68,7 +91,7 @@ define module stream as
     pub susp fnc fold<A>(rebind A initial, (fnc(A, T) => A) f): A {
       let mut A acc = take! initial;
       while true {
-        val step = await self.pull(0);
+        val step = await self.pull(0, None);
         match step.item over
           on Some(v) -> { set acc = f(acc, v); }
           on None -> { return acc; }
@@ -78,25 +101,41 @@ define module stream as
   end
 
   pub fnc yielded<T>(rebind T value): Step<T> {
-    return new Step<T>(false, false, Some(take! value));
+    return new Step<T>(false, false, Some(take! value), 0);
   }
 
   pub fnc ended<T>(): Step<T> {
-    return new Step<T>(true, false, None);
+    return new Step<T>(true, false, None, 0);
   }
 
   pub fnc late<T>(): Step<T> {
-    return new Step<T>(false, true, None);
+    return new Step<T>(false, true, None, 0);
   }
 
-  // `step` if it has no item: the end, or a due time that came first.
-  fnc no_item<T>(bool was_late): Step<T> {
-    return new Step<T>(!was_late, was_late, None);
+  // late(), and worth asking again at `again_ns`.
+  pub fnc late_until<T>(int again_ns): Step<T> {
+    return new Step<T>(false, true, None, again_ns);
   }
 
-  // A source that ignores due times: whoever asks with one waits for the item.
+  // A step without an item, for a stream of another type: the end, or late.
+  pub fnc no_item<T>(bool was_late, int again_ns): Step<T> {
+    return new Step<T>(!was_late, was_late, None, again_ns);
+  }
+
+  fnc need_count(int count, string operation): void {
+    if count < 0; do throw! new Error("E_STREAM_COUNT: " + operation + " requires a nonnegative int"); fi
+    return;
+  }
+
+  // The earlier of two times, where 0 means never.
+  pub fnc earlier(int a_ns, int b_ns): int {
+    if a_ns == 0 || b_ns != 0 && b_ns < a_ns; do return b_ns; fi
+    return a_ns;
+  }
+
+  // A source that ignores due times and bells: whoever asks waits for the item.
   pub fnc from_pull<T: Sendable>(rebind (susp fnc() => Step<T>) pull): Stream<T> {
-    return new Stream<T>(susp |int due_ns| : Step<T> -> await pull());
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> await pull());
   }
 
   // Wakes a pull that waits for a channel once its due time has passed.
@@ -149,15 +188,55 @@ define module stream as
     return due_ns != 0 && process.monotonic_ns() >= due_ns;
   }
 
+  // Waits for an item of `ch` until `bell` rings or is closed. What it got, if
+  // anything, goes to `held`.
+  fnc fetch<T: Sendable>(Channel<T> ch, Channel<Option<T>> held, Channel<int> bell): Future<int> {
+    return task {
+      let mut Option<T> got = None;
+      try {
+        set got = await select<Option<T>> {
+          when readch ch: T v -> Some(take! v),
+          when readch bell: int ring -> None
+        };
+      } catch (e) {
+        // One of them was closed: the source ended, or the reader stopped waiting.
+      }
+      val kept = try writech held, take! got;
+      // Never waits: a ring that nobody has read yet wakes the reader as well.
+      val rung = try writech bell, 1;
+      return 0;
+    };
+  }
+
   // Read a borrowed channel until it is closed and drained. Never closes it.
   pub fnc from_ch<T: Sendable>(Channel<T> ch): Stream<T> {
     let mut Alarm alarm = new Alarm();
-    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+    // The result of a fetch() that is under way. It is read before the channel,
+    // so items keep their order.
+    val Channel<Option<T>> held = Channel.new<Option<T>>(1);
+    let mut bool fetching = false;
+    let mut Array<Future<int>> fetches = new Array<Future<int>>();
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
+      if fetching; do
+        val fetched = readch held;
+        set fetching <- false;
+        set fetches = new Array<Future<int>>();
+        if fetched.is_some(); do return new Step<T>(false, false, take! fetched, 0); fi
+      fi
       try {
         while true {
-          if due_ns == 0; do return yielded<T>(readch ch); fi
+          if due_ns == 0 && bell.is_none(); do return yielded<T>(readch ch); fi
           val waiting = try readch ch;
-          if waiting.is_some(); do return new Step<T>(false, false, take! waiting); fi
+          if waiting.is_some(); do return new Step<T>(false, false, take! waiting, 0); fi
+          match bell over
+            on Some(ring_here) -> {
+              val Future<int> fetch_one = fetch<T>(ch, held, ring_here);
+              fetches.add(take! fetch_one);
+              set fetching <- true;
+              return late<T>();
+            }
+            on None -> { }
+          end
           if is_due(due_ns); do return late<T>(); fi
           if alarm.needs(due_ns); do
             val Future<int> sleeping = ring_later(due_ns, alarm.rings);
@@ -167,7 +246,7 @@ define module stream as
             when readch ch: T v -> Some(take! v),
             when readch alarm.rings: int ring -> None
           };
-          if item.is_some(); do return new Step<T>(false, false, take! item); fi
+          if item.is_some(); do return new Step<T>(false, false, take! item, 0); fi
           alarm.rang();
         }
       } catch (e) { return ended<T>(); }
@@ -175,23 +254,23 @@ define module stream as
   }
 
   pub fnc map<T: Sendable, U: Sendable>(rebind Stream<T> source, rebind (fnc(T) => U) f): Stream<U> {
-    return new Stream<U>(susp |int due_ns| : Step<U> -> {
-      val step = await source.next_until(due_ns);
+    return new Stream<U>(susp |int due_ns, Option<Channel<int>> bell| : Step<U> -> {
+      val step = await source.next_for(due_ns, bell);
       match step.item over
         on Some(v) -> { return yielded<U>(f(v)); }
-        on None -> { return no_item<U>(step.late); }
+        on None -> { return no_item<U>(step.late, step.again_ns); }
       end
     });
   }
 
   // Items for which `keep` returns true.
   pub fnc filter<T: Sendable>(rebind Stream<T> source, rebind (fnc(T) => bool) keep): Stream<T> {
-    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
       while true {
-        val step = await source.next_until(due_ns);
+        val step = await source.next_for(due_ns, bell);
         match step.item over
           on Some(v) -> { if keep(v); do return yielded<T>(take! v); fi }
-          on None -> { return no_item<T>(step.late); }
+          on None -> { return no_item<T>(step.late, step.again_ns); }
         end
       }
     });
@@ -199,12 +278,13 @@ define module stream as
 
   // At most `count` items. Never pulls the source again once they are out.
   pub fnc take<T: Sendable>(rebind Stream<T> source, int count): Stream<T> {
+    need_count(count, "take");
     let mut int left = count;
-    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
       if left <= 0; do return ended<T>(); fi
       // Counted before the pull, so an item that fails counts too.
       set left <- left - 1;
-      val step = await source.next_until(due_ns);
+      val step = await source.next_for(due_ns, bell);
       if step.late; do set left <- left + 1; fi
       return step;
     });
@@ -212,14 +292,15 @@ define module stream as
 
   // Drop the first `count` items.
   pub fnc skip<T: Sendable>(rebind Stream<T> source, int count): Stream<T> {
+    need_count(count, "skip");
     let mut int left = count;
-    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
       while left > 0 {
-        val dropped = await source.next_until(due_ns);
+        val dropped = await source.next_for(due_ns, bell);
         if dropped.item.is_none(); do return dropped; fi
         set left <- left - 1;
       }
-      return await source.next_until(due_ns);
+      return await source.next_for(due_ns, bell);
     });
   }
 
@@ -229,96 +310,157 @@ define module stream as
     // The left item of a pair whose right one was late. A list, because a lambda
     // may take an element out of a list that it keeps, but may not give it away.
     let mut Array<A> held = new Array<A>();
-    return new Stream<(A, B)>(susp |int due_ns| : Step<(A, B)> -> {
+    return new Stream<(A, B)>(susp |int due_ns, Option<Channel<int>> bell| : Step<(A, B)> -> {
       if held.size == 0; do
-        val a_step = await left.next_until(due_ns);
+        val a_step = await left.next_for(due_ns, bell);
         match a_step.item over
           on Some(a) -> { held.add(take! a); }
-          on None -> { return no_item<(A, B)>(a_step.late); }
+          on None -> { return no_item<(A, B)>(a_step.late, a_step.again_ns); }
         end
       fi
       let mut Step<B> b_step = ended<B>();
-      let mut bool failed = true;
-      try {
-        set b_step = await right.next_until(due_ns);
-        set failed <- false;
-      } finally {
-        if failed; do val dropped = held.pop(); fi
-      }
+      // A cancelled pull does not get to `catch`: `right` then still has its item,
+      // so the left one must wait for it.
+      try { set b_step = await right.next_for(due_ns, bell); }
+      catch (e) { val dropped = held.pop(); throw! new Error(e.message); }
       match b_step.item over
         on Some(b) -> { return yielded<(A, B)>((held.pop().unwrap(), take! b)); }
-        on None -> { return no_item<(A, B)>(b_step.late); }
+        on None -> { return no_item<(A, B)>(b_step.late, b_step.again_ns); }
       end
     });
   }
 
   // Every item of the stream `f` returns, one inner stream at a time, in order.
   pub fnc flat_map<T: Sendable, U: Sendable>(rebind Stream<T> source, rebind (fnc(T) => Stream<U>) f): Stream<U> {
-    let mut Stream<U> inner = new Stream<U>(susp |int due_ns| : Step<U> -> ended<U>());
-    return new Stream<U>(susp |int due_ns| : Step<U> -> {
+    let mut Stream<U> inner = new Stream<U>(susp |int due_ns, Option<Channel<int>> bell| : Step<U> -> ended<U>());
+    return new Stream<U>(susp |int due_ns, Option<Channel<int>> bell| : Step<U> -> {
       while true {
-        val step = await inner.next_until(due_ns);
+        val step = await inner.next_for(due_ns, bell);
         if !step.ended; do return step; fi
-        val outer = await source.next_until(due_ns);
+        val outer = await source.next_for(due_ns, bell);
         match outer.item over
           on Some(v) -> { set inner = f(v); }
-          on None -> { return no_item<U>(outer.late); }
+          on None -> { return no_item<U>(outer.late, outer.again_ns); }
         end
       }
     });
   }
 
-  // Items from either channel as they arrive. Order within a channel is kept,
-  // and the stream ends when both are closed and drained. It reads an item only
-  // when one is asked for, and looks first at the channel that did not deliver
-  // last. It takes channels, because two streams cannot wait at the same time:
-  // to merge streams, let a task write each one to a channel.
-  pub fnc merge<T: Sendable>(Channel<T> left, Channel<T> right): Stream<T> {
+  // One row per round: the next item of every source, in the order of `sources`.
+  // Ends with the shortest source. Nothing is taken from the sources after the
+  // one that ended. For two streams of different types, see zip.
+  pub fnc zip_all<T: Sendable>(rebind Array<Stream<T>> sources): Stream<Array<T>> {
+    if sources.size == 0; do throw! new Error("E_STREAM_COUNT: zip_all requires a nonempty list of streams"); fi
+    // The row so far. It survives a late step and a cancelled next().
+    let mut Array<T> row = new Array<T>();
+    let mut bool finished = false;
+    return new Stream<Array<T>>(susp |int due_ns, Option<Channel<int>> bell| : Step<Array<T>> -> {
+      while !finished && row.size < sources.size {
+        val int at = row.size;
+        let mut Step<T> step = ended<T>();
+        try { set step = await sources[at].next_for(due_ns, bell); }
+        catch (e) { set row = new Array<T>(); throw! new Error(e.message); }
+        match step.item over
+          on Some(v) -> { row.add(take! v); }
+          on None -> {
+            if step.late; do return late_until<Array<T>>(step.again_ns); fi
+            set finished <- true;
+            set row = new Array<T>();
+          }
+        end
+      }
+      if finished; do return ended<Array<T>>(); fi
+      // A lambda may not give away a list that it keeps, only take elements out of
+      // it, last one first. So turn the row around twice.
+      let mut Array<T> back = new Array<T>();
+      while row.size > 0 { back.add(row.pop().unwrap()); }
+      let mut Array<T> full = new Array<T>();
+      while back.size > 0 { full.add(back.pop().unwrap()); }
+      return yielded<Array<T>>(take! full);
+    });
+  }
+
+  // Which sources of a merge have ended.
+  define class Ended as
+    pub let mut int live;
+    let mut Array<bool> gone;
+    constructor(int count) {
+      self.live = count;
+      self.gone = new Array<bool>();
+      for (let int at = 0; at < count; set at <- at + 1) { self.gone.add(false); }
+    }
+    pub fnc has(int at): bool { return self.gone[at]; }
+    pub fnc add(mut self)(int at): void {
+      let mut Array<bool> next = new Array<bool>();
+      for (let int i = 0; i < self.gone.size; set i <- i + 1) { next.add(i == at || self.gone[i]); }
+      self.gone = take! next;
+      self.live = self.live - 1;
+      return;
+    }
+  end
+
+  // Items of every source as they arrive, until all of them have ended. Order
+  // within a source is kept. Each next() looks first at the source after the one
+  // that delivered last, so a busy source cannot hold up the others. Nothing is
+  // read ahead while items are ready. While all sources are idle, one item of
+  // each may already be taken; a later next() delivers it.
+  pub fnc merge<T: Sendable>(rebind Array<Stream<T>> sources): Stream<T> {
+    if sources.size == 0; do throw! new Error("E_STREAM_COUNT: merge requires a nonempty list of streams"); fi
+    val int count = sources.size;
     let mut Alarm alarm = new Alarm();
-    let mut bool left_first = true;
-    let mut bool left_over = false;
-    let mut bool right_over = false;
-    return new Stream<T>(susp |int due_ns| : Step<T> -> {
-      while true {
-        for (let int look = 0; look < 2; set look <- look + 1) {
-          val bool at_left = left_first == (look == 0);
-          if at_left && !left_over || !at_left && !right_over; do
-            try {
-              val Channel<T> looked = if at_left then left else right fi;
-              val Option<T> waiting = try readch looked;
-              if waiting.is_some(); do
-                set left_first <- !at_left;
-                return new Step<T>(false, false, take! waiting);
-              fi
-            } catch (e) {
-              // Closed, and nothing is left in it.
-              if at_left; do set left_over <- true; else set right_over <- true; fi
-            }
+    let mut Ended ends = new Ended(count);
+    let mut int first = 0;
+    return new Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : Step<T> -> {
+      // A source that is ready needs no bell. 1 is a due time long past.
+      for (let int look = 0; look < count; set look <- look + 1) {
+        val int at = Integer.rem(first + look, count);
+        if !ends.has(at); do
+          val step = await sources[at].next_for(1, None);
+          if step.ended; do
+            ends.add(at);
+          elif !step.late; do
+            set first <- at + 1;
+            return step;
           fi
-        }
-        if left_over && right_over; do return ended<T>(); fi
-        if is_due(due_ns); do return late<T>(); fi
-        if alarm.needs(due_ns); do
-          val Future<int> sleeping = ring_later(due_ns, alarm.rings);
-          alarm.keep(due_ns, take! sleeping);
         fi
-        // A channel that is over would fail the select, so read the other twice.
-        val Channel<T> one = if left_over then right else left fi;
-        val Channel<T> other = if right_over then left else right fi;
+      }
+      while ends.live > 0 {
+        // Inside another merge, its bell serves all of these sources as well.
+        val bool own = bell.is_none();
+        if own && is_due(due_ns); do return late<T>(); fi
+        val Channel<int> rings = bell.unwrap_or(Channel.new<int>(1));
+        let mut int again_ns = if own then due_ns else 0 fi;
         try {
-          val (who, item) = await select<(int, Option<T>)> {
-            when readch one: T v -> (0, Some(take! v)),
-            when readch other: T v -> (1, Some(take! v)),
-            when readch alarm.rings: int ring -> (2, None)
-          };
-          if who == 2; do alarm.rang(); else
-            set left_first <- who == 1;
-            return new Step<T>(false, false, take! item);
+          for (let int look = 0; look < count; set look <- look + 1) {
+            val int at = Integer.rem(first + look, count);
+            if !ends.has(at); do
+              val step = await sources[at].next_for(0, Some(rings));
+              if step.ended; do
+                ends.add(at);
+              elif step.late; do
+                set again_ns <- earlier(again_ns, step.again_ns);
+              else
+                set first <- at + 1;
+                return step;
+              fi
+            fi
+          }
+          if ends.live == 0; do return ended<T>(); fi
+          if !own; do return late_until<T>(again_ns); fi
+          if alarm.needs(again_ns); do
+            val Future<int> sleeping = ring_later(again_ns, alarm.rings);
+            alarm.keep(again_ns, take! sleeping);
           fi
-        } catch (e) {
-          // A channel was closed while this waited for it. Look again.
+          val bool rang = await select<bool> {
+            when readch rings: int ring -> false,
+            when readch alarm.rings: int ring -> true
+          };
+          if rang; do alarm.rang(); fi
+        } finally {
+          if own; do rings.close(); fi
         }
       }
+      return ended<T>();
     });
   }
 end

@@ -34,7 +34,8 @@ define module timer as
     val int period_ns = positive(period.nanos);
     let mut int tick_ns = due_in(period_ns);
     let mut int count = 0;
-    return new stream.Stream<int>(susp |int due_ns| : stream.Step<int> -> {
+    return new stream.Stream<int>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<int> -> {
+      if bell.is_some() && process.monotonic_ns() < tick_ns; do return stream.late_until<int>(tick_ns); fi
       if due_ns != 0 && due_ns < tick_ns; do
         await wake_at(due_ns);
         return stream.late<int>();
@@ -70,12 +71,22 @@ define module timer as
     let mut Array<T> held = new Array<T>();
     let mut int quiet_until = 0;
     let mut bool finished = false;
-    return new stream.Stream<T>(susp |int due_ns| : stream.Step<T> -> {
+    return new stream.Stream<T>(susp |int due_ns, Option<Channel<int>> bell| : stream.Step<T> -> {
       while !finished {
         // Whichever comes first. With nothing held, only the caller's due time counts.
         val bool ours = held.size > 0 && (due_ns == 0 || quiet_until <= due_ns);
-        val step = await source.next_until(if ours then quiet_until else due_ns fi);
-        if step.late && ours; do return stream.yielded<T>(held.pop().unwrap()); fi
+        let mut stream.Step<T> step = stream.ended<T>();
+        if ours && bell.is_none(); do
+          set step = await source.next_until(quiet_until);
+        else
+          set step = await source.next_for(due_ns, bell);
+        fi
+        if step.late && ours && process.monotonic_ns() >= quiet_until; do
+          return stream.yielded<T>(held.pop().unwrap());
+        fi
+        if step.late && held.size > 0; do
+          return stream.late_until<T>(stream.earlier(quiet_until, step.again_ns));
+        fi
         if step.late; do return step; fi
         match step.item over
           on Some(v) -> {

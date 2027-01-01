@@ -7015,7 +7015,7 @@ public final class OresEvalRootNode extends RootNode {
                         });
             }
             if (value instanceof OresObject object) {
-                Ast.MethodDecl iterator = findMethod(object.klass,
+                Ast.MethodDecl iterator = object.owner.findMethod(object.klass,
                         CallableSelector.instance("Symbol.asyncIterator", 0));
                 if (iterator != null) {
                     object.owner.requireClassMemberVisible(iterator.visibility(),
@@ -7077,6 +7077,15 @@ public final class OresEvalRootNode extends RootNode {
         private void runAsyncForOf(SourceTask task, Object value, Env env,
                 List<Ast.Stmt> body, java.util.function.BiConsumer<Env, Object> bind,
                 SourceFlowCont continuation) {
+            if (value instanceof OresObject object
+                    && object.owner.findMethod(
+                            object.klass, CallableSelector.instance("Symbol.asyncIterator", 0)) == null
+                    && object.owner.findMethod(object.klass, CallableSelector.instance("next", 0)) != null) {
+                Env pull = new Env(env);
+                pull.define(Ast.ForAwaitPull.SOURCE, value, Ast.BindingKind.CONST);
+                runPulledForOf(task, pull, env, body, bind, continuation);
+                return;
+            }
             dev.oreslang.runtime.AsyncPull<?> generator = sourceAsyncGenerator(value, env);
             SourceOwnedClose closer = new SourceOwnedClose(
                     (java.util.function.Supplier<OresFuture<Void>>) generator::closeAsync);
@@ -7088,6 +7097,49 @@ public final class OresEvalRootNode extends RootNode {
                         owner.disarmSourceCleanup(registered);
                         continuation.accept(owner, flow);
                     });
+        }
+
+        /**
+         * One round of `for await` over an object that is pulled with `next()`. There is
+         * nothing to close: a `break` leaves the object as it is, and a cancelled
+         * task cancels the call of `next()` like any other.
+         */
+        private void runPulledForOf(SourceTask task, Env pull, Env env, List<Ast.Stmt> body,
+                java.util.function.BiConsumer<Env, Object> bind, SourceFlowCont continuation) {
+            evalSuspendableExpr(task, Ast.ForAwaitPull.STEP, pull, (t, step, failure) -> {
+                if (failure != null) {
+                    continuation.accept(t, SourceFlow.throwing(failure));
+                    return;
+                }
+                Env iteration = new Env(env);
+                try {
+                    Env read = new Env(env);
+                    read.define(Ast.ForAwaitPull.SOURCE, step, Ast.BindingKind.CONST);
+                    if (!(eval(Ast.ForAwaitPull.ITEM, read) instanceof OptionValue item)) {
+                        throw new IllegalArgumentException("for await needs next() to return a step with an item: Option<T>");
+                    }
+                    if (!item.present()) {
+                        continuation.accept(t, SourceFlow.normal());
+                        return;
+                    }
+                    bind.accept(iteration, item.value());
+                } catch (RuntimeException | Error invalid) {
+                    continuation.accept(t, SourceFlow.throwing(invalid));
+                    return;
+                }
+                runBlock(t, body, iteration, (t2, flow) -> {
+                    if (flow.kind() == SourceFlowKind.BREAK) {
+                        continuation.accept(t2, SourceFlow.normal());
+                    } else if (flow.kind() == SourceFlowKind.RETURN || flow.kind() == SourceFlowKind.THROW) {
+                        continuation.accept(t2, flow);
+                    } else {
+                        t2.scheduleLoopContinuation(env, (resumed, ignored, stopped) -> {
+                            if (stopped != null) continuation.accept(resumed, SourceFlow.throwing(stopped));
+                            else runPulledForOf(resumed, pull, env, body, bind, continuation);
+                        });
+                    }
+                });
+            });
         }
 
         private void finishSourceIterable(SourceTask task, SourceOwnedClose closer,
@@ -10018,6 +10070,11 @@ public final class OresEvalRootNode extends RootNode {
                                             continuation.accept(t2, null, failure3);
                                             return;
                                         }
+                                        // A suspending function in a field is called like one in a local.
+                                        if (callerOwnsCall(invocation.target())) {
+                                            completeSendableInvocation(t2, invocation, env, continuation);
+                                            return;
+                                        }
                                         completeOwnedSourceInvocation(
                                                 t2, invocation, declaredFuture, env, continuation, tail,
                                                 ownedSink);
@@ -10054,8 +10111,7 @@ public final class OresEvalRootNode extends RootNode {
                                     }
                                     Invocation invocation =
                                             invokableInvocation(invokable, values);
-                                    if (invokable instanceof TailCallable shared && shared.sendable()
-                                            && !shared.declaredFuture() && !ActorRuntime.inActorExecution()) {
+                                    if (callerOwnsCall(invokable)) {
                                         completeSendableInvocation(t2, invocation, env, continuation);
                                         return;
                                     }
@@ -10097,6 +10153,12 @@ public final class OresEvalRootNode extends RootNode {
             if (!(result instanceof OresFuture<?> future)) return;
             TaskHandle<?> returned = SourceTaskHandles.lookup(future);
             if (returned != null && returned.startedHereSince(beforeCall)) owner.accept((TaskHandle<Object>) returned);
+        }
+
+        /** Whether the caller of this function value owns the task that the call starts. */
+        private static boolean callerOwnsCall(Object target) {
+            return target instanceof TailCallable callable && callable.sendable()
+                    && !callable.declaredFuture() && !ActorRuntime.inActorExecution();
         }
 
         /**
@@ -14146,8 +14208,6 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("SelectPlan")) return new SelectPlanFactory(this, false);
                 if (name.name().equals("DynamicSelectPlan")) return new SelectPlanFactory(this, true);
                 if (name.name().equals("Future")) return FutureFactory.INSTANCE;
-                if (name.name().equals("Stream") && findClass("Stream") == null
-                        && !modules.containsKey("Stream")) return StreamFactory.INSTANCE;
                 if (name.name().equals("BooleanOps") && !modules.containsKey("BooleanOps")) {
                     return BooleanOpsNamespace.INSTANCE;
                 }
@@ -16832,62 +16892,10 @@ public final class OresEvalRootNode extends RootNode {
                     default -> throw new IllegalArgumentException("unknown Iterator member " + name);
                 };
             }
-            if (receiver instanceof dev.oreslang.runtime.ChannelStream<?> stream) {
-                return switch (name) {
-                    case "async_iter" -> (Invokable) args -> {
-                        requireZero(args, "Stream.async_iter");
-                        return stream.iterate(streamScheduler("Stream.async_iter", stream));
-                    };
-                    case "map" -> (Invokable) args -> stream.with(
-                            new dev.oreslang.runtime.StreamPipeline.Map(streamCallback(args, 0, 1, "Stream.map")));
-                    case "filter" -> (Invokable) args -> stream.with(
-                            new dev.oreslang.runtime.StreamPipeline.Filter(streamCallback(args, 0, 1, "Stream.filter")));
-                    case "flat_map" -> (Invokable) args -> stream.with(
-                            new dev.oreslang.runtime.StreamPipeline.FlatMap(streamCallback(args, 0, 1, "Stream.flat_map")));
-                    case "take" -> (Invokable) args -> stream.with(
-                            new dev.oreslang.runtime.StreamPipeline.Take(streamCount(args, "Stream.take")));
-                    case "skip" -> (Invokable) args -> stream.with(
-                            new dev.oreslang.runtime.StreamPipeline.Skip(streamCount(args, "Stream.skip")));
-                    case "fold" -> (Invokable) args -> {
-                        dev.oreslang.runtime.StreamPipeline.Callback callback = streamCallback(args, 1, 2, "Stream.fold");
-                        return ownedTerminal(stream.fold(terminalScheduler("Stream.fold"), args.getFirst(), callback));
-                    };
-                    case "collect" -> (Invokable) args -> {
-                        long limit = streamCount(args, "Stream.collect");
-                        return ownedTerminal(stream.collect(terminalScheduler("Stream.collect"), limit,
-                                items -> new ResultValue(true, nativeAttoListLiteral(items)),
-                                exceeded -> new ResultValue(false, new TrapError("CollectLimitExceeded",
-                                        "E_COLLECT_LIMIT: Stream.collect found more than " + exceeded + " items"))));
-                    };
-                    default -> throw new IllegalArgumentException("unknown Stream member " + name);
-                };
-            }
-            if (receiver instanceof StreamFactory) {
-                return switch (name) {
-                    case "from_ch" -> (Invokable) args -> {
-                        requireOne(args, "Stream.from_ch");
-                        return new dev.oreslang.runtime.ChannelStream<>(requireChannel(args.getFirst(), "Stream.from_ch"));
-                    };
-                    case "merge" -> (Invokable) args -> {
-                        requireOne(args, "Stream.merge");
-                        return dev.oreslang.runtime.ChannelStream.merge(
-                                requireStreams(asSequence(args.getFirst()), "Stream.merge"));
-                    };
-                    case "zip" -> (Invokable) args -> dev.oreslang.runtime.ChannelStream.zip(
-                            requireStreams(args, "Stream.zip"), TupleList::new);
-                    default -> throw new IllegalArgumentException("unknown Stream member " + name);
-                };
-            }
             if (receiver instanceof dev.oreslang.runtime.AsyncPull<?> generator) {
                 return switch (name) {
                     case "next" -> (Invokable) args -> {
                         requireZero(args, "AsyncIterator.next");
-                        java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> owner =
-                                OWNED_CALLEE_SINK.get();
-                        // `await it.next()` owns the pipeline's pull task.
-                        if (owner != null && generator instanceof dev.oreslang.runtime.StreamPipeline pipeline) {
-                            return pipeline.nextStep(owner);
-                        }
                         return generator.nextStep();
                     };
                     case "close" -> (Invokable) args -> { requireZero(args, "AsyncIterator.close"); return generator.closeAsync(); };
@@ -17303,64 +17311,6 @@ public final class OresEvalRootNode extends RootNode {
             // The checked leaf is returned intact, even when its runtime
             // representation happens to be another OptionValue.
             return current;
-        }
-
-        private OresScheduler terminalScheduler(String operation) {
-            if (ActorRuntime.inActorExecution()) {
-                throw new IllegalStateException(operation + " is not yet admitted inside actor turns");
-            }
-            OresScheduler current = OresScheduler.current();
-            return current != null ? current : context.vm().rootScheduler();
-        }
-
-        /** A bare channel iterator starts no task, so actors may still use it. */
-        private OresScheduler streamScheduler(String operation, dev.oreslang.runtime.ChannelStream<?> stream) {
-            return stream.needsScheduler() ? terminalScheduler(operation + " with operators") : null;
-        }
-
-        private static List<dev.oreslang.runtime.ChannelStream<?>> requireStreams(List<?> values, String operation) {
-            ArrayList<dev.oreslang.runtime.ChannelStream<?>> streams = new ArrayList<>(values.size());
-            for (Object value : values) {
-                if (!(value instanceof dev.oreslang.runtime.ChannelStream<?> stream)) {
-                    throw new IllegalArgumentException(operation + " requires Stream values");
-                }
-                streams.add(stream);
-            }
-            return streams;
-        }
-
-        private static long streamCount(List<Object> args, String operation) {
-            requireOne(args, operation);
-            if (!(args.getFirst() instanceof Long count) || count < 0) {
-                throw new IllegalArgumentException(operation + " requires a nonnegative int; got " + args.getFirst());
-            }
-            return count;
-        }
-
-        /** Source tasks a callback starts are owned by the pull that ran it. */
-        private dev.oreslang.runtime.StreamPipeline.Callback streamCallback(
-                List<Object> args, int index, int arity, String operation) {
-            if (args.size() != index + 1 || !(args.get(index) instanceof Invokable callback)) {
-                throw new IllegalArgumentException(operation + " requires a " + arity + "-argument callable");
-            }
-            return (owned, values) -> {
-                java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previous =
-                        OWNED_CALLEE_SINK.get();
-                OWNED_CALLEE_SINK.set(owned);
-                try {
-                    return invoke(invokableInvocation(callback, values));
-                } finally {
-                    if (previous == null) OWNED_CALLEE_SINK.remove();
-                    else OWNED_CALLEE_SINK.set(previous);
-                }
-            };
-        }
-
-        private OresFuture<Object> ownedTerminal(dev.oreslang.runtime.TaskHandle<Object> terminal) {
-            java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> owner = OWNED_CALLEE_SINK.get();
-            if (owner != null) owner.accept(terminal);
-            dev.oreslang.runtime.SourceOrchestration.cancelWithCurrentTask(terminal, "stream consumer cancelled");
-            return terminal.result();
         }
 
         private Object optionMember(OptionValue option, String name) {
@@ -18917,7 +18867,6 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("Array") || name.equals("List")) return value instanceof List<?>;
             if (name.equals("Generator") || name.equals("Iterator")) return value instanceof GeneratorRuntime.Generator<?>;
             if (name.equals("AsyncGenerator") || name.equals("AsyncIterator")) return value instanceof dev.oreslang.runtime.AsyncPull<?>;
-            if (name.equals("Stream") && findClass("Stream") == null) return value instanceof dev.oreslang.runtime.ChannelStream<?>;
             if (name.equals("IteratorResult")) return value instanceof GeneratorRuntime.Step<?>;
             if (name.equals("HttpRequest")) return value instanceof NativeHttp.HttpRequestView;
             if (name.equals("HttpResponse")) return value instanceof HttpResponseDraft;
@@ -18978,7 +18927,6 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof ActorRuntime.ActorOutputStream<?>) return "ActorOutputStream";
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
             if (value instanceof dev.oreslang.runtime.AsyncPull<?>) return "AsyncIterator";
-            if (value instanceof dev.oreslang.runtime.ChannelStream<?>) return "Stream";
             if (value instanceof GeneratorRuntime.Step<?>) return "IteratorResult";
             if (value instanceof OutboundHttpRequest.Response) return "HttpClientResponse";
             if (value instanceof OutboundHttpRequest.Body) return "HttpClientBody";
@@ -21007,7 +20955,6 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     private enum FutureFactory { INSTANCE }
-    private enum StreamFactory { INSTANCE }
     /**
      * Set only while a std.async owning child (map_limit / parallel_limit)
      * synchronously invokes its worker. A source function task started during

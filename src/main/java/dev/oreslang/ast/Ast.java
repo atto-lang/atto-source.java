@@ -2653,6 +2653,19 @@ public final class Ast {
      * The std.await value-pipeline stage reuses ordinary await semantics.
      * Preserve the compiler-owned spelling for lexical namespace validation.
      */
+    /**
+     * What `for await (x of source)` asks an object without `[Symbol.asyncIterator]()` for
+     * before each round. The loop ends when the step has no item.
+     */
+    public static final class ForAwaitPull {
+        /** Names the source, and then the step; no program can spell it. */
+        public static final String SOURCE = "for await source";
+        public static final Expr STEP = new AwaitExpr(new CallExpr(
+                new MemberExpr(new NameExpr(SOURCE), "next"), List.of(), false, List.of(), CallOrigin.DIRECT));
+        public static final Expr ITEM = new MemberExpr(new NameExpr(SOURCE), "item");
+        private ForAwaitPull() { }
+    }
+
     public record AwaitExpr(Expr expression, boolean coreAdapter) implements Expr {
         public AwaitExpr {
             java.util.Objects.requireNonNull(expression, "await expression");

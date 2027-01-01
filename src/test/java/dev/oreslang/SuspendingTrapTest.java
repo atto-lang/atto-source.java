@@ -120,14 +120,10 @@ final class SuspendingTrapTest {
     @ParameterizedTest @ValueSource(strings = {"susp gen*", "async gen*", "async generator", "susp generator"})
     void everySuspendingGeneratorSpellingIsOneProtocol(String head) throws Exception {
         String kind = head.endsWith("generator") ? head + " fnc" : head;
-        assertEquals("Ok([1, 1, 2, 2])", run("""
+        assertEquals("11", run("""
                 %s twice(int x): AsyncIterator<int> { yield x; yield x; }
                 pub susp fnc main(): void {
-                  val Channel<int> ch = Channel.new<int>(4);
-                  writech ch, 1;
-                  writech ch, 2;
-                  ch.close();
-                  stdio.stdout.write(await Stream.from_ch(ch).flat_map(twice).collect(10));
+                  for await const v of twice(1) { stdio.stdout.write(v); }
                 }
                 """.formatted(kind)));
     }

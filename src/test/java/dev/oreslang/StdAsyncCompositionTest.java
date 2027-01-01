@@ -719,9 +719,7 @@ final class StdAsyncCompositionTest {
                 "stdio.stdout.write(apply(" + lambda + ", 1));",
                 "stdio.stdout.write([1].map(" + lambda + "));",
                 "const Option<int> o = Some(1); stdio.stdout.write(o.map(" + lambda + "));",
-                "let Future<int> f = task { return 1; }; stdio.stdout.write(await f.map(" + lambda + "));",
-                "val Channel<int> c = Channel.new<int>(1);"
-                        + " stdio.stdout.write(await Stream.from_ch(c).map(" + lambda + ").collect(1));"}) {
+                "let Future<int> f = task { return 1; }; stdio.stdout.write(await f.map(" + lambda + "));"}) {
             assertRejectedBeforeRunning("E_EFFECT", """
                     fnc apply(fnc(int) => int f, int x): int { return f(x); }
                     pub susp fnc main(): void { stdio.stdout.write("RAN"); %s }

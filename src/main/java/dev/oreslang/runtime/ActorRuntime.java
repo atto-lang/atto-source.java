@@ -162,6 +162,23 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * A dispatcher may keep only a weak reference to the Future it returned, as
+     * {@link OresFuture#fromCallback} does, and the runtime's callers only add a
+     * callback to it. Unless someone holds the Future, a garbage collection before
+     * it settles loses that callback, and the caller waits for good.
+     */
+    private static ControlDispatcher holdingUntilSettled(ControlDispatcher dispatcher) {
+        Set<OresFuture<Void>> unsettled = ConcurrentHashMap.newKeySet();
+        return turn -> {
+            OresFuture<Void> dispatch = dispatcher.execute(turn);
+            if (dispatch == null || dispatch.isDone()) return dispatch;
+            unsettled.add(dispatch);
+            dispatch.whenCompleteRuntime((ignored, failure) -> unsettled.remove(dispatch));
+            return dispatch;
+        };
+    }
+
+    /**
      * Host-injected VM-owned executor for potentially blocking physical child
      * STOP work. Submission must be bounded, prompt, and must not run the task
      * inline or on the zero-thread CONTROL coordinator. Rejection throws.
@@ -1548,7 +1565,7 @@ public final class ActorRuntime implements AutoCloseable {
         this.topologyReceipt = receipt;
         this.virtualActorFences = new VirtualActorRuntimeGenerationFence(dispatcherConfig.maxActors());
         this.turnExecutor = Objects.requireNonNull(turnExecutor);
-        this.controlDispatcher = Objects.requireNonNull(controlDispatcher);
+        this.controlDispatcher = holdingUntilSettled(Objects.requireNonNull(controlDispatcher));
         this.virtualActorTerminalControl = new VirtualActorTerminalControl(
                 dispatcherConfig.maxActors(), this.controlDispatcher, this.virtualActorFences);
         this.physicalStopDispatcher = physicalStopDispatcher;
