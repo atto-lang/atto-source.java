@@ -189,7 +189,7 @@ final class AttoCheckedI64ProfileTest {
     void canonicalIntQuotientTruncatesAndExplicitFloatDivisionRemainsIeee() throws Exception {
         String signed = """
                 fnc quotient(int numerator, int denominator): int {
-                    return numerator / denominator;
+                    return Integer.div_trunc(numerator, denominator);
                 }
                 pub fnc main(): int { return quotient(-5, 2); }
                 """;
@@ -220,7 +220,7 @@ final class AttoCheckedI64ProfileTest {
         }
         String overflowText = """
                 fnc quotient_after_increment(int numerator, int denominator): int {
-                    return (numerator + 1) / denominator;
+                    return Integer.div_trunc(numerator + 1, denominator);
                 }
                 pub fnc main(): int {
                     return quotient_after_increment(9223372036854775807, 0);
@@ -253,7 +253,7 @@ final class AttoCheckedI64ProfileTest {
             else if (b == 0) zero++;
             else overflow++;
             String id = a + " / " + b;
-            String guest = "fnc calculate(int a,int b):int {return a/b;}\n"
+            String guest = "fnc calculate(int a,int b):int {return Integer.div_trunc(a, b);}\n"
                     + "pub fnc main():int {return calculate(" + boundaryLiteral(a)
                     + "," + boundaryLiteral(b) + ");}\n";
             cases.add(DynamicTest.dynamicTest(id, () -> {

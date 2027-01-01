@@ -21,11 +21,11 @@ final class SourceTaskCleanupHardeningTest {
     void resumedNestedBlockRunsDefersInLifoOrderAndFinallyOnlyOnce()
             throws Exception {
         String output = run("""
-                async fnc tick(): int {
+                fnc tick(): Future<int> { return task {
                   rt cooperate;
                   return 17;
-                }
-                async fnc compute(): int {
+                }; }
+                fnc compute(): Future<int> { return task {
                   let mut int counter = 0;
                   try {
                     defer stdio.stdout.write("1");
@@ -37,7 +37,7 @@ final class SourceTaskCleanupHardeningTest {
                     stdio.stdout.write("F");
                   }
                   return counter;
-                }
+                }; }
                 pub fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
@@ -141,12 +141,12 @@ final class SourceTaskCleanupHardeningTest {
                   val Dog dog = animal as Dog;
                   return;
                 }
-                async fnc compute(): int {
+                fnc compute(): Future<int> { return task {
                   rt cooperate;
                   defer bad_cleanup();
                   val Array<int> missing = new Array<int>();
                   return missing.get(0);
-                }
+                }; }
                 pub fnc main(): void {
                   val int impossible = await compute();
                   stdio.stdout.write(impossible);
@@ -191,13 +191,13 @@ final class SourceTaskCleanupHardeningTest {
                   val int impossible = %s;
                   return;
                 }
-                async fnc compute(): int {
+                fnc compute(): Future<int> { return task {
                   rt cooperate;
                   defer fatal_cleanup();
                   val Animal animal = new Cat();
                   val Dog cast = animal as Dog;
                   return 0;
-                }
+                }; }
                 pub fnc main(): void {
                   val int impossible = await compute();
                   stdio.stdout.write(impossible);

@@ -34,14 +34,14 @@ final class AttoLruTileAdmissionTest {
 
                   pub constructor(int tileWidth) {
                     self.width = tileWidth;
-                    let int tileCount = (65 + tileWidth - 1) / tileWidth;
+                    let int tileCount = Integer.div_trunc(65 + tileWidth - 1, tileWidth);
                     for (let i = 0; i < tileCount * tileWidth * 3; i++) {
                       self.cells.add(0);
                     }
                   }
 
                   offset(int slot, int field) -> int {
-                    let int tile = slot / self.width;
+                    let int tile = Integer.div_trunc(slot, self.width);
                     let int lane = slot - tile * self.width;
                     return tile * (self.width * 3) + field * self.width + lane;
                   }

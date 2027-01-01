@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ImplicitLoopBorrowBudgetTest {
     @Test void unannotatedAwaitAndTransitiveCallsCannotHideSourceTaskEffects() {
         String base = """
-                async fnc one(): int { return 1; }
+                fnc one(): Future<int> { return task { return 1; }; }
                 fnc hidden(): int { return await one(); }
                 fnc transit(): int { return hidden(); }
                 fnc read(borrow struct{value: int} data, int n): int { return data.value + n; }

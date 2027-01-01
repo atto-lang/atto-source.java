@@ -1,0 +1,12 @@
+pub fnc main() -> int {
+  val scalars = new Array<int>();
+  scalars.add(0);
+  scalars.add(1114111);
+  val text = String.from_codepoints(scalars).unwrap();
+  val snapshot = text.codepoints();
+  if snapshot.get(0) != 0 || snapshot.get(1) != 1114111 do return 1; fi
+  scalars.add(55296);
+  if !String.from_codepoints(borrow! scalars).is_err() do return 2; fi
+  if scalars.size != 3 || scalars.get(2) != 55296 do return 3; fi
+  return 42;
+}

@@ -73,12 +73,12 @@ final class AttoActorCanaryGuestTest {
     /** Counts double. */
     private static final String V2 = counter("", "", "mail.value + mail.value", "total");
     private static final String V2_CRASHES_ON_7 =
-            counter("", "", "mail.value + mail.value", "total + 0 / (mail.value - 7)");
+            counter("", "", "mail.value + mail.value", "total + Integer.div_trunc(0, mail.value - 7)");
     private static final String V3_UNHEALTHY = counter("", "", "mail.value", "0 - total");
     private static final String V4_NEW_FIELD = counter("    let int bonus: 1000", "", "mail.value",
             "total + self.handle_state(critical-read |s| -> s.bonus)");
     private static final String V1_SLOW = counter("", BUSY_LOOP, "1", "total");
-    private static final String V1_SLOW_CRASH = counter("", BUSY_LOOP, "1", "total / i");
+    private static final String V1_SLOW_CRASH = counter("", BUSY_LOOP, "1", "Integer.div_trunc(total, i)");
 
     private static CanaryPolicy policy(long minSamples, long maxTicks, long maxFailures,
                                        Predicate<AttoActorCohortV1.Member> healthy, Integer... steps) {

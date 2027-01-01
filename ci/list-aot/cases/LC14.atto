@@ -1,0 +1,6 @@
+// Candidate only; not compiler executed.
+pub fnc main(): int {
+  val List<int> xs = [1];
+  val List<int> result = [0, x for x in xs];
+  return 42;
+}

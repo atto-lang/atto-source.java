@@ -284,6 +284,88 @@ final class SourceActorHotUpgradeGuestTest {
         }
     }
 
+    /** A message class that holds another class, in the unit that both actor versions import. */
+    private static final String PAYMENTS = """
+            define pub class Money as
+              pub val int amount;
+              pub val int scale;
+            end
+
+            define enum Method { Card { digits: int }, Cash }
+
+            define pub class Pair<T> as
+              pub val T first;
+              pub val T second;
+            end
+
+            define pub class Payment as
+              pub val int id;
+              pub val Money price;
+              pub val Method paid_by;
+              pub val Pair<int> range;
+              pub val Option<Payment> refund;
+            end
+            """;
+
+    private static String cashier(String payments, String body) {
+        return """
+                import class Payment from './%s';
+                define serial actor Counter as
+                  let int count = 5;
+                  receive(ActorMail<Payment> mail): void {
+                    %s
+                    return;
+                  }
+                end
+                pub routine main(): void { return; }
+                """.formatted(payments, body);
+    }
+
+    /**
+     * atto-cbc21 HU18: every type name is unchanged, but the new code would read a
+     * queued Payment as another shape. HU19: comments, method bodies and an equal
+     * copy of the types do not stand in the way.
+     */
+    @Test
+    void messageTypesAreComparedByDefinitionNotByName() throws Exception {
+        record Case(String payments, boolean admitted) { }
+        for (Case each : new Case[]{
+                new Case("// A comment.\n" + PAYMENTS, true),
+                new Case(PAYMENTS.replace("pub val int scale;", "pub val int cents;"), false),
+                new Case(PAYMENTS.replace("pub val int scale;", "pub val String scale;"), false),
+                new Case(PAYMENTS.replace("pub val int scale;", "pub let int scale;"), false),
+                new Case(PAYMENTS.replace("  pub val int scale;\n", ""), false),
+                new Case(PAYMENTS.replace("digits: int", "digits: String"), false),
+                new Case(PAYMENTS.replace(", Cash }", ", Cash, Voucher }"), false),
+                new Case(PAYMENTS.replace("pub val T second;", "pub val Option<T> second;"), false),
+                new Case(PAYMENTS.replace("Pair<int> range", "Pair<bool> range"), false),
+                new Case(PAYMENTS.replace("Option<Payment> refund", "Option<Money> refund"), false)}) {
+            assertNotEquals(PAYMENTS, each.payments());
+            Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+            ActorRuntime.ActorRef<Object> spawned = null;
+            try {
+                context.eval(Source.newBuilder(OresLanguage.ID, PAYMENTS, "payments-v1.atto").buildLiteral());
+                context.eval(Source.newBuilder(OresLanguage.ID, each.payments(), "payments-v2.atto").buildLiteral());
+                Linked linked = link(context, cashier("payments-v1.atto", ""), cashier("payments-v2.atto", "val int unused = 1;"));
+                ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                        ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+                spawned = ref;
+                ref.ready().get(10, TimeUnit.SECONDS);
+                if (each.admitted()) {
+                    assertEquals(ActorUpgrade.Outcome.COMMITTED,
+                            ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())).get(10, TimeUnit.SECONDS).outcome());
+                } else {
+                    var refusal = assertThrows(IllegalArgumentException.class,
+                            () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())), each.payments());
+                    assertTrue(refusal.getMessage().contains("message ABI"), refusal::getMessage);
+                    assertTrue(ref.isAlive());
+                }
+            } finally {
+                shutDown(context, spawned);
+            }
+        }
+    }
+
     /** The same field in the spec's sealed form (atto-spec chapter 05); adds 100 per message. */
     private static final String SEALED = """
             define serial actor Counter as
@@ -337,6 +419,46 @@ final class SourceActorHotUpgradeGuestTest {
             } finally {
                 shutDown(context, spawned);
             }
+        }
+    }
+
+    /** atto-cbc21 HU19: reordered fields, a comment and a new method body leave every field where its name says. */
+    @Test
+    void reorderedStateFieldsAreCarriedByName() throws Exception {
+        String v1 = """
+                define serial actor Counter as
+                  state {
+                    let int count: 5
+                    let int bonus: 1000
+                  }
+                  receive(ActorMail<int> mail): void {
+                    self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
+                    self.send(self.handle_state(critical-read |s| -> s.count * 10000 + s.bonus));
+                    return;
+                  }
+                end
+                pub routine main(): void { return; }
+                """;
+        String v2 = "// Fields in another order.\n" + v1.replace("    let int count: 5\n    let int bonus: 1000",
+                "    let int bonus: 1\n    let int count: 2").replace("s.count + mail.value", "s.count + mail.value * 2");
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).build();
+        ActorRuntime.ActorRef<Object> spawned = null;
+        try {
+            Linked linked = link(context, v1, v2);
+            assertEquals("atto.actor.state.v1|Counter|0:bonus:int:mut|1:count:int:mut|",
+                    linked.v2().upgradeIdentity("Counter").stateDescriptor());
+            ActorRuntime.ActorRef<Object> ref = linked.runtime().actors().spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), linked.v1(), "Counter");
+            spawned = ref;
+            ref.ready().get(10, TimeUnit.SECONDS);
+            ref.send(1L);
+            assertEquals(61000L, nextOutput(ref), "v1: count 5 + 1, bonus 1000");
+            assertEquals(ActorUpgrade.Outcome.COMMITTED,
+                    ref.upgrade(ActorUpgrade.sourceCheckpoint(linked.v2())).get(10, TimeUnit.SECONDS).outcome());
+            ref.send(1L);
+            assertEquals(81000L, nextOutput(ref), "v2: count 6 + 2, bonus still 1000");
+        } finally {
+            shutDown(context, spawned);
         }
     }
 

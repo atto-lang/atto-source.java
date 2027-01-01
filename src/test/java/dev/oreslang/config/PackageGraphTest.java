@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Runs the shared cases of atto-spec conformance/package-dependencies-v1.json
  * (copied unchanged from 28c49c9fc6e1747328ee598f09dc59751d966e7e) against the real graph.
  * The explicit profile preserves every original case still present in the
- * current spec and adds the canonical package naming cases. Future registry,
- * ranges, named sources and override cases await their own implementation.
+ * current spec and adds the canonical package naming, range and override cases. Future
+ * registry and named source cases await their own implementation.
  */
 final class PackageGraphTest {
     private static final Set<String> GRAPH_PROFILE = Set.of(
@@ -44,7 +44,13 @@ final class PackageGraphTest {
             "lock-other-root", "lock-entry-missing", "lock-other-version", "lock-unused-entry",
             "lock-registry-not-vendored", "lock-deps-differ", "lock-vendor-leaves-root", "locked-package-with-path",
             "lock-digest", "lock-wrong-identity", "dependency-lock-ignored", "name-with-hyphens",
-            "name-with-slashes", "name-one-part", "name-four-parts");
+            "name-with-slashes", "name-one-part", "name-four-parts", "app-caret", "app-caret-exact-low", "app-tilde", "app-pair",
+            "app-caret-zero-minor", "app-caret-too-new", "app-caret-next-major", "app-tilde-next-minor",
+            "app-pair-limit", "app-caret-zero-minor-limit", "app-caret-zero-patch-limit", "pkg-range",
+            "cli-range", "cli-exact", "app-star", "app-latest",
+            "app-two-numbers", "app-x", "app-pair-reversed", "app-dependency-has-range",
+            "override", "override-missing", "disagree", "disagree-with-override",
+            "override-range", "override-unused", "override-in-pkg");
     private static final Set<String> IMPORT_PROFILE = Set.of(
             "exact", "dotted", "dotted-unique-last-component", "dotted-ambiguous-last-component",
             "plain-never-matches-last-component", "default", "subpath", "missing-subpath",
@@ -98,9 +104,12 @@ final class PackageGraphTest {
                 .append(wanted instanceof String version ? quoted(version) : "{ " + String.join(", ",
                         map(wanted).entrySet().stream().map(e -> e.getKey() + " = " + quoted(e.getValue())).toList()) + " }")
                 .append('\n'));
-        toml.append("\n[namespaces]\n");
-        map(found.get("namespaces")).forEach((name, path) ->
-                toml.append(quoted(name)).append(" = ").append(quoted(path)).append('\n'));
+        return toml.append("\n[namespaces]\n").append(strings(map(found.get("namespaces")))).toString();
+    }
+
+    private static String strings(Map<String, Object> table) {
+        StringBuilder toml = new StringBuilder();
+        table.forEach((name, value) -> toml.append(quoted(name)).append(" = ").append(quoted(value)).append('\n'));
         return toml.toString();
     }
 
@@ -110,7 +119,7 @@ final class PackageGraphTest {
     }
 
     private static PackageGraph load(Path app) throws IOException {
-        return PackageGraph.load(OresProjectConfig.load(app.resolve(OresProjectConfig.ATTO_MANIFEST_NAME), Map.of()));
+        return PackageGraph.load(OresProjectConfig.load(app.resolve(OresProjectConfig.manifestIn(app).orElseThrow()), Map.of()));
     }
 
     private static String lock(Path app, Map<String, Object> lock) throws IOException {
@@ -139,7 +148,11 @@ final class PackageGraphTest {
                 DynamicTest.dynamicTest(c.get("id").toString(), () -> {
                     Path base = temp.toRealPath().resolve("case" + next++);
                     for (var each : map(c.get("packages")).entrySet()) {
-                        write(base.resolve(each.getKey()).resolve(".atto.pkg.toml"), manifest(map(each.getValue())));
+                        boolean root = each.getKey().equals("app");
+                        String file = root ? c.getOrDefault("manifest", ".atto.pkg.toml").toString() : ".atto.pkg.toml";
+                        String overrides = root && c.get("overrides") != null
+                                ? "\n[overrides]\n" + strings(map(c.get("overrides"))) : "";
+                        write(base.resolve(each.getKey()).resolve(file), manifest(map(each.getValue())) + overrides);
                         write(base.resolve(each.getKey()).resolve("src/http.atto"),
                                 "use namespace http;\npub fnc one(): int { return 1; }\n");
                     }
@@ -219,6 +232,61 @@ final class PackageGraphTest {
         var order = new ArrayList<>(names);
         order.addAll(List.of("@acme.net.client", "@acme.net.app"));
         assertEquals(order, load(app).order());
+    }
+
+    @Test
+    void programManifestsOwnTheirFolder() throws IOException {
+        Path base = temp.toRealPath().resolve("programs");
+        write(base.resolve("lib/.atto.pkg.toml"), "[package]\nname = \"@acme.bar.lib\"\nversion = \"1.0.0\"\n");
+        for (String file : List.of(".atto.toml", ".atto.app.toml", ".atto.cli.toml", ".atto.daemon.toml")) {
+            Path folder = base.resolve(file.substring(1));
+            write(folder.resolve(file), "[package]\nname = \"@acme.bar.app\"\nversion = \"1.0.0\"\n"
+                    + "[dependencies]\n\"@acme.bar.lib\" = { path = \"../lib\" }\n[entrypoints]\nmain = \"src/main.atto\"\n");
+            write(folder.resolve("src/main.atto"), "");
+            var config = OresProjectConfig.discover(folder.resolve("src/main.atto"), Map.of());
+            assertEquals(folder.resolve(file), config.manifestPath().orElseThrow());
+            assertEquals(folder.resolve("src/main.atto"), config.mainEntrypoint().orElseThrow());
+            assertEquals(List.of("@acme.bar.lib", "@acme.bar.app"), PackageGraph.load(config).order());
+            // A relative import may not reach a program that lives below another package.
+            Path outer = base.resolve("outer-" + folder.getFileName());
+            write(outer.resolve(".atto.pkg.toml"), "[package]\nname = \"outer\"\n");
+            write(outer.resolve("inner").resolve(file), "[package]\nname = \"inner\"\n");
+            write(outer.resolve("inner/x.atto"), "");
+            var importer = OresProjectConfig.discover(outer, Map.of());
+            assertThrows(IllegalArgumentException.class,
+                    () -> importer.resolveImport(outer.resolve("main.atto"), "./inner/x.atto"));
+            // Programs cannot be dependencies.
+            write(outer.resolve(".atto.pkg.toml"), "[package]\nname = \"outer\"\nversion = \"1.0.0\"\n"
+                    + "[dependencies]\ninner = { path = \"inner\" }\n");
+            var failure = assertThrows(IllegalArgumentException.class, () -> load(outer));
+            assertTrue(failure.getMessage().startsWith("E_PACKAGE_MISSING: "), failure.getMessage());
+        }
+    }
+
+    @Test
+    void severalManifestsInOneFolder() throws IOException {
+        Path folder = temp.toRealPath().resolve("several");
+        write(folder.resolve(".atto.toml"), "[package]\nname = \"app\"\n");
+        for (String second : List.of(".atto.app.toml", ".atto.cli.toml", OresProjectConfig.MANIFEST_NAME)) {
+            write(folder.resolve(second), "schema_version = \"1\"\n");
+            var failure = assertThrows(IllegalArgumentException.class, () -> OresProjectConfig.discover(folder, Map.of()));
+            assertTrue(failure.getMessage().contains(second), failure.getMessage());
+            Files.delete(folder.resolve(second));
+        }
+        // The library keeps the folder, as before programs had manifests.
+        write(folder.resolve(".atto.pkg.toml"), "[package]\nname = \"lib\"\n");
+        assertEquals(folder.resolve(".atto.pkg.toml"),
+                OresProjectConfig.discover(folder, Map.of()).manifestPath().orElseThrow());
+    }
+
+    @Test
+    void kindMatchesTheFileName() throws IOException {
+        Path folder = temp.toRealPath().resolve("kind");
+        write(folder.resolve(".atto.cli.toml"), "[package]\nname = \"tool\"\nkind = \"cli\"\n");
+        assertEquals(List.of("tool"), load(folder).order());
+        write(folder.resolve(".atto.cli.toml"), "[package]\nname = \"tool\"\nkind = \"app\"\n");
+        var failure = assertThrows(IllegalArgumentException.class, () -> load(folder));
+        assertTrue(failure.getMessage().startsWith("E_PACKAGE_MANIFEST: kind/.atto.cli.toml"), failure.getMessage());
     }
 
     @Test

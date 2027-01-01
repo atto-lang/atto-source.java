@@ -7,11 +7,11 @@ define module telemetry_otlp as
   // by a collector before it acknowledges or drops a buffered batch.
   // Network policy/NET permission/cancellation are enforced by the same
   // pinned http.request runtime used by ordinary Atto services.
-  pub async fnc post_otlp_json_async(String endpoint, String json): int {
+  pub fnc post_otlp_json_async(String endpoint, String json): Future<int> { return task {
     val response = await http.request("POST", endpoint,
         [("Content-Type", "application/json")], json);
     val int status = response.status;
     await response.close();
     return status;
-  }
+  }; }
 end

@@ -76,8 +76,9 @@ java -cp ... dev.oreslang.launcher.OresMain --event-sourced-actor-v1 bank_accoun
 ```
 
 The complete example is `src/test/resources/durable-actor/bank_account.atto`. It
-declares one `int` of state and two pure functions: `decide` turns a command
-into events or refuses it, and `apply_event` folds one event into the state.
+defines a record for the state, enums for the commands and events, and two pure
+functions: `decide` turns a command into events or refuses it, and `apply_event`
+folds one event into the state.
 
 `EventSourcedActorSourceV1` compiles it. `EventSourcedActorV1` runs it and fixes
 the order of steps:
@@ -96,8 +97,8 @@ How the state is recovered:
 
 - Every command stores the state after it, in the same transaction as its events.
   A new owner reads the last one, so there is no separate snapshot to write.
-- A stored state carries a SHA-256 of the initial state and the compiled
-  `apply_event`. If that differs from the running program, the owner ignores the
+- A stored state carries a SHA-256 of the state type, the initial state and the
+  compiled `apply_event`. If that differs from the running program, the owner ignores the
   stored state and replays every event with the new rules. Renaming a parameter of
   `apply_event` also counts as a change; that costs a replay but is safe.
 - Replay reads pages of at most 65,536 events, so a stream can be any length.
@@ -106,17 +107,37 @@ How the state is recovered:
 
 What the compiler accepts:
 
-- State, command and event are `int`, and the error is a `string`. The signatures
-  must match exactly. Other types and members, such as `receive`, are rejected.
-- Bodies can use `const`, `if`, `return`, `+ - *`, comparisons and boolean
-  operators. They cannot call anything, so they cannot have effects.
+- State, command and event can each be `int`, `bool`, `string`, or a record or enum
+  defined in the same file. Fields are `int`, `bool` or `string`. The error is a
+  `string`. The signatures must match exactly.
+- Bodies can use `const`, `if`, `match` on an enum, `return`, record and enum
+  values, field reads, `+ - *` on `int`, comparisons and boolean operators. They
+  cannot call anything, so they cannot have effects. A `match` must cover every case.
+- Other members, such as `receive`, and other declarations in the file are rejected.
 - Constant overflow is rejected with `E_CONST_OVERFLOW`. Overflow at run time
   refuses the command with `ArithmeticOverflowError`.
+
+What can change between versions of an actor:
+
+| Change | Result |
+|---|---|
+| `decide`, or the command type | No replay. A retry of an old command must still have the same case and fields |
+| `apply_event`, the state type or the initial value | The next start replays every event |
+| A new event case at the end | Allowed. It is recorded with the first command that stores an event |
+| Any other change to the event type | The actor does not start: `EVENT_TYPE_CHANGED` |
+| The actor or state field is renamed | The actor starts with an empty stream |
+
+An older version can take over again, until the newer one stores an event that the
+older one does not know. Fields are stored in order of name, so their order in the
+source does not matter.
 
 What callers need to know:
 
 - `OUTCOME_UNKNOWN` means the command may be stored. The actor stops. Ask the next
   owner with the same operation ID and the same command.
+- Build commands with `commandType().value(case, fields)`, and read a state with
+  `stateType().field(state, name)`. A command of another type is refused.
+- A command, its events and the state after it can take 1 MiB together.
 - Refusals and empty decisions are not stored, so a retry decides again and can
   get a different answer.
 - The host must authenticate the tenant and the entity, and give each owner a

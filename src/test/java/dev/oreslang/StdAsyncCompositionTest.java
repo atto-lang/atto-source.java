@@ -36,8 +36,8 @@ final class StdAsyncCompositionTest {
     @Test
     void allSettledReportsEveryInputInInputOrder() throws Exception {
         assertEquals("[Ok(1), Err(Error{message=boom}), Err(#cancelled)]", run("""
-                async fnc ok(int x): int { rt cooperate; return x; }
-                async fnc bad(int x): int { rt cooperate; throw! Error("boom"); }
+                fnc ok(int x): Future<int> { return task { rt cooperate; return x; }; }
+                fnc bad(int x): Future<int> { return task { rt cooperate; throw! Error("boom"); }; }
                 pub async fnc main(): void {
                   let Future<int> spin = task { loop { rt cooperate; } return 0; };
                   spin.cancel();
@@ -58,8 +58,8 @@ final class StdAsyncCompositionTest {
     @Test
     void allSettledNeverConvertsAPanicIntoAValue() {
         PolyglotException panic = assertThrows(PolyglotException.class, () -> run("""
-                async fnc ok(int x): int { rt cooperate; return x; }
-                async fnc bad(int x): int { rt cooperate; panic! Error("kaboom"); }
+                fnc ok(int x): Future<int> { return task { rt cooperate; return x; }; }
+                fnc bad(int x): Future<int> { return task { rt cooperate; panic! Error("kaboom"); }; }
                 pub async fnc main(): void {
                   stdio.stdout.write(await Future.all_settled([ok(1), bad(2)]));
                 }
@@ -70,8 +70,8 @@ final class StdAsyncCompositionTest {
     @Test
     void anyReturnsTheFirstSuccessAndSkipsOrdinaryFailures() throws Exception {
         assertEquals("7", run("""
-                async fnc ok(int x): int { rt cooperate; rt cooperate; return x; }
-                async fnc bad(int x): int { throw! Error("boom"); }
+                fnc ok(int x): Future<int> { return task { rt cooperate; rt cooperate; return x; }; }
+                fnc bad(int x): Future<int> { return task { throw! Error("boom"); }; }
                 pub async fnc main(): void {
                   stdio.stdout.write(await Future.any([bad(1), ok(7)]));
                 }
@@ -81,7 +81,7 @@ final class StdAsyncCompositionTest {
     @Test
     void anyFailureWhenEverythingFailsIsAnOrdinarySettleableError() throws Exception {
         String out = run("""
-                async fnc bad(int x): int { throw! Error("boom"); }
+                fnc bad(int x): Future<int> { return task { throw! Error("boom"); }; }
                 pub async fnc main(): void {
                   stdio.stdout.write(await Future.all_settled([Future.any([bad(1), bad(2)])]));
                 }
@@ -142,7 +142,7 @@ final class StdAsyncCompositionTest {
     @Test
     void mapLimitAcceptsAsyncFunctionsAndPlainLambdas() throws Exception {
         assertEquals("[2, 4, 6, 8]|[11, 12, 13]|[]", run("""
-                async fnc dbl(int x): int { rt cooperate; return x * 2; }
+                fnc dbl(int x): Future<int> { return task { rt cooperate; return x * 2; }; }
                 pub async fnc main(): void {
                   stdio.stdout.write(await Future.map_limit([1, 2, 3, 4], 2, dbl));
                   stdio.stdout.write("|");
@@ -157,7 +157,7 @@ final class StdAsyncCompositionTest {
     void mapLimitRejectsANonPositiveLimit() {
         for (String limit : new String[] {"0", "-1"}) {
             PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
-                    async fnc dbl(int x): int { return x * 2; }
+                    fnc dbl(int x): Future<int> { return task { return x * 2; }; }
                     pub async fnc main(): void {
                       stdio.stdout.write(await Future.map_limit([1], %s, dbl));
                     }
@@ -250,7 +250,7 @@ final class StdAsyncCompositionTest {
     @Test
     void parallelLimitRejectsAlreadyStartedFutures() {
         PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
-                async fnc one(): int { return 1; }
+                fnc one(): Future<int> { return task { return 1; }; }
                 pub async fnc main(): void {
                   stdio.stdout.write(await Future.parallel_limit([one()], 1));
                 }
@@ -286,18 +286,17 @@ final class StdAsyncCompositionTest {
                 """));
     }
 
-    /** atto-spec#935: `await f()` owns the async callee that call started. */
     @Test
-    void cancellingATaskCancelsTheAsyncCalleeItAwaits() throws Exception {
+    void cancellingATaskCancelsTheSuspendingCalleeItRuns() throws Exception {
         assertEquals("d#cancelled", run("""
-                async fnc spin(int x): int {
+                susp fnc spin(int x): int {
                   defer stdio.stdout.write("d");
                   loop { rt cooperate; }
                   return x;
                 }
                 pub async fnc main(): void {
                   let Future<void> parent = task {
-                    val r = await spin(1);
+                    val r = spin(1);
                     return;
                   };
                   let mut int i = 0;
@@ -315,7 +314,7 @@ final class StdAsyncCompositionTest {
     @Test
     void awaitingAStoredFutureIsUnchanged() throws Exception {
         assertEquals("7", run("""
-                async fnc slow(int x): int { rt cooperate; return x; }
+                fnc slow(int x): Future<int> { return task { rt cooperate; return x; }; }
                 pub async fnc main(): void {
                   val f = slow(7);
                   stdio.stdout.write(await f);
@@ -327,11 +326,11 @@ final class StdAsyncCompositionTest {
     @Test
     void awaitedAsyncCalleeResultIsUnchanged() throws Exception {
         assertEquals("42", run("""
-                async fnc answer(int x): int {
+                fnc answer(int x): Future<int> { return task {
                   defer rt cooperate;
                   rt cooperate;
                   return x + 1;
-                }
+                }; }
                 pub async fnc main(): void {
                   let Future<int> t = task { return await answer(41); };
                   stdio.stdout.write(await t);

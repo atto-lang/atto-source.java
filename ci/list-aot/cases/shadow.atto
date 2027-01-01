@@ -1,0 +1,6 @@
+pub fnc main(): int {
+    val List<int> xs = [2, 3];
+    val List<int> out = list! for x in xs, for x in [x, x + 1], when x > 2, -> x;
+    val List<int> expected = [3, 3, 4];
+    return if out eq expected then 42 else 1 fi;
+}

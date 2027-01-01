@@ -733,7 +733,8 @@ public final class LinkedProgramRunner {
             if (selector != null) {
                 if (packages == null) {
                     throw new IllegalArgumentException("E_PACKAGE_UNDECLARED: importing '" + selector.source()
-                            + "' needs a " + OresProjectConfig.ATTO_MANIFEST_NAME + " that lists it in [dependencies]");
+                            + "' needs a manifest, such as .atto.toml or " + OresProjectConfig.ATTO_MANIFEST_NAME
+                            + ", that lists it in [dependencies]");
                 }
                 PackageGraph.Selection selected = packages.select(owner, selector.source(), selector.namespace());
                 recordImportResolution(importResolutions, id, imported.path(), unitId(selected.file()));

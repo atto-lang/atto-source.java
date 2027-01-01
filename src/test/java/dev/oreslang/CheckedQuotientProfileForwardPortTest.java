@@ -16,8 +16,12 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(45)
 final class CheckedQuotientProfileForwardPortTest {
     private static final String CHECKED = """
-            fnc divide(int a, int b): int { return a / b; }
+            fnc divide(int a, int b): int { return Integer.div_trunc(a, b); }
             pub fnc main(): int { return 44 + divide(-7, 3); }
+            """;
+    private static final String INT_FROM_SLASH = """
+            fnc divide(int a, int b): int { return a / b; }
+            pub fnc main(): int { return divide(4, 2); }
             """;
     private static final String LEGACY = """
             pub fnc main(): float { return 7 / 2; }
@@ -33,7 +37,10 @@ final class CheckedQuotientProfileForwardPortTest {
     @Test void checkedAttoAndLegacyOresKeepSeparateQuotientTypes() throws Exception {
         assertEquals(42.0, run(CHECKED, "quotient.atto"));
         assertEquals(3.5, run(LEGACY, "quotient.ores"));
-        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(CHECKED));
+        // int / int is a double in both profiles.
+        assertEquals(3.5, run(LEGACY, "quotient.atto"));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(INT_FROM_SLASH));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheckStrictAtto(INT_FROM_SLASH));
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(CHECKED));
     }
 
@@ -47,7 +54,8 @@ final class CheckedQuotientProfileForwardPortTest {
     @Test void linkedAdmissionSelectsProfileByUnitWithoutCacheCrossContamination() {
         var compiler = new IncrementalCompiler();
         assertDoesNotThrow(() -> compiler.compile(Map.of("quotient.atto", CHECKED)));
-        assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of("quotient.ores", CHECKED)));
+        assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of("quotient.ores", INT_FROM_SLASH)));
+        assertThrows(IllegalArgumentException.class, () -> compiler.compile(Map.of("quotient.atto", INT_FROM_SLASH)));
         assertDoesNotThrow(() -> compiler.compile(Map.of("quotient.ores", LEGACY)));
         assertDoesNotThrow(() -> compiler.compile(Map.of("quotient.atto", CHECKED)));
     }
@@ -75,7 +83,7 @@ final class CheckedQuotientProfileForwardPortTest {
                 {"7", "0", "ORES_I64_DIVISION_BY_ZERO"},
                 {"-9223372036854775808", "-1", "ORES_I64_OVERFLOW"}
         }) {
-            String guest = "fnc divide(int a, int b): int { return a / b; } "
+            String guest = "fnc divide(int a, int b): int { return Integer.div_trunc(a, b); } "
                     + "pub fnc main(): int { return divide(" + failure[0] + ", " + failure[1] + "); }";
             var error = assertThrows(PolyglotException.class, () -> run(guest, "fault.atto"));
             assertTrue(error.getMessage().contains(failure[2]), error::getMessage);
@@ -107,8 +115,8 @@ final class CheckedQuotientProfileForwardPortTest {
 
     @Test void checkedNumericFaultsAreTypedOrdinaryGuestErrors() throws Exception {
         String[][] cases = {
-            {"a / b", "7", "0", "DivisionByZeroError"},
-            {"a / b", "-9223372036854775808", "-1", "ArithmeticOverflowError"},
+            {"Integer.div_trunc(a, b)", "7", "0", "DivisionByZeroError"},
+            {"Integer.div_trunc(a, b)", "-9223372036854775808", "-1", "ArithmeticOverflowError"},
             {"a + b", "9223372036854775807", "1", "ArithmeticOverflowError"},
             {"a - b", "-9223372036854775808", "1", "ArithmeticOverflowError"},
             {"a * b", "3037000500", "3037000500", "ArithmeticOverflowError"},

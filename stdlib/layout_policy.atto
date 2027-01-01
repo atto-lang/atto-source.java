@@ -12,7 +12,7 @@ define module layout_policy as
 
   fnc align_to(int value, int alignment): int {
     if value == 0; do return 0; fi
-    return ((value - 1) / alignment + 1) * alignment;
+    return (Integer.div_trunc(value - 1, alignment) + 1) * alignment;
   }
 
   // Caps are intentionally narrower than the Java host planner's.
@@ -39,7 +39,7 @@ define module layout_policy as
     if kind == 2; do
       return Ok(fields * align_to(rows * scalar_bytes, alignment));
     fi
-    val int tiles = (rows + lanes - 1) / lanes;
+    val int tiles = Integer.div_trunc(rows + lanes - 1, lanes);
     return Ok(tiles * align_to(fields * lanes * scalar_bytes, alignment));
   }
 
@@ -55,7 +55,7 @@ define module layout_policy as
     if kind == 2; do
       return Ok(field * align_to(rows * scalar_bytes, alignment) + row * scalar_bytes);
     fi
-    val int tile = row / lanes;
+    val int tile = Integer.div_trunc(row, lanes);
     val int tile_bytes = align_to(fields * lanes * scalar_bytes, alignment);
     return Ok(tile * tile_bytes + field * lanes * scalar_bytes +
               (row - tile * lanes) * scalar_bytes);

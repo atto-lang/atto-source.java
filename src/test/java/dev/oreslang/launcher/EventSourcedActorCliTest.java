@@ -1,8 +1,10 @@
 package dev.oreslang.launcher;
 
 import dev.oreslang.compiler.EventSourcedActorSourceV1;
+import dev.oreslang.runtime.persistence.EventSourcedProgramV1;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -19,7 +21,9 @@ final class EventSourcedActorCliTest {
         }
         String[] arguments = {"--event-sourced-actor-v1", source.toString(), "-o", output.toString()};
         assertEquals(0, OresMain.exitStatusForArgs(arguments));
-        assertEquals(12, EventSourcedActorSourceV1.load(output).applyEvent(5, 7));
+        EventSourcedProgramV1 bank = EventSourcedActorSourceV1.load(output);
+        assertEquals(bank.stateType().value("", Map.of("owner", "Ann", "balance", 0L, "closed", false)),
+            bank.applyEvent(bank.initialState(), bank.eventType().value("Opened", Map.of("owner", "Ann"))));
         assertNotEquals(0, OresMain.exitStatusForArgs(arguments));
     }
 }

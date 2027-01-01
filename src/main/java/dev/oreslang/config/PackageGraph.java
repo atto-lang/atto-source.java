@@ -46,8 +46,11 @@ public final class PackageGraph {
 
     private record Dependency(String path, String version) { }
 
-    private record Manifest(Path folder, String name, String version, Map<String, Dependency> dependencies,
-                            Map<String, String> namespaces, Map<String, String> exports) { }
+    private record Manifest(Path file, String name, String version, Map<String, Dependency> dependencies,
+                            Map<String, String> overrides, Map<String, String> namespaces,
+                            Map<String, String> exports) {
+        Path folder() { return file.getParent(); }
+    }
 
     /** One package of the graph. File digests are present only for locked packages. */
     public static final class Node {
@@ -90,14 +93,13 @@ public final class PackageGraph {
     /** The graph of the package that owns the entry file, or null when it has no package manifest. */
     public static PackageGraph load(OresProjectConfig root) throws IOException {
         Path manifest = root.manifestPath().orElse(null);
-        if (manifest == null || !manifest.getFileName().toString().equals(OresProjectConfig.ATTO_MANIFEST_NAME)) {
-            return null;
-        }
-        return new PackageGraph(root, manifest.getParent());
+        if (manifest == null || !OresProjectConfig.isPackageManifest(manifest)) return null;
+        return new PackageGraph(root, manifest);
     }
 
-    private PackageGraph(OresProjectConfig config, Path folder) throws IOException {
-        Manifest manifest = readManifest(folder, null);
+    private PackageGraph(OresProjectConfig config, Path file) throws IOException {
+        Path folder = file.getParent();
+        Manifest manifest = readManifest(folder, file.getFileName().toString(), null);
         Path lockFile = folder.resolve(PackageLock.FILE_NAME);
         lock = Files.exists(lockFile, LinkOption.NOFOLLOW_LINKS) ? PackageLock.read(lockFile) : null;
         if (lock != null && !lock.root().equals(manifest.name() + "@" + manifest.version())) {
@@ -107,6 +109,11 @@ public final class PackageGraph {
         root.config = config;
         if (manifest.name() != null) nodes.put(manifest.name(), root);
         link(root, null);
+        for (String name : manifest.overrides().keySet()) {
+            if (name.equals(manifest.name()) || !nodes.containsKey(name)) {
+                throw manifest(file, "[overrides] names '" + name + "', which no package uses");
+            }
+        }
         if (lock != null) {
             for (String name : lock.packages().keySet()) {
                 if (!usedLocks.contains(name)) {
@@ -146,7 +153,10 @@ public final class PackageGraph {
     /** Package names, dependencies first. */
     List<String> order() { return List.copyOf(order); }
 
-    private Node resolve(Manifest from, String name, Dependency wanted) throws IOException {
+    private Node resolve(Manifest from, String name, Dependency declared) throws IOException {
+        // The root decides for every package, so that the graph can have one version of each.
+        Dependency wanted = new Dependency(declared.path(),
+                root.manifest.overrides().getOrDefault(name, declared.version()));
         PackageLock.Entry entry = null;
         Path base = from.folder();
         String spelled = wanted.path();
@@ -155,7 +165,7 @@ public final class PackageGraph {
                 throw PackageLock.bad("is missing; '" + from.name() + "' needs " + name + "@" + wanted.version());
             }
             entry = lock.packages().get(name);
-            if (entry == null || !entry.version().equals(wanted.version())) {
+            if (entry == null || !accepts(wanted.version(), entry.version())) {
                 throw PackageLock.bad("does not have " + name + "@" + wanted.version()
                         + ", which '" + from.name() + "' needs; regenerate it");
             }
@@ -190,7 +200,7 @@ public final class PackageGraph {
                 throw PackageLock.digest("files of " + entry.id() + " differ from " + PackageLock.FILE_NAME);
             }
         }
-        Manifest manifest = readManifest(folder, name);
+        Manifest manifest = readManifest(folder, OresProjectConfig.ATTO_MANIFEST_NAME, name);
         if (!name.equals(manifest.name())) {
             throw new IllegalArgumentException("E_PACKAGE_IDENTITY: '" + from.name() + "' asks for '" + name
                     + "', but the folder holds '" + manifest.name() + "'");
@@ -204,8 +214,13 @@ public final class PackageGraph {
         return node;
     }
 
+    private static boolean accepts(String wanted, String version) {
+        VersionRange range = VersionRange.parse(wanted);
+        return range == null ? wanted.equals(version) : version != null && range.contains(version);
+    }
+
     private static void requireVersion(Manifest manifest, String version, String from) {
-        if (version != null && !version.equals(manifest.version())) {
+        if (version != null && !accepts(version, manifest.version())) {
             throw new IllegalArgumentException("E_PACKAGE_IDENTITY: '" + from + "' asks for " + manifest.name()
                     + "@" + version + ", but the folder holds version " + manifest.version());
         }
@@ -247,58 +262,77 @@ public final class PackageGraph {
         return false;
     }
 
-    private static Manifest readManifest(Path folder, String expected) throws IOException {
-        Path file = folder.resolve(OresProjectConfig.ATTO_MANIFEST_NAME);
-        if (Files.size(file) > 256 * 1024) throw manifest(folder, "is too large");
+    private static Manifest readManifest(Path folder, String fileName, String expected) throws IOException {
+        Path file = folder.resolve(fileName);
+        if (Files.size(file) > 256 * 1024) throw manifest(file, "is too large");
         TomlParseResult toml = Toml.parse(file);
-        if (toml.hasErrors()) throw manifest(folder, toml.errors().getFirst().toString());
-        String name = string(folder, toml, List.of("package", "name"));
-        String version = string(folder, toml, List.of("package", "version"));
-        if (name != null && !validName(name)) throw manifest(folder, "invalid package name '" + name + "'");
-        if (version != null && !validVersion(version)) throw manifest(folder, "invalid version '" + version + "'");
-        String kind = string(folder, toml, List.of("package", "kind"));
+        if (toml.hasErrors()) throw manifest(file, toml.errors().getFirst().toString());
+        String name = string(file, toml, List.of("package", "name"));
+        String version = string(file, toml, List.of("package", "version"));
+        if (name != null && !validName(name)) throw manifest(file, "invalid package name '" + name + "'");
+        if (version != null && !validVersion(version)) throw manifest(file, "invalid version '" + version + "'");
+        String kind = string(file, toml, List.of("package", "kind"));
+        String expectedKind = OresProjectConfig.APP_MANIFEST_NAMES.contains(fileName) ? "app"
+                : fileName.equals(".atto.cli.toml") ? "cli"
+                : fileName.equals(".atto.daemon.toml") ? "daemon" : null;
+        if (expectedKind != null && kind != null && !kind.equals(expectedKind)) {
+            throw manifest(file, "[package].kind is '" + kind + "', but this file describes a package of kind '"
+                    + expectedKind + "'");
+        }
         if (expected != null && kind != null && !kind.equals("library")) {
             throw new IllegalArgumentException("E_PACKAGE_MISSING: '" + name + "' is a package of kind '" + kind
                     + "'; only libraries can be dependencies");
         }
 
         TreeMap<String, Dependency> dependencies = new TreeMap<>();
-        TomlTable table = table(folder, toml, "dependencies");
+        TomlTable table = table(file, toml, "dependencies");
         for (String key : table.keySet()) {
             if (!validName(key) || (name != null && name.startsWith("@") && !key.startsWith("@"))) {
-                throw manifest(folder, "invalid dependency name '" + key + "'");
+                throw manifest(file, "invalid dependency name '" + key + "'");
             }
-            dependencies.put(key, dependency(folder, key, table.get(List.of(key))));
+            dependencies.put(key, dependency(file, key, table.get(List.of(key))));
         }
-        if (!dependencies.isEmpty() && name == null) throw manifest(folder, "[dependencies] needs [package].name");
+        if (!dependencies.isEmpty() && name == null) throw manifest(file, "[dependencies] needs [package].name");
+
+        TreeMap<String, String> overrides = new TreeMap<>();
+        table = table(file, toml, "overrides");
+        if (!table.isEmpty() && fileName.equals(OresProjectConfig.ATTO_MANIFEST_NAME)) {
+            throw manifest(file, "[overrides] is only for the app, CLI or daemon that is built");
+        }
+        for (String key : table.keySet()) {
+            if (!validName(key) || !(table.get(List.of(key)) instanceof String exact) || !validVersion(exact)) {
+                throw manifest(file, "override '" + key + "' needs an exact MAJOR.MINOR.PATCH version");
+            }
+            overrides.put(key, exact);
+        }
 
         LinkedHashMap<String, String> namespaces = new LinkedHashMap<>();
-        table = table(folder, toml, "namespaces");
+        table = table(file, toml, "namespaces");
         for (String key : table.keySet()) {
             if (!NAMESPACE.matcher(key).matches() || !(table.get(List.of(key)) instanceof String path)) {
-                throw manifest(folder, "invalid namespace entry '" + key + "'");
+                throw manifest(file, "invalid namespace entry '" + key + "'");
             }
             String entry = path.endsWith("/") ? path + "namespace.atto" : path;
             if (!FOLDER.matcher(entry).matches() || !entry.endsWith(".atto")
                     || List.of(entry.split("/")).stream().anyMatch(part -> part.equals(".") || part.equals(".."))) {
-                throw manifest(folder, "namespace '" + key + "' needs a package-relative .atto file");
+                throw manifest(file, "namespace '" + key + "' needs a package-relative .atto file");
             }
-            if (namespaces.containsValue(entry)) throw manifest(folder, "two namespaces name '" + entry + "'");
+            if (namespaces.containsValue(entry)) throw manifest(file, "two namespaces name '" + entry + "'");
             namespaces.put(key, entry);
         }
         LinkedHashMap<String, String> exports = new LinkedHashMap<>();
-        table = table(folder, toml, "exports");
+        table = table(file, toml, "exports");
         for (String key : table.keySet()) {
             if (!FOLDER.matcher(key).matches() || !(table.get(List.of(key)) instanceof String target)
                     || target.equals(DEFAULT) || !namespaces.containsKey(target)) {
-                throw manifest(folder, "invalid export '" + key + "'");
+                throw manifest(file, "invalid export '" + key + "'");
             }
             exports.put(key, target);
         }
-        return new Manifest(folder, name, version, dependencies, namespaces, exports);
+        return new Manifest(file, name, version, dependencies, overrides, namespaces, exports);
     }
 
-    private static Dependency dependency(Path folder, String name, Object value) {
+    private static Dependency dependency(Path file, String name, Object value) {
         String path = null;
         String version = null;
         if (value instanceof String text) {
@@ -306,42 +340,48 @@ public final class PackageGraph {
         } else if (value instanceof TomlTable table && !table.isEmpty()) {
             for (String key : table.keySet()) {
                 if (!(table.get(List.of(key)) instanceof String text) || !(key.equals("path") || key.equals("version"))) {
-                    throw manifest(folder, "dependency '" + name + "' has unsupported key '" + key + "'");
+                    throw manifest(file, "dependency '" + name + "' has unsupported key '" + key + "'");
                 }
                 if (key.equals("path")) path = text;
                 else version = text;
             }
         } else {
-            throw manifest(folder, "dependency '" + name + "' needs a version or a { path = \"...\" } table");
+            throw manifest(file, "dependency '" + name + "' needs a version or a { path = \"...\" } table");
         }
         if (path != null && !FOLDER.matcher(path).matches()) {
-            throw manifest(folder, "dependency '" + name + "' needs a relative path with '/'");
+            throw manifest(file, "dependency '" + name + "' needs a relative path with '/'");
         }
         if (version != null && !validVersion(version)) {
-            throw manifest(folder, "dependency '" + name + "' needs an exact MAJOR.MINOR.PATCH version");
+            if (!OresProjectConfig.APP_MANIFEST_NAMES.contains(file.getFileName().toString()) || path != null) {
+                throw manifest(file, "dependency '" + name + "' needs an exact MAJOR.MINOR.PATCH version");
+            }
+            if (VersionRange.parse(version) == null) {
+                throw manifest(file, "dependency '" + name + "' needs MAJOR.MINOR.PATCH, or a range such as ^1.4.2, "
+                        + "~1.4.2 or '>=1.4.2 <3.0.0'");
+            }
         }
         return new Dependency(path, version);
     }
 
-    private static TomlTable table(Path folder, TomlParseResult toml, String name) {
+    private static TomlTable table(Path file, TomlParseResult toml, String name) {
         Object value = toml.get(List.of(name));
         if (value == null) return Toml.parse("");
         if (value instanceof TomlTable table) return table;
-        throw manifest(folder, "[" + name + "] must be a table");
+        throw manifest(file, "[" + name + "] must be a table");
     }
 
-    private static String string(Path folder, TomlParseResult toml, List<String> key) {
+    private static String string(Path file, TomlParseResult toml, List<String> key) {
         if (toml.get(List.of(key.getFirst())) != null && !(toml.get(List.of(key.getFirst())) instanceof TomlTable)) {
-            throw manifest(folder, "[" + key.getFirst() + "] must be a table");
+            throw manifest(file, "[" + key.getFirst() + "] must be a table");
         }
         Object value = toml.get(key);
         if (value == null || value instanceof String) return (String) value;
-        throw manifest(folder, String.join(".", key) + " must be a string");
+        throw manifest(file, String.join(".", key) + " must be a string");
     }
 
-    private static IllegalArgumentException manifest(Path folder, String why) {
-        return new IllegalArgumentException("E_PACKAGE_MANIFEST: " + folder.getFileName() + "/"
-                + OresProjectConfig.ATTO_MANIFEST_NAME + ": " + why);
+    private static IllegalArgumentException manifest(Path file, String why) {
+        return new IllegalArgumentException("E_PACKAGE_MANIFEST: " + file.getParent().getFileName() + "/"
+                + file.getFileName() + ": " + why);
     }
 
     /** The provider of one namespace import. */
@@ -380,7 +420,7 @@ public final class PackageGraph {
                     : "publishes no namespace '" + key + "'", manifest.namespaces());
         }
         Path file = owner.config.resolveImport(
-                manifest.folder().resolve(OresProjectConfig.ATTO_MANIFEST_NAME), "./" + entry).orElse(null);
+                manifest.file(), "./" + entry).orElse(null);
         if (file == null) throw namespace(manifest, "is missing '" + entry + "'", manifest.namespaces());
         requireOneFile(manifest, key, entry, sources);
         return new Selection(owner, file);
@@ -432,8 +472,7 @@ public final class PackageGraph {
             String name = entry.getFileName().toString();
             if (Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) {
                 if (name.startsWith(".") || name.equals("test") || name.equals("tests")
-                        || Files.exists(entry.resolve(OresProjectConfig.ATTO_MANIFEST_NAME), LinkOption.NOFOLLOW_LINKS)
-                        || Files.exists(entry.resolve(OresProjectConfig.MANIFEST_NAME), LinkOption.NOFOLLOW_LINKS)) {
+                        || OresProjectConfig.startsPackage(entry)) {
                     continue;
                 }
                 collectSources(entry, prefix + name + "/", found);

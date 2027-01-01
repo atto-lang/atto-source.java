@@ -14,12 +14,18 @@
 // A nonempty final chunk is not EOF; a subsequent read reports EOF.
 
 define module io as
+  // Wrap a ring position. The caller keeps 0 <= position < 2 * limit.
+  fnc ring_index(int position, int limit): int {
+    if position >= limit do return position - limit; fi
+    return position;
+  }
+
   pub define class ReadChunk as
     pub val Array<int> bytes;
     pub val bool eof;
 
-    pub constructor(Array<int> bytes, bool eof) {
-      self.bytes = bytes;
+    pub constructor(take! Array<int> bytes, bool eof) {
+      self.bytes = take! bytes;
       self.eof = eof;
     }
   end
@@ -33,7 +39,7 @@ define module io as
       if source.size > 1048576; do
         throw! new Error("io.Cursor: source exceeds 1MiB");
       fi
-      for (let int i = 0; i < source.size; i = i + 1) {
+      for (let int i = 0; i < source.size; set i <- i + 1) {
         let int b = source.get(i);
         if b < 0 || b > 255; do
           throw! new Error("io.Cursor: invalid byte");
@@ -64,14 +70,14 @@ define module io as
       fi
       let int count = maximum;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
-      return Ok(new ReadChunk(out, false));
+      return Ok(new ReadChunk(take! out, false));
     }
 
     // Failure is atomic: an undersized source does not advance offset.
@@ -83,11 +89,11 @@ define module io as
         return Err("UnexpectedEof");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         out.add(self.data.get(self.offset + i));
       }
       self.offset = self.offset + count;
-      return Ok(out);
+      return Ok(take! out);
     }
   end
 
@@ -105,7 +111,7 @@ define module io as
       self.limit = capacity_bytes;
       // Reserve the logical capacity once; recoverable writes never grow it.
       // Array<int> is an octet model, NOT byte-compact physical storage.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.data.add(0);
       }
     }
@@ -123,7 +129,7 @@ define module io as
         return Err("InvalidWriteSize");
       fi
       // Validate all bytes before committing even a partial write.
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -138,9 +144,9 @@ define module io as
       fi
       let int count = bytes.size;
       if count > available; do
-        count = available;
+        set count <- available;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
+      for (let int i = 0; i < count; set i <- i + 1) {
         self.data.set(self.used + i, bytes.get(i));
       }
       self.used = self.used + count;
@@ -155,7 +161,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -170,10 +176,10 @@ define module io as
     // Snapshot always copies; it cannot alias mutable sink storage.
     pub snapshot(): Array<int> {
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < self.used; i = i + 1) {
+      for (let int i = 0; i < self.used; set i <- i + 1) {
         out.add(self.data.get(i));
       }
-      return out;
+      return take! out;
     }
 
     pub close(mut self): bool {
@@ -200,7 +206,7 @@ define module io as
       fi
       self.limit = capacity_bytes;
       // Allocate the ring once to keep recoverable writes allocation-free.
-      for (let int i = 0; i < capacity_bytes; i = i + 1) {
+      for (let int i = 0; i < capacity_bytes; set i <- i + 1) {
         self.slots.add(0);
       }
     }
@@ -217,7 +223,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -232,10 +238,10 @@ define module io as
       fi
       let int count = bytes.size;
       if count > space; do
-        count = space;
+        set count <- space;
       fi
-      for (let int i = 0; i < count; i = i + 1) {
-        let int index = (self.head + self.used + i) % self.limit;
+      for (let int i = 0; i < count; set i <- i + 1) {
+        val int index = ring_index(self.head + self.used + i, self.limit);
         self.slots.set(index, bytes.get(i));
       }
       self.used = self.used + count;
@@ -250,7 +256,7 @@ define module io as
       if bytes.size > 65536; do
         return Err("InvalidWriteSize");
       fi
-      for (let int i = 0; i < bytes.size; i = i + 1) {
+      for (let int i = 0; i < bytes.size; set i <- i + 1) {
         let int b = bytes.get(i);
         if b < 0 || b > 255; do
           return Err("InvalidByte");
@@ -274,15 +280,15 @@ define module io as
       fi
       let int count = maximum;
       if count > self.used; do
-        count = self.used;
+        set count <- self.used;
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+      for (let int i = 0; i < count; set i <- i + 1) {
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
-      return Ok(new ReadChunk(out, false));
+      return Ok(new ReadChunk(take! out, false));
     }
 
     // Failure is atomic: no bytes consumed when too few are available.
@@ -297,12 +303,12 @@ define module io as
         return Err("WouldBlock");
       fi
       let mut Array<int> out = new Array<int>();
-      for (let int i = 0; i < count; i = i + 1) {
-        out.add(self.slots.get((self.head + i) % self.limit));
+      for (let int i = 0; i < count; set i <- i + 1) {
+        out.add(self.slots.get(ring_index(self.head + i, self.limit)));
       }
-      self.head = (self.head + count) % self.limit;
+      self.head = ring_index(self.head + count, self.limit);
       self.used = self.used - count;
-      return Ok(out);
+      return Ok(take! out);
     }
 
     // Idempotent stream half-close; remaining bytes can still be drained.

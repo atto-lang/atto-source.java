@@ -39,8 +39,8 @@ final class AttoNegativeSemanticGateTest {
                 "b118f53e68565dcb9e6acd58deb8ee47dca67606"),
         new Case("typed-const-reassignment", "contracts/atto-scalar-v1/negative/typed-const-reassignment.atto",
                 "784ebd47a50211e6f00cb732cc74319ed1e58fac"),
-        new Case("legacy-async-modifier", "tests/formal-policy-atto/negative/legacy-async-modifier.atto",
-                "26d392c8f609a730e81b503d9495de7e29b46755"),
+        new Case("duplicate-suspension-modifier", "tests/formal-policy-atto/negative/duplicate-suspension-modifier.atto",
+                "3f20fdd81aad9e72eb843e48b2f66d18012c476c"),
         new Case("critical-suspends-modifier", "tests/formal-policy-atto/negative/critical-suspends-modifier.atto",
                 "6be781ff89f9ebc48ee5870d3401943d50b0f9db"),
         new Case("suspends-critical-modifier", "tests/formal-policy-atto/negative/suspends-critical-modifier.atto",
@@ -147,6 +147,7 @@ final class AttoNegativeSemanticGateTest {
         if (positioned.matches()) {
             String payload = positioned.group(1);
             return switch (c.id()) {
+                case "duplicate-suspension-modifier" -> payload.equals("duplicate suspension modifier: 'susp', 'suspends' and 'async' mean the same");
                 case "removed-modulo" -> payload.equals("noncanonical '%' source operator: '%' is reserved; use named integer.rem or integer.mod");
                 case "removed-caret" -> payload.equals("'^' is reserved and is not attolang source syntax; use a ^^ b or integer.bitxor(a, b)");
                 case "critical-suspends-modifier", "suspends-critical-modifier" ->
@@ -180,10 +181,8 @@ final class AttoNegativeSemanticGateTest {
                     && any(line, "immutable", "readonly", "read-only", "constant binding",
                             "const binding", "const variable")
                     && any(line, "assign", "rebind", "mutation");
-            case "legacy-async-modifier" ->
-                    wholeWord(line, "async")
-                    && any(line, "unsupported", "forbidden", "disallowed",
-                            "not allowed", "deprecated", "use suspends", "invalid modifier");
+            case "duplicate-suspension-modifier" ->
+                    line.contains("duplicate") && line.contains("suspension modifier");
             case "critical-suspends-modifier", "suspends-critical-modifier" ->
                     wholeWord(line, "critical") && wholeWord(line, "suspends")
                     && any(line, "invalid", "forbidden", "disallowed", "cannot",
@@ -223,7 +222,7 @@ final class AttoNegativeSemanticGateTest {
                 "error: double caret ^^ operator is not allowed",
                 "error: cannot assign to immutable binding x",
                 "error: cannot reassign const binding x",
-                "error: async modifier is forbidden; use suspends",
+                "error: duplicate suspension modifier: 'susp', 'suspends' and 'async' mean the same",
                 "error: invalid combination critical suspends fnc",
                 "error: suspends critical fnc is incompatible"
         };

@@ -108,4 +108,76 @@ final class FrozenSharedOwnerTest {
         assertTrue(failure.getMessage().contains("E_SHARED_MUTATION"), failure::getMessage);
     }
 
+
+    // A Shared<T> parameter without an ownership word is a read loan (atto-spec
+    // language/checked-handle-call-loans-v1.md), the same as borrow! Shared<T>.
+    private static final String READERS = TYPES + """
+            fnc read(Shared<Witness> owner): int { return owner.value; }
+            fnc twice(Shared<Witness> owner): int { return read(owner) + read(borrow! owner); }
+            fnc same(Shared<Witness> left, Shared<Witness> right): bool { return left is right; }
+            fnc retain(Shared<Witness> owner): Shared<Witness> { return share! owner; }
+            fnc store(take! Shared<Witness> owner): Holder { return new Holder(take! owner); }
+            define class Token as
+              val Shared<Witness> witness;
+              pub matches_owner(Shared<Witness> expected): bool { return self.witness is expected; }
+              pub matches_token(Token other): bool { return other.matches_owner(self.witness); }
+            end
+            """;
+
+    @Test void plainParameterReadsAndTheCallerKeepsTheOwner() throws Exception {
+        assertEquals("84 42 true", run(READERS, """
+                val Shared<Witness> owner = share! new Witness();
+                stdio.stdout.write(twice(owner));
+                stdio.stdout.write(" ");
+                stdio.stdout.write(read(borrow! owner));
+                stdio.stdout.write(" ");
+                stdio.stdout.write(same(owner, owner));
+                """));
+    }
+
+    @Test void plainParameterAcceptsAFieldOfTheReceiver() throws Exception {
+        assertEquals("true true false", run(READERS, """
+                val Shared<Witness> owner = share! new Witness();
+                val Token first = new Token(share! owner);
+                val Token second = new Token(share! owner);
+                val Token other = new Token(share! new Witness());
+                stdio.stdout.write(first.matches_owner(owner));
+                stdio.stdout.write(" ");
+                stdio.stdout.write(first.matches_token(second));
+                stdio.stdout.write(" ");
+                stdio.stdout.write(first.matches_token(other));
+                """));
+    }
+
+    private void rejectsProgram(String types, String body, String diagnostic) {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> run(types, body));
+        assertTrue(failure.getMessage().contains(diagnostic), failure::getMessage);
+    }
+
+    @Test void plainParameterCannotLeaveOrReadAMovedOwner() {
+        rejectsProgram(READERS, """
+                val Shared<Witness> owner = share! new Witness();
+                val Holder holder = store(take! owner);
+                stdio.stdout.write(read(owner));
+                """, "E_MOVED");
+        rejectsProgram(READERS + "fnc write(Shared<Witness> owner): void { owner.value = 1; return; }\n", """
+                val Shared<Witness> owner = share! new Witness();
+                write(owner);
+                """, "E_SHARED_MUTATION");
+    }
+
+    @Test void parameterThatKeepsTheValueStillTakesTheOwner() {
+        // Each body keeps its argument, so a call by name moves it as before.
+        for (String keep : new String[] {
+                "fnc keep(Shared<Witness> owner): Holder { return new Holder(owner); }\n",
+                "fnc keep(Shared<Witness> owner): Holder { return store(take! owner); }\n",
+                "fnc last(Shared<Witness> owner): Holder { return new Holder(owner); }\n"
+                        + "fnc keep(Shared<Witness> owner): Holder { return last(owner); }\n"}) {
+            rejectsProgram(READERS + keep, """
+                    val Shared<Witness> owner = share! new Witness();
+                    val Holder holder = keep(owner);
+                    stdio.stdout.write(owner.value);
+                    """, "E_MOVED");
+        }
+    }
 }

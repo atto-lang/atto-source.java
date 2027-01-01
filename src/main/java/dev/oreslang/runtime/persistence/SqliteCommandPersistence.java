@@ -33,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 public final class SqliteCommandPersistence implements AutoCloseable {
     private static final int MAX_EVENT_COUNT = 256;
     private static final int MAX_COMMAND_BYTES = 1 << 20;
+    private static final int MAX_EVENT_TYPES = 1024;
     private static final int MAX_REPLAY_EVENTS = 65536;
     private static final long MAX_REPLAY_BYTES = 64L * 1024 * 1024;
     private final long replayByteLimit;
@@ -101,8 +102,13 @@ public final class SqliteCommandPersistence implements AutoCloseable {
     public record Recovery(long version, List<Event> events) {
         public Recovery { events = List.copyOf(events); }
     }
-    /** The stream head and the command that wrote it. The command is null for an empty stream. */
-    public record Head(long version, Receipt last) {}
+    /**
+     * The stream head, the command that wrote it (null for an empty stream), and
+     * the event types used so far. Schema version n is the n-th type.
+     */
+    public record Head(long version, Receipt last, List<String> eventTypes) {
+        public Head { eventTypes = List.copyOf(eventTypes); }
+    }
 
     public SqliteCommandPersistence(Path trustedAbsoluteDatabase, String tenant) throws SQLException {
         this(trustedAbsoluteDatabase, tenant, MAX_REPLAY_BYTES);
@@ -139,6 +145,9 @@ public final class SqliteCommandPersistence implements AutoCloseable {
             execute("CREATE TABLE IF NOT EXISTS command_v2_event_digests(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
             execute("CREATE TRIGGER IF NOT EXISTS command_v2_event_digest_no_delete BEFORE DELETE ON command_v2_event_digests BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_DIGEST'); END");
             execute("CREATE TRIGGER IF NOT EXISTS command_v2_event_digest_no_update BEFORE UPDATE ON command_v2_event_digests BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_DIGEST'); END");
+            execute("CREATE TABLE IF NOT EXISTS command_v2_event_types(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,schema INTEGER NOT NULL,type TEXT NOT NULL,PRIMARY KEY(tenant,actor,slot,schema))");
+            execute("CREATE TRIGGER IF NOT EXISTS command_v2_event_type_no_delete BEFORE DELETE ON command_v2_event_types BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_TYPE'); END");
+            execute("CREATE TRIGGER IF NOT EXISTS command_v2_event_type_no_update BEFORE UPDATE ON command_v2_event_types BEGIN SELECT RAISE(ABORT,'IMMUTABLE_EVENT_TYPE'); END");
             execute("CREATE TRIGGER IF NOT EXISTS command_v2_immutable_delete BEFORE DELETE ON command_v2_receipts BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_RECEIPT'); END");
             execute("CREATE TRIGGER IF NOT EXISTS command_v2_immutable_update BEFORE UPDATE ON command_v2_receipts BEGIN SELECT RAISE(ABORT,'IMMUTABLE_COMMAND_RECEIPT'); END");
         } catch (SQLException error) {
@@ -342,7 +351,35 @@ public final class SqliteCommandPersistence implements AutoCloseable {
                 if (proof==null || proof.receipt().lastVersion()!=version) fail("UNINDEXED_JOURNAL");
                 last=proof.receipt();
             }
-            commit();return new Head(version,last);
+            List<String> types=eventTypes(id);
+            commit();return new Head(version,last,types);
+        } catch (SQLException | RuntimeException error) { rollback();throw error; }
+    }
+    private List<String> eventTypes(Identity id) throws SQLException {
+        List<String> types=new ArrayList<>();
+        try (PreparedStatement q=db.prepareStatement("SELECT schema,type FROM command_v2_event_types WHERE tenant=? AND actor=? AND slot=? ORDER BY schema LIMIT ?")) {
+            bind(q,id);q.setInt(4,MAX_EVENT_TYPES+1);
+            try (ResultSet rows=q.executeQuery()) {
+                while (rows.next()) {
+                    if (rows.getInt(1)!=types.size()+1 || types.size()==MAX_EVENT_TYPES) fail("CORRUPT_EVENT_TYPES");
+                    types.add(rows.getString(2));
+                }
+            }
+        }
+        return types;
+    }
+    /** Records the type of events with the next schema version. It never changes afterwards. */
+    public synchronized void addEventType(Identity id,long epoch,int schema,String type) throws SQLException {
+        open();Objects.requireNonNull(id);checkTenant(id);if(epoch<1)fail("INVALID_EPOCH");
+        if (type.isEmpty() || type.length()>MAX_COMMAND_BYTES || schema>MAX_EVENT_TYPES) fail("INVALID_EVENT_TYPE");
+        begin();
+        try {
+            if (epoch(id)!=epoch) fail("STALE_EPOCH");
+            if (eventTypes(id).size()+1!=schema) fail("EVENT_TYPE_CONFLICT");
+            try (PreparedStatement q=db.prepareStatement("INSERT INTO command_v2_event_types VALUES(?,?,?,?,?)")) {
+                bind(q,id);q.setInt(4,schema);q.setString(5,type);writeOne(q);
+            }
+            commit();
         } catch (SQLException | RuntimeException error) { rollback();throw error; }
     }
     /** Coherent replay of a whole stream. Fails if the stream is over the replay limits. */
@@ -448,6 +485,9 @@ public final class SqliteCommandPersistence implements AutoCloseable {
     }
     public CompletionStage<Head> loadHeadAsync(Identity id,long epoch) {
         return asynchronously(()->loadHead(id,epoch));
+    }
+    public CompletionStage<Integer> addEventTypeAsync(Identity id,long epoch,int schema,String type) {
+        return asynchronously(()->{addEventType(id,epoch,schema,type);return schema;});
     }
     public CompletionStage<Recovery> loadPageAsync(Identity id,long epoch,long after) {
         return asynchronously(()->loadPage(id,epoch,after));

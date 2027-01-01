@@ -1,6 +1,6 @@
-async fnc answer(): int {
+fnc answer(): Future<int> { return task {
   return 42;
-}
+}; }
 
 pub routine main(): void {
   val int result = await answer();

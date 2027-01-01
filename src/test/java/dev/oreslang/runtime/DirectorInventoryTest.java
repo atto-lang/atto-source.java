@@ -124,7 +124,7 @@ final class DirectorInventoryTest {
                   on_start(): void { self.handle_state(critical-write |s| -> { s.total = 0; }); return; }
                   receive(ActorMail<int> mail): void {
                     if mail.value == 0; do
-                      self.handle_state(critical-write |s| -> { s.total = s.total / mail.value; });
+                      self.handle_state(critical-write |s| -> { s.total = Integer.div_trunc(s.total, mail.value); });
                     fi
                     self.handle_state(critical-write |s| -> { s.total = s.total + mail.value * %d; });
                     self.send(self.handle_state(critical-read |s| -> s.total));

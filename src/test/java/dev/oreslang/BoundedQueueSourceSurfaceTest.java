@@ -142,7 +142,7 @@ final class BoundedQueueSourceSurfaceTest {
     @Test
     void actualChannelCloseFailsUncommittedWriteAndPreservesDrain() throws Exception {
         String source = """
-                async fnc pending_push(Channel<int> channel): String {
+                fnc pending_push(Channel<int> channel): Future<String> { return task {
                   try {
                     do select first {
                       when writech channel, 2: {
@@ -156,7 +156,7 @@ final class BoundedQueueSourceSurfaceTest {
                     throw new Error("unexpected write failure");
                   }
                   return "unreachable";
-                }
+                }; }
 
                 pub async fnc main(): void {
                   val Channel<int> channel = Channel.new<int>(1);

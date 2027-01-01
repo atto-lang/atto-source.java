@@ -108,12 +108,12 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
     @Test
     void independentTaskMovesNonCopyOwnerAtSubmission() {
         rejectMoved("""
-                pub async fnc bad(): int {
+                pub fnc bad(): Future<int> { return task {
                   val Box owner = new Box();
                   let Future<int> child = task { return owner.value; };
                   stdio.println(owner.value);
                   return await child;
-                }
+                }; }
                 """);
     }
 
@@ -121,12 +121,12 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
     void independentTaskRejectsBorrowCapture() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(BOX + """
-                        pub async fnc bad(): int {
+                        pub fnc bad(): Future<int> { return task {
                           val Box owner = new Box();
                           val borrow Box view = rt borrow owner;
                           let Future<int> child = task { return view.value; };
                           return await child;
-                        }
+                        }; }
                         """)));
         String detail = failure.getMessage().toLowerCase();
         assertTrue(detail.contains("borrow") || detail.contains("capture"),
@@ -167,9 +167,9 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
     void channelsCannotTakeTheSameHandleTwice() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
-                        async fnc consume(Channel<int> input): int {
+                        fnc consume(Channel<int> input): Future<int> { return task {
                           return await (nb readch input);
-                        }
+                        }; }
                         fnc bad(): void {
                           val Channel<int> channel = Channel.new<int>(1);
                           val Future<int> one = consume(rt take channel);

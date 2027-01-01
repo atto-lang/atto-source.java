@@ -270,9 +270,9 @@ final class ParserTest {
         assertEquals(Ast.ActorKind.UNTRUSTED, first.actorKind());
         assertEquals(Ast.ActorKind.SHARED, second.actorKind());
         assertEquals(Ast.ActorKind.PRIVATE, third.actorKind());
-        assertTrue(first.async());
-        assertTrue(second.async());
-        assertTrue(third.async());
+        assertTrue(first.suspends());
+        assertTrue(second.suspends());
+        assertTrue(third.suspends());
     }
 
     @Test
@@ -313,7 +313,7 @@ final class ParserTest {
         Ast.FunctionDecl actorFunction = assertInstanceOf(Ast.FunctionDecl.class, module.declarations().get(4));
 
         assertEquals(Ast.Visibility.PUBLIC, moduleWork.visibility());
-        assertTrue(moduleWork.async());
+        assertTrue(moduleWork.suspends());
 
         Ast.MethodDecl helper = box.methods().getFirst();
         assertTrue(helper.isStatic());
@@ -321,7 +321,7 @@ final class ParserTest {
 
         assertEquals(Ast.Visibility.PUBLIC, actor.visibility());
         Ast.MethodDecl handle = actor.methods().getFirst();
-        assertTrue(handle.async());
+        assertTrue(handle.suspends());
         assertEquals(Ast.Visibility.PUBLIC, handle.visibility());
 
         Ast.InterfaceFunctionDecl render =
@@ -330,7 +330,7 @@ final class ParserTest {
 
         assertEquals(Ast.ActorKind.UNTRUSTED, actorFunction.actorKind());
         assertEquals(Ast.Visibility.PUBLIC, actorFunction.visibility());
-        assertTrue(actorFunction.async());
+        assertTrue(actorFunction.suspends());
     }
 
     @Test
@@ -474,14 +474,14 @@ final class ParserTest {
         assertTrue(canonicalClass.isAbstract());
 
         assertEquals(Ast.Visibility.PUBLIC, lateVisibility.visibility());
-        assertTrue(lateVisibility.async());
+        assertTrue(lateVisibility.suspends());
 
         assertEquals(Ast.Visibility.PUBLIC, mixedOrder.visibility());
-        assertTrue(mixedOrder.async());
+        assertTrue(mixedOrder.suspends());
         assertTrue(mixedOrder.nonLexical());
 
         assertEquals(canonicalOrder.visibility(), mixedOrder.visibility());
-        assertEquals(canonicalOrder.async(), mixedOrder.async());
+        assertEquals(canonicalOrder.suspends(), mixedOrder.suspends());
         assertEquals(canonicalOrder.nonLexical(), mixedOrder.nonLexical());
     }
 

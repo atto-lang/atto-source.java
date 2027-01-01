@@ -119,15 +119,6 @@ final class TrapResultSemanticsTest {
 
     @Test
     void unsupportedSuspendingTrapFormsFailClosed() {
-        IllegalArgumentException suspends = assertThrows(
-                IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        suspends trap fnc later(): int {
-                          return 1;
-                        }
-                        """));
-        assertTrue(suspends.getMessage().contains("suspending trap"));
-
         IllegalArgumentException generator = assertThrows(
                 IllegalArgumentException.class,
                 () -> Parser.parse("""
@@ -470,8 +461,8 @@ final class TrapResultSemanticsTest {
                 define class Cat extends Animal as
                 end
 
-                async fnc answer(): int { return 1; }
-                async fnc panics(): int {
+                fnc answer(): Future<int> { return task { return 1; }; }
+                fnc panics(): Future<int> { return task {
                   val int received = await answer();
                   val Animal animal = new Cat();
                   try {
@@ -482,7 +473,7 @@ final class TrapResultSemanticsTest {
                   } finally {
                     val Dog impossible = animal as Dog;
                   }
-                }
+                }; }
                 pub fnc main(): void {
                   val int impossible = await panics();
                   stdio.stdout.write("unreachable");
@@ -504,8 +495,8 @@ final class TrapResultSemanticsTest {
                 define class Cat extends Animal as
                 end
 
-                async fnc answer(): int { return 11; }
-                async fnc recover_cast(): int {
+                fnc answer(): Future<int> { return task { return 11; }; }
+                fnc recover_cast(): Future<int> { return task {
                   val int seed = await answer();
                   val Animal animal = new Cat();
                   let mut int status = 0;
@@ -518,7 +509,7 @@ final class TrapResultSemanticsTest {
                     status = status + 1;
                   }
                   return status;
-                }
+                }; }
                 pub fnc main(): void {
                   stdio.stdout.write(await recover_cast());
                   return;
@@ -531,11 +522,11 @@ final class TrapResultSemanticsTest {
     @Test
     void suspendedNestedBlockRunsDeferAndFinallyExactlyOnce() throws Exception {
         String source = """
-                async fnc answer(): int {
+                fnc answer(): Future<int> { return task {
                   rt cooperate;
                   return 11;
-                }
-                async fnc compute(): int {
+                }; }
+                fnc compute(): Future<int> { return task {
                   let mut int status = 0;
                   try {
                     defer stdio.stdout.write("D");
@@ -547,7 +538,7 @@ final class TrapResultSemanticsTest {
                     stdio.stdout.write("F");
                   }
                   return status;
-                }
+                }; }
                 pub fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
@@ -560,11 +551,11 @@ final class TrapResultSemanticsTest {
     @Test
     void suspendedNestedPanicRunsDeferAndFinallyOnceWithoutCatch() throws Exception {
         String source = """
-                async fnc answer(): int {
+                fnc answer(): Future<int> { return task {
                   rt cooperate;
                   return 11;
-                }
-                async fnc compute(): int {
+                }; }
+                fnc compute(): Future<int> { return task {
                   val int seed = await answer();
                   try {
                     defer stdio.stdout.write("D");
@@ -576,7 +567,7 @@ final class TrapResultSemanticsTest {
                   } finally {
                     stdio.stdout.write("F");
                   }
-                }
+                }; }
                 pub fnc main(): void {
                   val int unused = await compute();
                   stdio.stdout.write("unreachable");
@@ -784,11 +775,11 @@ final class TrapResultSemanticsTest {
     @Test
     void suspendedOrdinaryUnwrapRunsDeferCatchFinallyOnce() throws Exception {
         String source = """
-                async fnc answer(): int {
+                fnc answer(): Future<int> { return task {
                   rt cooperate;
                   return 11;
-                }
-                async fnc compute(): int {
+                }; }
+                fnc compute(): Future<int> { return task {
                   val int seed = await answer();
                   try {
                     defer stdio.stdout.write("D");
@@ -800,7 +791,7 @@ final class TrapResultSemanticsTest {
                   } finally {
                     stdio.stdout.write("F");
                   }
-                }
+                }; }
                 pub fnc main(): void {
                   val int value = await compute();
                   stdio.stdout.write(value);

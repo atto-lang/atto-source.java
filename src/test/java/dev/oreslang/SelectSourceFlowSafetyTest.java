@@ -175,13 +175,13 @@ final class SelectSourceFlowSafetyTest {
     void pendingDoSelectReceivesDelayedProducerAndReturnsFromAsyncCallable()
             throws Exception {
         String source = """
-                async fnc delayedSend(Channel<int> output): void {
+                fnc delayedSend(Channel<int> output): Future<void> { return task {
                   rt cooperate;
                   rt cooperate;
                   writech output, 19;
                   return;
-                }
-                async fnc receiveOnce(Channel<int> input): int {
+                }; }
+                fnc receiveOnce(Channel<int> input): Future<int> { return task {
                   do select {
                     case readch input: val number {
                       defer stdio.stdout.write("arm:");
@@ -189,7 +189,7 @@ final class SelectSourceFlowSafetyTest {
                     }
                   }
                   return -1;
-                }
+                }; }
                 pub async fnc main(): void {
                   val Channel<int> pipe = Channel.new<int>(0);
                   val Future<void> sender = delayedSend(pipe);

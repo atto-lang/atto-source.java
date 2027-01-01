@@ -48,13 +48,13 @@ final class ChannelFlowOperatorTest {
         // Capacity 0: every write suspends until a reader arrives, and every
         // read suspends until a writer arrives.
         assertEquals("41|42|43|44", run("""
-                async fnc produce(Channel<int> data): void {
+                fnc produce(Channel<int> data): Future<void> { return task {
                   data << 41;
                   data << 42;
                   writech data, 43;
                   data << 44;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(0);
@@ -79,7 +79,7 @@ final class ChannelFlowOperatorTest {
     @Test
     void aWriterSuspendedOnAFullChannelResumesWhenAReaderDrainsIt() throws Exception {
         assertEquals("false|1|2|3", run("""
-                async fnc produce(Channel<int> data, Channel<bool> ready): void {
+                fnc produce(Channel<int> data, Channel<bool> ready): Future<void> { return task {
                   data << 1;
                   val TryWriteResult<int> outcome = try writech data, 99;
                   val bool admitted = match<bool> outcome over
@@ -91,7 +91,7 @@ final class ChannelFlowOperatorTest {
                   data << 2;
                   data << 3;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(1);

@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 // JVM/Truffle guest execution candidate; no Native Image or exact-source parity claim.
 final class ResearchLazyDivisionGuestTest {
     private static final String WRAPPER = "pub fnc main(): int { return 0; }";
-    private static final String PIN = "327ce5e87e0dfee41702c7595cf422ecccd1ba40";
+    private static final String PIN = "605b683b1edaa46e2875fc2a53b9e5fd8447f2df";
     private static String literal(long value) {
         return value == Long.MIN_VALUE ? "(-9223372036854775807 - 1)" : "(" + value + ")";
     }

@@ -103,7 +103,7 @@ final class DirectTupleNativeAotV1Test {
         nativeCase("pub fnc foo(Tuple[int] a,int b):int {return a[0]+b;} pub fnc id(int x):int {return x;} pub fnc main():int {return foo(b=id(20),a=.(id(22)));}",42,0);
     }
     @Test void firstFailingOperandWinsBeforeAbiPlacement() throws Exception {
-        String prefix="pub fnc sink(int a,Tuple[int] b):int {return a+b[0];} pub fnc divide(int x):int {return 1/x;} pub fnc overflow(int x):int {return x+1;} ";
+        String prefix="pub fnc sink(int a,Tuple[int] b):int {return a+b[0];} pub fnc divide(int x):int {return Integer.div_trunc(1, x);} pub fnc overflow(int x):int {return x+1;} ";
         nativeCase(prefix+"pub fnc main():int {return sink(b=.(divide(0)),a=overflow(9223372036854775807));}",0,2);
         nativeCase(prefix+"pub fnc main():int {return sink(a=overflow(9223372036854775807),b=.(divide(0)));}",0,1);
     }
@@ -111,8 +111,8 @@ final class DirectTupleNativeAotV1Test {
     @Test void boundedStatementsAndShortCircuitNative() throws Exception {
         nativeCase("pub fnc main(): int { if true neq false { return 42; } return 0; }",42,0);
         nativeCase("pub fnc main(): int { let n: int = 40; if n < 0 { return 1; } return n + 2; }",42,0);
-        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if false && div(0) eq 1 { return 1; } if true || div(0) eq 1 { return 42; } return 2; }",42,0);
-        nativeCase("fnc div(int x): int { return 1/x; } pub fnc main(): int { if true && div(0) eq 1 { return 1; } return 42; }",0,2);
+        nativeCase("fnc div(int x): int { return Integer.div_trunc(1, x); } pub fnc main(): int { if false && div(0) eq 1 { return 1; } if true || div(0) eq 1 { return 42; } return 2; }",42,0);
+        nativeCase("fnc div(int x): int { return Integer.div_trunc(1, x); } pub fnc main(): int { if true && div(0) eq 1 { return 1; } return 42; }",0,2);
         nativeCase("fnc f(int x): int { if x > 0 { let n: int = x+2; return n; } return 1; } pub fnc main(): int { return f(40); }",42,0);
         nativeCase("fnc f(int x): int { if !(x > 0) { return 42; } return 1; } pub fnc main(): int { return f(0); }",42,0);
         nativeCase("pub fnc main(): int { let n: int = 9223372036854775807; if n > 0 { return n+1; } return 0; }",0,1);

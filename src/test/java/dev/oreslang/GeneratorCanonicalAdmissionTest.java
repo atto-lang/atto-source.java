@@ -4,6 +4,7 @@ import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.parser.Parser;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class GeneratorCanonicalAdmissionTest {
@@ -75,18 +76,25 @@ final class GeneratorCanonicalAdmissionTest {
     }
 
     @Test
-    void qualifiedSuspendGeneratorCannotEraseSuspensionAsFunctionValue() {
-        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-                define module streams as
-                  pub suspend gen* values(): AsyncIterator<int> {
-                    yield 1;
-                    return;
-                  }
-                end
-                pub async fnc main(): void {
-                  streams.values;
-                  return;
-                }
-                """));
+    void qualifiedSuspendingGeneratorCannotEraseSuspensionAsFunctionValue() {
+        for (String marker : new String[] {"suspend", "susp", "async"}) {
+            String program = """
+                    define module streams as
+                      pub MARK gen* values(): AsyncIterator<int> {
+                        yield 1;
+                        return;
+                      }
+                    end
+                    pub async fnc main(): void {
+                      streams.values;
+                      return;
+                    }
+                    """.replace("MARK", marker);
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program), marker);
+            for (String erased : new String[] {"Fnc<Iterator<int>, ()>", "Fnc<AsyncIterator<int>, ()>", "Fnc<int, ()>"}) {
+                assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                        program.replace("streams.values;", "val " + erased + " f = streams.values;")), marker + " as " + erased);
+            }
+        }
     }
 }

@@ -74,7 +74,7 @@ final class AttoActorCohortGuestTest {
     /** Crashes: every message divides by zero. */
     private static final String V_CRASHING = counter("", """
                 self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
-                self.send(self.handle_state(critical-read |s| -> s.count) / (mail.value - mail.value));""");
+                self.send(Integer.div_trunc(self.handle_state(critical-read |s| -> s.count), mail.value - mail.value));""");
     /** Announces the turn with 0, is busy for mail.value iterations, then replies. */
     static final String V1_SLOW = counter("", """
                 self.send(0);

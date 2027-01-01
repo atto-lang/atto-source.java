@@ -49,8 +49,8 @@ final class ConditionalReturnScalarTest {
     @Test void implicitNegatedIntegerExpressions() {
         for (String marker : new String[]{"^?", "return?"}) {
             String prefix = "// oreslang:checked-i64-v1\npub fnc main(): int { " + marker + " ";
-            assertEquals(-2, run(prefix + "-(7 / 3); return 17; }"));
-            assertEquals(17, run(prefix + "-(1 / 3); return 17; }"));
+            assertEquals(-2, run(prefix + "-Integer.div_trunc(7, 3); return 17; }"));
+            assertEquals(17, run(prefix + "-Integer.div_trunc(1, 3); return 17; }"));
             assertEquals(42, run(prefix + "-(-(40 + 2)); return 17; }"));
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(prefix + "-true; return 17; }"));
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(prefix + "-x; return 17; }"));
@@ -62,12 +62,13 @@ final class ConditionalReturnScalarTest {
         String checked = "// oreslang:checked-i64-v1\n";
         for (String marker : new String[]{"^?", "return?"}) {
             String prefix = "pub fnc main(): int { " + marker + " ";
-            String divide = prefix + "-7 / 3; return 9; }";
+            String divide = prefix + "-Integer.div_trunc(7, 3); return 9; }";
             assertEquals(-2, run(checked + divide));
-            assertEquals(9, run(checked + prefix + "1 / 3; return 9; }"));
-            assertEquals(42, run(checked + prefix + "false ? 1 / 0 : 42; return 1; }"));
-            assertEquals(42, run(checked + prefix + "42; " + marker + " 1 / 0; return 1; }"));
-            assertThrows(RuntimeException.class, () -> run(divide));
+            assertEquals(9, run(checked + prefix + "Integer.div_trunc(1, 3); return 9; }"));
+            assertEquals(42, run(checked + prefix + "false ? Integer.div_trunc(1, 0) : 42; return 1; }"));
+            assertEquals(42, run(checked + prefix + "42; " + marker + " Integer.div_trunc(1, 0); return 1; }"));
+            assertThrows(RuntimeException.class, () -> run(prefix + "7 / 3; return 9; }"));
+            assertThrows(RuntimeException.class, () -> run(checked + prefix + "7 / 3; return 9; }"));
             assertThrows(RuntimeException.class, () -> run(checked + prefix + "1.5 / 2; return 1; }"));
         }
     }

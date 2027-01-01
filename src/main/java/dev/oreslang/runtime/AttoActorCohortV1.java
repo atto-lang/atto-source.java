@@ -243,9 +243,9 @@ public final class AttoActorCohortV1 {
         }
 
         @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
-                String type, ActorRuntime.ActorContext<Object> context) throws Exception {
+                String type, ActorRuntime.ActorContext<Object> context, Map<String, Long> startup) throws Exception {
             adopted = true; // a failing start is this image's failure
-            return super.initializeActor(type, context);
+            return super.initializeActor(type, context, startup);
         }
 
         @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,

@@ -19,9 +19,9 @@ final class RxFutureCancellationSelectLanguageTest {
     @Test
     void stopChannelWinsAndSharedFutureRemainsAwaitable() throws Exception {
         String program = """
-                async fnc compute(Channel<int> input): int {
+                fnc compute(Channel<int> input): Future<int> { return task {
                   return await (nb readch input);
-                }
+                }; }
 
                 pub routine main(): void {
                   val Channel<int> producer = Channel.new<int>(1);
@@ -50,7 +50,7 @@ final class RxFutureCancellationSelectLanguageTest {
     @Test
     void futureWinnerStillReturnsItsValue() throws Exception {
         String program = """
-                async fnc compute(): int { return 17; }
+                fnc compute(): Future<int> { return task { return 17; }; }
 
                 pub routine main(): void {
                   val Channel<bool> stopped = Channel.new<bool>(1);

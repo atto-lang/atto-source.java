@@ -4,6 +4,7 @@ import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Lexer;
 import dev.oreslang.parser.Token;
 import dev.oreslang.runtime.persistence.EventSourcedProgramV1;
+import dev.oreslang.runtime.persistence.EventSourcedTypeV1;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -11,48 +12,55 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.tools.ToolProvider;
 
 /**
  * Compiles one event-sourced durable actor to a class file:
  *
  * <pre>
- * define durable actor NAME implements EventSourced&lt;int, int, int&gt; as
- *   state { let int FIELD = LITERAL; }
- *   pure decide(int state, int command): Result&lt;Array&lt;int&gt;, string&gt; { ... }
- *   pure apply_event(int state, int event): int { ... }
+ * define durable actor NAME implements EventSourced&lt;STATE, COMMAND, EVENT&gt; as
+ *   state { let STATE FIELD = VALUE; }
+ *   pure decide(STATE s, COMMAND c): Result&lt;Array&lt;EVENT&gt;, string&gt; { ... }
+ *   pure apply_event(STATE s, EVENT e): STATE { ... }
  * end
  * </pre>
  *
- * The ordinary checker types both functions. The lowering then admits only
- * parameters, const locals, if, return, checked int arithmetic, comparisons and
- * boolean operators. It has no calls, so neither function can perform an effect.
- * Everything else is rejected; nothing falls back to an interpreter.
+ * STATE, COMMAND and EVENT are int, bool, string, or a record or enum that the
+ * same file defines, with int, bool and string fields.
+ *
+ * The ordinary checker types everything. The lowering then admits only
+ * parameters, const locals, if, match on an enum, return, record and enum values,
+ * field reads, checked int arithmetic, comparisons and boolean operators. It has
+ * no calls, so neither function can perform an effect. Everything else is
+ * rejected; nothing falls back to an interpreter.
  */
 public final class EventSourcedActorSourceV1 {
     public static final String CLASS_NAME = "AttoEventSourcedActorV1";
     /** Change this if the same generated code would ever compute a different state. */
-    private static final String REPLAY_VERSION = "atto-replay-v1";
-    private static final int MAX_SOURCE = 16384;
+    private static final String REPLAY_VERSION = "atto-replay-v2";
+    private static final String INITIAL = "initial_state";
+    private static final int MAX_SOURCE = 65536;
     private static final int MAX_NAME = 48;
     private static final int MAX_EVENTS = 256;
     private static final int MAX_NESTING = 64;
+    private static final EventSourcedTypeV1 INT = EventSourcedTypeV1.INT, BOOL = EventSourcedTypeV1.BOOL,
+        STRING = EventSourcedTypeV1.STRING;
 
     private EventSourcedActorSourceV1() {}
 
-    private enum Type { INT, BOOL }
     /** The constant is null unless the value is an int known at compile time. */
-    private record Local(Type type, Long constant) {}
+    private record Local(EventSourcedTypeV1 type, Long constant) {}
     private record Method(String name, int from, int to) {}
-    private record Actor(String name, String field, long initial, List<Method> methods) {}
+    private record Actor(String name, String state, String command, String event, String field,
+                         int from, int to, Method initial, List<Method> methods) {}
 
     private static IllegalArgumentException deny(String why) {
         return new IllegalArgumentException("E_EVENT_SOURCED_ACTOR: " + why);
@@ -91,66 +99,121 @@ public final class EventSourcedActorSourceV1 {
         Objects.requireNonNull(source);
         if (source.length() > MAX_SOURCE) throw deny("source is larger than " + MAX_SOURCE + " characters");
         Actor actor = new Reader(source).actor();
-        Ast.FunctionDecl decide = null, apply = null;
-        for (Method method : actor.methods()) {
-            Ast.FunctionDecl checked = check(source, method);
-            if (method.name().equals("decide")) decide = checked;
-            else apply = checked;
+        Map<String, EventSourcedTypeV1> types = new HashMap<>(Map.of("int", INT, "bool", BOOL, "string", STRING));
+        Map<String, Ast.FunctionDecl> functions = new HashMap<>();
+        for (Ast.Decl declaration : check(source, actor)) {
+            if (declaration instanceof Ast.EnumDecl enumeration) define(types, enumeration.name(), enumType(enumeration));
+            else if (declaration instanceof Ast.TypeAliasDecl alias && alias.genericParameters().isEmpty())
+                define(types, alias.name(), EventSourcedTypeV1.parse("record\n" + fields(alias.name(), alias.target()) + "\n"));
+            else if (declaration instanceof Ast.FunctionDecl function
+                    && Set.of(INITIAL, "decide", "apply_event").contains(function.name())
+                    && functions.put(function.name(), function) == null) continue;
+            else throw deny("only records and enums can be defined next to the actor");
         }
-        String fold = "(long %s, long %s) {\n%s    }".formatted(
-            parameter(apply, 0), parameter(apply, 1), new Lowering(apply, false).body());
+        for (String name : List.of(actor.state(), actor.command(), actor.event()))
+            if (!types.containsKey(name)) throw deny("define the type " + name + " as a record or enum in this file");
+        Ast.TypeRef events = new Ast.TypeRef("Array", List.of(Ast.TypeRef.simple(actor.event())), false);
+        Lowering initial = new Lowering(types, functions.get(INITIAL), actor.state(), List.of());
+        Lowering decide = new Lowering(types, functions.get("decide"),
+            new Ast.TypeRef("Result", List.of(events, Ast.TypeRef.simple("string")), false),
+            List.of(actor.state(), actor.command()));
+        Lowering apply = new Lowering(types, functions.get("apply_event"), actor.state(),
+            List.of(actor.state(), actor.event()));
+        EventSourcedTypeV1 state = types.get(actor.state());
+        String start = initial.body(), fold = apply.body();
+        String rules = HexFormat.of().formatHex(EventSourcedTypeV1.sha256(
+            REPLAY_VERSION + "\n" + state.text() + "\n" + start + "\n" + fold));
         return """
             import dev.oreslang.runtime.persistence.EventSourcedProgramV1;
+            import dev.oreslang.runtime.persistence.EventSourcedTypeV1;
+            import dev.oreslang.runtime.persistence.EventSourcedValueV1;
             public final class %s implements EventSourcedProgramV1 {
                 public String stateSlot() { return "%s"; }
-                public long initialState() { return %dL; }
+                public EventSourcedTypeV1 stateType() { return EventSourcedTypeV1.parse(%s); }
+                public EventSourcedTypeV1 commandType() { return EventSourcedTypeV1.parse(%s); }
+                public EventSourcedTypeV1 eventType() { return EventSourcedTypeV1.parse(%s); }
                 public byte[] replayRules() { return java.util.HexFormat.of().parseHex("%s"); }
-                public Decision decide(long %s, long %s) {
+                public Object initialState() {
             %s    }
-                public long applyEvent%s
+                public Decision decide(Object p0, Object p1) {
+            %s    }
+                public Object applyEvent(Object p0, Object p1) {
+            %s    }
             }
-            """.formatted(CLASS_NAME, actor.name() + "." + actor.field(), actor.initial(),
-                sha256(REPLAY_VERSION + "\n" + actor.initial() + "\n" + fold),
-                parameter(decide, 0), parameter(decide, 1), new Lowering(decide, true).body(), fold);
+            """.formatted(CLASS_NAME, actor.name() + "." + actor.field(), quote(state.text()),
+                quote(types.get(actor.command()).text()), quote(types.get(actor.event()).text()),
+                rules, start, decide.body(), fold);
     }
 
-    private static String sha256(String text) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
+    /**
+     * Runs the ordinary checker on the whole file. The parser does not know this
+     * actor form, so its three bodies become free functions on their own lines.
+     */
+    private static List<Ast.Decl> check(String source, Actor actor) {
+        StringBuilder plain = new StringBuilder(source.substring(0, actor.from()));
+        int at = actor.from();
+        List<Method> parts = new ArrayList<>(List.of(actor.initial()));
+        parts.addAll(actor.methods());
+        for (Method part : parts) {
+            blank(plain, source, at, part.from());
+            String text = source.substring(part.from(), part.to());
+            plain.append("fnc ").append(part == actor.initial()
+                ? INITIAL + "(): " + actor.state() + " { return " + text + " }" : text);
+            at = part.to();
+        }
+        blank(plain, source, at, actor.to());
+        Ast.Program program = OresCompiler.parseAndTypeCheckStrictAtto(plain + source.substring(actor.to()));
+        if (program.modules().size() != 1 || !program.imports().isEmpty())
+            throw deny("the file cannot have imports or modules");
+        return program.modules().get(0).declarations();
     }
 
-    private static String local(String name) { return "v_" + name; }
-    private static String parameter(Ast.FunctionDecl function, int index) {
-        return local(function.parameters().get(index).name());
+    private static void blank(StringBuilder out, String source, int from, int to) {
+        for (int i = from; i < to; i++) out.append(source.charAt(i) == '\n' ? '\n' : ' ');
     }
 
-    /** Runs the ordinary checker on one method as a free function, at its original lines. */
-    private static Ast.FunctionDecl check(String source, Method method) {
-        String lines = "\n".repeat((int) source.substring(0, method.from()).chars().filter(c -> c == '\n').count());
-        Ast.Program program = OresCompiler.parseAndTypeCheckStrictAtto(
-            lines + "fnc " + source.substring(method.from(), method.to()) + "\n");
-        if (program.modules().size() != 1 || program.modules().get(0).declarations().size() != 1
-                || !(program.modules().get(0).declarations().get(0) instanceof Ast.FunctionDecl function)
-                || !function.name().equals(method.name()))
-            throw deny(method.name() + " must be one ordinary method");
-        Ast.TypeRef integer = Ast.TypeRef.simple("int");
-        Ast.TypeRef result = method.name().equals("decide")
-            ? new Ast.TypeRef("Result", List.of(new Ast.TypeRef("Array", List.of(integer), false),
-                Ast.TypeRef.simple("string")), false)
-            : integer;
-        if (function.async() || function.suspends() || function.generator() || !function.annotations().isEmpty()
-                || !function.genericParameters().isEmpty() || function.parameters().size() != 2
-                || !function.parameters().stream().allMatch(p -> p.equals(new Ast.Param(integer, p.name())))
-                || !function.returnType().equals(result))
-            throw deny(method.name().equals("decide")
-                ? "expected decide(int state, int command): Result<Array<int>, string>"
-                : "expected apply_event(int state, int event): int");
-        return function;
+    private static void define(Map<String, EventSourcedTypeV1> types, String name, EventSourcedTypeV1 type) {
+        if (types.put(name, type) != null) throw deny("the type " + name + " is defined twice");
     }
 
-    /** Reads the actor's outline. Method bodies are left to the ordinary parser. */
+    private static EventSourcedTypeV1 enumType(Ast.EnumDecl enumeration) {
+        StringBuilder text = new StringBuilder("enum\n");
+        for (Ast.EnumCase one : enumeration.cases())
+            text.append(one.name()).append('{')
+                .append(one.payload() == null ? "" : fields(enumeration.name() + "." + one.name(), one.payload()))
+                .append("}\n");
+        return EventSourcedTypeV1.parse(text.toString());
+    }
+
+    private static String fields(String owner, Ast.TypeRef shape) {
+        List<String> fields = new ArrayList<>();
+        for (Ast.TypeRef field : shape.arguments()) {
+            String type = field.arguments().size() == 1 ? field.arguments().get(0).name() : "";
+            if (!shape.name().equals("$readonly_record$") || !field.name().startsWith("$field$")
+                    || !field.arguments().equals(List.of(Ast.TypeRef.simple(type)))
+                    || !Set.of("int", "bool", "string").contains(type))
+                throw deny(owner + " can only have named int, bool and string fields");
+            fields.add(field.name().substring("$field$".length()) + ":" + type);
+        }
+        if (fields.isEmpty()) throw deny(owner + " can only have named int, bool and string fields");
+        // By name, so changing the order in the source does not change stored data.
+        fields.sort(null);
+        return String.join(",", fields);
+    }
+
+    private static String quote(String text) {
+        StringBuilder quoted = new StringBuilder("\"");
+        for (char c : text.toCharArray()) {
+            if (c == '"' || c == '\\') quoted.append('\\').append(c);
+            // Octal, because javac reads a Unicode escape for a line break as a real one.
+            else if (c < 32) quoted.append("\\%03o".formatted((int) c));
+            else if (c < 127) quoted.append(c);
+            else quoted.append("\\u%04x".formatted((int) c));
+        }
+        return quoted.append('"').toString();
+    }
+
+    /** Reads the actor's outline. Bodies and other declarations are left to the ordinary parser. */
     private static final class Reader {
         private final String source;
         private final List<Token> tokens;
@@ -193,28 +256,54 @@ public final class EventSourcedActorSourceV1 {
             return t.lexeme();
         }
 
+        /** Moves to "define [pub] durable actor" outside any braces. */
+        private boolean findActor() {
+            int depth = 0;
+            for (; peek().type() != Token.Type.EOF; next++) {
+                if (peek().type() == Token.Type.LBRACE) depth++;
+                if (peek().type() == Token.Type.RBRACE) depth--;
+                if (depth != 0 || !at("define")) continue;
+                int start = next++;
+                accept("pub");
+                boolean found = at("durable");
+                next = start;
+                if (found) return true;
+            }
+            return false;
+        }
+
         Actor actor() {
+            if (!findActor()) throw deny("expected one 'define durable actor'");
+            int from = offset(peek());
             expect("define");
             accept("pub");
             expect("durable", "actor");
             String name = name();
-            expect("implements", "EventSourced", "<", "int", ",", "int", ",", "int", ">", "as");
-            expect("state", "{", "let", "int");
+            expect("implements", "EventSourced", "<");
+            String state = name();
+            expect(",");
+            String command = name();
+            expect(",");
+            String event = name();
+            expect(">", "as", "state", "{", "let", state);
             String field = name();
             if (!accept("=")) expect(":");
-            boolean negative = accept("-");
-            if (peek().type() != Token.Type.INT) throw unexpected("an int literal");
-            long initial;
-            try { initial = Long.parseLong((negative ? "-" : "") + peek().lexeme().replace("_", "")); }
-            catch (NumberFormatException error) { throw unexpected("an int literal in range"); }
-            next++;
-            accept(";");
-            expect("}");
+            int start = offset(peek());
+            for (int depth = 1; depth > 0; next++) {
+                if (peek().type() == Token.Type.EOF) throw unexpected("'}'");
+                if (peek().type() == Token.Type.LBRACE) depth++;
+                if (peek().type() == Token.Type.RBRACE) depth--;
+            }
+            String value = source.substring(start, offset(tokens.get(next - 1))).stripTrailing();
+            Method initial = new Method(INITIAL, start, start + value.length());
+            if (!value.endsWith(";")) throw deny("the state value must end with ';'");
             List<Method> methods = new ArrayList<>();
-            while (!accept("end")) methods.add(method(methods));
-            if (peek().type() != Token.Type.EOF) throw unexpected("the end of the file");
+            while (!at("end")) methods.add(method(methods));
+            int to = offset(peek()) + "end".length();
+            next++;
             if (methods.size() != 2) throw deny(name + " must define both decide and apply_event");
-            return new Actor(name, field, initial, methods);
+            if (findActor()) throw unexpected("only one durable actor in the file");
+            return new Actor(name, state, command, event, field, from, to, initial, methods);
         }
 
         private Method method(List<Method> earlier) {
@@ -238,26 +327,64 @@ public final class EventSourcedActorSourceV1 {
         }
     }
 
-    /** Turns one checked function into Java that uses only longs and booleans. */
+    /** Turns one checked function into Java that uses only immutable values. */
     private static final class Lowering {
+        private final Map<String, EventSourcedTypeV1> types;
         private final Ast.FunctionDecl function;
-        private final boolean decides;
+        private final Ast.TypeRef result;
         private final StringBuilder out = new StringBuilder();
-        private int nesting;
+        private int nesting, matches;
 
-        Lowering(Ast.FunctionDecl function, boolean decides) {
-            this.function = function;
-            this.decides = decides;
+        Lowering(Map<String, EventSourcedTypeV1> types, Ast.FunctionDecl function, String result, List<String> parameters) {
+            this(types, function, Ast.TypeRef.simple(result), parameters);
         }
 
+        Lowering(Map<String, EventSourcedTypeV1> types, Ast.FunctionDecl function, Ast.TypeRef result,
+                 List<String> parameters) {
+            this.types = types;
+            this.function = function;
+            this.result = result;
+            boolean exact = !function.async() && !function.suspends() && !function.generator()
+                && function.annotations().isEmpty() && function.genericParameters().isEmpty()
+                && function.parameters().size() == parameters.size() && function.returnType().equals(result);
+            for (int i = 0; exact && i < parameters.size(); i++) {
+                Ast.Param parameter = function.parameters().get(i);
+                exact = parameter.equals(new Ast.Param(Ast.TypeRef.simple(parameters.get(i)), parameter.name()));
+            }
+            if (!exact) throw refuse("expected (" + String.join(", ", parameters) + "): " + show(result));
+        }
+
+        private static String show(Ast.TypeRef type) {
+            return type.name() + (type.arguments().isEmpty() ? "" : "<" + String.join(", ",
+                type.arguments().stream().map(Lowering::show).toList()) + ">");
+        }
         private IllegalArgumentException refuse(String why) { return deny(function.name() + ": " + why); }
+        private static String local(String name) { return "v_" + name; }
 
         String body() {
             Map<String, Local> locals = new HashMap<>();
-            for (Ast.Param parameter : function.parameters()) locals.put(parameter.name(), new Local(Type.INT, null));
-            if (locals.size() != 2) throw refuse("parameter names must differ");
+            for (int i = 0; i < function.parameters().size(); i++) {
+                Ast.Param parameter = function.parameters().get(i);
+                EventSourcedTypeV1 type = types.get(parameter.type().name());
+                bind(parameter.name(), new Local(type, null), "(" + boxed(type) + ") p" + i, locals);
+            }
             if (!block(function.body(), locals)) throw refuse("every path must return a value");
             return out.toString();
+        }
+
+        private static String java(EventSourcedTypeV1 type) {
+            return type.equals(INT) ? "long" : type.equals(BOOL) ? "boolean" : boxed(type);
+        }
+        private static String boxed(EventSourcedTypeV1 type) {
+            return type.equals(INT) ? "Long" : type.equals(BOOL) ? "Boolean" : type.equals(STRING) ? "String"
+                : "EventSourcedValueV1";
+        }
+
+        private void bind(String name, Local value, String code, Map<String, Local> locals) {
+            if (locals.put(name, value) != null || types.containsKey(name))
+                throw refuse("local '" + name + "' hides another name");
+            out.append("final ").append(java(value.type())).append(' ').append(local(name)).append(" = ")
+                .append(code).append(";\n");
         }
 
         /** Returns true when the block always returns. */
@@ -274,28 +401,36 @@ public final class EventSourcedActorSourceV1 {
         }
 
         private boolean statement(Ast.Stmt statement, Map<String, Local> locals) {
-            if (statement instanceof Ast.ReturnStmt result) {
-                out.append("return ").append(decides ? decision(result.value(), locals)
-                    : value(result.value(), Type.INT, locals)).append(";\n");
+            if (statement instanceof Ast.ReturnStmt returned) {
+                if (returned.value() instanceof Ast.MatchExpr match) {
+                    List<Ast.MatchArm> arms = new ArrayList<>();
+                    for (Ast.MatchValueArm arm : match.arms()) {
+                        List<Ast.Stmt> body = new ArrayList<>(arm.prefixStatements());
+                        body.add(new Ast.ReturnStmt(arm.value()));
+                        arms.add(new Ast.MatchArm(arm.pattern(), arm.guard(), body));
+                    }
+                    return match(match.subject(), arms, locals);
+                }
+                out.append("return ").append(result.name().equals("Result") ? decision(returned.value(), locals)
+                    : value(returned.value(), types.get(result.name()), locals)).append(";\n");
                 return true;
             }
             if (statement instanceof Ast.BindingStmt binding && binding.kind() == Ast.BindingKind.CONST
                     && binding.initializer() != null) {
-                Type type = type(binding.initializer(), locals);
-                if (binding.declaredType() != null
-                        && !binding.declaredType().equals(Ast.TypeRef.simple(type == Type.INT ? "int" : "bool")))
-                    throw refuse("local '" + binding.name() + "' must be int or bool");
-                out.append(type == Type.INT ? "final long " : "final boolean ").append(local(binding.name()))
-                    .append(" = ").append(value(binding.initializer(), type, locals)).append(";\n");
-                if (locals.put(binding.name(), new Local(type, constant(binding.initializer(), locals))) != null)
-                    throw refuse("local '" + binding.name() + "' hides another name");
+                EventSourcedTypeV1 type = binding.declaredType() == null ? type(binding.initializer(), locals)
+                    : binding.declaredType().equals(Ast.TypeRef.simple(binding.declaredType().name()))
+                        ? types.get(binding.declaredType().name()) : null;
+                if (type == null) throw refuse("local '" + binding.name() + "' has an unsupported type");
+                bind(binding.name(), new Local(type, type.equals(INT) ? constant(binding.initializer(), locals) : null),
+                    value(binding.initializer(), type, locals), locals);
                 return false;
             }
+            if (statement instanceof Ast.MatchStmt match) return match(match.subject(), match.arms(), locals);
             if (statement instanceof Ast.IfStmt choice) {
                 boolean all = !choice.elseBody().isEmpty();
                 String keyword = "if (";
                 for (Ast.IfBranch branch : choice.branches()) {
-                    out.append(keyword).append(value(branch.condition(), Type.BOOL, locals)).append(") {\n");
+                    out.append(keyword).append(value(branch.condition(), BOOL, locals)).append(") {\n");
                     all &= block(branch.body(), locals);
                     out.append("}");
                     keyword = " else if (";
@@ -308,88 +443,204 @@ public final class EventSourcedActorSourceV1 {
                 out.append("\n");
                 return all;
             }
-            throw refuse("only const, if and return are supported, not " + statement.getClass().getSimpleName());
+            throw refuse("only const, if, match and return are supported, not " + statement.getClass().getSimpleName());
+        }
+
+        /** Every case must be covered once, so a case added later cannot be forgotten. */
+        private boolean match(Ast.Expr matched, List<Ast.MatchArm> arms, Map<String, Local> locals) {
+            EventSourcedTypeV1 type = type(matched, locals);
+            if (!type.isEnum()) throw refuse("match needs an enum value");
+            String subject = "m" + ++matches;
+            out.append("final EventSourcedValueV1 ").append(subject).append(" = ").append(value(matched, type, locals))
+                .append(";\n");
+            Set<String> covered = new HashSet<>();
+            boolean all = true, rest = false;
+            for (Ast.MatchArm arm : arms) {
+                if (arm.guard() != null) throw refuse("a match arm cannot have a guard");
+                if (rest) throw refuse("a match arm after the default can never run");
+                if (!covered.isEmpty()) out.append(" else ");
+                Map<String, Local> inner = new HashMap<>(locals);
+                if (arm.pattern() instanceof Ast.WildcardPattern) {
+                    rest = true;
+                    out.append("{\n");
+                } else {
+                    if (!(arm.pattern() instanceof Ast.ConstructorPattern pattern)) throw refuse("unsupported pattern");
+                    EventSourcedTypeV1.Case one = type.named(
+                        pattern.constructor().substring(pattern.constructor().lastIndexOf('.') + 1));
+                    if (one == null || !covered.add(one.name()))
+                        throw refuse("unknown or repeated case " + pattern.constructor());
+                    out.append("if (").append(subject).append(".name().equals(").append(quote(one.name())).append(")) {\n");
+                    for (Ast.Pattern argument : pattern.arguments()) {
+                        if (!(argument instanceof Ast.RecordPattern fields)) throw refuse("unsupported pattern");
+                        for (Ast.RecordFieldPattern field : fields.fields()) {
+                            int index = one.field(field.name());
+                            if (index < 0) throw refuse("case " + one.name() + " has no field " + field.name());
+                            if (field.value() instanceof Ast.WildcardPattern) continue;
+                            if (!(field.value() instanceof Ast.BindingPattern name)) throw refuse("unsupported pattern");
+                            EventSourcedTypeV1 read = one.fields().get(index).type();
+                            bind(name.name(), new Local(read, null), read(subject, read, index), inner);
+                        }
+                    }
+                }
+                all &= block(arm.body(), inner);
+                out.append("}");
+            }
+            if (!rest) {
+                if (covered.size() != type.cases().size()) throw refuse("match must cover every case");
+                out.append(" else { throw new IllegalStateException(\"UNKNOWN_CASE\"); }");
+            }
+            out.append("\n");
+            return all;
+        }
+
+        private static String read(String value, EventSourcedTypeV1 type, int index) {
+            return value + "." + type.text() + "At(" + index + ")";
         }
 
         private String decision(Ast.Expr expression, Map<String, Local> locals) {
             if (expression instanceof Ast.CallExpr call && call.arguments().size() == 1
                     && call.callee() instanceof Ast.NameExpr callee) {
                 Ast.Expr argument = call.arguments().get(0);
-                if (callee.name().equals("Err") && argument instanceof Ast.LiteralExpr literal
-                        && literal.value() instanceof String reason)
-                    return "Decision.err(" + quote(reason) + ")";
+                if (callee.name().equals("Err")) return "Decision.err(" + value(argument, STRING, locals) + ")";
                 if (callee.name().equals("Ok") && argument instanceof Ast.ListExpr list) {
                     if (list.elements().size() > MAX_EVENTS) throw refuse("more than " + MAX_EVENTS + " events");
-                    StringBuilder events = new StringBuilder();
-                    for (Ast.Expr event : list.elements())
-                        events.append(events.isEmpty() ? "" : ", ").append(value(event, Type.INT, locals));
-                    return "Decision.ok(new long[] {" + events + "})";
+                    List<String> events = new ArrayList<>();
+                    for (Ast.Expr event : list.elements()) events.add(value(event, event(), locals));
+                    return "Decision.ok(" + String.join(", ", events) + ")";
                 }
             }
-            throw refuse("return Ok([event, ...]) or Err(\"reason\")");
+            throw refuse("return Ok([event, ...]) or Err(reason)");
+        }
+        private EventSourcedTypeV1 event() { return types.get(result.arguments().get(0).arguments().get(0).name()); }
+
+        /** The case that Type.Case names, or null if the expression is something else. */
+        private EventSourcedTypeV1.Case enumCase(Ast.Expr expression, Map<String, Local> locals) {
+            if (!(expression instanceof Ast.MemberExpr member) || !(member.receiver() instanceof Ast.NameExpr owner)
+                    || locals.containsKey(owner.name()) || !types.containsKey(owner.name())
+                    || !types.get(owner.name()).isEnum()) return null;
+            EventSourcedTypeV1.Case one = types.get(owner.name()).named(member.member());
+            if (one == null) throw refuse(owner.name() + " has no case " + member.member());
+            return one;
         }
 
-        private Type type(Ast.Expr expression, Map<String, Local> locals) {
+        private EventSourcedTypeV1 type(Ast.Expr expression, Map<String, Local> locals) {
             if (expression instanceof Ast.LiteralExpr literal) {
-                if (literal.value() instanceof Boolean) return Type.BOOL;
-                if (literal.value() instanceof Integer || literal.value() instanceof Long) return Type.INT;
+                if (literal.value() instanceof Boolean) return BOOL;
+                if (literal.value() instanceof Integer || literal.value() instanceof Long) return INT;
+                if (literal.value() instanceof String) return STRING;
             }
-            if (expression instanceof Ast.NameExpr name && locals.containsKey(name.name())) return locals.get(name.name()).type();
-            if (expression instanceof Ast.UnaryExpr unary) return unary.operator().equals("!") ? Type.BOOL : Type.INT;
+            if (expression instanceof Ast.NameExpr name && locals.containsKey(name.name()))
+                return locals.get(name.name()).type();
+            if (expression instanceof Ast.UnaryExpr unary) return unary.operator().equals("!") ? BOOL : INT;
             if (expression instanceof Ast.BinaryExpr binary)
-                return switch (binary.operator()) { case "+", "-", "*" -> Type.INT; default -> Type.BOOL; };
+                return switch (binary.operator()) { case "+", "-", "*" -> INT; default -> BOOL; };
+            Ast.Expr named = expression instanceof Ast.CallExpr call ? call.callee() : expression;
+            if (enumCase(named, locals) != null)
+                return types.get(((Ast.NameExpr) ((Ast.MemberExpr) named).receiver()).name());
+            if (expression instanceof Ast.MemberExpr member) {
+                EventSourcedTypeV1 record = type(member.receiver(), locals);
+                int index = record.isRecord() ? record.cases().get(0).field(member.member()) : -1;
+                if (index >= 0) return record.cases().get(0).fields().get(index).type();
+            }
+            if (expression instanceof Ast.ObjectExpr) throw refuse("declare the type of a local record");
             throw refuse("unsupported value " + expression.getClass().getSimpleName());
         }
 
-        private String value(Ast.Expr expression, Type wanted, Map<String, Local> locals) {
+        private String value(Ast.Expr expression, EventSourcedTypeV1 wanted, Map<String, Local> locals) {
             if (++nesting > MAX_NESTING) throw refuse("nested too deeply");
-            if (type(expression, locals) != wanted) throw refuse("expected " + (wanted == Type.INT ? "int" : "bool"));
-            String result;
-            if (expression instanceof Ast.LiteralExpr literal)
-                result = wanted == Type.BOOL ? literal.value().toString() : ((Number) literal.value()).longValue() + "L";
-            else if (expression instanceof Ast.NameExpr name) result = local(name.name());
-            else if (expression instanceof Ast.UnaryExpr unary) {
+            String code;
+            if (expression instanceof Ast.ObjectExpr object && wanted.isRecord())
+                code = construct(wanted.cases().get(0), object, locals);
+            else {
+                if (!type(expression, locals).equals(wanted)) throw refuse("expected " + wanted.text().replace('\n', ' ').strip());
+                code = operation(expression, wanted, locals);
+            }
+            if (wanted.equals(INT)) constant(expression, locals);
+            nesting--;
+            return code;
+        }
+
+        /** The order of the fields in the source has no effect, because values are pure. */
+        private String construct(EventSourcedTypeV1.Case one, Ast.ObjectExpr object, Map<String, Local> locals) {
+            if (object.kind() != Ast.ObjectKind.RECORD) throw refuse("unsupported record form");
+            Map<String, Ast.Expr> given = new HashMap<>();
+            for (Ast.ObjectField field : object.fields())
+                if (field.spread() || one.field(field.name()) < 0 || given.put(field.name(), field.value()) != null)
+                    throw refuse("unexpected field '" + field.name() + "'");
+            StringBuilder code = new StringBuilder("new EventSourcedValueV1(").append(quote(one.name()));
+            for (EventSourcedTypeV1.Field field : one.fields()) {
+                if (!given.containsKey(field.name())) throw refuse("missing field '" + field.name() + "'");
+                code.append(", ").append(value(given.get(field.name()), field.type(), locals));
+            }
+            return code.append(")").toString();
+        }
+
+        private String operation(Ast.Expr expression, EventSourcedTypeV1 wanted, Map<String, Local> locals) {
+            if (expression instanceof Ast.LiteralExpr literal) {
+                if (wanted.equals(STRING)) {
+                    String text = (String) literal.value();
+                    try { STRING.encode(text); }
+                    catch (IllegalArgumentException error) { throw refuse("the string cannot be stored as UTF-8"); }
+                    return quote(text);
+                }
+                return wanted.equals(BOOL) ? literal.value().toString() : ((Number) literal.value()).longValue() + "L";
+            }
+            if (expression instanceof Ast.NameExpr name) return local(name.name());
+            if (expression instanceof Ast.CallExpr call) {
+                EventSourcedTypeV1.Case one = enumCase(call.callee(), locals);
+                if (call.arguments().size() != 1 || !(call.arguments().get(0) instanceof Ast.ObjectExpr object))
+                    throw refuse("write " + one.name() + "({ field: value })");
+                return construct(one, object, locals);
+            }
+            if (expression instanceof Ast.MemberExpr member) {
+                EventSourcedTypeV1.Case one = enumCase(expression, locals);
+                if (one != null) {
+                    if (!one.fields().isEmpty()) throw refuse("case " + one.name() + " needs its fields");
+                    return "new EventSourcedValueV1(" + quote(one.name()) + ")";
+                }
+                EventSourcedTypeV1 record = type(member.receiver(), locals);
+                return read(value(member.receiver(), record, locals), wanted, record.cases().get(0).field(member.member()));
+            }
+            if (expression instanceof Ast.UnaryExpr unary) {
                 String operand = value(unary.operand(), wanted, locals);
-                result = switch (unary.operator()) {
+                return switch (unary.operator()) {
                     case "!" -> "(!" + operand + ")";
                     case "-" -> "Math.negateExact(" + operand + ")";
                     default -> throw refuse("operator '" + unary.operator() + "' is not supported");
                 };
-            } else {
-                Ast.BinaryExpr binary = (Ast.BinaryExpr) expression;
-                String operator = binary.valueOperator();
-                Type operands = switch (operator) {
-                    case "+", "-", "*", "<", "<=", ">", ">=" -> Type.INT;
-                    case "&&", "||" -> Type.BOOL;
-                    case "eq", "neq" -> type(binary.left(), locals);
-                    default -> throw refuse("operator '" + operator + "' is not supported");
-                };
-                String left = value(binary.left(), operands, locals), right = value(binary.right(), operands, locals);
-                result = switch (operator) {
-                    case "+" -> "Math.addExact(" + left + ", " + right + ")";
-                    case "-" -> "Math.subtractExact(" + left + ", " + right + ")";
-                    case "*" -> "Math.multiplyExact(" + left + ", " + right + ")";
-                    case "eq" -> "(" + left + " == " + right + ")";
-                    case "neq" -> "(" + left + " != " + right + ")";
-                    default -> "(" + left + " " + operator + " " + right + ")";
-                };
             }
-            constant(expression, locals);
-            nesting--;
-            return result;
+            Ast.BinaryExpr binary = (Ast.BinaryExpr) expression;
+            String operator = binary.valueOperator();
+            EventSourcedTypeV1 operands = switch (operator) {
+                case "+", "-", "*", "<", "<=", ">", ">=" -> INT;
+                case "&&", "||" -> BOOL;
+                case "eq", "neq" -> type(binary.left(), locals);
+                default -> throw refuse("operator '" + operator + "' is not supported");
+            };
+            if (!operands.cases().isEmpty()) throw refuse("compare fields, not whole records or enums");
+            String left = value(binary.left(), operands, locals), right = value(binary.right(), operands, locals);
+            String equal = operands.equals(STRING) ? left + ".equals(" + right + ")" : "(" + left + " == " + right + ")";
+            return switch (operator) {
+                case "+" -> "Math.addExact(" + left + ", " + right + ")";
+                case "-" -> "Math.subtractExact(" + left + ", " + right + ")";
+                case "*" -> "Math.multiplyExact(" + left + ", " + right + ")";
+                case "eq" -> equal;
+                case "neq" -> "(!" + equal + ")";
+                default -> "(" + left + " " + operator + " " + right + ")";
+            };
         }
 
         /** Rejects a constant that overflows. Other overflow is found when the actor runs. */
         private Long constant(Ast.Expr expression, Map<String, Local> locals) {
             try {
-                if (expression instanceof Ast.LiteralExpr literal && !(literal.value() instanceof Boolean))
-                    return ((Number) literal.value()).longValue();
+                if (expression instanceof Ast.LiteralExpr literal && literal.value() instanceof Number number)
+                    return number.longValue();
                 if (expression instanceof Ast.NameExpr name) return locals.get(name.name()).constant();
                 if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-")) {
                     Long operand = constant(unary.operand(), locals);
                     return operand == null ? null : (Long) Math.negateExact(operand);
                 }
-                if (expression instanceof Ast.BinaryExpr binary && type(binary, locals) == Type.INT) {
+                if (expression instanceof Ast.BinaryExpr binary && type(binary, locals).equals(INT)) {
                     Long left = constant(binary.left(), locals), right = constant(binary.right(), locals);
                     if (left == null || right == null) return null;
                     return switch (binary.operator()) {
@@ -402,18 +653,6 @@ public final class EventSourcedActorSourceV1 {
             } catch (ArithmeticException overflow) {
                 throw new IllegalArgumentException("E_CONST_OVERFLOW: " + function.name(), overflow);
             }
-        }
-
-        private static String quote(String text) {
-            StringBuilder quoted = new StringBuilder("\"");
-            for (char c : text.toCharArray()) {
-                if (c == '"' || c == '\\') quoted.append('\\').append(c);
-                // Octal, because javac reads a Unicode escape for a line break as a real one.
-                else if (c < 32) quoted.append("\\%03o".formatted((int) c));
-                else if (c >= 32 && c < 127) quoted.append(c);
-                else quoted.append("\\u%04x".formatted((int) c));
-            }
-            return quoted.append('"').toString();
         }
     }
 }

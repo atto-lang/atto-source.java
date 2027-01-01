@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Executable guest tests for the unary compiler-owned std.await adapter. */
 final class StdAwaitUnaryGuestTest {
     private static final String POSITIVE = """
-            async fnc answer(): int { rt cooperate; return 41; }
+            fnc answer(): Future<int> { return task { rt cooperate; return 41; }; }
             fnc transform_result(int value): int { return value + 1; }
             pub fnc main(): void {
                 val int result = answer() |> std.await |> transform_result;
@@ -38,7 +38,7 @@ final class StdAwaitUnaryGuestTest {
     @Test
     void parserPreservesIntrinsicProvenanceInsteadOfTreatingAwaitAsCallable() {
         var program = Parser.parse("""
-                async fnc answer(): int { return 41; }
+                fnc answer(): Future<int> { return task { return 41; }; }
                 fnc transform_result(int value): int { return value + 1; }
                 pub fnc main(): int {
                     return answer() |> std.await |> transform_result;
@@ -66,7 +66,7 @@ final class StdAwaitUnaryGuestTest {
 
         var shadowed = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
-                    async fnc answer(): int { return 41; }
+                    fnc answer(): Future<int> { return task { return 41; }; }
                     pub fnc main(): int {
                         val int std = 10;
                         return answer() |> std.await;

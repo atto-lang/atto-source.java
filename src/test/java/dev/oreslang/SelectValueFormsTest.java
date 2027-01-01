@@ -56,10 +56,10 @@ final class SelectValueFormsTest {
         // Capacity 0: nothing is ready when the select registers, so the task
         // suspends until the producer's rendezvous write commits one arm.
         assertEquals("109", run("""
-                async fnc produce(Channel<int> c): void {
+                fnc produce(Channel<int> c): Future<void> { return task {
                   writech c, 9;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> a = Channel.new<int>(0);

@@ -2,18 +2,19 @@
 
 > **Normative contract:** [atto-spec trap-result-v1](https://github.com/atto-lang/atto-spec/blob/main/language/trap-result-v1.md) and [cross-backend reconciliation](https://github.com/atto-lang/atto-spec/blob/main/language/cross-backend-semantics-reconciliation-v1.md). `trap` and `trap!` yield `Result`, not `Option`. Ordinary throws preserve guest error identity; stronger control effects bypass the boundary.
 >
-> **Implementation status:** synchronous Java Result trapping is implemented in the admitted profile. Async trap callables and trapping an awaited Future remain fail-closed until the complete suspension/cleanup boundary is implemented and verified. The async sections below specify the target, not an enabled compiler feature.
+> **Implementation status:** synchronous Java Result trapping is implemented in the admitted profile. `trap susp fnc` (also spelled `trap async fnc`) spans every suspension of its body and settles after cleanup; a call yields the Result in the caller's own task. The strict Atto frontend still rejects it, and it has no AOT evidence. `SuspendingTrapTest` holds the executed cases.
 
 ## Current-main async reconciliation candidate (2026-11-25)
 
 The old #579 Option implementation is superseded by the existing scheduler-owned
 Result completion path. The candidate admits top-level/module async trap declarations
-in the compatibility frontend, including the bang alias. It lifts Result **inside**
-Future for direct calls, module signatures and function values; existing Result
+in the compatibility frontend, including the bang alias. Since the
+2026-12-31 decision that `async` means `susp`, a call yields the Result itself, not
+a Future of it; existing Result
 payloads are not wrapped twice. Scheduler-owned cancellation and panic are never
 ordinary Err. Unlike the historical synchronous compatibility sanitizer, the async
-path captures only a directly typed GuestOrdinaryThrow after active cleanup has
-retired. The strict Atto frontend gate remains intact: canonical source throw,
+path captures only a directly delivered guest `throw`, a typed GuestOrdinaryThrow
+or a failed checked cast, after the callee's own cleanup has retired. The strict Atto frontend gate remains intact: canonical source throw,
 raise, panic and nominal trait lowering depend on the separate #1704 integration.
 Real pending-producer suspension, ownership retirement and native AOT need the
 shared #598 guest witnesses and executed evidence. These source and JUnit changes
@@ -105,7 +106,7 @@ Returning an `Error` or another error-looking value is ordinary data. A returned
 
 A trapped ordinary guest throw preserves the original nominal guest error identity and payload. A conforming non-Error thrown value may require a guest error envelope preserving its nominal identity and payload. Do not expose arbitrary host exception objects, cause chains or stacks. Unknown native failures and host-fatal control are not silently converted into guest errors.
 
-## Async trap (target; not yet enabled)
+## Suspending trap
 
 ```ores
 pub async trap fnc fetch(): Payload {
@@ -113,11 +114,11 @@ pub async trap fnc fetch(): Payload {
 }
 ```
 
-The target call expression type is `Future<Result<Payload, Error>>`. A declared `Option<T>` success type yields `Future<Result<Option<T>, Error>>`; an existing Result is not wrapped again.
+The call expression type is `Result<Payload, Error>`; `task { return fetch(); }` gives a `Future` of it. A declared `Option<T>` success type yields `Result<Option<T>, Error>`; an existing Result is not wrapped again.
 
-The boundary must span the entire computation, including execution resumed after every await. Success settles the Future with Ok; an escaping ordinary throw before or after suspension settles it with Err preserving guest identity. Raise, panic, cancellation and forced termination remain distinct control outcomes. `trap await f` requires the same suspension-spanning semantics.
+The boundary must span the entire computation, including execution resumed after every await. Success yields Ok; an escaping ordinary throw before or after suspension yields Err preserving guest identity. Raise, panic, cancellation and forced termination remain distinct control outcomes. `trap await f` requires the same suspension-spanning semantics.
 
-Current Java main deliberately rejects async trap callables and trapping a Future where asynchronous failure capture is unsupported. Keep these gates until the current-main implementation and tests cover all completion paths. See [Java #579](https://github.com/atto-lang/atto-source.java/pull/579) for the historical implementation requiring migration, not authority for Option-based trapping.
+See [Java #579](https://github.com/atto-lang/atto-source.java/pull/579) for the historical implementation requiring migration, not authority for Option-based trapping.
 
 ## Future composition
 

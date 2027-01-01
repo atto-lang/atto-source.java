@@ -369,32 +369,23 @@ final class StructuralTypingHardeningTest {
     }
 
     @Test
-    void asyncCallableModeIsNotEquivalentToSyncFutureReturn() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void suspendingCallableIsNotEquivalentToSyncFutureReturn() {
+        String program = """
                 define module app
-                  async fnc delayed(): int {
-                    return 1;
-                  }
+                  %s { %s }
 
-                  fnc ok(): void {
-                    val inferred = delayed;
-                    return;
-                  }
-                end
-                """)));
-
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                define module app
-                  async fnc delayed(): int {
-                    return 1;
-                  }
-
-                  fnc bad(): void {
+                  fnc use(): void {
                     val Fnc<Future<int>> callback = delayed;
                     return;
                   }
                 end
-                """)));
+                """;
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
+                program.formatted("fnc delayed(): Future<int>", "return task { return 1; };"))));
+        for (String marker : new String[] {"susp", "async"}) {
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                    program.formatted(marker + " fnc delayed(): int", "return 1;"))), marker);
+        }
     }
 
     @Test

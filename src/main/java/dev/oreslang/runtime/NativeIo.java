@@ -1,15 +1,10 @@
 package dev.oreslang.runtime;
 
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.InetAddress;
 import java.net.Inet6Address;
 import java.net.UnknownHostException;
-import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -492,7 +487,7 @@ public final class NativeIo {
         }
     }
 
-    public static TcpConnection connect(OresContext context, String host, int port) {
+    public static OresFuture<NioLineSocket> connect(OresContext context, String host, int port) {
         TrustedNetworkIngressGuard.rejectUntrustedDirectNetwork("network.connect");
         if (host == null || host.isBlank()) {
             throw new IllegalArgumentException("network.connect host cannot be blank");
@@ -500,39 +495,49 @@ public final class NativeIo {
         if (port < 1 || port > 65535) {
             throw new IllegalArgumentException("network.connect port must be 1..65535");
         }
-        String endpoint = host.toLowerCase(java.util.Locale.ROOT) + ":" + port;
+        String requested = host.toLowerCase(java.util.Locale.ROOT);
+        if (requested.contains(":") && !requested.startsWith("[")) requested = "[" + requested + "]";
+        String endpoint = requested + ":" + port;
         context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.connect");
-        // Resolve only once, pin the selected numeric address, and require a
-        // second explicit permission for that address before opening a socket.
-        // A hostname grant alone must not authorize an unexpected/private IP.
-        final InetAddress[] resolved;
+        if (host.contains("%")) throw new IllegalArgumentException("scoped TCP literals are unsupported");
+        InetAddress literal;
         try {
-            resolved = InetAddress.getAllByName(host);
-        } catch (UnknownHostException failure) {
-            throw new IllegalStateException("network DNS resolution failed for " + endpoint, failure);
+            literal = InetAddress.ofLiteral(host); // never calls the platform resolver
+        } catch (IllegalArgumentException name) {
+            literal = null;
         }
-        if (resolved.length == 0) throw new SecurityException("network DNS returned no destination");
-        InetSocketAddress selected = checkedSelectedTcpAddress(
-                context.runtimePermissions(), endpoint, port, resolved[0]);
-        String selectedEndpoint = numericTcpEndpoint(selected.getAddress(), port);
-        context.requirePermission(RuntimePermissions.Permission.NET, selectedEndpoint,
-                "network.connect.selected");
-        Socket socket = new Socket();
-        try {
-            context.nativeIo().register(socket);
-            try (AsyncNativeIo.IoLoan loan = context.nativeIo().borrow(socket)) {
-                // No hostname re-resolution at the physical connect boundary.
-                socket.connect(selected, 15_000);
-                return new TcpConnection(context, endpoint, selectedEndpoint, socket);
+        if (literal != null) {
+            InetSocketAddress selected = selectTcpAddress(context, endpoint, port, literal);
+            return NioLineSocket.connect(context, endpoint, numericTcpEndpoint(literal, port), selected);
+        }
+        // The platform resolver blocks, so a name is looked up on a bounded I/O
+        // worker. It is resolved only once, and the connection uses that address.
+        return NioLineSocket.connectByName(context, endpoint, () -> {
+            final InetAddress[] resolved;
+            try {
+                resolved = InetAddress.getAllByName(host);
+            } catch (UnknownHostException failure) {
+                throw new IllegalStateException("network DNS resolution failed for " + endpoint, failure);
             }
-        } catch (Exception failure) {
-            context.nativeIo().unregister(socket);
-            try { socket.close(); } catch (IOException cleanup) { failure.addSuppressed(cleanup); }
-            throw new IllegalStateException("network connection failed for " + endpoint + ": " + failure.getMessage(), failure);
-        }
+            if (resolved.length == 0) throw new SecurityException("network DNS returned no destination");
+            return selectTcpAddress(context, endpoint, port, resolved[0]);
+        });
     }
 
-    private static String numericTcpEndpoint(InetAddress address, int port) {
+    /**
+     * The numeric address needs its own permission: a hostname grant alone must
+     * not authorize an unexpected or private IP.
+     */
+    private static InetSocketAddress selectTcpAddress(
+            OresContext context, String endpoint, int port, InetAddress address) {
+        InetSocketAddress selected = checkedSelectedTcpAddress(
+                context.runtimePermissions(), endpoint, port, address);
+        context.requirePermission(RuntimePermissions.Permission.NET, numericTcpEndpoint(address, port),
+                "network.connect.selected");
+        return selected;
+    }
+
+    static String numericTcpEndpoint(InetAddress address, int port) {
         String numeric = address.getHostAddress().toLowerCase(java.util.Locale.ROOT);
         return (address instanceof Inet6Address ? "[" + numeric + "]" : numeric) + ":" + port;
     }
@@ -553,67 +558,6 @@ public final class NativeIo {
         permissions.require(RuntimePermissions.Permission.NET,
                 numericTcpEndpoint(selected, port), "network.connect.selected");
         return new InetSocketAddress(selected, port);
-    }
-
-    public static final class TcpConnection implements AutoCloseable {
-        private final OresContext context;
-        private final String endpoint;
-        private final String selectedEndpoint;
-        private final Socket socket;
-        private final BufferedReader reader;
-        private final BufferedWriter writer;
-
-        private TcpConnection(
-                OresContext context, String endpoint, String selectedEndpoint, Socket socket)
-                throws IOException {
-            this.context = context;
-            this.endpoint = endpoint;
-            this.selectedEndpoint = selectedEndpoint;
-            this.socket = socket;
-            this.reader = new BufferedReader(
-                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            this.writer = new BufferedWriter(
-                    new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8));
-        }
-
-        public String readLine() {
-            TrustedNetworkIngressGuard.rejectUntrustedDirectNetwork("network.socket.read_line");
-            context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.socket.read_line");
-            context.requirePermission(RuntimePermissions.Permission.NET, selectedEndpoint,
-                    "network.socket.read_line.selected");
-            try (AsyncNativeIo.IoLoan loan = context.nativeIo().borrow(socket)) {
-                return reader.readLine();
-            } catch (IOException failure) {
-                throw new IllegalStateException("network read failed for " + endpoint + ": " + failure.getMessage(), failure);
-            }
-        }
-
-        public void writeText(String value) {
-            TrustedNetworkIngressGuard.rejectUntrustedDirectNetwork("network.socket.write_text");
-            context.requirePermission(RuntimePermissions.Permission.NET, endpoint, "network.socket.write_text");
-            context.requirePermission(RuntimePermissions.Permission.NET, selectedEndpoint,
-                    "network.socket.write_text.selected");
-            try (AsyncNativeIo.IoLoan loan = context.nativeIo().borrow(socket)) {
-                writer.write(value);
-                writer.flush();
-            } catch (IOException failure) {
-                throw new IllegalStateException("network write failed for " + endpoint + ": " + failure.getMessage(), failure);
-            }
-        }
-
-        @Override
-        public void close() {
-            try {
-                socket.close();
-            } catch (IOException failure) {
-                throw new IllegalStateException("network close failed for " + endpoint + ": " + failure.getMessage(), failure);
-            } finally {
-                // A close failure does not prove the underlying handle
-                // retired. Keep it tracked for host revocation/retry unless
-                // the socket's own state confirms it closed.
-                if (socket.isClosed()) context.nativeIo().unregister(socket);
-            }
-        }
     }
 
     private static URI checkedHttpUri(String rawUri) {

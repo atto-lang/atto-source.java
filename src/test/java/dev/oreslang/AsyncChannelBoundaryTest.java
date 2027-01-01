@@ -83,8 +83,9 @@ final class AsyncChannelBoundaryTest {
 
     @Test
     void unrelatedUnsafeAsyncTypesStillFail() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                async fnc bad(Future<int> pending): int {
+        // An async (susp) call runs in the caller's own task, so a Future may be passed to it.
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                async fnc allowed(Future<int> pending): int {
                   return 1;
                 }
                 """)));

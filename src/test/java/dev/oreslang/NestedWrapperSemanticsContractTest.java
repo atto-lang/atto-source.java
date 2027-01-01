@@ -73,8 +73,8 @@ final class NestedWrapperSemanticsContractTest {
     @Test
     void futureMapPreservesCallbackReturnedFutureAsNestedFuture() {
         String valid = """
-                pub async fnc base(): int { return 20; }
-                pub async fnc twice(int value): int { return value * 2; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
+                pub fnc twice(int value): Future<int> { return task { return value * 2; }; }
                 pub suspends fnc main(): void {
                     val Future<Future<int>> nested = base().map(|int n| -> {
                         return twice(n);
@@ -88,8 +88,8 @@ final class NestedWrapperSemanticsContractTest {
 
         IllegalArgumentException mismatch = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                pub async fnc base(): int { return 20; }
-                pub async fnc twice(int value): int { return value * 2; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
+                pub fnc twice(int value): Future<int> { return task { return value * 2; }; }
                 pub fnc main(): void {
                     val Future<int> implicitlyFlattened = base().map(|int n| -> {
                         return twice(n);
@@ -105,8 +105,8 @@ final class NestedWrapperSemanticsContractTest {
     @Test
     void onlyExplicitFutureFlatMapComposesCallbackFuture() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
-                pub async fnc base(): int { return 20; }
-                pub async fnc twice(int value): int { return value * 2; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
+                pub fnc twice(int value): Future<int> { return task { return value * 2; }; }
                 pub suspends fnc main(): void {
                     val Future<int> explicitlyFlattened = base().flatMap(|int n| -> {
                         return twice(n);
@@ -117,7 +117,7 @@ final class NestedWrapperSemanticsContractTest {
                 """));
         IllegalArgumentException badCallback = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                pub async fnc base(): int { return 20; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
                 pub fnc main(): void {
                     val Future<int> invalid = base().flatMap(|int n| -> {
                         return n + 2;
@@ -132,7 +132,7 @@ final class NestedWrapperSemanticsContractTest {
     @Test
     void futureMapRejectsIncompatibleCallbackInputAndUncheckedResult() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-                pub async fnc base(): int { return 20; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
                 pub fnc main(): void {
                     val Future<int> invalid = base().map(|string n| -> {
                         return 42;
@@ -141,7 +141,7 @@ final class NestedWrapperSemanticsContractTest {
                 }
                 """));
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-                pub async fnc base(): int { return 20; }
+                pub fnc base(): Future<int> { return task { return 20; }; }
                 pub fnc main(): void {
                     val Future<int> invalid = base().map(|int n| -> {
                         return MysteryValue;

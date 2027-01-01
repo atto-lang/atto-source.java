@@ -5,8 +5,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Experimental persistence port for future durable actors. No implementation is
- * installed by ActorRuntime yet. Storage drivers must provide atomic fencing,
+ * Experimental persistence port for durable actors, used by
+ * {@link AttoDurableKeyedActorsV1}. ActorRuntime itself installs no
+ * implementation. Storage drivers must provide atomic fencing,
  * inbox consumption, state CAS and outbox creation in ONE transaction.
  * Events and durable timers are deliberately outside this v0 API until their
  * typed payload and cancellation semantics are specified.
@@ -152,6 +153,16 @@ public interface DurableActorStore {
      */
     default boolean releaseActivationWake(WakeClaim claim) {
         throw new UnsupportedOperationException("durable activation wake claims are not supported");
+    }
+
+    /** Whether the actor was ever provisioned here. A read or decode failure throws; it is not "no". */
+    default boolean exists(Address address) {
+        throw new UnsupportedOperationException("durable actor lookup is not supported");
+    }
+
+    /** Provision an actor with its initial state. False, and no change, if it already exists. */
+    default boolean bootstrap(Address address, Snapshot initial) {
+        throw new UnsupportedOperationException("durable actor provisioning is not supported");
     }
 
     /** Atomically increments a persisted activation epoch before admitting guest work. */

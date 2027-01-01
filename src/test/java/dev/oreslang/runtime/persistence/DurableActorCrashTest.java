@@ -110,8 +110,15 @@ final class DurableActorCrashTest {
 
     private List<Long> journal(long epoch) throws Exception {
         try (SqliteCommandPersistence store = new SqliteCommandPersistence(database(), "tenant-a")) {
-            return store.loadFenced(new SqliteCommandPersistence.Identity("tenant-a", "account-42", "BankAccount.balance"), epoch)
-                .events().stream().map(event -> ByteBuffer.wrap(event.payload()).getLong()).toList();
+            return store.loadFenced(new SqliteCommandPersistence.Identity("tenant-a", "account-42", "BankAccount.account"), epoch)
+                .events().stream().map(event -> {
+                    ByteBuffer payload = ByteBuffer.wrap(event.payload());
+                    return switch (payload.getInt()) { // The position of the case in AccountEvent.
+                        case 2 -> payload.getLong();
+                        case 3 -> -payload.getLong();
+                        default -> 0L;
+                    };
+                }).toList();
         }
     }
 
@@ -148,6 +155,25 @@ final class DurableActorCrashTest {
         second.send("apply withdraw-1 -70").says("REPLY withdraw-1 version=2 balance=30 duplicate=false");
         second.kill();
         assertEquals(List.of(100L, -70L), journal(2));
+    }
+
+    @Test
+    void bothEventsOfACommandSurviveACrashOrNeitherDoes() throws Exception {
+        Owner first = fundedOwner();
+        first.send("hold-before close-1 0").says("HOLDING before-append");
+        assertEquals(List.of(), first.kill());
+
+        Owner second = new Owner(2);
+        second.says("READY version=1 balance=100");
+        second.send("hold-after close-1 0").says("HOLDING after-commit");
+        assertEquals(List.of(), second.kill());
+
+        Owner third = new Owner(3);
+        third.says("READY version=3 balance=0");
+        third.send("apply close-1 0").says("REPLY close-1 version=3 balance=0 duplicate=true");
+        third.send("apply deposit-2 5").says("REFUSED deposit-2 the account is closed");
+        third.kill();
+        assertEquals(List.of(100L, -100L, 0L), journal(3));
     }
 
     @Test

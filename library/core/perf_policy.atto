@@ -12,7 +12,7 @@ define module perf_policy as
     fi
     // Guarded integer arithmetic: 0 <= q * every_n <= sample_key,
     // so no signed-i64 multiplication overflow or reserved '%' token.
-    return (sample_key / every_n) * every_n == sample_key;
+    return Integer.div_trunc(sample_key, every_n) * every_n == sample_key;
   }
 
   pub fnc perf_duration_ns(int started_ns, int finished_ns): int {

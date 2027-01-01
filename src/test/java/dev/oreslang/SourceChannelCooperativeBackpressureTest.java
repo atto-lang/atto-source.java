@@ -19,7 +19,7 @@ final class SourceChannelCooperativeBackpressureTest {
     @Test
     void suspendedWriterResumesAfterAnotherTaskDrainsBufferedChannel() throws Exception {
         assertEquals("false|41|42", run("""
-                async fnc produce(Channel<int> data, Channel<bool> ready): void {
+                fnc produce(Channel<int> data, Channel<bool> ready): Future<void> { return task {
                   writech data, 41;
                   val TryWriteResult<int> outcome = try writech data, 99;
                   val bool admitted = match<bool> outcome over
@@ -30,7 +30,7 @@ final class SourceChannelCooperativeBackpressureTest {
                   writech ready, admitted;
                   writech data, 42;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(1);
@@ -53,10 +53,10 @@ final class SourceChannelCooperativeBackpressureTest {
     @Test
     void suspendedReaderResumesAfterRendezvousWriteWithoutParking() throws Exception {
         assertEquals("17", run("""
-                async fnc consume(Channel<int> data, Channel<int> started): int {
+                fnc consume(Channel<int> data, Channel<int> started): Future<int> { return task {
                   writech started, 1;
                   return readch data;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(0);

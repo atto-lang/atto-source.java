@@ -25,7 +25,7 @@ final class StrictOkPayloadWidthTest {
     void preserveExactIntOnlyForProvenOkBindings() {
         for (String kind : new String[]{"val", "const"}) {
             for (String prefix : new String[]{"", "trap "}) {
-                for (String value : new String[]{"42", "-7", "40 + 2", "84 / 2", "-9223372036854775808"}) {
+                for (String value : new String[]{"42", "-7", "40 + 2", "Integer.div_trunc(84, 2)", "-9223372036854775808"}) {
                     String bind = kind + " r = " + prefix + "Ok(" + value + "); ";
                     check(bind + "return r.unwrap();");
                     check(bind + "return r.is_ok() ? r.unwrap() : 1;");
@@ -83,7 +83,7 @@ final class StrictOkPayloadWidthTest {
         for (String op : new String[]{"trap", "trap!"}) {
             for (boolean option : new boolean[]{true, false}) {
                 String type = option ? "Option<int>" : "Result<int,int>";
-                String success = option ? "Some(42 / n)" : "Ok(42 / n)";
+                String success = option ? "Some(Integer.div_trunc(42, n))" : "Ok(Integer.div_trunc(42, n))";
                 String failure = option ? "None" : "Err(7)";
                 String prefix = "pub fnc main(int n):int { val " + type + " item = ";
                 String tail = "; return " + op

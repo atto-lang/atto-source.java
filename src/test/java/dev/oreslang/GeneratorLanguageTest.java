@@ -61,12 +61,12 @@ final class GeneratorLanguageTest {
     void iteratorResultDataCrossesOrdinaryAsyncBoundary() throws Exception {
         assertEquals("9:true", run("""
                 generator fnc values(): int { yield 9; return; }
-                async fnc pull(): IteratorResult<int> {
+                fnc pull(): Future<IteratorResult<int>> { return task {
                   val Iterator<int> iterator = values();
                   val step = iterator.next();
                   iterator.close();
                   return step;
-                }
+                }; }
                 pub routine main(): void {
                   val IteratorResult<int> step = await pull();
                   stdio.stdout.write(step.value.unwrap());
@@ -156,9 +156,9 @@ final class GeneratorLanguageTest {
     @Test
     void asyncGeneratorComposesAwaitAndForAwait() throws Exception {
         String output = run("""
-                async fnc later(int value): int {
+                fnc later(int value): Future<int> { return task {
                   return value;
-                }
+                }; }
 
                 async generator fnc values(): int {
                   yield 1;
@@ -245,9 +245,9 @@ final class GeneratorLanguageTest {
     @Test
     void generatorStarSugarAndCooperateComposeAcrossSyncAndAsyncIteration() throws Exception {
         assertEquals("1234", run("""
-                async fnc later(int value): int {
+                fnc later(int value): Future<int> { return task {
                   return value;
-                }
+                }; }
 
                 fnc gen* sync_values(): Iterator<int> {
                   rt cooperate;
@@ -558,13 +558,13 @@ final class GeneratorLanguageTest {
                 define class Box as
                   pub val int value = 1;
                 end
-                async fnc bad(): void {
+                fnc bad(): Future<void> { return task {
                   val Box box = new Box();
                   val borrow Box borrowed = rt borrow box;
                   for await const value of [1, 2] { stdio.stdout.write(value); }
                   stdio.stdout.write(borrowed.value);
                   return;
-                }
+                }; }
                 """));
         assertTrue(error.getMessage().contains("cannot suspend for async iteration"), error::getMessage);
     }

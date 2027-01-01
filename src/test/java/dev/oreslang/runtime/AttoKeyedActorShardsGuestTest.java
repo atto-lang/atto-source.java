@@ -59,7 +59,7 @@ final class AttoKeyedActorShardsGuestTest {
                   return;
                 fi
                 self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
-                self.send(self.handle_state(critical-read |s| -> s.count) + 0 / mail.value);
+                self.send(self.handle_state(critical-read |s| -> s.count) + Integer.div_trunc(0, mail.value));
                 return;
               }
             end

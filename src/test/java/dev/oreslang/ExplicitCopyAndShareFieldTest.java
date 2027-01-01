@@ -28,7 +28,7 @@ final class ExplicitCopyAndShareFieldTest {
               pub val Future<T> pending;
               pub handle(): Future<T> { return share! self.pending; }
             end
-            async fnc make_cell(): Cell { return new Cell(); }
+            fnc make_cell(): Future<Cell> { return task { return new Cell(); }; }
             """;
 
     @Test

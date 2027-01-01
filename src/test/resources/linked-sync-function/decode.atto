@@ -12,9 +12,9 @@ pub fnc decode_attempt(int n): DecodeAttempt {
   return new DecodeAttempt(n + count);
 }
 
-pub async fnc async_decode(int n): int {
+pub fnc async_decode(int n): Future<int> { return task {
   return n + 1;
-}
+}; }
 
 fnc hidden_decode(int n): DecodeAttempt {
   return new DecodeAttempt(n);

@@ -1,0 +1,7 @@
+pub fnc main(): int {
+    val List<int> xs = [3, 1, 2];
+    val flags = list! for x in borrow! xs, -> x > 1;
+    val result = list! for xs in take! xs, for b in borrow! flags, when b, -> xs * 2;
+    val List<int> expected = [6, 6, 2, 2, 4, 4];
+    return if result eq expected then 42 else 1 fi;
+}

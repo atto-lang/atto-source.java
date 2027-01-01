@@ -244,9 +244,11 @@ public final class OresMain {
         if (args.length > 0 && args[0].equals("test")) {
             return ConcurrencyTestCommand.run(java.util.Arrays.copyOfRange(args, 1, args.length));
         }
-        // Explicit on-device LLVM AOT build path. Never interpret "build" as a source file.
-        // This is intentionally limited to LLVM's currently supported host subset.
+        // Explicit on-device AOT build paths. Never interpret "build" as a source file.
+        // List profiles are opt-in. Preserve the existing LLVM build for all other inputs.
         if (args.length > 0 && args[0].equals("build")) {
+            if (ListBuildCommand.handles(args))
+                return ListBuildCommand.run(args);
             return DeviceBuildCommand.run(args);
         }
         // Advisory compiler-source inspection never executes guest code and
@@ -455,7 +457,8 @@ public final class OresMain {
             path = project.mainEntrypoint().orElse(null);
             if (path == null) {
                 printUsage();
-                System.err.println("or define [entrypoints].main in " + OresProjectConfig.ATTO_MANIFEST_NAME
+                System.err.println("or define [entrypoints].main in .atto.toml, .atto.cli.toml, .atto.daemon.toml or "
+                        + OresProjectConfig.ATTO_MANIFEST_NAME
                         + " (legacy: " + OresProjectConfig.MANIFEST_NAME + ")");
                 return 2;
             }

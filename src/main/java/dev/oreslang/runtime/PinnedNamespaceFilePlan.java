@@ -65,8 +65,7 @@ final class PinnedNamespaceFilePlan {
             if (exists(d.resolve(MANIFEST))) {
                 throw deny("ATTO_STRICT_STANDALONE: pinned package graphs require a separate profile");
             }
-            if (exists(d.resolve(OresProjectConfig.MANIFEST_NAME))
-                    || exists(d.resolve(OresProjectConfig.ATTO_MANIFEST_NAME))) return;
+            if (OresProjectConfig.startsPackage(d)) return;
         }
     }
     static PackageLayout loadIfPresent(Path submitted,Map<String,MixedSourceUnit> units,Map<String,Map<String,String>> resolutions)throws IOException{
@@ -74,7 +73,7 @@ final class PinnedNamespaceFilePlan {
         Path root=null;
         for(Path d=entry.getParent();d!=null;d=d.getParent()){
             boolean legacy=exists(d.resolve(MANIFEST));
-            boolean ordinary=exists(d.resolve(OresProjectConfig.MANIFEST_NAME))||exists(d.resolve(OresProjectConfig.ATTO_MANIFEST_NAME));
+            boolean ordinary=OresProjectConfig.startsPackage(d);
             if(legacy&&ordinary)throw deny("ambiguous project manifests");
             if(ordinary)return null;
             if(legacy){root=d;break;}
@@ -109,7 +108,7 @@ final class PinnedNamespaceFilePlan {
             !("../"+providerName+"/"+MANIFEST).equals(dep.getString("manifest"))||providerName.equals(consumerName))throw deny("sibling dependency required");
         Path provider=root.resolveSibling(providerName);
         // No competing project marker or symlink redirects in this profile.
-        if(exists(provider.resolve(OresProjectConfig.MANIFEST_NAME))||exists(provider.resolve(OresProjectConfig.ATTO_MANIFEST_NAME)))throw deny("ambiguous provider manifests");
+        if(OresProjectConfig.startsPackage(provider))throw deny("ambiguous provider manifests");
         String pm=read(provider.resolve(MANIFEST));
         if(!sha(pm).equals(dep.getString("manifest_sha256")))throw deny("manifest pin mismatch");
         var pv=manifest(pm);var pp=table(pv,"packages");

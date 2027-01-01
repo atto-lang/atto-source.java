@@ -39,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object tests/fixtures/philox-local-cursor-unrolled.atto)" = a9cfdce39ba64b558943fe2656183845ca96815f
+          test "$(git hash-object tests/fixtures/philox-local-cursor-unrolled.atto)" = bba830f22456c98cd23fbaa964264ef4e8d0ee6c
           mvn -B -ntp -Dores.runtime.carriers=native -Dtest=PhiloxExplicitCursorGuestTest -DfailIfNoTests=true test
           report=target/surefire-reports/TEST-dev.oreslang.PhiloxExplicitCursorGuestTest.xml
           test -s "$report"

@@ -1,0 +1,13 @@
+import module json_text_object as json_text from "atto.std/json_text_object";
+pub fnc main() -> int {
+  val payload = json_text.decode("{\"id\":\"\\uD83D\\uDE00\\n😀\"}").unwrap();
+  if payload.get("id").unwrap() != "😀\n😀" do return 1; fi
+  if payload.get("no").is_some() do return 2; fi
+  if !json_text.decode("{\"id\":\"a\",\"id\":\"b\"}").is_err() do return 3; fi
+  if !json_text.decode("{\"x\":\"\\uD800\"}").is_err() do return 4; fi
+  if !json_text.decode("{}!").is_err() do return 5; fi
+  val buf = new Array<int>();
+  json_text.append_quoted(borrow! buf, "a\n😀");
+  if String.from_codepoints(buf).unwrap() != "\"a\\u000a😀\"" do return 6; fi
+  return 42;
+}

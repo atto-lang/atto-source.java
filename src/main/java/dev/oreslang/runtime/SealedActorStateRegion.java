@@ -50,9 +50,29 @@ final class SealedActorStateRegion
      * critical HIR/MIR access path is still unimplemented.
      */
     static SealedActorStateRegion allocateFromSealedDeclaration(Ast.ClassDecl declaration) {
+        return allocate(declaration, ActorRuntime.currentActorCodeImage(), ActorRuntime.currentSourceActorType(), null);
+    }
+
+    /**
+     * The same storage for state that already exists: a hot upgrade or a saved
+     * copy. The turn still runs under the old code image then, so the image comes
+     * from the restore context. Every field takes its value from {@code values},
+     * which must have exactly the declared fields and types.
+     */
+    static SealedActorStateRegion restoreFromSealedDeclaration(
+            Ast.ClassDecl declaration, ActorRuntime.ActorContext<?> context, Map<String, Object> values) {
+        Objects.requireNonNull(values, "restored sealed state");
+        if (!ActorRuntime.currentActorId().filter(context.self().id()::equals).isPresent()) {
+            throw new SecurityException("sealed state restore outside its owning actor");
+        }
+        return allocate(declaration, context.codeImage().orElse(null),
+                ActorRuntime.currentSourceActorType(), values);
+    }
+
+    private static SealedActorStateRegion allocate(
+            Ast.ClassDecl declaration, SharedCodeImageStore.CodeImage admitted, String admittedType,
+            Map<String, Object> restored) {
         Objects.requireNonNull(declaration, "sealed actor declaration");
-        SharedCodeImageStore.CodeImage admitted = ActorRuntime.currentActorCodeImage();
-        String admittedType = ActorRuntime.currentSourceActorType();
         if (admitted == null || admittedType == null) {
             throw new SecurityException(
                     "sealed declaration requires an admitted source actor code image");
@@ -87,10 +107,11 @@ final class SealedActorStateRegion
             if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
                 throw new IllegalArgumentException("sealed initializer must be literal");
             }
-            Object value = literal.value();
+            Object value = restored == null ? literal.value() : restored.get(field.name());
             boolean typed = (field.type().name().equals("int") && value instanceof Long)
                     || (field.type().name().equals("bool") && value instanceof Boolean)
-                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s && s.length() <= 65536);
+                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s
+                        && (restored != null || s.length() <= 65536)); // the bound is on source literals
             if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
                 throw new IllegalArgumentException("sealed schema initializer type mismatch");
             }
@@ -98,6 +119,9 @@ final class SealedActorStateRegion
                 throw new IllegalArgumentException("duplicate compiler-sealed state field");
             }
             if (!field.rebindable()) immutableFields.add(field.name());
+        }
+        if (restored != null && restored.size() != initialized.size()) {
+            throw new IllegalArgumentException("restored sealed state has undeclared fields");
         }
         return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
     }

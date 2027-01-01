@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 68268bbfab5cf8802132d182737643d2b3225a25
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 3abab722ea7354eafcfb5c5dcc707ba8d56160c2
           test "$(git hash-object formal/AllocationDomainAuthority.smt2)" = b2e160485d8b0a95158a1462096b7811a9d7ef69
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3

@@ -37,7 +37,7 @@ final class DoChannelSuspensionLanguageTest {
     @Test
     void doWritechSuspendsUnderBackpressureAndResumes() throws Exception {
         assertEquals("false|41|42", run("""
-                async fnc produce(Channel<int> data, Channel<bool> ready): void {
+                fnc produce(Channel<int> data, Channel<bool> ready): Future<void> { return task {
                   do writech data, 41;
                   val TryWriteResult<int> outcome = try writech data, 99;
                   val bool admitted = match<bool> outcome over
@@ -48,7 +48,7 @@ final class DoChannelSuspensionLanguageTest {
                   do writech ready, admitted;
                   do writech data, 42;
                   return;
-                }
+                }; }
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(1);
                   val Channel<bool> ready = Channel.new<bool>(1);
@@ -70,11 +70,11 @@ final class DoChannelSuspensionLanguageTest {
     @Test
     void doReadchSuspendsOnZeroCapacityChannelAndDiscardsValue() throws Exception {
         assertEquals("done", run("""
-                async fnc produce(Channel<int> data, Channel<int> ready): void {
+                fnc produce(Channel<int> data, Channel<int> ready): Future<void> { return task {
                   do writech ready, 1;
                   do writech data, 17;
                   return;
-                }
+                }; }
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(0);
                   val Channel<int> ready = Channel.new<int>(1);

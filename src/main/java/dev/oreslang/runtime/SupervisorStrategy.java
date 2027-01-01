@@ -83,11 +83,21 @@ public final class SupervisorStrategy {
         public static ChildSpec<Object> source(
                 String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
                 Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType) {
-            return new ChildSpec<>(name, kind, policy, restart, new SourceChild(executor, actorType));
+            return source(name, kind, policy, restart, executor, actorType, Map.of());
+        }
+
+        /** Snapshot once when the host builds the restart recipe, never from a failed child. */
+        public static ChildSpec<Object> source(
+                String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
+                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType,
+                Map<String, Long> startup) {
+            return new ChildSpec<>(name, kind, policy, restart,
+                    new SourceChild(executor, actorType, ActorRuntime.startupSnapshot(kind, startup)));
         }
     }
 
-    private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType)
+    private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType,
+                               Map<String, Long> startup)
             implements ActorRuntime.BehaviorFactory<Object> {
         private SourceChild {
             Objects.requireNonNull(executor, "executor");
@@ -282,6 +292,15 @@ public final class SupervisorStrategy {
             requireStatelessChildren();
         }
 
+        long retainedStartupBytes() {
+            long bytes = 0;
+            for (ChildSpec<?> spec : specs) {
+                if (spec.factory() instanceof SourceChild source)
+                    bytes = Math.addExact(bytes, Long.BYTES * (long) source.startup().size());
+            }
+            return bytes;
+        }
+
         /** Every child factory obeys the ordinary stateless-factory rule. */
         void requireStatelessChildren() {
             for (ChildSpec<?> spec : specs) {
@@ -379,7 +398,7 @@ public final class SupervisorStrategy {
                     sourceSlots[index] = slot;
                 }
                 handle = context.runtime().spawnDirectorSourceChild(
-                        spec.kind(), spec.policy(), slot, source.actorType());
+                        spec.kind(), spec.policy(), slot, source.actorType(), source.startup());
             } else {
                 handle = context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
             }

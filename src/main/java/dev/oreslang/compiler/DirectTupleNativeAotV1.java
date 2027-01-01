@@ -317,20 +317,30 @@ public final class DirectTupleNativeAotV1 {
                     }
                     String a=intLeaf(left), z=intLeaf(right), out=tmp();
                     String op=switch(b.operator()) {
-                        case "+" -> "add"; case "-" -> "sub"; case "*" -> "mul"; case "/" -> "div";
+                        case "+" -> "add"; case "-" -> "sub"; case "*" -> "mul";
+                        case "/" -> throw denied("int / int gives a double; use Integer.div_trunc");
                         default -> throw denied("unsupported arithmetic");
                     };
-                    if(op.equals("div")){
-                        line("if ("+z+" == 0) return 2;");
-                        line("if ("+a+" == INT64_MIN && "+z+" == -1) return 1;");
-                        line(out+" = "+a+" / "+z+";");
-                    }else line("if (__builtin_"+op+"_overflow("+a+", "+z+", &"+out+")) return 1;");
+                    line("if (__builtin_"+op+"_overflow("+a+", "+z+", &"+out+")) return 1;");
                     return scalar(INT,out);
                 }
                 if (e instanceof Ast.CallExpr call) {
                     var plan=dispatch.get(call);
                     if(call.origin()!=Ast.CallOrigin.DIRECT || call.typeArgumentsPresent())
                         throw denied("unsupported call shape");
+                    if(plan==null && call.callee() instanceof Ast.MemberExpr m && m.member().equals("div_trunc")
+                            && m.receiver() instanceof Ast.NameExpr n && n.name().equals("Integer")
+                            && !locals.containsKey("Integer") && !importedModules.containsKey("Integer")
+                            && call.arguments().size()==2 && !DirectNamedCallV1.hasNamed(call)
+                            && call.arguments().stream().noneMatch(a->a instanceof Ast.SpreadExpr)) {
+                        String a=intLeaf(expr(call.arguments().get(0),depth+1));
+                        String z=intLeaf(expr(call.arguments().get(1),depth+1));
+                        String out=tmp();
+                        line("if ("+z+" == 0) return 2;");
+                        line("if ("+a+" == INT64_MIN && "+z+" == -1) return 1;");
+                        line(out+" = "+a+" / "+z+";");
+                        return scalar(INT,out);
+                    }
                     Ast.FunctionDecl fn;
                     dev.oreslang.types.CheckedCallPlan binding=null;
                     if(call.callee() instanceof Ast.NameExpr name) {

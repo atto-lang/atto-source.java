@@ -119,6 +119,7 @@ public final class OresVM implements AutoCloseable {
      */
     private final Object nioCompletionLock = new Object();
     private java.nio.channels.AsynchronousChannelGroup nioCompletionGroup;
+    private final AtomicInteger nioCompletionThreadsCreated = new AtomicInteger();
     private static final int DEFAULT_NIO_COMPLETION_THREADS = 2;
     private static final int MAX_NIO_COMPLETION_THREADS = 64;
     private final Set<VmNioTcpListener> nioTcpListeners =
@@ -127,6 +128,48 @@ public final class OresVM implements AutoCloseable {
     // Admission/close claims are serialized briefly, never across physical joins.
     private boolean closeInProgress;
     private ActorRuntime ownedActors;
+    private volatile TenantGrant tenantGrant;
+    private volatile boolean tenantFenced;
+
+    // Trusted host only. Once reserved this VM cannot fall back to direct
+    // execution, even after denial, disconnection or failed construction.
+    synchronized byte[] beginTenantAdmission(java.security.PublicKey pinned,
+            TenantExecutionLease.Binding expected, long lifetimeNanos) {
+        if (!started() || closed.get() || closeInProgress || ownedActors != null || tenantGrant != null || tenantFenced) {
+            throw new IllegalStateException("VM unavailable for tenant admission");
+        }
+        tenantGrant = new TenantGrant(pinned, expected, lifetimeNanos);
+        if (tenantFenced) {
+            tenantGrant.revoke();
+            throw new SecurityException("tenant admission revoked");
+        }
+        return tenantGrant.challenge();
+    }
+
+    synchronized ActorRuntime completeTenantAdmission(byte[] signature, IsolatePolicy policy,
+            ActorRuntime.DispatcherConfig config, ActorRuntime.TurnExecutor turn) {
+        if (!started() || closed.get() || closeInProgress || ownedActors != null || tenantGrant == null) {
+            throw new IllegalStateException("no pending tenant admission");
+        }
+        TenantExecutionLease lease = tenantGrant.verify(signature);
+        ownedActors = ActorRuntime.forTenant(policy, config, turn,
+                this::executeControl, this::executePhysicalStop, lease);
+        lease.requireCurrent();
+        return ownedActors;
+    }
+
+    // Called by host invalidation or loss-of-freshness notification. The
+    // supervisor must then close the VM off-carrier and await successful joins.
+    void revokeTenant() {
+        tenantFenced = true;
+        TenantGrant grant = tenantGrant;
+        if (grant != null) grant.revoke();
+    }
+
+    void revokeTenantAndDrain() {
+        revokeTenant();
+        close();
+    }
     private boolean ownedActorsRetired;
     private volatile StartupState startupState = StartupState.NEW;
 
@@ -284,7 +327,7 @@ public final class OresVM implements AutoCloseable {
      */
     synchronized ActorRuntime createActorRuntime(IsolatePolicy policy,
             ActorRuntime.DispatcherConfig config, ActorRuntime.TurnExecutor turn) {
-        if (!started() || closed.get() || closeInProgress || ownedActors != null) {
+        if (!started() || closed.get() || closeInProgress || ownedActors != null || tenantGrant != null || tenantFenced) {
             throw new IllegalStateException("Oreslang VM cannot admit another actor runtime");
         }
         ActorRuntime runtime = new ActorRuntime(
@@ -380,10 +423,9 @@ public final class OresVM implements AutoCloseable {
             if (nioCompletionGroup == null) {
                 int threads = configuredNioCompletionThreads(
                         System.getProperty("ores.runtime.nio.completion-threads"));
-                AtomicInteger completionId = new AtomicInteger();
                 ThreadFactory completionFactory = runnable -> Thread.ofPlatform()
                         .daemon(true)
-                        .name("ores-nio-completion-" + completionId.getAndIncrement())
+                        .name("ores-nio-completion-" + nioCompletionThreadsCreated.getAndIncrement())
                         .unstarted(() -> runAsNioWorker(runnable));
                 nioCompletionGroup = java.nio.channels.AsynchronousChannelGroup
                         .withFixedThreadPool(threads, completionFactory);
@@ -409,6 +451,9 @@ public final class OresVM implements AutoCloseable {
         }
         return requested;
     }
+
+    /** Counts every creation including replacements, an upper bound on peak live workers. */
+    int nioCompletionThreadsCreated() { return nioCompletionThreadsCreated.get(); }
 
     /** True once the completion group exists and has not terminated (tests). */
     boolean nioCompletionGroupLive() {
@@ -630,6 +675,7 @@ public final class OresVM implements AutoCloseable {
             }
             if (closed.get()) return;
             closeInProgress = true;
+            revokeTenant();
             actorsToRetire = ownedActorsRetired ? null : ownedActors;
         }
         try {

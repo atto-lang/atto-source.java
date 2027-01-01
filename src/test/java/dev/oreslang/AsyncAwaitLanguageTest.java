@@ -17,9 +17,9 @@ final class AsyncAwaitLanguageTest {
     void asyncMainAndNestedAsyncFunctionComposeThroughAwait() throws Exception {
         String program = """
                 define module app
-                  async fnc answer(): int {
+                  fnc answer(): Future<int> { return task {
                     return 42;
-                  }
+                  }; }
 
                   pub async fnc main(): void {
                     val result = await answer();
@@ -48,23 +48,23 @@ final class AsyncAwaitLanguageTest {
     void asyncCompositionRequiresAwaitRatherThanDirectTailTransfer() throws Exception {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                        async fnc inner(): int {
+                        fnc inner(): Future<int> { return task {
                           return 7;
-                        }
+                        }; }
 
-                        async fnc bad_outer(): int {
+                        fnc bad_outer(): Future<int> { return task {
                           return inner();
-                        }
+                        }; }
                         """));
 
         String program = """
-                async fnc inner(): int {
+                fnc inner(): Future<int> { return task {
                   return 7;
-                }
+                }; }
 
-                async fnc outer(): int {
+                fnc outer(): Future<int> { return task {
                   return await inner();
-                }
+                }; }
 
                 pub routine main(): void {
                   stdio.stdout.write(await outer());
@@ -95,10 +95,10 @@ final class AsyncAwaitLanguageTest {
                     pub let int value = 1;
                   end
 
-                  async fnc change(Box mut box): Box {
+                  fnc change(Box mut box): Future<Box> { return task {
                     box.value = 99;
                     return box;
-                  }
+                  }; }
 
                   pub fnc main(): void {
                     let original = new Box();
@@ -142,17 +142,16 @@ final class AsyncAwaitLanguageTest {
     }
 
     @Test
-    void asyncActorCallableIsRejectedUntilMailboxContinuationLoweringExists() {
-        String program = """
-                define module app
-                  pub async actor fnc burn(int n): int {
-                    return n;
-                  }
-                end
-                """;
-
-        assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(program));
+    void asyncActorCallableFollowsTheSameRulesAsSusp() {
+        for (String marker : new String[] {"susp", "async"}) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
+                    define module app
+                      pub %s actor fnc burn(int n): int {
+                        return n;
+                      }
+                    end
+                    """.formatted(marker)), marker);
+        }
     }
 
     @Test
@@ -163,10 +162,10 @@ final class AsyncAwaitLanguageTest {
                     pub let int value = 1;
                   end
 
-                  async fnc change(Box mut box): int {
+                  fnc change(Box mut box): Future<int> { return task {
                     box.value = 99;
                     return box.value;
-                  }
+                  }; }
 
                   pub fnc main(): void {
                     let original = new Box();

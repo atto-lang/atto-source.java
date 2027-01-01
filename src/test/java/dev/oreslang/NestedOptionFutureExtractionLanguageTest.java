@@ -175,12 +175,12 @@ final class NestedOptionFutureExtractionLanguageTest {
     @Test
     void futureFlattenAwaitsOuterThenInnerViaScheduler() throws Exception {
         String program = """
-                async fnc base(): int {
+                fnc base(): Future<int> { return task {
                   return 41;
-                }
-                async fnc leaf(int value): int {
+                }; }
+                fnc leaf(int value): Future<int> { return task {
                   return value + 1;
-                }
+                }; }
                 pub fnc main(): void {
                   val Future<Future<int>> first_outer = base().map(|int value| -> {
                     return leaf(value);
@@ -207,12 +207,12 @@ final class NestedOptionFutureExtractionLanguageTest {
                   pub val int value = 22;
                 end
 
-                async fnc base(): int {
+                fnc base(): Future<int> { return task {
                   return 20;
-                }
-                async fnc leaf(int value): int {
+                }; }
+                fnc leaf(int value): Future<int> { return task {
                   return value;
-                }
+                }; }
                 pub fnc main(): void {
                   val Box captured = new Box();
                   val Future<Future<int>> nested = base().map(|int n| -> {
@@ -230,12 +230,12 @@ final class NestedOptionFutureExtractionLanguageTest {
     @Test
     void flattenOnTypedFutureFactoryTemporaryRunsThroughScheduler() throws Exception {
         String program = """
-                async fnc base(): int {
+                fnc base(): Future<int> { return task {
                   return 20;
-                }
-                async fnc leaf(int value): int {
+                }; }
+                fnc leaf(int value): Future<int> { return task {
                   return value + 22;
-                }
+                }; }
                 fnc nested(): Future<Future<int>> {
                   return base().map(|int n| -> {
                     return leaf(n);
@@ -254,9 +254,9 @@ final class NestedOptionFutureExtractionLanguageTest {
     @Test
     void futureFlattenConsumesItsAffineOwner() {
         String program = """
-                async fnc base(): int {
+                fnc base(): Future<int> { return task {
                   return 42;
-                }
+                }; }
                 pub fnc main(): void {
                   val Future<Future<int>> owner = base().map(|int n| -> {
                     return base();
@@ -275,9 +275,9 @@ final class NestedOptionFutureExtractionLanguageTest {
     @Test
     void futureFlattenRejectsNonNestedFuture() {
         String program = """
-                async fnc leaf(): int {
+                fnc leaf(): Future<int> { return task {
                   return 42;
-                }
+                }; }
                 pub fnc main(): void {
                   val future = leaf().flatten();
                   return;

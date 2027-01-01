@@ -766,10 +766,33 @@ public final class OresScheduler implements AutoCloseable {
                 Math.max(0L, remainingNanos), onNotificationDrained);
     }
 
+    /**
+     * Trusted host adapter only. The check captures a specific authorized
+     * incarnation, placement and artifact. It must read local, nonblocking
+     * authority state and deny stale or unavailable evidence. No guest calls.
+     * A successful check admits this turn only. Revoke before draining all
+     * in-flight work. Future completion alone does not permit heap reuse.
+     */
+    <T> OresFuture<T> startTenantTask(Task<T> task, Runnable onQuiescent,
+            long remainingNanos, Throwable deadlineFailure, Runnable onNotificationDrained,
+            java.util.function.BooleanSupplier turnAuthorized) {
+        return startAdmitted(task, onQuiescent,
+                Objects.requireNonNull(deadlineFailure, "deadlineFailure"),
+                Math.max(0L, remainingNanos), onNotificationDrained,
+                Objects.requireNonNull(turnAuthorized, "turnAuthorized"));
+    }
+
+    private <T> OresFuture<T> startAdmitted(
+            Task<T> task, Runnable onQuiescent, Throwable deadlineFailure,
+            long remainingNanos, Runnable onNotificationDrained) {
+        return startAdmitted(task, onQuiescent, deadlineFailure, remainingNanos,
+                onNotificationDrained, null);
+    }
+
     private <T> OresFuture<T> startAdmitted(
             Task<T> task, Runnable onQuiescent,
             Throwable deadlineFailure, long remainingNanos,
-            Runnable onNotificationDrained) {
+            Runnable onNotificationDrained, java.util.function.BooleanSupplier turnAuthorized) {
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(onQuiescent, "onQuiescent");
         Objects.requireNonNull(onNotificationDrained, "onNotificationDrained");
@@ -777,7 +800,7 @@ public final class OresScheduler implements AutoCloseable {
         // NOT hold the lock while handing work to an arbitrary executor.
         // Shutdown must still cancel this task if enqueue blocks or rejects.
         TaskRunner<T> runner = new TaskRunner<>(task, onQuiescent,
-                deadlineFailure != null, onNotificationDrained);
+                deadlineFailure != null, onNotificationDrained, turnAuthorized);
         synchronized (taskAdmissionLock) {
             ensureTaskAdmissionOpen();
             if (deadlineFailure != null) {
@@ -980,6 +1003,7 @@ public final class OresScheduler implements AutoCloseable {
         private static final int MAX_CLEANUP_DISPATCHES = 4_096;
 
         private final Task<T> task;
+        private final java.util.function.BooleanSupplier turnAuthorized;
         private final ExecutionContext executionContext;
         /** Carrier slot that ran the previous turn; a soft placement hint only. */
         private volatile int preferredCarrier = LocalityCarrierPool.NO_PREFERENCE;
@@ -1045,7 +1069,9 @@ public final class OresScheduler implements AutoCloseable {
         private volatile ActorTurnWatchdog.Lease watchdogLease;
 
         private TaskRunner(Task<T> task, Runnable onQuiescent,
-                boolean timedAdmission, Runnable onNotificationDrained) {
+                boolean timedAdmission, Runnable onNotificationDrained,
+                java.util.function.BooleanSupplier turnAuthorized) {
+            this.turnAuthorized = turnAuthorized;
             this.task = task;
             long execution = allocatePositiveId(nextExecution, "execution");
             // Capture ancestry ONLY from this scheduler's active guest turn.
@@ -1287,6 +1313,21 @@ public final class OresScheduler implements AutoCloseable {
                 // those resumes is still a cleanup-only Task turn.
                 state.cancellationCleanup = cleanupCancellationInjected.get() ? Boolean.TRUE : null;
                 try {
+                    if (turnAuthorized != null) {
+                        boolean allowed = false;
+                        try {
+                            allowed = turnAuthorized.getAsBoolean();
+                        } finally {
+                            // A failed authority lookup must also quarantine
+                            // suspended frames, including cancellation cleanup.
+                            if (!allowed && !resume.initial() && task instanceof CleanupAwareTask<?>) {
+                                cleanupIncomplete.set(true);
+                            }
+                        }
+                        if (!allowed) {
+                            throw new SecurityException("tenant turn denied");
+                        }
+                    }
                     step = Objects.requireNonNull(
                             task.resume(resume),
                             "OresScheduler task returned null Step");

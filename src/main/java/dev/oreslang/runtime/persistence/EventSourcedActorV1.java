@@ -1,7 +1,6 @@
 package dev.oreslang.runtime.persistence;
 
 import dev.oreslang.runtime.ActorRuntime;
-import dev.oreslang.runtime.ActorRuntime.PrivateMemoryBlock;
 import dev.oreslang.runtime.persistence.EventSourcedProgramV1.Decision;
 import java.nio.ByteBuffer;
 import java.sql.SQLException;
@@ -30,7 +29,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class EventSourcedActorV1 implements AutoCloseable {
     public static final int MAX_WAITING = 256;
-    private static final int SCHEMA = 1;
+    private static final int DIGEST = 32;
 
     public enum Status {
         /** The events are stored. A retry returns the same state and version. */
@@ -51,8 +50,12 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         UNAVAILABLE
     }
 
-    /** State and version belong to this command's result, not to a later one. */
-    public record Reply(Status status, long state, long version, boolean duplicate, String detail) {}
+    /**
+     * State and version belong to this command's result, not to a later one. The
+     * state is null unless the status is COMMITTED. It is also null for a retry of
+     * a command stored before the state type changed (STATE_TYPE_CHANGED).
+     */
+    public record Reply(Status status, Object state, long version, boolean duplicate, String detail) {}
 
     /** Test hooks around the commit. */
     interface Probe {
@@ -60,15 +63,14 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         default void afterCommit(String operation) {}
     }
 
-    private record Request(String operation, long command, CompletableFuture<Reply> reply) {
-        byte[] bytes() { return encode(command); }
-    }
+    private record Request(String operation, Object command, byte[] bytes, CompletableFuture<Reply> reply) {}
 
     private final ActorRuntime runtime;
     private final SqliteCommandPersistence store;
     private final EventSourcedProgramV1 program;
     private final Probe probe;
-    private final byte[] rules;
+    private final byte[] trailer; // Digests of the state type and the replay rules.
+    private final EventSourcedTypeV1 stateType, commandType, eventType;
     private final CompletableFuture<Reply> ready = new CompletableFuture<>();
     private final CompletableFuture<Void> stopped = new CompletableFuture<>();
 
@@ -79,7 +81,10 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     // Used only on this actor's turns.
     private ActorPersistenceBridge.Activation activation;
-    private PrivateMemoryBlock memory; // state, version
+    private Object state; // Immutable.
+    private long version;
+    private int schema; // The version of eventType in this stream.
+    private boolean schemaStored;
     private ActorRuntime.ActorRef<String> actor;
 
     private EventSourcedActorV1(ActorRuntime runtime, SqliteCommandPersistence store,
@@ -88,8 +93,12 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         this.store = Objects.requireNonNull(store);
         this.program = Objects.requireNonNull(program);
         this.probe = Objects.requireNonNull(probe);
-        this.rules = program.replayRules().clone();
-        if (rules.length != 32) throw new IllegalArgumentException("replay rules must be a SHA-256 digest");
+        this.stateType = program.stateType();
+        this.commandType = program.commandType();
+        this.eventType = program.eventType();
+        byte[] rules = program.replayRules();
+        if (rules.length != DIGEST) throw new IllegalArgumentException("replay rules must be a SHA-256 digest");
+        this.trailer = ByteBuffer.allocate(2 * DIGEST).put(stateType.digest()).put(rules).array();
     }
 
     /**
@@ -108,7 +117,6 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         var identity = new BatchPersistenceSidecar.Identity(tenant, entity, program.stateSlot());
         store.grantEpoch(entity, epoch);
         owner.actor = runtime.spawnPrivateTrusted(context -> {
-            owner.memory = context.privateMemory().orElseThrow().allocatePrivateBytes(2 * Long.BYTES);
             owner.activation = ActorPersistenceBridge.bindTrustedCurrentActor(context, identity, epoch);
             return (step, turn) -> {
                 if (step.equals("recover")) owner.recover();
@@ -125,9 +133,17 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     /**
      * Sends one command. Retry with the same operation ID and the same command.
      * The reply can complete on the actor's turn, so dependent code must not block.
+     * A command that does not have the declared type is refused.
      */
-    public CompletionStage<Reply> submit(String operation, long command) {
-        Request request = new Request(Objects.requireNonNull(operation), command, new CompletableFuture<>());
+    public CompletionStage<Reply> submit(String operation, Object command) {
+        Objects.requireNonNull(operation);
+        byte[] bytes;
+        try { bytes = commandType.identity(command); }
+        catch (IllegalArgumentException error) {
+            return done(new Request(operation, null, null, new CompletableFuture<>()), Status.REFUSED,
+                "INVALID_COMMAND: " + error.getMessage());
+        }
+        Request request = new Request(operation, command, bytes, new CompletableFuture<>());
         boolean wake;
         synchronized (waiting) {
             if (closing) return done(request, Status.UNAVAILABLE, "CLOSED");
@@ -163,30 +179,45 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         guarded(() -> ActorPersistenceBridge.onCommandHeadInCurrentActor(activation, store,
             (head, error) -> guarded(() -> {
                 if (error != null) { abandon(code(error)); return; }
-                if (head.last() != null && currentRules(head.last().resultBytes()))
-                    recovered(state(head.last().resultBytes()), head.version());
+                chooseSchema(head);
+                byte[] result = head.last() == null ? new byte[0] : head.last().resultBytes();
+                int size = result.length - trailer.length;
+                if (size > 0 && Arrays.equals(result, size, result.length, trailer, 0, trailer.length))
+                    recovered(stateType.decode(Arrays.copyOf(result, size)), head.version());
                 else replay(program.initialState(), 0);
             })));
     }
 
+    /** Old events must keep their meaning, so an event type can only gain cases at the end. */
+    private void chooseSchema(SqliteCommandPersistence.Head head) {
+        List<String> types = head.eventTypes();
+        // Streams from before types were recorded hold int events with schema 1.
+        if (types.isEmpty() && head.version() > 0) types = List.of("int");
+        schema = types.indexOf(eventType.text()) + 1;
+        schemaStored = schema > 0;
+        if (schemaStored) return;
+        if (!types.isEmpty() && !eventType.extendsType(EventSourcedTypeV1.parse(types.get(types.size() - 1))))
+            throw new IllegalStateException("EVENT_TYPE_CHANGED");
+        schema = types.size() + 1;
+    }
+
     /** Folds one page, then asks for the next one, so a stream can be any length. */
-    private void replay(long from, long after) {
+    private void replay(Object from, long after) {
         ActorPersistenceBridge.onCommandReplayPageInCurrentActor(activation, store, after,
             (page, error) -> guarded(() -> {
                 if (error != null) { abandon(code(error)); return; }
-                long state = from;
-                for (SqliteCommandPersistence.Event event : page.events()) {
-                    if (event.schemaVersion() != SCHEMA) throw new IllegalStateException("UNKNOWN_EVENT_SCHEMA");
-                    state = program.applyEvent(state, decode(event.payload()));
-                }
-                long version = after + page.events().size();
-                if (version < page.version()) replay(state, version);
-                else recovered(state, version);
+                Object folded = from;
+                for (SqliteCommandPersistence.Event event : page.events())
+                    folded = program.applyEvent(folded, eventType.decode(event.payload()));
+                long reached = after + page.events().size();
+                if (reached < page.version()) replay(folded, reached);
+                else recovered(folded, reached);
             }));
     }
 
-    private void recovered(long state, long version) {
-        publish(state, version);
+    private void recovered(Object recovered, long at) {
+        state = recovered;
+        version = at;
         ready.complete(new Reply(Status.COMMITTED, state, version, false, ""));
         next();
     }
@@ -221,55 +252,85 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     }
 
     private void decide(Request request) {
-        long state = memory.readLong(0);
         Decision decision;
-        long candidate = state;
+        Object candidate = state;
+        List<byte[]> events = new ArrayList<>();
+        byte[] result = null;
         try {
             decision = program.decide(state, request.command());
-            // Fold before storing: an event that overflows here would also
-            // overflow on every replay, and the actor could never start again.
-            if (decision.refusal() == null)
-                for (long event : decision.events()) candidate = program.applyEvent(candidate, event);
-        } catch (ArithmeticException overflow) {
-            done(request, Status.REFUSED, "ArithmeticOverflowError");
-            next();
+            if (decision.refusal() == null) {
+                // Fold before storing: an event that overflows here would also
+                // overflow on every replay, and the actor could never start again.
+                for (Object event : decision.events()) {
+                    events.add(eventType.encode(event));
+                    candidate = program.applyEvent(candidate, event);
+                }
+                result = result(candidate);
+                long bytes = request.bytes().length + result.length;
+                for (byte[] event : events) bytes += event.length;
+                if (bytes > EventSourcedTypeV1.MAX_BYTES) throw new IllegalArgumentException("TOO_LARGE");
+            }
+        } catch (ArithmeticException | IllegalArgumentException error) {
+            refuse(request, Status.REFUSED, code(error));
             return;
         }
-        if (decision.refusal() != null || decision.events().length == 0) {
-            done(request, decision.refusal() != null ? Status.REFUSED : Status.NO_CHANGE,
-                decision.refusal() != null ? decision.refusal() : "");
-            next();
-            return;
+        if (decision.refusal() != null) refuse(request, Status.REFUSED, decision.refusal());
+        else if (events.isEmpty()) refuse(request, Status.NO_CHANGE, "");
+        else if (schemaStored) append(request, candidate, events, result);
+        else {
+            Object next = candidate;
+            byte[] stored = result;
+            ActorPersistenceBridge.onCommandEventTypeInCurrentActor(activation, store, schema, eventType.text(),
+                (added, error) -> guarded(() -> {
+                    if (error != null) { abandon(code(error)); return; }
+                    schemaStored = true;
+                    append(request, next, events, stored);
+                }));
         }
-        List<byte[]> events = new ArrayList<>();
-        for (long event : decision.events()) events.add(encode(event));
-        long next = candidate;
+    }
+
+    private void refuse(Request request, Status status, String detail) {
+        done(request, status, detail);
+        next();
+    }
+
+    private void append(Request request, Object next, List<byte[]> events, byte[] result) {
         probe.beforeAppend(request.operation());
         ActorPersistenceBridge.onCommandCompletionInCurrentActor(activation, store, request.operation(),
-            memory.readLong(Long.BYTES), SCHEMA, request.bytes(), events, result(next),
+            version, schema, request.bytes(), events, result,
             (receipt, error) -> guarded(() -> {
                 // The error can come from the check after a successful commit.
                 if (error != null) { abandon(code(error)); return; }
                 probe.afterCommit(request.operation());
-                publish(next, receipt.lastVersion());
+                state = next;
+                version = receipt.lastVersion();
                 committed(request, receipt, receipt.duplicate());
                 next();
             }));
     }
 
-    private void publish(long state, long version) {
-        memory.writeLong(0, state);
-        memory.writeLong(Long.BYTES, version);
+    private void committed(Request request, SqliteCommandPersistence.Receipt receipt, boolean duplicate) {
+        byte[] result = receipt.resultBytes();
+        int size = result.length - trailer.length;
+        Object then = null;
+        if (size > 0 && Arrays.equals(result, size, size + DIGEST, trailer, 0, DIGEST))
+            then = stateType.decode(Arrays.copyOf(result, size));
+        // Results from before types were recorded hold an int, and later also the rules.
+        else if (stateType.equals(EventSourcedTypeV1.INT) && (result.length == Long.BYTES || result.length == Long.BYTES + DIGEST))
+            then = stateType.decode(Arrays.copyOf(result, Long.BYTES));
+        request.reply().complete(new Reply(Status.COMMITTED, then, receipt.lastVersion(), duplicate,
+            then == null ? "STATE_TYPE_CHANGED" : ""));
     }
 
-    private static void committed(Request request, SqliteCommandPersistence.Receipt receipt, boolean duplicate) {
-        request.reply().complete(new Reply(Status.COMMITTED, state(receipt.resultBytes()),
-            receipt.lastVersion(), duplicate, ""));
+    /** A command's stored result: the state after it, then what that state depends on. */
+    private byte[] result(Object value) {
+        byte[] bytes = stateType.encode(value);
+        return ByteBuffer.allocate(bytes.length + trailer.length).put(bytes).put(trailer).array();
     }
 
     /** Replies without a stored result. The state is not part of these replies. */
     private static CompletionStage<Reply> done(Request request, Status status, String detail) {
-        request.reply().complete(new Reply(status, 0, 0, false, detail));
+        request.reply().complete(new Reply(status, null, 0, false, detail));
         return request.reply().minimalCompletionStage();
     }
 
@@ -295,7 +356,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         }
         if (unknown != null) done(unknown, Status.OUTCOME_UNKNOWN, why); // No effect if already answered.
         for (Request request : refused) done(request, Status.UNAVAILABLE, why);
-        ready.complete(new Reply(Status.UNAVAILABLE, 0, 0, false, why));
+        ready.complete(new Reply(Status.UNAVAILABLE, null, 0, false, why));
         if (stopped.complete(null)) {
             // The caller can be another actor, which must not be ended here.
             if (ActorRuntime.currentActorId().filter(actor.id()::equals).isPresent()) runtime.endCurrentActor();
@@ -308,20 +369,5 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         return error instanceof SqliteCommandPersistence.CommandError known ? known.code
             : error instanceof ArithmeticException ? "ArithmeticOverflowError"
             : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-    }
-
-    /** A command's stored result: the state after it, then the rules that produced that state. */
-    private byte[] result(long state) {
-        return ByteBuffer.allocate(Long.BYTES + rules.length).putLong(state).put(rules).array();
-    }
-    private static long state(byte[] result) { return ByteBuffer.wrap(result).getLong(); }
-    private boolean currentRules(byte[] result) {
-        return Arrays.equals(result, Long.BYTES, result.length, rules, 0, rules.length);
-    }
-
-    private static byte[] encode(long value) { return ByteBuffer.allocate(Long.BYTES).putLong(value).array(); }
-    private static long decode(byte[] bytes) {
-        if (bytes.length != Long.BYTES) throw new IllegalStateException("BAD_EVENT_SIZE");
-        return ByteBuffer.wrap(bytes).getLong();
     }
 }

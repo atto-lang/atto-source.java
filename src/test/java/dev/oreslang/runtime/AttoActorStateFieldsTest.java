@@ -238,7 +238,7 @@ final class AttoActorStateFieldsTest {
         try {
             List<ActorRuntime.ActorCodeExecutor> code = new ArrayList<>();
             ActorRuntime actors = link(context, code, counter("let int count;", "s.count", 0)
-                    .replace("s.count = 5;", "s.count = 0; s.count = 1 / s.count;"));
+                    .replace("s.count = 5;", "s.count = 0; s.count = Integer.div_trunc(1, s.count);"));
             long idle = actors.actorMemoryBytes();
             ref = actors.spawnCodeActor(
                     ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), code.get(0), "Counter");

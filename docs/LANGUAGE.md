@@ -1137,18 +1137,15 @@ The exception does not turn the keywords back into general identifiers. For exam
 
 Oreslang follows the useful parts of the C# Task-based Asynchronous Pattern while keeping ownership/isolation stricter than a shared managed heap:
 
-- an `async fnc` or `async routine` is typed as returning `Future<T>`, where `T` is the declared source return type;
-- calling an async callable returns the future immediately; `await` unwraps its result and propagates cancellation and the original failure rather than leaking a host-specific wrapper exception;
-- `async main` is allowed and is awaited exactly once at the process boundary;
-- async task arguments and results cross an owned-data boundary. Move-only arguments are consumed by the async call under Oreslang's normal affine rules; the reference interpreter then detaches supported data graphs before execution/completion so no hidden caller/task mutable alias is introduced. Copy-like scalars retain their ordinary copy semantics;
-- futures, mutex/guard capabilities, functions/closures, unresolved generic values, actor instances, and host capabilities cannot cross that detached task boundary;
-- generic async callables are temporarily rejected until Oreslang has an explicit task-safe/sendable generic bound;
-- async instance methods are temporarily rejected until receiver move/borrow semantics are explicit. Use an async top-level/module callable or async static class function instead;
-- an async actor callable is also rejected for now. Actor `await` needs compiler continuation lowering that suspends a mailbox turn and later resumes it; an actor dispatcher carrier must never park on an incomplete future.
+- `async` is another spelling of `susp` (atto-spec decision 2026-12-31). `async fnc f(): T` may suspend its caller, and a call evaluates to `T`, not to a `Future<T>`. `susp` is the preferred spelling, and writing both is an error;
+- `task { return f(); }` starts independent work and yields a `Future<T>`; an ordinary `fnc` may also return a `Future<T>`;
+- `await` unwraps a future's result and propagates cancellation and the original failure rather than leaking a host-specific wrapper exception;
+- `susp main` is allowed and runs exactly once at the process boundary;
+- a task's captures and result cross an owned-data boundary, so no hidden mutable alias is shared between the caller and the task. Copy-like scalars retain their ordinary copy semantics.
 
-The initial interpreter backend uses host-owned virtual threads for ordinary async tasks. That is an implementation detail, not a language promise. The compiler is free to replace it with C#-style continuation/state-machine lowering. Guest source receives no raw thread handle and does not gain `THREAD_CREATE` authority merely by using `async`.
+The initial interpreter backend uses host-owned virtual threads for ordinary async tasks. That is an implementation detail, not a language promise. The compiler is free to replace it with C#-style continuation/state-machine lowering. Guest source receives no raw thread handle and does not gain `THREAD_CREATE` authority merely by using `async` or `task`.
 
-This preserves the central async rule: **I/O/task latency should compose through futures and continuations; CPU-bound work that intentionally monopolizes a carrier must be explicit rather than hidden inside `async`.**
+This preserves the central async rule: **I/O/task latency should compose through futures and continuations; CPU-bound work that intentionally monopolizes a carrier must be explicit rather than hidden inside a suspending call.**
 
 ## Generators and async iterators
 
@@ -1789,7 +1786,7 @@ structural fnc encode(structural Message value): Bytes {
 Callable contract comparison preserves parameter/result types, generic arity,
 parameter mutation mode, and async mode. Parameter types are contravariant and
 results are covariant; `mut` authority and async-vs-sync mode must match exactly.
-Consequently an `async fnc ... -> T` is not silently treated as the same callable
+Consequently a `susp fnc ... -> T` (or `async fnc`) is not silently treated as the same callable
 contract as a synchronous `fnc ... -> Future<T>`.
 
 The structural marker never weakens actor isolation or ownership rules. An actor

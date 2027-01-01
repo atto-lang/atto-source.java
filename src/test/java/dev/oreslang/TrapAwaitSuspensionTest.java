@@ -19,20 +19,20 @@ final class TrapAwaitSuspensionTest {
             end
             define class Cat extends Animal as
             end
-            async fnc ready(): int { return 7; }
-            async fnc slow(): int { rt cooperate; return 8; }
-            async fnc broken(bool wait): int {
+            fnc ready(): Future<int> { return task { return 7; }; }
+            fnc slow(): Future<int> { return task { rt cooperate; return 8; }; }
+            fnc broken(bool wait): Future<int> { return task {
               if wait; then rt cooperate; fi
               val Animal animal = new Cat();
               val Dog dog = animal as Dog;
               return 0;
-            }
+            }; }
             """;
 
     @Test
     void asyncCallerContinuesAfterCompletedSuspendedAndFailedFutures() throws Exception {
         String source = PRODUCERS + """
-                async fnc probe(): int {
+                fnc probe(): Future<int> { return task {
                   val Result<int, Error> first = trap await ready();
                   val Result<int, Error> second = trap await slow();
                   val Result<int, Error> early = trap await broken(false);
@@ -42,7 +42,7 @@ final class TrapAwaitSuspensionTest {
                   stdio.stdout.write(early.is_err());
                   stdio.stdout.write(late.is_err());
                   return 1;
-                }
+                }; }
                 pub fnc main(): void {
                   val int finished = await probe();
                   stdio.stdout.write(finished);
@@ -65,11 +65,11 @@ final class TrapAwaitSuspensionTest {
         }) {
             IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheck(PRODUCERS + """
-                            async fnc later(int value): int { return value; }
-                            async fnc bad(): int {
+                            fnc later(int value): Future<int> { return task { return value; }; }
+                            fnc bad(): Future<int> { return task {
                               val Result<int, Error> caught = trap %s;
                               return 0;
-                            }
+                            }; }
                             """.formatted(operand)), operand);
             assertTrue(refused.getMessage().contains("trap expression cannot contain suspension"),
                     refused::getMessage);
