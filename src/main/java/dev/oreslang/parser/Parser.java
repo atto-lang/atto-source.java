@@ -1350,11 +1350,7 @@ public final class Parser {
 
             // 'external' is a contextual actor receiver ingress marker, never
             // an unscoped function/visibility capability. 'define' is optional.
-            if (isContextualIdentifier("external") && checkNextLexeme("mtd")) {
-                advance();
-                rootDeclarations.add(parseExternalActorMethod(annotations, modifiers, true));
-                continue;
-            }
+            if (isContextualIdentifier("external") && checkNextLexeme("mtd")) throw historicalExternalMtd(peek());
             if (match(DEFINE)) {
                 modifiers = mergeModifiers(modifiers, parseModifiers());
                 if (check(CONST)) {
@@ -1387,7 +1383,8 @@ public final class Parser {
                 }
                 boolean runtimeExternal = matchContextualKeyword("external");
                 if (isExternalActorMethodHead()) {
-                    rootDeclarations.add(parseExternalActorMethod(annotations, modifiers, runtimeExternal));
+                    if (runtimeExternal) throw historicalExternalMtd(previous());
+                    rootDeclarations.add(parseExternalActorMethod(annotations, modifiers, false));
                     continue;
                 }
                 if (runtimeExternal) {
@@ -2502,10 +2499,7 @@ public final class Parser {
         if (isContextualIdentifier("extension") && checkNextLexeme("mtd")) {
             throw error(peek(), "E_UNSUPPORTED: this compiler supports extensions at file level only, not in a module");
         }
-        if (isContextualIdentifier("external") && checkNextLexeme("mtd")) {
-            advance();
-            return parseExternalActorMethod(annotations, modifiers, true);
-        }
+        if (isContextualIdentifier("external") && checkNextLexeme("mtd")) throw historicalExternalMtd(peek());
         if (match(DEFINE)) {
             modifiers = mergeModifiers(modifiers, parseModifiers());
             if (check(MODULE)) {
@@ -2518,7 +2512,8 @@ public final class Parser {
             }
             boolean runtimeExternal = matchContextualKeyword("external");
             if (isExternalActorMethodHead()) {
-                return parseExternalActorMethod(annotations, modifiers, runtimeExternal);
+                if (runtimeExternal) throw historicalExternalMtd(previous());
+                return parseExternalActorMethod(annotations, modifiers, false);
             }
             if (runtimeExternal) {
                 throw error(previous(), "'external' is allowed only for nominal actor mtd declarations");
@@ -3161,6 +3156,17 @@ public final class Parser {
                     || (current + 2 < tokens.size()
                         && tokens.get(current + 1).type() == IDENT
                         && tokens.get(current + 2).type() == LPAREN));
+    }
+
+    /**
+     * {@code external mtd} is historical (atto-spec OSF-10, open surface forms
+     * Q10): the mailbox handler is the plain {@code mtd (Foo f) receive(ActorMail<T> mail)},
+     * and an attached {@code init} has no spelling yet.
+     */
+    private IllegalArgumentException historicalExternalMtd(Token at) {
+        return error(at, "E_HISTORICAL_FORM: 'external mtd' is historical (atto-spec OSF-10); "
+                + "write the mailbox handler as 'mtd (Foo f) receive(ActorMail<T> mail)'; "
+                + "an attached init has no spelling yet");
     }
 
     private Ast.ExternalActorMethodDecl parseExternalActorMethod(

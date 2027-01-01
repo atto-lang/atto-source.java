@@ -321,9 +321,8 @@ final class SurfaceForms20261231ParserTest {
     }
 
     @Test void osf10HistoricalFormsStayRejected() {
-        // `external mtd (Grain g) init()` is NOT_EXECUTED here: main admits
-        // `external` as an actor receiver ingress marker (#785, #1581), which
-        // the OSF-10 ruling calls historical. That conflict is the owner's.
+        rejectsWith("E_HISTORICAL_FORM", "external mtd (Grain g) init(): void { return; }");
+        rejectsWith("E_HISTORICAL_FORM", "define external mtd (Grain g) receive(ActorMail<int> mail): void { return; }");
         rejects("critical mtd (Grain g) visit(int count): int { return count; }",
                 stmt("using state.write(critical |state| -> { 1; });"));
         accepts("use namespace network.http;" + TAIL);

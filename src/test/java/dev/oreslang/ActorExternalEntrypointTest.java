@@ -28,97 +28,105 @@ final class ActorExternalEntrypointTest {
         assertTrue(ex.getMessage().contains(reason), ex.getMessage());
     }
 
-    @Test void bareReceiverFirstInitIsExplicitlyExternal() {
-        var init = method("external mtd (Foo f) init(): void { return; }");
-        assertEquals("Foo", init.actorName());
-        assertEquals("init", init.name());
-        assertTrue(init.runtimeExternal());
-        assertEquals(0, init.parameters().size());
+    private static void rejectsHistorical(String source) {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> Parser.parse(source));
+        assertTrue(ex.getMessage().contains("E_HISTORICAL_FORM")
+                && ex.getMessage().contains("mtd (Foo f) receive(ActorMail<T> mail)"), ex.getMessage());
     }
 
-    @Test void definedReceiverFirstReceiveHasExplicitIngressMarker() {
-        var receive = method(
-                "define external mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
-        assertTrue(receive.runtimeExternal());
+    /** atto-spec OSF-10 (open surface forms Q10): the `external mtd` marker is historical. */
+    @Test void externalMarkerIsRejectedEverywhere() {
+        rejectsHistorical("external mtd (Foo f) init(): void { return; }");
+        rejectsHistorical("external mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
+        rejectsHistorical("define external mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
+        rejectsHistorical("pub external mtd (Foo f) ping(): void { return; }");
+        rejectsHistorical("external mtd receive(Foo f)(ActorMail<int> mail): void { return; }");
+        rejectsHistorical(ACTOR + "external mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
+        rejectsHistorical("define module m as\nexternal mtd (Foo f) receive(ActorMail<int> mail): void { return; }\nend");
+        rejectsHistorical("define module m as\ndefine external mtd (Foo f) init(): void { return; }\nend");
+    }
+
+    @Test void plainReceiverFirstReceiveIsTheMailboxHandler() {
+        var receive = method("mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
+        assertEquals("Foo", receive.actorName());
+        assertEquals("receive", receive.name());
+        assertFalse(receive.runtimeExternal());
         assertEquals(1, receive.parameters().size());
         assertEquals(Ast.Visibility.PRIVATE, receive.visibility());
+        var defined = method("define mtd (Foo f) receive(ActorMail<int> mail): void { return; }");
+        assertEquals(Ast.Visibility.PRIVATE, defined.visibility());
     }
 
-    @Test void publicVisibilityIsDistinctFromIngress() {
-        var pubExternal = method("pub external mtd (Foo f) ping(): void { return; }");
-        assertEquals(Ast.Visibility.PUBLIC, pubExternal.visibility());
-        assertTrue(pubExternal.runtimeExternal());
+    @Test void publicVisibilityIsOrdinary() {
         var normal = method("pub mtd (Foo f) bar(): void { return; }");
         assertEquals(Ast.Visibility.PUBLIC, normal.visibility());
         assertFalse(normal.runtimeExternal());
         assertFalse(method("define mtd bar(Foo f)(): void { return; }").runtimeExternal());
     }
 
-    @Test void unmarkedReceiveIsCanonicalAndUnmarkedInitIsReserved() {
+    @Test void plainReceiveBindsAndAttachedInitHasNoSpelling() {
         String receive = "mtd (Foo f) receive(ActorMail<int> mail): void { return; }\n";
         assertEquals(1, ActorReceiverBinder.bind(Parser.parse(ACTOR + receive)).size());
         rejects("mtd (Foo f) init(): void { return; }", "external actor init is reserved");
+        rejects("mtd (Foo f) init(int value): void { return; }", "external actor init is reserved");
     }
 
-    @Test void binderChecksIngressSignaturesAndPrivacy() {
-        String init = "external mtd (Foo f) init(): void { return; }\n";
-        String receive = "external mtd (Foo f) receive(ActorMail<int> mail): void { return; }\n";
-        assertEquals(2, ActorReceiverBinder.bind(Parser.parse(ACTOR + init + receive)).size());
-        rejects("pub external mtd (Foo f) init(): void { return; }", "external lifecycle method");
-        rejects("external mtd (Foo f) init(int value): void { return; }", "external lifecycle method");
-        rejects("external mtd (Foo f) init(): int { return 1; }", "external lifecycle method");
-        rejects("pub external mtd (Foo f) receive(ActorMail<int> mail): void { return; }",
+    @Test void binderChecksReceiveSignatureAndPrivacy() {
+        rejects("pub mtd (Foo f) receive(ActorMail<int> mail): void { return; }",
                 "external receive must be private");
-        rejects("external mtd (Foo f) receive(int x): void { return; }",
+        rejects("mtd (Foo f) receive(int x): void { return; }",
+                "external receive must be private");
+        rejects("mtd (Foo f) receive(ActorMail<int> mail): int { return 1; }",
                 "external receive must be private");
     }
 
     @Test void duplicateReceiveWithDistinctPayloadIsStillDuplicate() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> ActorReceiverBinder.bind(Parser.parse(ACTOR
-                        + "external mtd (Foo f) receive(ActorMail<int> x): void { return; }\n"
-                        + "external mtd (Foo f) receive(ActorMail<String> x): void { return; }")));
+                        + "mtd (Foo f) receive(ActorMail<int> x): void { return; }\n"
+                        + "mtd (Foo f) receive(ActorMail<String> x): void { return; }")));
         assertTrue(ex.getMessage().contains("duplicate external actor method slot"),
                 ex.getMessage());
     }
 
-    @Test void forgedAstCannotClaimIngressWithoutExplicitMarker() {
-        var valid = method("external mtd (Foo f) init(): void { return; }");
-        var forged = new Ast.ExternalActorMethodDecl(
-                valid.actorName(), valid.receiverName(), valid.name(),
-                valid.visibility(), valid.parameters(), valid.returnType(), valid.body());
-        assertFalse(forged.runtimeExternal());
-        Ast.Program parsed = Parser.parse(ACTOR);
-        Ast.ModuleDecl root = parsed.modules().getFirst();
-        var adjusted = new Ast.ModuleDecl(root.name(), root.annotations(), root.contracts(),
-                java.util.List.of(root.declarations().getFirst(), forged));
-        var program = new Ast.Program(parsed.namespace(), parsed.imports(),
-                java.util.List.of(adjusted));
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
-                () -> ActorReceiverBinder.bind(program));
-        assertTrue(ex.getMessage().contains("external actor init is reserved"),
-                ex.getMessage());
+    @Test void forgedAstCannotBindAnAttachedInit() {
+        var valid = method("mtd (Foo f) ping(): void { return; }");
+        for (boolean marker : new boolean[] {false, true}) {
+            var forged = new Ast.ExternalActorMethodDecl(
+                    valid.actorName(), valid.receiverName(), "init",
+                    valid.visibility(), valid.parameters(), valid.returnType(), valid.body(), marker);
+            Ast.Program parsed = Parser.parse(ACTOR);
+            Ast.ModuleDecl root = parsed.modules().getFirst();
+            var adjusted = new Ast.ModuleDecl(root.name(), root.annotations(), root.contracts(),
+                    java.util.List.of(root.declarations().getFirst(), forged));
+            var program = new Ast.Program(parsed.namespace(), parsed.imports(),
+                    java.util.List.of(adjusted));
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                    () -> ActorReceiverBinder.bind(program));
+            assertTrue(ex.getMessage().contains("external actor init is reserved"),
+                    ex.getMessage());
+        }
     }
 
     @Test void syntaxAndNominalBindingAreNotExecutableActorIngress() {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(
-                        ACTOR + "external mtd (Foo f) init(): void { return; }")));
+                        ACTOR + "mtd (Foo f) receive(ActorMail<int> mail): void { return; }")));
         assertTrue(ex.getMessage().contains("STANDALONE_ACTOR_LOWERING_UNSUPPORTED")
                         || ex.getMessage().contains("EXTERNAL_ACTOR_RECEIVER_LOWERING_UNSUPPORTED"),
                 ex.getMessage());
     }
 
-    @Test void crossFileNamespaceRetainsSourceProvenanceAndMarker() throws IOException {
+    @Test void crossFileNamespaceRetainsSourceProvenance() throws IOException {
         Path root = Path.of("contracts", "actor-external-entrypoints-v1");
         var sources = Map.of(
                 "actor.atto", Parser.parse(Files.readString(root.resolve("actor.atto"))),
                 "entrypoints.atto", Parser.parse(Files.readString(root.resolve("entrypoints.atto"))));
         var resolved = ActorReceiverBinder.bindSourceSet("test-package", sources);
-        assertEquals(3, resolved.size());
-        assertTrue(resolved.entrySet().stream().anyMatch(e -> e.getKey().name().equals("init")
-                && e.getValue().nominalBinding().method().runtimeExternal()));
-        assertTrue(resolved.entrySet().stream().anyMatch(e -> e.getKey().name().equals("receive")
-                && e.getValue().nominalBinding().method().runtimeExternal()));
+        assertEquals(2, resolved.size());
+        assertTrue(resolved.keySet().stream().anyMatch(k -> k.name().equals("receive")));
+        assertTrue(resolved.keySet().stream().anyMatch(k -> k.name().equals("bar")));
+        assertTrue(resolved.values().stream().noneMatch(v -> v.nominalBinding().method().runtimeExternal()));
     }
 }
