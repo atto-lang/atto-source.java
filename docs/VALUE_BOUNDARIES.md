@@ -75,7 +75,7 @@ if is_ready(some_call() as let value) {
   consume(value);
 } elif other_condition {
   handle_other();
-fi
+}
 
 if (some_call() as let value) > 0 then
   consume(value);
@@ -108,7 +108,7 @@ owner and consume it in the body, explicitly borrow it for the predicate:
 ```ores
 if is_ready(rt borrow (make_item() as let value)) {
   consume(value);
-fi
+}
 ```
 
 The predicate's temporary loan lasts through the call and ends before the
@@ -127,7 +127,7 @@ if let Some(value) = maybe_call() then
 fi
 if let Some(value) = maybe_call() && value > 0 {
   consume(value);
-fi
+}
 ```
 
 This tests the constructor, not payload truthiness: `Some(false)` and `Some(0)`
@@ -141,10 +141,9 @@ It lowers to an ordinary binding followed by the conditional; unlike expression
 captures, its binding covers the remaining branch chain (including `else`).
 Use the expression form when branch-local scope is desired.
 
-`{` can replace `then`; `} elif` / `} else` separate braced branches, and `fi`
-closes the final branch and the entire conditional. The historical `} fi`
-spelling remains accepted with a migration diagnostic. Braces for functions,
-loops, lambdas and explicit blocks close normally with `}`.
+Braces replace `then … fi` completely: each branch closes with its own `}` and
+the `if` takes no `fi`. The old spelling `} fi` remains accepted with a
+migration diagnostic.
 
 ## Async and suspend boundaries
 

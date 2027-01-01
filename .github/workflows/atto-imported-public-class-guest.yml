@@ -1,18 +1,27 @@
 # Source-owning repository only: no cross-org private-source mirror.
 # A zero-step Actions failure is runner admission, NOT guest test evidence.
 name: AttoLang imported class guest regression (Java)
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
+  push:
+    branches:
+      - feat/atto-source-admission-20261102
+    paths:
+      - .github/workflows/atto-imported-public-class-guest.yml
+      - scripts/ci/AttoGuestReceiptVerifier.java
+      - src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java
+      - src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java
   pull_request:
     paths:
-      - 'src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java'
-      - 'src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java'
-      - 'scripts/ci/AttoGuestReceiptVerifier.java'
-      - 'src/test/resources/atto/canonical-v1/**'
-      - 'src/main/java/**'
-      - '.github/workflows/atto-imported-public-class-guest.yml'
-  push:
-    branches: ['feat/atto-source-admission-20261102']
+      - src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java
+      - src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java
+      - scripts/ci/AttoGuestReceiptVerifier.java
+      - src/test/resources/atto/canonical-v1/**
+      - .github/workflows/atto-imported-public-class-guest.yml
+  schedule:
+    - cron: 50 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

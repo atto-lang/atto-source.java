@@ -1,9 +1,25 @@
 name: OTel async stdio exact-head admission and focused tests
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   push:
-    branches: ["integration/otel-async-stdio-main-20261031"]
+    branches:
+      - integration/otel-async-stdio-main-20261031
+    paths:
+      - .github/workflows/otel-async-stdio-integration.yml
+      - src/test/java/dev/oreslang/StdioLogAndSpreadTest.java
+      - src/test/java/dev/oreslang/runtime/ActorEndCleanupTest.java
+      - src/test/java/dev/oreslang/runtime/AsyncStdioLogsTest.java
+      - src/test/java/dev/oreslang/runtime/FormalContextShutdownOrderModelCheckTest.java
   pull_request:
+    paths:
+      - .github/workflows/otel-async-stdio-integration.yml
+      - src/test/java/dev/oreslang/StdioLogAndSpreadTest.java
+      - src/test/java/dev/oreslang/runtime/ActorEndCleanupTest.java
+      - src/test/java/dev/oreslang/runtime/AsyncStdioLogsTest.java
+      - src/test/java/dev/oreslang/runtime/FormalContextShutdownOrderModelCheckTest.java
+  schedule:
+    - cron: 55 8 * * *
   workflow_dispatch:
 
 permissions:

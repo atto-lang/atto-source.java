@@ -1,7 +1,15 @@
 name: Real Graal typed i64 characterization
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/graal-typed-i64-characterization.yml
+      - contracts/v1/java_probe.py
+      - contracts/v1/semantics/run.py
+      - src/test/java/dev/oreslang/GraalI64RuntimeCharacterizationTest.java
+  schedule:
+    - cron: 30 7 * * *
   workflow_dispatch:
 
 permissions:

@@ -275,7 +275,7 @@ final class AttoGuardLanguageTest {
                 fnc choose(int x): int {
                   guard x > 0 else
                     return 0;
-                  fi
+                  }
                   return x;
                 }
                 """);
@@ -375,7 +375,7 @@ final class AttoGuardLanguageTest {
         reject("""
                 fnc choose(int x): int {
                   guard x > 0 {
-                    if x == 0 { return 0; } fi
+                    if x == 0 { return 0; }
                   }
                   return x;
                 }
@@ -383,7 +383,7 @@ final class AttoGuardLanguageTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc choose(int x): int {
                   guard x > 0 {
-                    if x == 0 { return 0; } else { return 1; } fi
+                    if x == 0 { return 0; } else { return 1; }
                   }
                   return x;
                 }

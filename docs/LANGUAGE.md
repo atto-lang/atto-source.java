@@ -1071,7 +1071,7 @@ interop, indexing, argument expansion, map ordering and template-string status.
 
 ## Conditionals
 
-`fi` is a real, distinct conditional terminator. It is not an alias for module/class `end`.
+`fi` ends an `if` that opened with `do` or `then`. It is not an alias for module/class `end`, and braces never take one.
 
 ```ores
 if ready, authorized | process.is_admin; do
@@ -1090,7 +1090,7 @@ Inline captures preserve their initializer value and use ordinary `let` ownershi
 ```ores
 if is_ready(some_call() as let value) {
   consume(value);
-fi
+}
 if (some_call() as let value) > 0 then
   consume(value);
 fi
@@ -2128,10 +2128,18 @@ Oreslang keeps four related operations separate:
 - `match` performs proof-checked pattern partitioning, while `switch` is
   constant/equality case dispatch.
 
-Every `if` closes with `fi`. In braced conditionals, `{` replaces `then`,
-`} elif` / `} else` separate branches, and `fi` closes the final branch; there
-is no final `}` before `fi`. The historical `} fi` is accepted with a migration
-diagnostic.
+An `if` has two spellings. Braces and `do … fi` are statements; `then … else …
+fi` is a value:
+
+```ores
+if ready { serve(); } elif late { retry(); } else { reject(); }
+if ready do serve(); elif late do retry(); else reject(); fi
+val int n = if ready then 1 elif late then 2 else 3 fi;
+```
+
+Braces end an `if` on their own and take no `fi`. The old spelling `} fi` is
+still read, with a migration diagnostic. The prefix form `do if c then … fi` is
+also a statement.
 Executable match/switch arms use `->`; `=>` remains type-level syntax.
 
 Plain `match` is exclusive-by-default. The checker proves every pair of

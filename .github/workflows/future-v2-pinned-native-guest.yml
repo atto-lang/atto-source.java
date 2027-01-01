@@ -1,12 +1,14 @@
 name: Future v2 pinned JVM and native guest execution
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/test/java/dev/oreslang/FutureChainingV2PinnedGuestTest.java'
-      - 'src/main/**'
-      - 'pom.xml'
-      - 'tools/run-future-v2-native-guest.mjs'
-      - '.github/workflows/future-v2-pinned-native-guest.yml'
+      - src/test/java/dev/oreslang/FutureChainingV2PinnedGuestTest.java
+      - pom.xml
+      - tools/run-future-v2-native-guest.mjs
+      - .github/workflows/future-v2-pinned-native-guest.yml
+  schedule:
+    - cron: 25 7 * * *
   workflow_dispatch:
 
 permissions:

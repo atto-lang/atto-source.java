@@ -1,13 +1,16 @@
 name: Immutable JVM compiler bundle (private source-org only)
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - '.github/workflows/compiler-bundle-proof.yml'
-      - 'scripts/ci/compiler_bundle.py'
-      - 'scripts/ci/test_compiler_bundle.py'
-      - 'pom.xml'
-      - 'src/**'
+      - .github/workflows/compiler-bundle-proof.yml
+      - scripts/ci/compiler_bundle.py
+      - scripts/ci/test_compiler_bundle.py
+      - pom.xml
+      - examples/together.ores
+  schedule:
+    - cron: 40 6 * * *
   workflow_dispatch:
 
 permissions:

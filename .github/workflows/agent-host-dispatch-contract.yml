@@ -1,8 +1,30 @@
 name: AI dispatch host contract (NOT native Oreslang guest)
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
-  pull_request:
   push:
-    branches: [feat/agent-dispatch-host-gate-parity-20261029]
+    branches:
+      - feat/agent-dispatch-host-gate-parity-20261029
+    paths:
+      - .github/workflows/agent-host-dispatch-contract.yml
+      - contracts/v1/agent-dispatch/AgentClaimProbe.java
+      - contracts/v1/agent-dispatch/AgentHostDispatchGate.java
+      - contracts/v1/agent-dispatch/AgentHostDispatchGateTest.java
+      - contracts/v1/agent-dispatch/DurableClaimPathSwapTest.java
+      - contracts/v1/agent-dispatch/DurableLocalDispatchClaim.java
+      - contracts/v1/agent-dispatch/DurableLocalDispatchClaimTest.java
+  pull_request:
+    paths:
+      - .github/workflows/agent-host-dispatch-contract.yml
+      - contracts/v1/agent-dispatch/AgentClaimProbe.java
+      - contracts/v1/agent-dispatch/AgentHostDispatchGate.java
+      - contracts/v1/agent-dispatch/AgentHostDispatchGateTest.java
+      - contracts/v1/agent-dispatch/DurableClaimPathSwapTest.java
+      - contracts/v1/agent-dispatch/DurableLocalDispatchClaim.java
+      - contracts/v1/agent-dispatch/DurableLocalDispatchClaimTest.java
+  schedule:
+    - cron: 25 5 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -73,9 +73,8 @@ and does not imply source-level protected virtual actor lowering.
 
 ## Verification and merge gate
 
-Workflow `.github/workflows/virtual-actor-protected-mir-v1.yml` checks
-exact PR head SHA and Git tree, then requires real Maven/Surefire execution
-of the static v1 suite and five existing actor/guest suites. Zero-step jobs
+`.github/workflows/fast-ci.yml` runs the static v1 suite and the five
+existing actor/guest suites as part of the full test suite. Zero-step jobs
 (`steps=[]` or `null`) are runner-admission failures, NOT evidence. Keep
 this and the four parent PRs in draft until executed tests and independent
 approval.

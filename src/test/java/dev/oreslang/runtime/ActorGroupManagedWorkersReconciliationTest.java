@@ -310,7 +310,10 @@ final class ActorGroupManagedWorkersReconciliationTest {
                 exit.countDown();
                 assertThrows(java.util.concurrent.ExecutionException.class,
                         () -> group.closedDone().get(5, TimeUnit.SECONDS));
-                assertTrue(observed.isDone());
+                // The barrier completes from an observer of closedDone(), so it may
+                // settle a moment after a waiter on closedDone() has returned.
+                assertThrows(java.util.concurrent.ExecutionException.class,
+                        () -> observed.get(5, TimeUnit.SECONDS));
                 assertFalse(worker.isAlive());
             } finally {
                 exit.countDown();

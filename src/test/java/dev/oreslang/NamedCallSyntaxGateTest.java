@@ -134,13 +134,13 @@ final class NamedCallSyntaxGateTest {
     }
 
     @Test
-    void parserRejectsSpreadAfterNamedAndEmptyTrailingCallItem() {
+    void aListSpreadAfterNamedAndAnEmptyTrailingCallItemAreRejected() {
         IllegalArgumentException spread = assertThrows(IllegalArgumentException.class, () ->
-                Parser.parse("""
+                TypeChecker.check(Parser.parse("""
                         fnc f(int a): int { return a; }
                         fnc caller(List<int> args): int { return f(a: 1, ...args); }
-                        """));
-        assertTrue(spread.getMessage().contains("spread arguments cannot follow named"));
+                        """)));
+        assertTrue(spread.getMessage().contains("a call spread needs a record with known fields"), spread.getMessage());
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 fnc f(int a): int { return a; }
                 fnc caller(): int { return f(a: 1,); }

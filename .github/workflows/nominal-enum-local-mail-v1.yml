@@ -1,7 +1,17 @@
 name: AttoLang closed enum local actor mail
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/nominal-enum-local-mail-v1.yml
+      - src/test/java/dev/oreslang/ActorMailTypeContractTest.java
+      - src/test/java/dev/oreslang/MinimalNominalEnumGuestTest.java
+      - src/test/java/dev/oreslang/NominalEnumActorGuestTest.java
+      - src/test/java/dev/oreslang/runtime/NominalEnumActorTransportTest.java
+      - src/test/java/dev/oreslang/runtime/OresEnumSymbolActorMailTest.java
+  schedule:
+    - cron: 35 8 * * *
   workflow_dispatch:
 
 permissions:

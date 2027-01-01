@@ -1,11 +1,19 @@
 name: Marker-free invocation exact-head Java guest
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/java/dev/oreslang/**'
-      - 'src/test/java/dev/oreslang/BareInvocationRoot*Test.java'
-      - '.github/workflows/marker-free-invocation-java.yml'
-      - 'pom.xml'
+      - src/test/java/dev/oreslang/BareInvocationRoot*Test.java
+      - .github/workflows/marker-free-invocation-java.yml
+      - pom.xml
+      - scripts/verify-source-tree.sh
+      - src/test/java/dev/oreslang/BareInvocationRootGuestTest.java
+      - src/test/java/dev/oreslang/BareInvocationRootParserTest.java
+      - src/test/java/dev/oreslang/ParserTest.java
+  schedule:
+    - cron: 5 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -20,11 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact head and source tree
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

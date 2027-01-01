@@ -34,8 +34,8 @@ reservation but before publication into the arena's region registry.
   `ActorNativeArenaOffsetRollbackTest` repeats 1,024 failing slab admissions,
   32 injected runtime-error admissions and 128 region failures, checking
   offset, committed bytes and budget refund remain neutral.
-- Exact-head `.github/workflows/actor-native-offset-rollback.yml` checks Git
-  source/head/blob identity and requires three executed JUnit test cases.
+- `.github/workflows/fast-ci.yml` runs its three test cases as part of the full
+  test suite.
 
 ## Evidence boundary
 

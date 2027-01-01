@@ -3,6 +3,8 @@ package dev.oreslang.compiler;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.types.OwnershipDiagnosticCode;
+import dev.oreslang.types.RuntimeParkingLoanGraph;
 import dev.oreslang.types.TypeChecker;
 
 import java.util.ArrayList;
@@ -50,6 +52,7 @@ final class SourceRequestEffectVerifier {
 
     static void verify(Map<String, IncrementalCompiler.CompiledUnit> units, Map<String, Map<String, String>> imports) {
         verifyCallsUnderLoan(units, imports);
+        verifyWaitingCalls(units, imports);
         var proof = new SourceRequestEffectVerifier(units, imports, false);
         for (var unit : units.values()) {
             TypeChecker.RequestEffectFacts facts = unit.requestEffects();
@@ -74,14 +77,44 @@ final class SourceRequestEffectVerifier {
                             Ast.FunctionDecl.class, call.arity());
                     proof.function(target.unit(), (Ast.FunctionDecl) target.node());
                 } catch (IllegalArgumentException unproved) {
-                    List<Ast.ModuleDecl> modules = unit.program().modules();
-                    throw new SourceUnitDiagnosticException(unit.unitId(),
-                            modules.size() == 1 ? modules.getFirst().name() : "", unit.namespace(),
-                            new IllegalArgumentException(call.violation() + "; '" + call.name()
+                    throw refused(unit, new IllegalArgumentException(call.violation() + "; '" + call.name()
                                     + "' is not proven to return without waiting: " + unproved.getMessage(), unproved));
                 }
             }
         }
+    }
+
+    /**
+     * A file's own check finds a wait only in that file. This follows the calls into the other files: through an
+     * imported module or class, or through a function here that calls a waiting import.
+     */
+    private static void verifyWaitingCalls(Map<String, IncrementalCompiler.CompiledUnit> units,
+                                           Map<String, Map<String, String>> imports) {
+        var names = new SourceRequestEffectVerifier(units, imports, true);
+        var graphs = new java.util.LinkedHashMap<String, RuntimeParkingLoanGraph>();
+        units.forEach((id, unit) -> { if (unit.waitingCalls() != null) graphs.put(id, unit.waitingCalls()); });
+        var violations = RuntimeParkingLoanGraph.violations(graphs, names::declaration);
+        for (var found : violations.entrySet())
+            throw refused(units.get(found.getKey()), new IllegalArgumentException(
+                    OwnershipDiagnosticCode.PREFIX + OwnershipDiagnosticCode.E_LOAN_SUSPEND + ": " + found.getValue()
+                            + "; it reaches a wait in another file"));
+    }
+
+    private Object declaration(String unit, RuntimeParkingLoanGraph.Foreign name) {
+        try {
+            if (name.method() == null) return resolve(unit, name.symbol(), Ast.FunctionDecl.class, name.arity()).node();
+            var klass = (Ast.ClassDecl) resolve(unit, name.symbol(), Ast.ClassDecl.class, -1).node();
+            List<Ast.MethodDecl> methods = klass.methods().stream()
+                    .filter(m -> m.name().equals(name.method()) && m.arity() == name.arity()).toList();
+            return methods.size() == 1 ? methods.getFirst() : null;
+        } catch (IllegalArgumentException unresolved) { return null; }
+    }
+
+    private static SourceUnitDiagnosticException refused(
+            IncrementalCompiler.CompiledUnit unit, IllegalArgumentException reason) {
+        List<Ast.ModuleDecl> modules = unit.program().modules();
+        return new SourceUnitDiagnosticException(unit.unitId(),
+                modules.size() == 1 ? modules.getFirst().name() : "", unit.namespace(), reason);
     }
 
     private void actor(String unit, Ast.ClassDecl klass) {

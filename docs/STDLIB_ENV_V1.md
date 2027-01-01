@@ -70,9 +70,8 @@ Run on GraalVM JDK 25:
 mvn -B -ntp -DfailIfNoTests=true -Dtest=NativeAttoEnvStdlibTest clean test
 ```
 
-The dedicated `.github/workflows/std-env-guest-java.yml` requires an exact
-source-head checkout and nonempty, unskipped Surefire evidence for every named
-test. A workflow run with no executed steps is `NOT_EXECUTED`, not a failure
+`.github/workflows/fast-ci.yml` runs this test as part of the full test
+suite. A workflow run with no executed steps is `NOT_EXECUTED`, not a failure
 or pass of the compiler. External mirrors are forbidden unless the private
 V3 source-export policy is independently satisfied; a source-free alternate
 runner canary is only capacity evidence.

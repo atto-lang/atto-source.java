@@ -1,8 +1,15 @@
 name: Java Native Image host strict recovery v3
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
-    paths: ['src/main/java/**','pom.xml','tools/ci/NativeRecoveryV3Probe.java','.github/workflows/native-image-strict-recovery-v3.yml']
+    paths:
+      - pom.xml
+      - tools/ci/NativeRecoveryV3Probe.java
+      - .github/workflows/native-image-strict-recovery-v3.yml
+  schedule:
+    - cron: 15 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

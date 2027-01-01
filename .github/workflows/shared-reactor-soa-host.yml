@@ -1,9 +1,20 @@
 name: shared-reactor-soa-host
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   push:
-    branches: ["feat/shared-reactor-soa-*"]
+    branches:
+      - feat/shared-reactor-soa-*
+    paths:
+      - .github/workflows/shared-reactor-soa-host.yml
+      - src/test/java/dev/oreslang/runtime/SharedReactorPoolCheck.java
   pull_request:
+    paths:
+      - .github/workflows/shared-reactor-soa-host.yml
+      - src/test/java/dev/oreslang/runtime/SharedReactorPoolCheck.java
+  schedule:
+    - cron: 30 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 concurrency:

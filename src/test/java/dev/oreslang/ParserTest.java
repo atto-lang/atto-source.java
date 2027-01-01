@@ -646,10 +646,10 @@ final class ParserTest {
     }
 
     @Test
-    void ifIsStatementOnlyAndValueSelectionUsesTernaryOrExplicitReturns() {
+    void thenArmsAreAValueWhereOneIsReadAndStatementsNeedExplicitReturns() {
         assertFalse(Ast.Expr.class.isAssignableFrom(Ast.IfStmt.class));
 
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc choose(bool condition): int {
                   const y = if condition then
                     1;
@@ -658,9 +658,9 @@ final class ParserTest {
                   fi;
                   return y;
                 }
-                """));
+                """)));
 
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc choose_return(bool condition): int {
                   return if condition then
                     1;
@@ -668,9 +668,9 @@ final class ParserTest {
                     2;
                   fi;
                 }
-                """));
+                """)));
 
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc identity(int value): int { return value; }
                 fnc choose_argument(bool condition): int {
                   return identity(if condition then
@@ -679,7 +679,7 @@ final class ParserTest {
                     2;
                   fi);
                 }
-                """));
+                """)));
 
         IllegalArgumentException implicitBranchValues = assertThrows(
                 IllegalArgumentException.class,

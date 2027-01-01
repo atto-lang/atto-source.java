@@ -2,16 +2,18 @@
 # another repository/organization. A zero-step workflow failure is NOT_EXECUTED.
 name: Atto actor code private-state exact-head guest and host
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/test/java/dev/oreslang/ActorCodeIsolationAttoGuestTest.java'
-      - 'src/test/java/dev/oreslang/runtime/ActorSharedCodeImageWhitelistTest.java'
-      - 'src/test/resources/atto/actor-code-isolation/**'
-      - 'src/main/**'
-      - 'scripts/diagnose-private-actions-admission.sh'
-      - 'scripts/test-diagnose-private-actions-admission.sh'
-      - '.github/workflows/actor-code-state-atto-exact-head.yml'
+      - src/test/java/dev/oreslang/ActorCodeIsolationAttoGuestTest.java
+      - src/test/java/dev/oreslang/runtime/ActorSharedCodeImageWhitelistTest.java
+      - src/test/resources/atto/actor-code-isolation/**
+      - scripts/diagnose-private-actions-admission.sh
+      - scripts/test-diagnose-private-actions-admission.sh
+      - .github/workflows/actor-code-state-atto-exact-head.yml
+  schedule:
+    - cron: 5 5 * * *
   workflow_dispatch:
 
 permissions:

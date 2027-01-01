@@ -113,7 +113,7 @@ final class StaticSafetyAnalyzerTest {
                     loop {
                         if halt {
                             break;
-                        } fi
+                        }
                     }
                 }
                 """));
@@ -127,7 +127,7 @@ final class StaticSafetyAnalyzerTest {
                     loop {
                         if false {
                             break;
-                        } fi
+                        }
                     }
                 }
                 """));

@@ -63,6 +63,16 @@ final class ActorIoPressureTest {
         throw new AssertionError("missing replacement for " + name);
     }
 
+    /**
+     * A finished connect wakes its actor first and is counted down right after. So while the actor already
+     * waits for its read, the connect may still count for a moment.
+     */
+    private static void onlyTheReadIsOutstanding(OresContext language, ActorRef<Object> reader) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (language.nativeIo().outstandingActorOperations(reader.id()) > 1 && System.nanoTime() < end) Thread.yield();
+        assertEquals(1, language.nativeIo().outstandingActorOperations(reader.id()));
+    }
+
     private static Source reader(int port) {
         return Source.newBuilder(OresLanguage.ID, """
                 define serial actor Reader as
@@ -137,7 +147,7 @@ final class ActorIoPressureTest {
                         for (int k = 0; k < policy.maxMailboxMessages(); k++) assertTrue(ref.trySend("old"));
                         assertFalse(ref.trySend("overflow"));
                     }
-                    for (var reader : readers) assertEquals(1, language.nativeIo().outstandingActorOperations(reader.id()));
+                    for (var reader : readers) onlyTheReadIsOutstanding(language, reader);
                     var marker = runtime.spawnCodeActor(SHARED, policy, read, "Reader");
                     var incomingMarker = listener.accept();
                     var signal = ByteBuffer.allocate(1);
@@ -175,7 +185,7 @@ final class ActorIoPressureTest {
                     }
                     long elapsed = System.nanoTime() - start;
                     assertEquals(CRASHES, children.restartEvents());
-                    for (var reader : readers) assertEquals(1, language.nativeIo().outstandingActorOperations(reader.id()));
+                    for (var reader : readers) onlyTheReadIsOutstanding(language, reader);
 
                     // Cancel through a full mailbox. Its peer still hasn't sent a byte.
                     var old = readers.getFirst();

@@ -855,7 +855,7 @@ public final class TypeChecker {
     private record Attempt(TypeCheckResult result, IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls) { }
 
     /**
-     * Checks a program and, when it calls extensions or leaves out arguments, replaces
+     * Checks a program and, when it calls extensions, spreads records or leaves out arguments, replaces
      * those calls by complete direct calls and checks the result again. Whatever follows
      * sees neither.
      */
@@ -1546,7 +1546,7 @@ public final class TypeChecker {
     /** Active extensions: receiver, then local method name, to the function that each call becomes. */
     private final Map<String, Map<String, Ast.Expr>> activeExtensions = new HashMap<>();
     private final Map<String, Ast.ModuleDecl> linkedModuleDeclarations = new HashMap<>();
-    /** Calls that a second check sees in another form: extension calls, and calls that leave out arguments. */
+    /** Calls that a second check sees in another form: extension calls, and calls that spread a record or leave out arguments. */
     private final IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls = new IdentityHashMap<>();
     private final Set<Ast.Param> checkedDefaults = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Calls that may name an active extension, on receivers whose type was unknown when they were checked. */
@@ -6648,6 +6648,13 @@ public final class TypeChecker {
                                     + name.name() + "' as a runtime value");
                 }
             }
+            List<Ast.Expr> spreadOut = spreadOut(call.arguments(), env, generics, self);
+            if (spreadOut != null) {
+                Ast.CallExpr whole = call.rewrite(
+                        call.callee(), call.typeArguments(), call.typeArgumentsPresent(), spreadOut);
+                extensionCalls.put(call, whole);
+                return typeOf(whole, env, generics, self);
+            }
             if (call.callee() instanceof Ast.MemberExpr member) {
                 Ast.CallExpr lowered = qualifiedExtensionCall(call, member, env);
                 if (lowered != null) return typeOf(lowered, env, generics, self);
@@ -9630,6 +9637,12 @@ public final class TypeChecker {
                 throw new IllegalArgumentException("canonical Json and JsonValue are opaque; use Json.parse");
             }
             Ast.ClassDecl made = findClass(created.type().name());
+            List<Ast.Expr> spreadOut = made == null ? null : spreadOut(created.arguments(), env, generics, self);
+            if (spreadOut != null) {
+                Ast.NewExpr whole = new Ast.NewExpr(created.type(), spreadOut);
+                extensionCalls.put(created, whole);
+                return typeOf(whole, env, generics, self);
+            }
             if (made != null && made.actorKind() == Ast.ActorKind.NONE && made.constructor() != null) {
                 List<Ast.Expr> complete = completeArguments(created.arguments(),
                         List.of(made.constructor().parameters()), "constructor for " + made.name(), env, generics, self);
@@ -10777,6 +10790,12 @@ public final class TypeChecker {
             return strictNumericName(payload) == null ? null : payload;
         }
         return null;
+    }
+
+    private List<Ast.Expr> spreadOut(List<Ast.Expr> arguments, Env env, Set<String> generics, Type self) {
+        if (arguments.stream().noneMatch(Ast.SpreadExpr.class::isInstance)) return null;
+        return SpreadArgumentsV1.expand(arguments, value -> deref(typeOf(value, env, generics, self)),
+                name -> env.lookup(name) != null);
     }
 
     /** The call with every left-out argument written out, or null when it needs no change. */

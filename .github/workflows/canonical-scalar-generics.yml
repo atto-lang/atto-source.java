@@ -1,8 +1,20 @@
 name: Canonical scalar generics JVM and Native Image
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches:
+      - main
+    paths:
+      - .github/workflows/canonical-scalar-generics.yml
+      - scripts/verify_canonical_generic_scalar.py
+      - tests/test_pinned_generic_worktree.py
+  pull_request:
+    paths:
+      - .github/workflows/canonical-scalar-generics.yml
+      - scripts/verify_canonical_generic_scalar.py
+      - tests/test_pinned_generic_worktree.py
+  schedule:
+    - cron: 10 6 * * *
   workflow_dispatch:
 
 permissions:

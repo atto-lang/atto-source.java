@@ -1,14 +1,17 @@
 name: AttoLang precompiled Java host import Native Image proof
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/java/**'
-      - 'src/test/java/dev/oreslang/JavaPrecompiledHostImportAotPolicyTest.java'
-      - 'src/test/java/dev/oreslang/runtime/SafeHostMemberManifestTest.java'
-      - 'examples/interop/precompiled-java-long.atto'
-      - 'pom.xml'
-      - '.github/workflows/atto-precompiled-java-native-import.yml'
+      - src/test/java/dev/oreslang/JavaPrecompiledHostImportAotPolicyTest.java
+      - src/test/java/dev/oreslang/runtime/SafeHostMemberManifestTest.java
+      - examples/interop/precompiled-java-long.atto
+      - pom.xml
+      - .github/workflows/atto-precompiled-java-native-import.yml
+  schedule:
+    - cron: 55 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
