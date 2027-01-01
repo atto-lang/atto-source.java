@@ -130,7 +130,17 @@ public final class GeneratorRuntime {
         // tasks that merely wait on its monitor would turn concurrent next()
         // calls into a resource-amplification path.
         private static final class PullAdmission {
+            private static final int PENDING = 0, ENTERED = 1, EXITED = 2, DENIED = 3;
+            final AtomicInteger state = new AtomicInteger(PENDING);
             volatile OresFuture<?> future;
+
+            boolean enter() { return state.compareAndSet(PENDING, ENTERED); }
+            void exit() { state.set(EXITED); }
+
+            /** True if this settled pull never entered the engine and now never will. */
+            boolean neverEntered() {
+                return state.compareAndSet(PENDING, DENIED) || state.get() == DENIED;
+            }
         }
         private final AtomicReference<PullAdmission> pullInFlight = new AtomicReference<>();
         private OresFuture<Void> closeFuture;
@@ -150,16 +160,9 @@ public final class GeneratorRuntime {
             final PullAdmission admission = new PullAdmission();
             for (;;) {
                 PullAdmission previous = pullInFlight.get();
-                if (previous != null) {
-                    OresFuture<?> settled = previous.future;
-                    // A successful/failed noncancelled Future is observable
-                    // before its notification drain completes. The previous
-                    // physical engine turn has already exited on that path.
-                    // Cancellation still requires its existing exit receipt.
-                    if (settled == null || !settled.isDone() || settled.isCancelled()) {
-                        return OresFuture.failed(new IllegalStateException(
-                                "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
-                    }
+                if (previous != null && !releasedForNextPull(previous)) {
+                    return OresFuture.failed(new IllegalStateException(
+                            "concurrent AsyncIterator.next() is not permitted; await the outstanding pull first"));
                 }
                 if (pullInFlight.compareAndSet(previous, admission)) break;
             }
@@ -186,10 +189,8 @@ public final class GeneratorRuntime {
                 // including when cancellation wins after engine.next() returns.
                 // A pull cancelled *before* entry owns no activation and does
                 // not close an otherwise usable generator.
-                // 0=pending, 1=entered, 2=exited after entry, 3=denied entry.
-                AtomicInteger pullState = new AtomicInteger();
                 OresFuture<Step<T>> pull = runtime.submit(() -> {
-                    if (!pullState.compareAndSet(0, 1)) {
+                    if (!admission.enter()) {
                         throw new CancellationException(
                                 "async generator pull cancelled before engine admission");
                     }
@@ -199,14 +200,14 @@ public final class GeneratorRuntime {
                         // Engine return is not Future settlement. A yield
                         // may still be unobserved until the backing task's
                         // context-exit fence and Future completion run.
-                        pullState.set(2);
+                        admission.exit();
                     }
                 });
                 admission.future = pull;
                 pull.whenCompleteRuntime((value, failure) -> {
                     // Completion/cancellation before entry cannot have
                     // consumed a yield and releases admission immediately.
-                    if (pullState.compareAndSet(0, 3)) {
+                    if (admission.neverEntered()) {
                         pullInFlight.compareAndSet(admission, null);
                     } else if (pull.isCancelled()) {
                         // An admitted pull has no remaining observer. Revoke
@@ -233,6 +234,24 @@ public final class GeneratorRuntime {
                 pullInFlight.compareAndSet(admission, null);
                 throw failure;
             }
+        }
+
+        /**
+         * Whether an earlier pull no longer blocks the next one. This reads the
+         * pull's own state rather than waiting for its completion callbacks,
+         * which may still be running when a caller has already seen it settle.
+         */
+        private boolean releasedForNextPull(PullAdmission previous) {
+            OresFuture<?> pull = previous.future;
+            if (pull == null || !pull.isDone()) return false;
+            // An uncancelled pull settles only after engine.next() has finished.
+            if (!pull.isCancelled() || previous.neverEntered()) return true;
+            // Cancellation settles the Future first; the turn may still be running.
+            if (!runtime.taskExitReceipt(pull).isDone()) return false;
+            // The cancelled pull may hold a yield nobody saw, so close the
+            // producer before another pull can resume it.
+            engine.requestClose();
+            return true;
         }
 
         /**

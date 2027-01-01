@@ -192,6 +192,26 @@ final class UntrustedActorTest {
     }
 
     @Test
+    void sourceUntrustedActorCannotSpawnAnotherActor() {
+        IllegalArgumentException denied = assertThrows(
+                IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.check(Parser.parse("""
+                        define actor Endpoint as
+                          receive(ActorMail<int> mail): void { return; }
+                        end
+
+                        define untrusted actor Worker as
+                          receive(ActorMail<int> mail): void {
+                            val child = spawn Endpoint();
+                            return;
+                          }
+                        end
+                        """)));
+        assertTrue(denied.getMessage().contains("untrusted actors cannot spawn actors"),
+                denied.getMessage());
+    }
+
+    @Test
     void untrustedActorCannotSpawnAnotherActor() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
             var ref = runtime.<String>spawnUntrusted(context ->
@@ -204,6 +224,39 @@ final class UntrustedActorTest {
             assertInstanceOf(SecurityException.class, failure);
             assertTrue(failure.getMessage().contains("ACTOR_SPAWN"));
         }
+    }
+
+    @Test
+    void sourceUntrustedActorMayPublishDataToItsOwnOutput() {
+        // self.send feeds the actor's read-only output stream, not another mailbox.
+        dev.oreslang.types.TypeChecker.check(Parser.parse("""
+                define untrusted actor Worker as
+                  receive(ActorMail<int> mail): void {
+                    self.send(1);
+                    return;
+                  }
+                end
+                """));
+    }
+
+    @Test
+    void sourceUntrustedActorCannotAcquireIpcTargetBySpawning() {
+        IllegalArgumentException denied = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.check(Parser.parse("""
+                        define actor Endpoint as
+                          receive(ActorMail<int> mail): void { return; }
+                        end
+
+                        define untrusted actor Worker as
+                          receive(ActorMail<int> mail): void {
+                            val target = spawn Endpoint();
+                            target.send(1);
+                            return;
+                          }
+                        end
+                        """)));
+        assertTrue(denied.getMessage().contains("untrusted actors cannot spawn actors"),
+                denied.getMessage());
     }
 
     @Test
@@ -232,6 +285,22 @@ final class UntrustedActorTest {
                     SecurityException.class,
                     () -> untrusted.send(ordinary));
             assertTrue(denied.getMessage().contains("data-only"));
+        }
+    }
+
+    @Test
+    void untrustedRuntimeRejectsNestedActorReferencesBeforeMailboxAdmission() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var trusted = runtime.<String>spawnShared(() -> (message, context) -> { });
+            var untrusted = runtime.<Object>spawnUntrusted(
+                    context -> (message, turn) -> { });
+
+            assertThrows(SecurityException.class,
+                    () -> untrusted.send(java.util.List.of(trusted)));
+            assertThrows(SecurityException.class,
+                    () -> untrusted.send(java.util.Map.of("actor", trusted)));
+            untrusted.send("data-only");
+            untrusted.drain().get(5, TimeUnit.SECONDS);
         }
     }
 

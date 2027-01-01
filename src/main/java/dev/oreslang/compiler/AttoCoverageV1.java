@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.runtime.AttoCoverageCountersV1;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
@@ -9,16 +10,21 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
- * Statement and branch coverage for one checked program (atto.tool-hooks.v1,
- * mode {@code jit}): probes are lookups made by the evaluator, not generated code.
+ * Statement and branch coverage for one checked program (atto.tool-hooks.v1).
+ * Two separate profiles share one site plan. In the evaluator (mode {@code jit})
+ * probes are lookups made while the program runs. In directly compiled programs
+ * (mode {@code aot}, {@link AotProbes}) they are counters in the class file.
  *
  * <p>{@link AttoIndexFactsV1} issues every key during its own walk, so a site
  * here is the index site with the same key, and matches atto-source.rs
@@ -38,7 +44,6 @@ public final class AttoCoverageV1 {
     private record Site(String id, String kind, String symbol) {}
 
     private static final int MAX_SITES = 1_000_000;
-    private static final long SATURATED = 0xffff_ffffL;
     private static final ThreadLocal<Session> SESSION = new ThreadLocal<>();
 
     private final Ast.Program program;
@@ -49,6 +54,8 @@ public final class AttoCoverageV1 {
     private final Map<List<Ast.Stmt>, Integer> bodies = new IdentityHashMap<>();
     private final Map<Ast.IfStmt, Integer> implicitElse = new IdentityHashMap<>();
     private AtomicLongArray hits;
+    /** Position of each site in the map. */
+    private int[] ordinals;
     private String function;
     private int event;
     private volatile boolean attached;
@@ -67,7 +74,17 @@ public final class AttoCoverageV1 {
         AttoIndexFactsV1.walk(program, coverage);
         if (coverage.sites.isEmpty()) throw unsupported("no function body");
         coverage.hits = new AtomicLongArray(coverage.sites.size());
+        coverage.ordinals = coverage.keyOrder();
         return coverage;
+    }
+
+    private int[] keyOrder() {
+        Integer[] order = new Integer[sites.size()];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, Comparator.comparing(i -> sites.get(i).id()));
+        int[] ordinals = new int[order.length];
+        for (int i = 0; i < order.length; i++) ordinals[order[i]] = i;
+        return ordinals;
     }
 
     static IllegalArgumentException unsupported(String reason) {
@@ -172,48 +189,95 @@ public final class AttoCoverageV1 {
 
     private Output output(String testId, boolean passed) throws IOException {
         if (!attached) throw new IllegalStateException("E_COVERAGE_NOT_ATTACHED: the evaluator did not run the planned program");
-        if (testId.isEmpty() || testId.length() > 200 || testId.chars().anyMatch(c -> c < 0x20 || c > 0x7e || c == '"' || c == '\\'))
-            throw new IllegalArgumentException("E_COVERAGE_TEST_ID: expected 1 to 200 printable ASCII characters without quotes or backslashes");
-        Integer[] order = new Integer[sites.size()];
-        for (int i = 0; i < order.length; i++) order[i] = i;
-        java.util.Arrays.sort(order, Comparator.comparing(i -> sites.get(i).id()));
-        String sourceHash = sha256(source.getBytes(StandardCharsets.UTF_8));
+        AttoCoverageCountersV1.requireTestId(testId);
         // The guest is interpreted from its source, so the source, unit and
         // compiler are the whole artifact.
-        String artifact = sha256(("atto-java-guest-v1\0" + unit + "\0" + sourceHash).getBytes(StandardCharsets.UTF_8));
+        String map = map(sha256("atto-java-guest-v1\0" + unit + "\0" + sha256(source)), "atto-java-coverage-v1 full", "truffle-host");
+        long[] counts = new long[sites.size()];
+        for (int i = 0; i < counts.length; i++) counts[ordinals[i]] = hits.get(i);
+        return new Output(map, AttoCoverageCountersV1.runDocument(sha256(map), testId, counts, passed));
+    }
+
+    /** The map document. Sites are in key order, which is also the order of a run's counts. */
+    private String map(String artifact, String config, String target) throws IOException {
         // Compact and in field order: atto-coverage identifies a map by the
         // SHA-256 of exactly these bytes.
-        StringBuilder map = new StringBuilder("{\"version\":1,\"build\":{\"source_tree\":\"sha256:").append(sourceHash)
+        StringBuilder map = new StringBuilder("{\"version\":1,\"build\":{\"source_tree\":\"sha256:").append(sha256(source))
             .append("\",\"artifact_sha256\":\"").append(artifact)
             .append("\",\"compiler_sha256\":\"").append(compilerDigest())
-            .append("\",\"config_sha256\":\"").append(sha256("atto-java-coverage-v1 full".getBytes(StandardCharsets.UTF_8)))
-            .append("\",\"backend\":\"atto-source.java\",\"target\":\"truffle-host\"},\"sites\":[");
-        StringBuilder counts = new StringBuilder("[");
-        // The largest count is reserved for "lost", which a complete run may not claim.
-        boolean complete = true;
-        for (int i = 0; i < order.length; i++) {
-            Site s = sites.get(order[i]);
-            if (i > 0) { map.append(','); counts.append(','); }
+            .append("\",\"config_sha256\":\"").append(sha256(config))
+            .append("\",\"backend\":\"atto-source.java\",\"target\":\"").append(target).append("\"},\"sites\":[");
+        Site[] ordered = new Site[sites.size()];
+        for (int i = 0; i < ordered.length; i++) ordered[ordinals[i]] = sites.get(i);
+        for (int i = 0; i < ordered.length; i++) {
+            Site s = ordered[i];
+            if (i > 0) map.append(',');
             // Java AST nodes carry no position: 0:0 means unknown.
             map.append("{\"semantic_id\":").append(json(s.id())).append(",\"kind\":\"").append(s.kind())
                 .append("\",\"symbol\":").append(json(s.symbol())).append(",\"file\":").append(json(unit))
                 .append(",\"line\":0,\"column\":0}");
-            long count = Math.min(hits.get(order[i]), SATURATED);
-            complete &= count < SATURATED;
-            counts.append(count);
         }
-        map.append("]}");
-        String mapId = sha256(map.toString().getBytes(StandardCharsets.UTF_8));
-        String run = "{\"version\":1,\"run_id\":\"" + testId + "@" + java.util.UUID.randomUUID() + "\",\"map_id\":\"" + mapId
-            + "\",\"test_id\":\"" + testId + "\",\"complete\":" + complete + ",\"passed\":" + passed
-            + ",\"lost_events\":0,\"hits\":" + counts + "]}\n";
-        return new Output(map.toString(), run);
+        return map.append("]}").toString();
+    }
+
+    // ---- directly compiled programs (mode aot) ----------------------------
+
+    /**
+     * Hands the direct compiler one constant per probe, and checks that it
+     * placed every probe of every function it compiled exactly once.
+     */
+    final class AotProbes {
+        private final BitSet placed = new BitSet();
+
+        int function(List<Ast.Stmt> body) { return place(bodies.get(body), "function body"); }
+
+        int arm(List<Ast.Stmt> body) { return place(bodies.get(body), "branch arm"); }
+
+        int statement(Object node) { return place(statements.get(node), "statement " + node.getClass().getSimpleName()); }
+
+        int implicitElse(Ast.IfStmt branch) { return place(implicitElse.get(branch), "missing else"); }
+
+        int size() { return sites.size(); }
+
+        private int place(Integer site, String what) {
+            if (site == null) throw inventory(what + " has no site");
+            if (placed.get(site)) throw inventory("two probes for " + sites.get(site).id());
+            placed.set(site);
+            return ordinals[site];
+        }
+
+        /** A function the entry never reaches is not compiled; its sites stay in the map with count 0. */
+        void requireComplete() {
+            Set<String> compiled = new HashSet<>();
+            for (int i = 0; i < sites.size(); i++)
+                if (placed.get(i) && sites.get(i).kind().equals("function")) compiled.add(sites.get(i).symbol());
+            for (int i = 0; i < sites.size(); i++)
+                if (placed.get(i) != compiled.contains(sites.get(i).symbol()))
+                    throw inventory((placed.get(i) ? "probe outside a compiled function: " : "no probe for ") + sites.get(i).id());
+        }
+
+        /** Without class files: the artifact digest is empty, see {@link AttoCoverageCountersV1#buildDigest}. */
+        String buildDigest() throws IOException { return sha256(aotMap("")); }
+
+        /** The map for the class files in {@code classes}. */
+        String map(Path classes) throws IOException { return aotMap(treeDigest(classes)); }
+
+        private String aotMap(String artifact) throws IOException {
+            return AttoCoverageV1.this.map(artifact, "atto-java-coverage-aot-v1 full", "jvm-classfile");
+        }
+    }
+
+    AotProbes aotProbes() { return new AotProbes(); }
+
+    /** A compiler defect, unlike {@link #unsupported}: the site plan and the generated code disagree. */
+    static IllegalStateException inventory(String reason) {
+        return new IllegalStateException("E_COVERAGE_INVENTORY: " + reason);
     }
 
     // Unit paths and keys never contain control characters.
     private static String json(String s) { return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""; }
 
-    private static String sha256(byte[] bytes) { return HexFormat.of().formatHex(digest().digest(bytes)); }
+    private static String sha256(String text) { return AttoCoverageCountersV1.sha256(text); }
 
     private static MessageDigest digest() {
         try { return MessageDigest.getInstance("SHA-256"); }
@@ -227,6 +291,11 @@ public final class AttoCoverageV1 {
         final Path root;
         try { root = Path.of(location.getLocation().toURI()); }
         catch (URISyntaxException e) { throw new IOException("E_COVERAGE_COMPILER_ID: compiler code location is invalid", e); }
+        return treeDigest(root);
+    }
+
+    /** Digest of one file, or of the name and bytes of every file below a directory. */
+    private static String treeDigest(Path root) throws IOException {
         MessageDigest digest = digest();
         try (var files = Files.walk(root)) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {

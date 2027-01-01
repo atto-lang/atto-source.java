@@ -22,8 +22,8 @@ Protected references and guards remain scoped. A lock protects a compound
 operation only when the whole operation executes under that protection.
 Separate contains/get and insert/set calls do not establish one atomic update.
 
-Run `bash scripts/test_collection_sharing.sh` with JDK 21 or newer. The
-dependency-free probe compiles the production frontend and checks trait
+Run `bash scripts/test_collection_sharing.sh` with Maven and the project's JDK.
+The probe runs against the compiled production frontend and checks trait
 composition, scoped READ admission, ordinary collection mutation, explicit
 mutex protection, use after transfer, unsafe sharing, and guard suspension.
 JUnit coverage also lives in TypeAutoTraitsTest and ScopedTaskReadAuthorityV2Test.
@@ -87,7 +87,7 @@ proof, not only changing the static classifier.
 
 ## Exact-head merge verification
 
-Run the **unmodified** branch source with JDK 21 or newer:
+Run the **unmodified** branch source with Maven and the project's JDK:
 
 ```sh
 bash scripts/test_collection_sharing.sh

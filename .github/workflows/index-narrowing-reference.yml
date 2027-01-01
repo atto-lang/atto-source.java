@@ -30,7 +30,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/IndexNarrowingReference.smt2)" = 3e92274e295b5cf90f34f73d83e4142928b1389d
-          test "$(git hash-object src/main/java/dev/oreslang/nodes/OresEvalRootNode.java)" = 2ad434e13d4748f6dba0a1792b459478ee16d4b8
+          test "$(git hash-object src/main/java/dev/oreslang/nodes/OresEvalRootNode.java)" = 4ab4f561dedc1ac7ff2f85b514873f13d166165f
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

@@ -11,9 +11,10 @@ fi
 javac -version
 build_dir=$(mktemp -d)
 trap 'rm -rf "$build_dir"' EXIT
-# Expose only the packages: a module-info.java on the source path would make this
-# dependency-free probe resolve every module the full build needs.
-mkdir "$build_dir/src" "$build_dir/classes"
-ln -s "$PWD/src/main/java/dev" "$build_dir/src/dev"
-javac --release 21 -sourcepath "$build_dir/src" -d "$build_dir/classes" verification/CollectionSharingProbe.java
-java -cp "$build_dir/classes" dev.oreslang.types.CollectionSharingProbe
+# Probe the compiler as Maven builds it. The parser and checkers reach runtime
+# classes that need the project's dependencies and its Java release.
+mvn -B -ntp -q -Dmaven.test.skip=true compile dependency:build-classpath \
+  -Dmdep.outputFile="$build_dir/classpath"
+mkdir "$build_dir/classes"
+javac -cp target/classes -d "$build_dir/classes" verification/CollectionSharingProbe.java
+java -cp "$build_dir/classes:target/classes:$(cat "$build_dir/classpath")" dev.oreslang.types.CollectionSharingProbe

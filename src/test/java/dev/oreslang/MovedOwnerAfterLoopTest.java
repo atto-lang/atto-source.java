@@ -50,4 +50,44 @@ final class MovedOwnerAfterLoopTest {
     void everyPathWithTheNewOwnerMayUseIt(String body) {
         assertDoesNotThrow(() -> check(body));
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "if k > 5 then c = new C(); else c = new C(); fi return c.x;",
+        "if k > 5 then c = new C(); elif k > 3 then return k; else c = new C(); fi return c.x;",
+        "switch k over { case 1: c = new C(); default: c = new C(); } return c.x;",
+        "while k < 9 { let mut C d = new C(); k = k + 1; if k > 3 then k = k + eat(take! d); break; fi k = k + d.x; } return k;",
+        "while k < 9 { let mut C d = new C(); k = k + 1; if k > 3 then k = k + eat(take! d); continue; fi k = k + d.x; } return k;",
+        "c = new C(); if k > 6 then try { throw new Error(\"s\"); } catch (Error e) { return eat(take! c); } fi return c.x;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); throw new Error(\"s\"); fi } catch (Error e) { c = new C(); } return c.x;",
+        "c = new C(); try { k = k + 1; } catch (Error e) { return eat(take! c); } return c.x;",
+        "c = new C(); try { match k over on 1 -> { k = 2; } on _ -> { k = eat(take! c); throw new Error(\"s\"); } end k = k + c.x; } catch (Error e) { k = 1; } return k;",
+        "while k < 9 { let mut C d = new C(); k = k + 1; match k over on 3 -> { k = k + eat(take! d); break; } on _ -> { } end k = k + d.x; } return k;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); return k; fi } catch (Error e) { c = new C(); } finally { k = k + 1; } return c.x;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); return k; fi } catch (Error e) { k = 1; } finally { c = new C(); } return c.x;",
+    })
+    void onlyPathsThatContinueCountAfterABranch(String body) {
+        assertDoesNotThrow(() -> check(body));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "if k > 5 then c = new C(); fi return c.x;",
+        "if k > 5 then c = new C(); elif k > 3 then c = new C(); fi return c.x;",
+        "switch k over { case 1: c = new C(); default: k = 0; } return c.x;",
+        "try { c = new C(); } catch (e) { k = 2; } return c.x;",
+        "c = new C(); while k < 9 { k = k + 1; if k > 3 then k = k + eat(take! c); break; fi } return k;",
+        "c = new C(); while k < 9 { k = k + 1; if k > 3 then k = k + eat(take! c); continue; fi } return k;",
+        "c = new C(); while k < 9 { k = k + 1; if k > 3 then k = k + eat(take! c); break; fi } return c.x;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); throw new Error(\"s\"); fi } catch (Error e) { k = k + c.x; } return k;",
+        "c = new C(); try { k = eat(take! c); } catch (Error e) { c = new C(); } return c.x;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); return k; fi } catch (Error e) { c = new C(); } finally { k = k + c.x; } return k;",
+        "c = new C(); while k < 9 { k = k + 1; try { if k > 3 then k = eat(take! c); break; fi } catch (Error e) { c = new C(); } finally { k = k + c.x; } } return k;",
+        "c = new C(); try { k = k + 1; } catch (Error e) { k = eat(take! c); return k; } finally { k = k + c.x; } return k;",
+        "c = new C(); try { if k > 6 then k = eat(take! c); return k; fi } catch (Error e) { c = new C(); } finally { c = new C(); k = eat(take! c); } return c.x;",
+    })
+    void onePathWithTheMovedOwnerIsEnough(String body) {
+        var error = assertThrows(RuntimeException.class, () -> check(body));
+        assertTrue(error.getMessage().contains("E_MOVED"), error::getMessage);
+    }
 }

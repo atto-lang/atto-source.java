@@ -31,6 +31,11 @@ public final class AttoCanaryControlV1 {
         return elapsed >= maxElapsed ? ROLLBACK : HOLD;
     }
 
+    /** {@code canary_held_decide}: a held canary advances only once it is released, and not after its deadline. */
+    public static int heldDecide(int action, boolean released, long elapsed, long maxElapsed) {
+        return action != ADVANCE || released ? action : elapsed >= maxElapsed ? ROLLBACK : HOLD;
+    }
+
     /** {@code canary_step_valid}. Start with previous 0; the last step must also be 10000. */
     public static boolean stepValid(long previousBps, long nextBps) {
         return previousBps >= 0 && nextBps > previousBps && nextBps <= AttoDeployRouteV1.BUCKETS;

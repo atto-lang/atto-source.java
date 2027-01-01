@@ -218,34 +218,6 @@ public final class ActorPersistenceBridge {
     public static void onCommandRecoveryInCurrentActor(
             Activation activation, SqliteCommandPersistence provider,
             BiConsumer<? super SqliteCommandPersistence.Recovery, ? super Throwable> continuation) {
-        onRequest(activation, provider, id -> provider.loadFencedAsync(id, activation.epoch), continuation);
-    }
-
-    /** The newest command only. Its result can hold the state after it. */
-    public static void onCommandHeadInCurrentActor(
-            Activation activation, SqliteCommandPersistence provider,
-            BiConsumer<? super SqliteCommandPersistence.Head, ? super Throwable> continuation) {
-        onRequest(activation, provider, id -> provider.loadHeadAsync(id, activation.epoch), continuation);
-    }
-
-    /** Records the type of events with the next schema version, before the first such event. */
-    public static void onCommandEventTypeInCurrentActor(
-            Activation activation, SqliteCommandPersistence provider, int schema, String type,
-            BiConsumer<? super Integer, ? super Throwable> continuation) {
-        onRequest(activation, provider, id -> provider.addEventTypeAsync(id, activation.epoch, schema, type), continuation);
-    }
-
-    /** One bounded page of the events after a version. */
-    public static void onCommandReplayPageInCurrentActor(
-            Activation activation, SqliteCommandPersistence provider, long after,
-            BiConsumer<? super SqliteCommandPersistence.Recovery, ? super Throwable> continuation) {
-        onRequest(activation, provider, id -> provider.loadPageAsync(id, activation.epoch, after), continuation);
-    }
-
-    private static <T> void onRequest(
-            Activation activation, SqliteCommandPersistence provider,
-            java.util.function.Function<SqliteCommandPersistence.Identity, java.util.concurrent.CompletionStage<T>> request,
-            BiConsumer<? super T, ? super Throwable> continuation) {
         Objects.requireNonNull(activation);
         Objects.requireNonNull(provider);
         Objects.requireNonNull(continuation);
@@ -253,7 +225,8 @@ public final class ActorPersistenceBridge {
         SqliteCommandPersistence.Identity id = commandIdentity(activation);
         ActorRuntime.ContinuationTarget target =
             activation.runtime.captureCurrentContinuationTarget();
-        OresFuture<T> future = OresFuture.from(request.apply(id));
+        OresFuture<SqliteCommandPersistence.Recovery> future =
+            OresFuture.from(provider.loadFencedAsync(id, activation.epoch));
         activation.runtime.enqueueOnCompletion(future, target, (result, failure) -> {
             assertBoundTurn(activation);
             continuation.accept(result, failure);

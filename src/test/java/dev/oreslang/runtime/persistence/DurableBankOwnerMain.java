@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
  * One process that owns one durable bank account, for DurableActorCrashTest.
  * The account is declared in bank_account.atto, and EventSourcedActorV1 runs it.
  *
- * Arguments: database, epoch, folder of the compiled actor.
+ * Arguments: database, folder of the compiled actor.
  * Input lines: "apply|hold-before|hold-after OPERATION CHANGE", or "resume". A
  * positive change is a deposit, a negative one a withdrawal, and 0 closes the account.
  */
@@ -50,11 +50,10 @@ public final class DurableBankOwnerMain {
     }
 
     public static void main(String[] args) throws Exception {
-        EventSourcedProgramV1 bank = EventSourcedActorSourceV1.load(Path.of(args[2]));
-        try (SqliteCommandPersistence store = new SqliteCommandPersistence(Path.of(args[0]), "tenant-a");
+        EventSourcedProgramV1 bank = EventSourcedActorSourceV1.load(Path.of(args[1]));
+        try (EventSourcedJournalV2 journal = new EventSourcedJournalV2(Path.of(args[0]), "tenant-a");
              ActorRuntime runtime = new ActorRuntime();
-             EventSourcedActorV1 account = EventSourcedActorV1.open(runtime, store, "tenant-a", "account-42",
-                 Long.parseLong(args[1]), bank, new Holds())) {
+             EventSourcedActorV1 account = EventSourcedActorV1.open(runtime, journal, "account-42", bank, null, new Holds())) {
             EventSourcedActorV1.Reply start = account.ready().toCompletableFuture().get(30, TimeUnit.SECONDS);
             say((start.status() == EventSourcedActorV1.Status.COMMITTED ? "READY" : "FAILED " + start.detail())
                 + " version=" + start.version() + " balance=" + balance(bank, start));
@@ -65,8 +64,8 @@ public final class DurableBankOwnerMain {
                 holds.put(words[1], words[0]);
                 account.submit(words[1], command(bank.commandType(), Long.parseLong(words[2]))).thenAccept(reply -> say(
                     reply.status() == EventSourcedActorV1.Status.COMMITTED
-                        ? "REPLY " + words[1] + " version=" + reply.version() + " balance=" + balance(bank, reply)
-                            + " duplicate=" + reply.duplicate()
+                        ? (reply.duplicate() ? "DUPLICATE " + words[1] + " version=" + reply.version()
+                            : "REPLY " + words[1] + " version=" + reply.version() + " balance=" + balance(bank, reply))
                         : reply.status() + " " + words[1] + " " + reply.detail()));
             }
         }

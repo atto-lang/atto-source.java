@@ -32,7 +32,7 @@ jobs:
           test "$(git hash-object formal/SharedActorAuthority547.mjs)" = 6f87873b27614fcc60a055a6ba58108d8fde7863
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" = 0a2cc67ba5bb89f267d6a5c619a400530c5bb2bb
           test "$(git hash-object src/main/java/dev/oreslang/runtime/CapabilityChecker.java)" = 8eed53cd23205c821619d59541658c8845c9cc87
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresMutex.java)" = a4b4aedc702dcaa354c5d859b541940ed1cbeb27
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresMutex.java)" = f9a28b02f81814db6f397b305410424a4da9e676
           test "$(node formal/SharedActorAuthority547.mjs)" = '{"cases":448,"allowed":40,"denied":408,"mutants":[20,4,4]}'
           git diff --exit-code HEAD --
           echo 'PROPOSED_AUTHORITY_REFERENCE_PASS; implementation_refinement=false'

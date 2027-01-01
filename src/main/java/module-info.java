@@ -3,6 +3,7 @@ module dev.oreslang {
     requires java.net.http;
     requires java.sql;
     requires jdk.httpserver;
+    requires jdk.net;
     requires java.base;
     requires java.compiler;
     requires java.logging;

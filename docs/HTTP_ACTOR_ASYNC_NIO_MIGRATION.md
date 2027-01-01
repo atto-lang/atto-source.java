@@ -62,7 +62,7 @@ No throughput or five-backend parity claim should treat it as NIO-complete.
 5. **Shutdown bridge:** Seal listener/worker admission, cancel selector
    keys, close outstanding channels, join selector owned tasks, retire
    responses/dispatch leases, and only then inspect actor
-   `physicalCarrierExitPending`. No successful drain may precede the
+   `physicalCarrierExitsPending`. No successful drain may precede the
    last accepted callback, actor carrier, or socket-ownership receipt.
 6. **Conformance/performance gate:** Run equivalent fixtures through the
    old and new transports on the same JDK/hardware profile. Separate

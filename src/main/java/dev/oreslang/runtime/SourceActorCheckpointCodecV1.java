@@ -102,7 +102,8 @@ public final class SourceActorCheckpointCodecV1 {
 
     /**
      * The fields a checkpoint says it has. Only {@link #decode} checks the whole
-     * checkpoint, so decode it with these before using any of it.
+     * checkpoint, so decode it with these before using any of it. An enum field
+     * is refused: its bytes name a case, not the enum's definition.
      */
     public static List<Field> fields(byte[] bytes) {
         ByteBuffer in = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
@@ -116,6 +117,8 @@ public final class SourceActorCheckpointCodecV1 {
                 byte[] name = new byte[Short.toUnsignedInt(in.getShort())];
                 in.get(name);
                 int tag = in.get();
+                if (tag == 4) throw new IllegalArgumentException("field " + strictUtf8(name)
+                        + " is an enum, and a checkpoint does not hold the enum's definition");
                 fields.add(new Field(strictUtf8(name), switch (tag) {
                     case 1 -> "int";
                     case 2 -> "bool";

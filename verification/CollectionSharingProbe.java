@@ -51,7 +51,7 @@ public final class CollectionSharingProbe {
     }
     compile("pub fnc main(): void { val values = [1, 2]; values.set(0, 3); return; }"); checks++;
     compile("pub fnc main(): void { val mutex = SharedMutex.new([10]); val held = mutex.lock(); val before = held.get(0); held.set(0, before + 1); held.release(); return; }"); checks++;
-    rejects("pub fnc main(): void { val values = [1, 2]; val shared = rt share values; return; }", "rt share");
+    rejects("pub fnc main(): void { val values = [1, 2]; val shared = rt share values; return; }", "E_SHARE_ALIAS");
     rejects("pub fnc main(): void { val values = [1, 2]; val other = rt take values; values.get(0); return; }", "moved");
     rejects("pub async fnc main(): void { val mutex = SharedMutex.new([10]); val held = mutex.lock(); await mutex.lock_async(); held.release(); return; }", "cannot await");
     // A readonly structural view may be assigned from writable storage;
@@ -75,9 +75,9 @@ public final class CollectionSharingProbe {
       require(!caps.sync() && !caps.share(), "wrapper laundered readonly view");
     }
     compile("pub fnc main(): int { const row = record{value: 1}; return row.value; }"); checks++;
-    // A const record of scalars is frozen: no writer can exist, so it may be shared.
-    compile("pub fnc main(): void { const row = record{value: 1}; const shared = rt share row; return; }"); checks++;
-    rejects("pub fnc main(): void { val row = infer struct{value: 1}; val shared = rt share row; return; }", "rt share");
+    // The checker cannot yet tell a frozen const record from a readonly view, so it refuses both.
+    rejects("pub fnc main(): void { const row = record{value: 1}; const shared = rt share row; return; }", "readonly record view");
+    rejects("pub fnc main(): void { val row = infer struct{value: 1}; val shared = rt share row; return; }", "E_SHARE_ALIAS");
     rejects("pub async fnc main(): void { val owner = infer struct{value: 1}; val view = rt borrow owner; let Future<int> child = task { return view.value; }; return; }", "borrow");
     rejects("pub fnc main(): void { val owner = [10]; val lock = SharedMutex.new(owner); owner.get(0); return; }", "moved");
     rejects("pub fnc main(): void { val owner = [10]; val view = rt borrow owner; val lock = SharedMutex.new(view); return; }", "borrow");
@@ -117,7 +117,7 @@ public final class CollectionSharingProbe {
           owner.value = 2;
           return;
         }
-        """, "rt share");
+        """, "readonly record view");
     // Some handle/wrapper shapes are generally Sync-capable, but a scoped
     // cross-thread READ loan must not bypass the independent runtime proof.
     var handle = new Types.Named("SharedMutex", List.of(scalar));

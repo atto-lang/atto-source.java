@@ -26,20 +26,27 @@ import javax.tools.ToolProvider;
  * Compiles one event-sourced durable actor to a class file:
  *
  * <pre>
- * define durable actor NAME implements EventSourced&lt;STATE, COMMAND, EVENT&gt; as
+ * use namespace demo.bank;
+ *
+ * define durable actor NAME implements EventSourced&lt;STATE, COMMAND, EVENT&gt;, Publishes&lt;STATE, EVENT, EFFECT&gt; as
  *   state { let STATE FIELD = VALUE; }
  *   pure decide(STATE s, COMMAND c): Result&lt;Array&lt;EVENT&gt;, string&gt; { ... }
  *   pure apply_event(STATE s, EVENT e): STATE { ... }
+ *   pure effects(STATE after, EVENT e): Array&lt;EFFECT&gt; { ... }
  * end
  * </pre>
  *
- * STATE, COMMAND and EVENT are int, bool, string, or a record or enum that the
- * same file defines, with int, bool and string fields.
+ * Publishes and effects are optional, and go together. STATE, COMMAND, EVENT and EFFECT
+ * are int, bool, string, or a record or enum that the same file defines, with int, bool
+ * and string fields.
+ *
+ * The namespace is stored with every actor. It is written in the file and not taken
+ * from the folder, because moving the file would then lose the data.
  *
  * The ordinary checker types everything. The lowering then admits only
  * parameters, const locals, if, match on an enum, return, record and enum values,
  * field reads, checked int arithmetic, comparisons and boolean operators. It has
- * no calls, so neither function can perform an effect. Everything else is
+ * no calls, so no function can perform an effect. Everything else is
  * rejected; nothing falls back to an interpreter.
  */
 public final class EventSourcedActorSourceV1 {
@@ -49,7 +56,8 @@ public final class EventSourcedActorSourceV1 {
     private static final String INITIAL = "initial_state";
     private static final int MAX_SOURCE = 65536;
     private static final int MAX_NAME = 48;
-    private static final int MAX_EVENTS = 256;
+    private static final int MAX_NAMESPACE = 128;
+    private static final int MAX_EVENTS = 256; // Effects too.
     private static final int MAX_NESTING = 64;
     private static final EventSourcedTypeV1 INT = EventSourcedTypeV1.INT, BOOL = EventSourcedTypeV1.BOOL,
         STRING = EventSourcedTypeV1.STRING;
@@ -59,8 +67,9 @@ public final class EventSourcedActorSourceV1 {
     /** The constant is null unless the value is an int known at compile time. */
     private record Local(EventSourcedTypeV1 type, Long constant) {}
     private record Method(String name, int from, int to) {}
-    private record Actor(String name, String state, String command, String event, String field,
-                         int from, int to, Method initial, List<Method> methods) {}
+    /** The effect is null if the actor publishes nothing. The header ends where the namespace does. */
+    private record Actor(String namespace, int header, String name, String state, String command, String event,
+                         String effect, String field, int from, int to, Method initial, List<Method> methods) {}
 
     private static IllegalArgumentException deny(String why) {
         return new IllegalArgumentException("E_EVENT_SOURCED_ACTOR: " + why);
@@ -106,29 +115,36 @@ public final class EventSourcedActorSourceV1 {
             else if (declaration instanceof Ast.TypeAliasDecl alias && alias.genericParameters().isEmpty())
                 define(types, alias.name(), EventSourcedTypeV1.parse("record\n" + fields(alias.name(), alias.target()) + "\n"));
             else if (declaration instanceof Ast.FunctionDecl function
-                    && Set.of(INITIAL, "decide", "apply_event").contains(function.name())
+                    && Set.of(INITIAL, "decide", "apply_event", "effects").contains(function.name())
                     && functions.put(function.name(), function) == null) continue;
             else throw deny("only records and enums can be defined next to the actor");
         }
-        for (String name : List.of(actor.state(), actor.command(), actor.event()))
+        boolean publishes = actor.effect() != null;
+        for (String name : List.of(actor.state(), actor.command(), actor.event(), publishes ? actor.effect() : "int"))
             if (!types.containsKey(name)) throw deny("define the type " + name + " as a record or enum in this file");
-        Ast.TypeRef events = new Ast.TypeRef("Array", List.of(Ast.TypeRef.simple(actor.event())), false);
         Lowering initial = new Lowering(types, functions.get(INITIAL), actor.state(), List.of());
         Lowering decide = new Lowering(types, functions.get("decide"),
-            new Ast.TypeRef("Result", List.of(events, Ast.TypeRef.simple("string")), false),
+            new Ast.TypeRef("Result", List.of(array(actor.event()), Ast.TypeRef.simple("string")), false),
             List.of(actor.state(), actor.command()));
         Lowering apply = new Lowering(types, functions.get("apply_event"), actor.state(),
             List.of(actor.state(), actor.event()));
+        String effects = publishes ? """
+                public EventSourcedTypeV1 effectType() { return EventSourcedTypeV1.parse(%s); }
+                public java.util.List<Object> effects(Object p0, Object p1) {
+            %s    }
+            """.formatted(quote(types.get(actor.effect()).text()), new Lowering(types, functions.get("effects"),
+                array(actor.effect()), List.of(actor.state(), actor.event())).body()) : "";
         EventSourcedTypeV1 state = types.get(actor.state());
         String start = initial.body(), fold = apply.body();
         String rules = HexFormat.of().formatHex(EventSourcedTypeV1.sha256(
-            REPLAY_VERSION + "\n" + state.text() + "\n" + start + "\n" + fold));
+            REPLAY_VERSION + "\n" + state.text() + "\n" + types.get(actor.event()).text() + "\n" + start + "\n" + fold));
         return """
             import dev.oreslang.runtime.persistence.EventSourcedProgramV1;
             import dev.oreslang.runtime.persistence.EventSourcedTypeV1;
             import dev.oreslang.runtime.persistence.EventSourcedValueV1;
             public final class %s implements EventSourcedProgramV1 {
-                public String stateSlot() { return "%s"; }
+                public String namespace() { return "%s"; }
+                public String actorType() { return "%s"; }
                 public EventSourcedTypeV1 stateType() { return EventSourcedTypeV1.parse(%s); }
                 public EventSourcedTypeV1 commandType() { return EventSourcedTypeV1.parse(%s); }
                 public EventSourcedTypeV1 eventType() { return EventSourcedTypeV1.parse(%s); }
@@ -139,18 +155,25 @@ public final class EventSourcedActorSourceV1 {
             %s    }
                 public Object applyEvent(Object p0, Object p1) {
             %s    }
-            }
-            """.formatted(CLASS_NAME, actor.name() + "." + actor.field(), quote(state.text()),
+            %s}
+            """.formatted(CLASS_NAME, actor.namespace(), actor.name() + "." + actor.field(), quote(state.text()),
                 quote(types.get(actor.command()).text()), quote(types.get(actor.event()).text()),
-                rules, start, decide.body(), fold);
+                rules, start, decide.body(), fold, effects);
+    }
+
+    private static Ast.TypeRef array(String element) {
+        return new Ast.TypeRef("Array", List.of(Ast.TypeRef.simple(element)), false);
     }
 
     /**
      * Runs the ordinary checker on the whole file. The parser does not know this
-     * actor form, so its three bodies become free functions on their own lines.
+     * actor form, so its bodies become free functions on their own lines. The
+     * namespace is left out, because the checker needs no name for a single file.
      */
     private static List<Ast.Decl> check(String source, Actor actor) {
-        StringBuilder plain = new StringBuilder(source.substring(0, actor.from()));
+        StringBuilder plain = new StringBuilder();
+        blank(plain, source, 0, actor.header());
+        plain.append(source, actor.header(), actor.from());
         int at = actor.from();
         List<Method> parts = new ArrayList<>(List.of(actor.initial()));
         parts.addAll(actor.methods());
@@ -272,7 +295,21 @@ public final class EventSourcedActorSourceV1 {
             return false;
         }
 
+        private String namespace() {
+            if (!accept("use") || !accept("namespace") || at(";"))
+                throw deny("start the file with its namespace, such as 'use namespace demo.bank;'. It is stored with every actor");
+            StringBuilder namespace = new StringBuilder(name());
+            if (Set.of("atto", "core", "alloc", "std").contains(namespace.toString()))
+                throw deny("the namespace " + namespace + " is reserved");
+            while (accept(".")) namespace.append('.').append(name());
+            if (namespace.length() > MAX_NAMESPACE) throw deny("a namespace has at most " + MAX_NAMESPACE + " bytes");
+            expect(";");
+            return namespace.toString();
+        }
+
         Actor actor() {
+            String namespace = namespace();
+            int header = offset(tokens.get(next - 1)) + 1;
             if (!findActor()) throw deny("expected one 'define durable actor'");
             int from = offset(peek());
             expect("define");
@@ -285,7 +322,14 @@ public final class EventSourcedActorSourceV1 {
             String command = name();
             expect(",");
             String event = name();
-            expect(">", "as", "state", "{", "let", state);
+            expect(">");
+            String effect = null;
+            if (accept(",")) {
+                expect("Publishes", "<", state, ",", event, ",");
+                effect = name();
+                expect(">");
+            }
+            expect("as", "state", "{", "let", state);
             String field = name();
             if (!accept("=")) expect(":");
             int start = offset(peek());
@@ -301,16 +345,19 @@ public final class EventSourcedActorSourceV1 {
             while (!at("end")) methods.add(method(methods));
             int to = offset(peek()) + "end".length();
             next++;
-            if (methods.size() != 2) throw deny(name + " must define both decide and apply_event");
+            List<String> defined = methods.stream().map(Method::name).toList();
+            if (!defined.containsAll(List.of("decide", "apply_event"))) throw deny(name + " must define both decide and apply_event");
+            if (effect != null && !defined.contains("effects")) throw deny(name + " must define effects, because it implements Publishes");
+            if (effect == null && defined.contains("effects")) throw deny("effects needs 'Publishes<" + state + ", " + event + ", Effect>'");
             if (findActor()) throw unexpected("only one durable actor in the file");
-            return new Actor(name, state, command, event, field, from, to, initial, methods);
+            return new Actor(namespace, header, name, state, command, event, effect, field, from, to, initial, methods);
         }
 
         private Method method(List<Method> earlier) {
             accept("pure");
             int from = offset(peek());
-            String name = at("decide") || at("apply_event") ? name() : "";
-            if (name.isEmpty()) throw unexpected("decide, apply_event or 'end'");
+            String name = at("decide") || at("apply_event") || at("effects") ? name() : "";
+            if (name.isEmpty()) throw unexpected("decide, apply_event, effects or 'end'");
             if (earlier.stream().anyMatch(m -> m.name().equals(name))) throw deny("duplicate method " + name);
             while (!at("{")) {
                 if (peek().type() == Token.Type.EOF || at("end")) throw unexpected("a method body in braces");
@@ -411,8 +458,11 @@ public final class EventSourcedActorSourceV1 {
                     }
                     return match(match.subject(), arms, locals);
                 }
-                out.append("return ").append(result.name().equals("Result") ? decision(returned.value(), locals)
-                    : value(returned.value(), types.get(result.name()), locals)).append(";\n");
+                out.append("return ").append(switch (result.name()) {
+                    case "Result" -> decision(returned.value(), locals);
+                    case "Array" -> "java.util.List.of(" + list(returned.value(), result, locals) + ")";
+                    default -> value(returned.value(), types.get(result.name()), locals);
+                }).append(";\n");
                 return true;
             }
             if (statement instanceof Ast.BindingStmt binding && binding.kind() == Ast.BindingKind.CONST
@@ -502,16 +552,18 @@ public final class EventSourcedActorSourceV1 {
                     && call.callee() instanceof Ast.NameExpr callee) {
                 Ast.Expr argument = call.arguments().get(0);
                 if (callee.name().equals("Err")) return "Decision.err(" + value(argument, STRING, locals) + ")";
-                if (callee.name().equals("Ok") && argument instanceof Ast.ListExpr list) {
-                    if (list.elements().size() > MAX_EVENTS) throw refuse("more than " + MAX_EVENTS + " events");
-                    List<String> events = new ArrayList<>();
-                    for (Ast.Expr event : list.elements()) events.add(value(event, event(), locals));
-                    return "Decision.ok(" + String.join(", ", events) + ")";
-                }
+                if (callee.name().equals("Ok") && argument instanceof Ast.ListExpr)
+                    return "Decision.ok(" + list(argument, result.arguments().get(0), locals) + ")";
             }
             throw refuse("return Ok([event, ...]) or Err(reason)");
         }
-        private EventSourcedTypeV1 event() { return types.get(result.arguments().get(0).arguments().get(0).name()); }
+        private String list(Ast.Expr expression, Ast.TypeRef array, Map<String, Local> locals) {
+            if (!(expression instanceof Ast.ListExpr list)) throw refuse("return [value, ...]");
+            if (list.elements().size() > MAX_EVENTS) throw refuse("more than " + MAX_EVENTS + " values");
+            List<String> values = new ArrayList<>();
+            for (Ast.Expr value : list.elements()) values.add(value(value, types.get(array.arguments().get(0).name()), locals));
+            return String.join(", ", values);
+        }
 
         /** The case that Type.Case names, or null if the expression is something else. */
         private EventSourcedTypeV1.Case enumCase(Ast.Expr expression, Map<String, Local> locals) {

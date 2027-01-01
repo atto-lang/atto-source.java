@@ -308,4 +308,93 @@ final class StaticNominalAotCompilerTest {
         assertTrue(diagnostic.getMessage().startsWith("ATTO_STATIC_NOMINAL_AOT:"), diagnostic::toString);
         assertFalse(Files.exists(output));
     }
+
+    private Object run(String name, String source) throws Exception {
+        Path entry = Files.writeString(root.resolve(name + ".atto"), source);
+        Path output = root.resolve(name + "-classes");
+        var generated = StaticNominalAotCompiler.compileExecutable(entry, Map.of(), output);
+        try (var loader = new URLClassLoader(new URL[]{output.toUri().toURL()}, getClass().getClassLoader())) {
+            return loader.loadClass(generated.binaryName()).getMethod("run").invoke(null);
+        }
+    }
+
+    @Test
+    void aVoidTailCallThatIsNotTakenReturns() throws Exception {
+        // The tail loop used to start again when the body fell off its end.
+        // A daemon thread, so that a regression cannot hang the test JVM.
+        var result = new java.util.concurrent.FutureTask<>(() -> run("voidtail", """
+                fnc down(int n): void { if n > 0 do return down(n - 1); fi }
+                pub fnc main(): int { down(3); return 7; }
+                """));
+        Thread guest = new Thread(result);
+        guest.setDaemon(true);
+        guest.start();
+        assertEquals(7L, result.get(30, java.util.concurrent.TimeUnit.SECONDS));
+    }
+
+    @Test
+    void statementsThatCanNeverRunAreCheckedButNotEmitted() throws Exception {
+        assertEquals(1L, run("afterreturn", "pub fnc main(): int { return 1; val x = 2; }"));
+        assertEquals(3L, run("afterif", """
+                fnc pick(int n): int { if n eq 1 do return 1; else return 2; fi  return 30; }
+                pub fnc main(): int { return pick(1) + pick(5); }
+                """));
+        assertEquals(1L, run("afterbreak", """
+                pub fnc main(): int {
+                  let int t = 0;
+                  for (let int i = 0; i < 4; i++) do
+                    t = t + 1;
+                    break;
+                    t = t + 100;
+                  done
+                  return t;
+                }
+                """));
+    }
+
+    @Test
+    void aDeadSelfTailCallDoesNotMakeALoop() throws Exception {
+        assertEquals(5L, run("deadtail", """
+                fnc once(int n): int { return n; return once(n); }
+                pub fnc main(): int { return once(5); }
+                """));
+    }
+
+    @Test
+    void deadStatementsMustStillBeSupported() {
+        // This profile cannot drop an unused result.
+        var refusal = assertThrows(IllegalArgumentException.class,
+                () -> run("deadunsupported", "pub fnc main(): int { return 1; 1 + 2; }"));
+        assertTrue(refusal.getMessage().contains("discarded value"), refusal::toString);
+    }
+
+    @Test
+    void failedIntegerArithmeticIsCaughtLikeAnyGuestError() throws Exception {
+        String min = "-9223372036854775807 - 1", max = "9223372036854775807";
+        String[][] cases = {
+            {"a + b", "1, 2", max + ", 1", "3"},
+            {"a + b", "-1, 2", min + ", -1", "1"},
+            {"a - b", "5, 2", min + ", 1", "3"},
+            {"a - b", "5, -2", "0, " + min, "7"},
+            {"a * b", "5, 2", max + ", 2", "10"},
+            {"-a", "-3, 0", min + ", 0", "3"},
+        };
+        for (int i = 0; i < cases.length; i++) {
+            String[] c = cases[i];
+            assertEquals(Long.parseLong(c[3]) + 40, run("arithmetic" + i, """
+                    fnc f(int a, int b): int { try { return %s; } catch (Error e) { return 40; } }
+                    pub fnc main(): int { return f(%s) + f(%s); }
+                    """.formatted(c[0], c[1], c[2])), c[0] + " with " + c[2]);
+        }
+    }
+
+    @Test
+    void uncaughtIntegerFailureLeavesTheProgramAsAGuestError() {
+        var failure = assertThrows(java.lang.reflect.InvocationTargetException.class, () -> run("uncaught", """
+                fnc f(int n): int { return 9223372036854775807 + n; }
+                pub fnc main(): int { return f(1); }
+                """));
+        var thrown = assertInstanceOf(dev.oreslang.runtime.GuestOrdinaryThrow.class, failure.getCause());
+        assertEquals(dev.oreslang.runtime.GuestErrorValue.arithmeticOverflow().nominalType(), thrown.error().nominalType());
+    }
 }

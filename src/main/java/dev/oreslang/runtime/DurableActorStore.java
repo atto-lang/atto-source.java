@@ -189,6 +189,22 @@ public interface DurableActorStore {
         throw new UnsupportedOperationException("durable actor summaries are not supported");
     }
 
+    /** Up to {@code limit} node IDs after {@code after}, in order, that another code generation saved. Only reads. */
+    default List<String> savedByOthers(String tenantId, String workflowId, String runId, String codeGeneration,
+                                       String after, int limit) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /**
+     * Replace the state by the same state in another code generation, without
+     * consuming a message. Like commitTurn, it requires the epoch, and that the
+     * stored state has the version before {@code next} and the generation
+     * {@code convertedFrom}.
+     */
+    default void convert(Address address, long epoch, Snapshot next, String convertedFrom) {
+        throw new UnsupportedOperationException("durable state conversion is not supported");
+    }
+
     /** Provision an actor with its initial state. False, and no change, if it already exists. */
     default boolean bootstrap(Address address, Snapshot initial) {
         throw new UnsupportedOperationException("durable actor provisioning is not supported");

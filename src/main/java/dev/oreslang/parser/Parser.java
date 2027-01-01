@@ -14249,10 +14249,11 @@ public final class Parser {
             Token op = previous();
             var right = parseQuantityAtom(depth);
             boolean divide = op.type() == SLASH;
-            if (!strictVerifiedI64 && divide && !left.type().i32() && !right.type().i32()
-                    && left.unit().equals(VerifiedQuantityUnit.SCALAR)
+            // Quantities with units keep their own division; plain integers of any width do not.
+            if (divide && left.unit().equals(VerifiedQuantityUnit.SCALAR)
                     && right.unit().equals(VerifiedQuantityUnit.SCALAR)) {
-                throw error(op, "E_UNIT_SCALAR_DIVISION: two plain int operands use ordinary division");
+                throw error(op, "E_INT_DIVISION: '/' on two integers gives a double, which this profile does "
+                        + "not have; whole-number division is Integer.div_trunc(a, b)");
             }
             left = quantityBinary(divide ? Ast.VerifiedI64.DIVIDE : Ast.VerifiedI64.MULTIPLY,
                     left, right, left.unit().combine(right.unit(), divide));
@@ -14352,9 +14353,27 @@ public final class Parser {
             return quantityBinary(Ast.VerifiedI64.SUBTRACT,
                     new QuantityTerm(new Ast.LiteralExpr(0L), new RefinedQuantity(term.unit(), Interval.exactly(0)), 0), term, term.unit());
         }
+        if (check(IDENT) && peek().lexeme().equals("Integer") && checkNext(DOT)) return quantityDivTrunc(depth);
         if (verifiedCallable && check(IDENT)) return verifiedReference(depth);
         Token number = consume(INT, "E_UNIT_EXPRESSION: expected an integer quantity expression");
         return readQuantityLiteral(number, parseSignedI64(number));
+    }
+
+    /** {@code Integer.div_trunc(a, b)} on two plain ints: whole-number division under the same proofs. */
+    private QuantityTerm quantityDivTrunc(int depth) {
+        Token site = advance();
+        advance();
+        consumeContextualIdentifier("div_trunc", "E_VERIFY_UNSUPPORTED: expected Integer.div_trunc");
+        consume(LPAREN, "expected '(' after Integer.div_trunc");
+        var left = parseVerifiedExpression(depth + 1);
+        consume(COMMA, "expected ',' between Integer.div_trunc operands");
+        var right = parseVerifiedExpression(depth + 1);
+        consume(RPAREN, "expected ')' after Integer.div_trunc operands");
+        if (left.type().i32() || right.type().i32() || !left.unit().equals(VerifiedQuantityUnit.SCALAR)
+                || !right.unit().equals(VerifiedQuantityUnit.SCALAR)) {
+            throw error(site, "E_VERIFY_UNSUPPORTED: Integer.div_trunc requires two plain int operands");
+        }
+        return quantityBinary(Ast.VerifiedI64.DIVIDE, left, right, left.unit());
     }
 
     private QuantityTerm readQuantityLiteral(Token number, long value) {

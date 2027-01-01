@@ -112,6 +112,46 @@ public final class SqliteDurableActorStore implements DurableActorStore, AutoClo
                 r -> new WaitingMessages(r.getLong(1), r.getBytes(2)));
     }
 
+    @Override public synchronized List<String> savedByOthers(String tenantId, String workflowId, String runId,
+                                                             String codeGeneration, String after, int limit) {
+        try (PreparedStatement q = prepare("""
+                SELECT node FROM durable_actors WHERE tenant=? AND workflow=? AND run=? AND node>?
+                AND code_generation<>? ORDER BY node LIMIT ?""", new Address(tenantId, workflowId, runId, "-"))) {
+            q.setString(4, after);
+            q.setString(5, codeGeneration);
+            q.setInt(6, limit);
+            List<String> nodes = new ArrayList<>();
+            try (ResultSet r = q.executeQuery()) {
+                while (r.next()) nodes.add(r.getString(1));
+            }
+            return nodes;
+        } catch (SQLException failure) {
+            throw new IllegalStateException("SQLite durable actor summary failed", failure);
+        }
+    }
+
+    @Override public synchronized void convert(Address a, long epoch, Snapshot next, String convertedFrom) {
+        byte[] state = checked(next.encodedState());
+        transaction(() -> {
+            requireActive(a, epoch);
+            try (PreparedStatement u = db.prepareStatement(
+                    "UPDATE durable_actors SET state_version=?, state=?, state_sha256=?, code_generation=? WHERE " + KEY
+                            + " AND state_version=? AND code_generation=? AND format_version=? AND schema_version=?")) {
+                u.setLong(1, next.stateVersion());
+                u.setBytes(2, state);
+                u.setString(3, digest(state));
+                u.setString(4, next.codeGeneration());
+                bind(u, 5, a);
+                u.setLong(9, next.stateVersion() - 1);
+                u.setString(10, convertedFrom);
+                u.setInt(11, next.formatVersion());
+                u.setInt(12, next.stateSchemaVersion());
+                if (u.executeUpdate() != 1) throw new IllegalStateException("the saved state is not the one that was converted");
+                return null;
+            }
+        });
+    }
+
     private interface Row<T> { T read(ResultSet r) throws SQLException; }
 
     private <T> List<T> summary(String sql, String tenantId, String workflowId, String runId, Row<T> row) {

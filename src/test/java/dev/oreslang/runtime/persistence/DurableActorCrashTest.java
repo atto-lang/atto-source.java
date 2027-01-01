@@ -39,9 +39,7 @@ final class DurableActorCrashTest {
 
     @BeforeAll
     static void compileGuests() throws Exception {
-        String source = new String(DurableActorCrashTest.class
-            .getResourceAsStream("/durable-actor/bank_account.atto").readAllBytes(), StandardCharsets.UTF_8);
-        EventSourcedActorSourceV1.compile(source, guests);
+        EventSourcedActorSourceV1.compile(EventSourcedTestKit.resource("bank_account.atto"), guests);
         // Every owner loads this copy. By default the driver unpacks a new one at
         // each start, and macOS can take 15 seconds to check a new library.
         try (var library = DurableActorCrashTest.class.getResourceAsStream(
@@ -61,14 +59,14 @@ final class DurableActorCrashTest {
         private final Path errors;
         private final LinkedBlockingQueue<String> output = new LinkedBlockingQueue<>();
 
-        Owner(long epoch) throws IOException {
+        Owner() throws IOException {
             String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-            errors = folder.resolve("owner-" + epoch + ".err");
+            errors = folder.resolve("owner-" + owners.size() + ".err");
             process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC",
                 "-Dorg.sqlite.lib.path=" + guests, "-Dorg.sqlite.lib.name=" + LibraryLoaderUtil.getNativeLibName(),
                 "-cp", classpath,
-                DurableBankOwnerMain.class.getName(), database().toString(), Long.toString(epoch), guests.toString())
+                DurableBankOwnerMain.class.getName(), database().toString(), guests.toString())
                 .redirectError(errors.toFile()).start();
             owners.add(this);
             input = process.outputWriter(StandardCharsets.UTF_8);
@@ -108,24 +106,30 @@ final class DurableActorCrashTest {
 
     private Path database() { return folder.toAbsolutePath().resolve("bank.sqlite"); }
 
-    private List<Long> journal(long epoch) throws Exception {
-        try (SqliteCommandPersistence store = new SqliteCommandPersistence(database(), "tenant-a")) {
-            return store.loadFenced(new SqliteCommandPersistence.Identity("tenant-a", "account-42", "BankAccount.account"), epoch)
-                .events().stream().map(event -> {
-                    ByteBuffer payload = ByteBuffer.wrap(event.payload());
-                    return switch (payload.getInt()) { // The position of the case in AccountEvent.
-                        case 2 -> payload.getLong();
-                        case 3 -> -payload.getLong();
-                        default -> 0L;
-                    };
-                }).toList();
+    /** The change of each event. This takes the account, so the owner must have stopped. */
+    private List<Long> journal() {
+        try (EventSourcedJournalV2 store = new EventSourcedJournalV2(database(), "tenant-a")) {
+            byte[] stream = store.stream("demo.bank", "BankAccount.account", "account-42");
+            List<Long> changes = new ArrayList<>();
+            for (long at = 0, epoch = store.take(stream).epoch(), head = 1; at < head;) {
+                EventSourcedJournalV2.Page page = store.read(stream, epoch, at);
+                for (EventSourcedJournalV2.Event event : page.events()) switch (event.kind()) { // The position in AccountEvent.
+                    case 0 -> {} // The event type.
+                    case 2 -> changes.add(ByteBuffer.wrap(event.payload()).getLong());
+                    case 3 -> changes.add(-ByteBuffer.wrap(event.payload()).getLong());
+                    default -> changes.add(0L);
+                }
+                at += page.events().size();
+                head = page.head();
+            }
+            return changes;
         }
     }
 
     private Owner fundedOwner() throws Exception {
-        Owner owner = new Owner(1);
+        Owner owner = new Owner();
         owner.says("READY version=0 balance=0");
-        owner.send("apply deposit-1 100").says("REPLY deposit-1 version=1 balance=100 duplicate=false");
+        owner.send("apply deposit-1 100").says("REPLY deposit-1 version=2 balance=100");
         return owner;
     }
 
@@ -135,13 +139,13 @@ final class DurableActorCrashTest {
         first.send("hold-after withdraw-1 -70").says("HOLDING after-commit");
         assertEquals(List.of(), first.kill(), "the caller must not have had a reply");
 
-        Owner second = new Owner(2);
-        second.says("READY version=2 balance=30");
+        Owner second = new Owner();
+        second.says("READY version=3 balance=30");
         // Deciding again would refuse this: 30 is less than 70.
-        second.send("apply withdraw-1 -70").says("REPLY withdraw-1 version=2 balance=30 duplicate=true");
+        second.send("apply withdraw-1 -70").says("DUPLICATE withdraw-1 version=3");
         second.send("apply withdraw-2 -70").says("REFUSED withdraw-2 insufficient funds");
         second.kill();
-        assertEquals(List.of(100L, -70L), journal(2));
+        assertEquals(List.of(100L, -70L), journal());
     }
 
     @Test
@@ -150,11 +154,11 @@ final class DurableActorCrashTest {
         first.send("hold-before withdraw-1 -70").says("HOLDING before-append");
         assertEquals(List.of(), first.kill());
 
-        Owner second = new Owner(2);
-        second.says("READY version=1 balance=100");
-        second.send("apply withdraw-1 -70").says("REPLY withdraw-1 version=2 balance=30 duplicate=false");
+        Owner second = new Owner();
+        second.says("READY version=2 balance=100");
+        second.send("apply withdraw-1 -70").says("REPLY withdraw-1 version=3 balance=30");
         second.kill();
-        assertEquals(List.of(100L, -70L), journal(2));
+        assertEquals(List.of(100L, -70L), journal());
     }
 
     @Test
@@ -163,17 +167,17 @@ final class DurableActorCrashTest {
         first.send("hold-before close-1 0").says("HOLDING before-append");
         assertEquals(List.of(), first.kill());
 
-        Owner second = new Owner(2);
-        second.says("READY version=1 balance=100");
+        Owner second = new Owner();
+        second.says("READY version=2 balance=100");
         second.send("hold-after close-1 0").says("HOLDING after-commit");
         assertEquals(List.of(), second.kill());
 
-        Owner third = new Owner(3);
-        third.says("READY version=3 balance=0");
-        third.send("apply close-1 0").says("REPLY close-1 version=3 balance=0 duplicate=true");
+        Owner third = new Owner();
+        third.says("READY version=4 balance=0");
+        third.send("apply close-1 0").says("DUPLICATE close-1 version=4");
         third.send("apply deposit-2 5").says("REFUSED deposit-2 the account is closed");
         third.kill();
-        assertEquals(List.of(100L, -100L, 0L), journal(3));
+        assertEquals(List.of(100L, -100L, 0L), journal());
     }
 
     @Test
@@ -181,23 +185,23 @@ final class DurableActorCrashTest {
         Owner old = fundedOwner();
         old.send("hold-before withdraw-old -70").says("HOLDING before-append");
 
-        Owner current = new Owner(2);
-        current.says("READY version=1 balance=100");
-        old.send("resume").says("OUTCOME_UNKNOWN withdraw-old STALE_EPOCH");
-        current.send("apply withdraw-new -60").says("REPLY withdraw-new version=2 balance=40 duplicate=false");
+        Owner current = new Owner();
+        current.says("READY version=2 balance=100");
+        old.send("resume").says("STALE withdraw-old STALE_EPOCH");
+        current.send("apply withdraw-new -60").says("REPLY withdraw-new version=3 balance=40");
         old.send("apply deposit-1 100").says("UNAVAILABLE deposit-1 CLOSED");
         old.kill();
         current.kill();
-        assertEquals(List.of(100L, -60L), journal(2));
+        assertEquals(List.of(100L, -60L), journal());
     }
 
     @Test
     void anOperationIdCannotBeReusedForAnotherRequest() throws Exception {
         Owner owner = fundedOwner();
-        owner.send("apply deposit-1 500").says("CONFLICT deposit-1 OP_ID_CONFLICT");
-        owner.send("apply deposit-1 100").says("REPLY deposit-1 version=1 balance=100 duplicate=true");
+        owner.send("apply deposit-1 500").says("CONFLICT deposit-1 OPERATION_CONFLICT");
+        owner.send("apply deposit-1 100").says("DUPLICATE deposit-1 version=2");
         owner.kill();
-        assertEquals(List.of(100L), journal(1));
+        assertEquals(List.of(100L), journal());
     }
 
     @Test
@@ -207,7 +211,7 @@ final class DurableActorCrashTest {
         Random random = new Random(seed);
         List<Integer> committed = new ArrayList<>();
         int committedWithoutReply = 0;
-        Owner owner = new Owner(1);
+        Owner owner = new Owner();
         owner.says("READY version=0 balance=0");
         for (int kill = 1; kill <= kills; kill++) {
             Process victim = owner.process;
@@ -219,7 +223,7 @@ final class DurableActorCrashTest {
                 catch (IOException dead) { break; }
                 String line = owner.output.poll(60, TimeUnit.SECONDS);
                 if ("EXITED".equals(line)) break;
-                String expected = reply(committed, change, false);
+                String expected = reply(committed, change);
                 assertEquals(expected, line);
                 committed.add(change);
             }
@@ -230,18 +234,18 @@ final class DurableActorCrashTest {
             // The last command had no reply. It is stored completely or not at all.
             int change = change(committed);
             String retry = command(committed);
-            String expectedReply = reply(committed, change, true);
-            owner = new Owner(kill + 1);
+            String expectedReply = reply(committed, change);
+            owner = new Owner();
             String ready = owner.output.poll(60, TimeUnit.SECONDS);
             int replied = committed.size();
             committed.add(change);
-            boolean stored = ("READY version=" + (replied + 1) + " balance=" + sum(committed)).equals(ready);
+            boolean stored = ready(replied + 1, sum(committed)).equals(ready);
             if (stored) committedWithoutReply++;
-            else assertEquals("READY version=" + replied + " balance=" + (sum(committed) - change), ready);
-            owner.send(retry).says(stored ? expectedReply : expectedReply.replace("duplicate=true", "duplicate=false"));
+            else assertEquals(ready(replied, sum(committed) - change), ready);
+            owner.send(retry).says(stored ? "DUPLICATE op-" + committed.size() + " version=" + (committed.size() + 1) : expectedReply);
         }
         owner.kill();
-        assertEquals(committed.stream().map(Integer::longValue).toList(), journal(kills + 1));
+        assertEquals(committed.stream().map(Integer::longValue).toList(), journal());
         assertTrue(committed.size() > kills, "the owner must commit commands between kills");
         System.out.println("durable crash seed=" + seed + " kills=" + kills + " commands=" + committed.size()
             + " committed-without-reply=" + committedWithoutReply);
@@ -252,8 +256,12 @@ final class DurableActorCrashTest {
     private static String command(List<Integer> committed) {
         return "apply op-" + (committed.size() + 1) + " " + change(committed);
     }
-    private static String reply(List<Integer> committed, int change, boolean duplicate) {
-        int version = committed.size() + 1;
-        return "REPLY op-" + version + " version=" + version + " balance=" + (sum(committed) + change) + " duplicate=" + duplicate;
+    /** The event type takes the first version, so the version is one more than the number of commands. */
+    private static String reply(List<Integer> committed, int change) {
+        int number = committed.size() + 1;
+        return "REPLY op-" + number + " version=" + (number + 1) + " balance=" + (sum(committed) + change);
+    }
+    private static String ready(int commands, int balance) {
+        return "READY version=" + (commands == 0 ? 0 : commands + 1) + " balance=" + balance;
     }
 }

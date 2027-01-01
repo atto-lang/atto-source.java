@@ -5,7 +5,9 @@ import dev.oreslang.runtime.LinkedProgramRunner;
 
 import javax.lang.model.SourceVersion;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.regex.Pattern;
 
 /** Closed synchronous nominal/classfile lowering of production-checked source.
  * Fixed nominal layouts, direct call identities, move slots and lexical
@@ -23,6 +26,8 @@ import java.util.StringJoiner;
  */
 public final class StaticNominalAotCompiler {
     private static final String GENERATED_PACKAGE = "dev.oreslang.generated";
+    /** Failures are guest errors, which generated catch blocks see. */
+    private static final String ARITHMETIC = "dev.oreslang.runtime.GuestIntegerArithmetic.";
     private static final int MAX_CALLABLES = 128, MAX_CLASSES = 64, MAX_DEPTH = 64, MAX_STATEMENTS = 4096;
 
     public record ScalarAccessor(String javaName, String kind) { }
@@ -68,12 +73,47 @@ public final class StaticNominalAotCompiler {
     public static Generated compileExecutable(
             Path entry, Map<String, String> environment, Path output) throws IOException {
         Generated generated = generate(entry, "main", environment);
-        if (!generated.returnKind().equals("INT") || !generated.parameterKinds().isEmpty()) {
-            throw unsupported("executable entry must return int and accept no arguments");
-        }
+        requireExecutable(generated);
         StaticJavaAotSupport.compile(generated.binaryName(), generated.javaSource(), output);
         return generated;
     }
+
+    private static void requireExecutable(Generated generated) {
+        if (!generated.returnKind().equals("INT") || !generated.parameterKinds().isEmpty()) {
+            throw unsupported("executable entry must return int and accept no arguments");
+        }
+    }
+
+    /**
+     * The same executable with one compiled counter per coverage site, and its
+     * atto-coverage map. {@code unit} is the logical source path in the keys.
+     *
+     * <p>Every build is checked twice: each site of each compiled function has
+     * exactly one probe, and removing the probes gives the ordinary code.
+     */
+    public static Generated compileExecutableWithCoverage(Path entry, Map<String, String> environment,
+                                                          String unit, Path output, Path map) throws IOException {
+        if (Files.exists(map, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("ATTO_STATIC_AOT: coverage map already exists");
+        String id = entry.toAbsolutePath().normalize().toString().replace('\\', '/');
+        var graph = LinkedProgramRunner.validateStaticSourceGraph(entry, environment);
+        var ordinary = new StaticNominalAotCompiler(graph);
+        requireExecutable(ordinary.generate(id, "main"));
+        var source = graph.build().units().get(id);
+        var covered = new StaticNominalAotCompiler(graph);
+        covered.probes = AttoCoverageV1.plan(source.program(), unit, source.sourceText()).aotProbes();
+        covered.coverageBuild = covered.probes.buildDigest();
+        Generated generated = covered.generate(id, "main");
+        covered.probes.requireComplete();
+        if (!withoutProbes(covered.methods).equals(withoutProbes(ordinary.methods)))
+            throw AttoCoverageV1.inventory("probes changed the compiled program");
+        StaticJavaAotSupport.compile(generated.binaryName(), generated.javaSource(), output);
+        Files.writeString(map, covered.probes.map(output), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        return generated;
+    }
+
+    private static final Pattern PROBE = Pattern.compile("(?m)^ *(?:else )?\\$cover\\(\\d+\\);\\n|\\$cover\\(\\d+\\), ");
+    private static String withoutProbes(CharSequence java) { return PROBE.matcher(java).replaceAll(""); }
 
     record Module(String unit, Ast.ModuleDecl ast) { }
     private record ClassId(Module module, Ast.ClassDecl ast) { }
@@ -157,6 +197,9 @@ public final class StaticNominalAotCompiler {
     private final StringBuilder methods = new StringBuilder();
     private final Map<String, String> digests = new LinkedHashMap<>();
     private int statements;
+    /** Null in an ordinary build, which then contains no trace of coverage. */
+    private AttoCoverageV1.AotProbes probes;
+    private String coverageBuild;
 
     private StaticNominalAotCompiler(LinkedProgramRunner.StaticSourceGraph graph) {
         this(graph, null, null);
@@ -287,7 +330,16 @@ public final class StaticNominalAotCompiler {
         String call = callCode(code, true, arguments.toString());
         String wrapper = "    public static " + javaType(code.result) + " run(" + parameters + ") {\n"
                 + "        " + (code.result == VOID ? "" : "return ") + call + ";\n    }\n";
-        if (functionName.equals("main") && code.params.isEmpty() && code.result == INT) {
+        if (probes != null) {
+            wrapper += "    private static final dev.oreslang.runtime.AttoCoverageCountersV1 COVERAGE =\n"
+                    + "            new dev.oreslang.runtime.AttoCoverageCountersV1(" + probes.size() + ", \"" + coverageBuild + "\");\n"
+                    + "    private static void $cover(int site) { COVERAGE.hit(site); }\n"
+                    + "    /** Arguments: MAP.json RUN.json TEST_ID. */\n"
+                    + "    public static int runCovered(String[] args) throws java.io.IOException {\n"
+                    + "        return COVERAGE.run(args, () -> run());\n    }\n"
+                    + "    public static void main(String[] args) throws java.io.IOException {\n"
+                    + "        System.exit(runCovered(args));\n    }\n";
+        } else if (functionName.equals("main") && code.params.isEmpty() && code.result == INT) {
             wrapper += "    public static void main(String[] args) {\n"
                     + "        if (args.length != 0) throw new IllegalArgumentException(\"guest arguments unsupported\");\n"
                     + "        System.exit(Math.toIntExact(run()));\n    }\n";
@@ -682,7 +734,8 @@ public final class StaticNominalAotCompiler {
                     slot, slot && param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
                             || param.mutable() && !param.consuming(), false)) != null) throw unsupported("duplicate formal");
         }
-        frame.block(callable.body(), 0);
+        if (probes != null) frame.cover(probes.function(callable.body()));
+        boolean fallsOff = frame.block(callable.body(), 0);
         if (callable.constructor != null) {
             if (!frame.initializedFields.equals(layout(callable.owner).fields.keySet()))
                 throw unsupported("constructor has uninitialized compiled fields");
@@ -693,7 +746,8 @@ public final class StaticNominalAotCompiler {
                 .append("        if (charge) LogicalStackQuota.pushFrame();\n        try {\n");
         if (frame.selfTail) methods.append("            tailLoop: while (true) {\n");
         methods.append(frame.java);
-        if (frame.selfTail) methods.append("            }\n");
+        // Falling off the end of a void body leaves the tail loop.
+        if (frame.selfTail) methods.append(fallsOff ? "            return;\n            }\n" : "            }\n");
         methods.append("        } finally { if (charge) LogicalStackQuota.popFrame(); }\n    }\n");
         active.remove(callable);
         return code;
@@ -772,16 +826,27 @@ public final class StaticNominalAotCompiler {
         int loopDepth;
         boolean selfTail;
         Frame(Callable callable, Code function) { this.callable = callable; this.function = function; }
+        void cover(int site) { line("$cover(" + site + ");"); }
         void line(String text) { java.append("            ").append(text).append('\n'); }
         Local local(String name) {
             Local local = locals.get(name);
             if (local == null) throw unsupported("unresolved local " + name);
             return local;
         }
-        void block(List<Ast.Stmt> body, int depth) {
+        /**
+         * @return whether execution can reach the end of {@code body}. Atto allows
+         * statements that can never run and Java does not, so they are lowered,
+         * which still checks them, and then left out.
+         */
+        boolean block(List<Ast.Stmt> body, int depth) {
             if (depth > MAX_DEPTH) throw unsupported("block nesting budget");
+            boolean completes = true, tailBeforeDead = false;
+            int live = -1;
             for (Ast.Stmt stmt : body) {
+                if (!completes && live < 0) { live = java.length(); tailBeforeDead = selfTail; }
                 if (++statements > MAX_STATEMENTS) throw unsupported("statement budget");
+                // A block is not a site; the statements in it are.
+                if (probes != null && !(stmt instanceof Ast.BlockStmt)) cover(probes.statement(stmt));
                 if (callable.constructor != null && !(stmt instanceof Ast.BindingStmt)
                         && !(stmt instanceof Ast.ExprStmt))
                     throw unsupported("constructor currently requires unconditional initialization");
@@ -818,6 +883,7 @@ public final class StaticNominalAotCompiler {
                             + " = " + (slot ? "new Slot<>(" + value.code + ")" : value.code) + ";");
                 } else if (stmt instanceof Ast.ReturnStmt ret) {
                     if (callable.constructor != null) throw unsupported("constructor control exit");
+                    completes = false;
                     if (ret.value() == null) { require(VOID, function.result); line("return;"); }
                     else {
                         if (emitSelfTail(ret.value(), depth + 1)) continue;
@@ -835,13 +901,19 @@ public final class StaticNominalAotCompiler {
                         throw unsupported("discarded value requires drop lowering");
                     line(value.code + ";");
                 } else if (stmt instanceof Ast.IfStmt conditional) {
-                    boolean first = true;
+                    boolean first = true, exits = !conditional.elseBody().isEmpty();
                     for (Ast.IfBranch branch : conditional.branches()) {
                         Value test = expression(branch.condition(), false, depth + 1); require(BOOL, test.type);
                         line((first ? "if (" : "else if (") + test.code + ") {");
-                        scoped(branch.body(), depth + 1); line("}"); first = false;
+                        if (probes != null) cover(probes.arm(branch.body()));
+                        exits &= !scoped(branch.body(), depth + 1); line("}"); first = false;
                     }
-                    if (!conditional.elseBody().isEmpty()) { line("else {"); scoped(conditional.elseBody(), depth + 1); line("}"); }
+                    if (!conditional.elseBody().isEmpty()) {
+                        line("else {");
+                        if (probes != null) cover(probes.arm(conditional.elseBody()));
+                        exits &= !scoped(conditional.elseBody(), depth + 1); line("}");
+                    } else if (probes != null) line("else $cover(" + probes.implicitElse(conditional) + ");");
+                    if (exits) completes = false;
                 } else if (stmt instanceof Ast.ForOfStmt loop) {
                     if (loop.asyncIteration() || loop.bindingKind() != Ast.BindingKind.CONST || loop.mutableReferent()
                             || locals.containsKey(loop.bindingName())) throw unsupported("only readonly array iteration");
@@ -868,7 +940,8 @@ public final class StaticNominalAotCompiler {
                     Value test = expression(loop.condition(), false, depth + 1); require(BOOL, test.type);
                     Value advance = expression(transferOperand(update.value()), false, depth + 1);
                     require(INT, advance.type);
-                    line("for (; " + test.code + "; " + counter.code + " = " + advance.code + ") {");
+                    String probe = probes == null ? "" : "$cover(" + probes.statement(update) + "), ";
+                    line("for (; " + test.code + "; " + probe + counter.code + " = " + advance.code + ") {");
                     loopDepth++;
                     scoped(loop.body(), depth + 1);
                     loopDepth--;
@@ -877,21 +950,25 @@ public final class StaticNominalAotCompiler {
                 } else if (stmt instanceof Ast.BreakStmt || stmt instanceof Ast.ContinueStmt) {
                     if (loopDepth == 0) throw unsupported("control exit outside loop");
                     line(stmt instanceof Ast.BreakStmt ? "break;" : "continue;");
+                    completes = false;
                 } else if (stmt instanceof Ast.TryStmt attempt) {
                     if (callable.constructor != null || !attempt.finallyBody().isEmpty()
                             || attempt.errorName() == null || locals.containsKey(attempt.errorName()))
                         throw unsupported("unsupported checked try/catch shape");
-                    line("try {"); scoped(attempt.body(), depth + 1);
+                    line("try {"); boolean reachesEnd = scoped(attempt.body(), depth + 1);
                     String error = "caught" + nextLocal++;
                     line("} catch (dev.oreslang.runtime.GuestOrdinaryThrow " + error + ") {");
                     locals.put(attempt.errorName(), new Local(ERROR, error + ".error()", false, false, false));
-                    scoped(attempt.catchBody(), depth + 1);
+                    reachesEnd |= scoped(attempt.catchBody(), depth + 1);
                     locals.remove(attempt.errorName());
                     line("}");
+                    if (!reachesEnd) completes = false;
                 } else if (stmt instanceof Ast.BlockStmt nested && !nested.localStreamTerminal()) {
-                    line("{"); scoped(nested.body(), depth + 1); line("}");
+                    line("{"); if (!scoped(nested.body(), depth + 1)) completes = false; line("}");
                 } else throw unsupported("unsupported statement " + stmt.getClass().getSimpleName());
             }
+            if (live >= 0) { java.setLength(live); selfTail = tailBeforeDead; }
+            return completes;
         }
         private boolean emitSelfTail(Ast.Expr expr, int depth) {
             if (!(expr instanceof Ast.CallExpr call) || call.typeArgumentsPresent()
@@ -922,10 +999,11 @@ public final class StaticNominalAotCompiler {
             return true;
         }
 
-        private void scoped(List<Ast.Stmt> body, int depth) {
+        private boolean scoped(List<Ast.Stmt> body, int depth) {
             Set<String> prior = Set.copyOf(locals.keySet());
-            block(body, depth);
+            boolean completes = block(body, depth);
             locals.keySet().retainAll(prior);
+            return completes;
         }
         private Ast.Expr transferOperand(Ast.Expr rhs) {
             if (rhs instanceof Ast.RuntimeCallExpr op && op.operation().equals("$binding_transfer")
@@ -1056,7 +1134,7 @@ public final class StaticNominalAotCompiler {
                 Value value = expression(unary.operand(), false, depth + 1);
                 return switch (unary.operator()) {
                     case "!" -> { require(BOOL, value.type); yield copy(BOOL, "!(" + value.code + ")"); }
-                    case "-" -> { require(INT, value.type); yield copy(INT, "Math.negateExact(" + value.code + ")"); }
+                    case "-" -> { require(INT, value.type); yield copy(INT, ARITHMETIC + "negate(" + value.code + ")"); }
                     default -> throw unsupported("unsupported unary operator");
                 };
             }
@@ -1167,13 +1245,13 @@ public final class StaticNominalAotCompiler {
                 }
                 case "+" -> {
                     if (left.type == TEXT) yield copy(TEXT, "(" + l + " + " + r + ")");
-                    require(INT, left.type); yield copy(INT, "Math.addExact(" + l + ", " + r + ")");
+                    require(INT, left.type); yield copy(INT, ARITHMETIC + "add(" + l + ", " + r + ")");
                 }
                 case "/" -> throw unsupported("int / int gives a double, which this compiler does not lower");
                 case "-", "*" -> {
                     require(INT, left.type);
-                    String operation = b.operator().equals("-") ? "subtractExact" : "multiplyExact";
-                    yield copy(INT, "Math." + operation + "(" + l + ", " + r + ")");
+                    String operation = b.operator().equals("-") ? "subtract" : "multiply";
+                    yield copy(INT, ARITHMETIC + operation + "(" + l + ", " + r + ")");
                 }
                 case "<", "<=", ">", ">=" -> { require(INT, left.type); yield copy(BOOL, "(" + l + " " + b.operator() + " " + r + ")"); }
                 case "&&", "||" -> { require(BOOL, left.type); yield copy(BOOL, "(" + l + " " + b.operator() + " " + r + ")"); }

@@ -96,7 +96,123 @@ To check going back, pass the earlier version and the later one as `newer`. The
 check compares schemas and types, not the values of each actor: a block can
 still fail on some of them.
 
-`PostgresDurableActorStore` refuses to save a converted state and does not support `check`.
+### Some shards first
+
+The nodes of a table may run different versions. Shards start on the nodes that
+run the first node's version. Move a shard to a node with the new version to try
+it on that shard's keys, and move it back to undo that:
+
+```java
+var table = new AttoDurableKeyedActorsV1(store, storage, tenant, domain, actorType, kind, policy,
+        64, List.of(oldNode, newNode), sink);
+table.move(3, "new", table.placement(3).epoch());
+```
+
+The constructor refuses versions that cannot go both ways: each must be able to
+convert the other's state, and both must receive the same messages. A change
+without a way back is still deployed to all shards at once, by a new table.
+
+`AttoDurableCanaryV1` does this by itself. It moves more shards step by step, and
+puts all of them back if keys stop on the new version, if the host's health check
+fails, or if a step takes too long. The keys that stopped on the new version are
+then tried again on the old one, from the state before the message:
+
+```java
+var policy = new AttoDurableCanaryV1.Policy(List.of(100, 1000, 5000, 10_000), 1000, 600, 0, null);
+var canary = new AttoDurableCanaryV1(table, List.of("new"), policy, seconds());
+// In the host's control loop, until the phase is PROMOTED or ROLLED_BACK:
+canary.tick(seconds());
+```
+
+A rollout is not stored. After a restart of the host, the new table starts on the
+first node's version again.
+
+### Changing the versions of a running table
+
+`addNode` gives a running table another node, with the same requirements as the
+constructor. `removeNode` forgets one, and then the host may unload its code:
+
+```java
+table.addNode(newNode);
+// Roll it out, for example with AttoDurableCanaryV1. Then, once per old node:
+var removed = table.removeNode("old").join();
+if (removed.status() != Status.OK) report(removed.reason());
+```
+
+A node stays, with status `BUSY`, while it owns a shard, is about to get one, or
+still starts an actor. It also stays while there are saved actors that the other
+versions can read only through its `downgrade to` block, which happens after a
+rollout was taken back. Call `convertIdle` and try again.
+
+### Keys that get no messages
+
+They keep their old state, and the code must keep the migration block for it.
+`convertIdle` converts them in steps. The host decides how fast, by when it
+makes the next call:
+
+```java
+String after = null;
+do {
+    var step = table.convertIdle(after, 100).join();
+    after = step.last();      // step.stopped(): keys whose state cannot be converted
+} while (after != null);
+```
+
+Call it once the old version has ended, and when going back is no longer likely:
+afterwards, every key needs the `downgrade to` block. When `check` reports only the
+current version's state, older blocks can be deleted.
+
+`PostgresDurableActorStore` refuses to save a converted state and does not support
+`check`, `convertIdle` or `removeNode`.
+
+## With atto deploy
+
+`AttoDurableDeployTargetV1` lets an operator do all of this with
+[`atto-deploy`](https://github.com/atto-lang/atto-deploy.rs) while the actors run.
+The process opens a Unix socket that speaks the protocol of atto-source.llvm
+([`docs/ATTO_DEPLOY_CONTROL_V1.md`](https://github.com/atto-lang/atto-source.llvm/blob/main/docs/ATTO_DEPLOY_CONTROL_V1.md)):
+
+```java
+var target = new AttoDurableDeployTargetV1(table, nodes, (path, sha256) -> nodesFor(path, sha256), node -> end(node));
+try (var endpoint = AttoDeployEndpointV1.open(Path.of("/run/shop/deploy/ctl.sock"))) {
+    endpoint.add("orders", "Order", target);
+    while (running) endpoint.poll(100);    // on one control thread that runs no actors
+}
+```
+
+```sh
+export ATTO_DEPLOY_SOCKET=/run/shop/deploy/ctl.sock
+atto-deploy stage  --cohort orders --image order-v2 --sha256 "$DIGEST"
+atto-deploy canary --cohort orders --steps 1,10,50,100 --samples 500 --step-timeout 120
+```
+
+- **The host loads the code.** `nodesFor` must check that the file has this
+  SHA-256, and return nodes with names that the table does not use. What kind of
+  file it is, is up to the host.
+- **Polyglot contexts.** Only the thread that made a context may close it, and
+  GraalVM can deadlock when one thread closes a context while another makes one.
+  Let one thread of the host do both, in `nodesFor` and `end`.
+- The members of the cohort are the shards, and a key never changes its shard. So
+  all of a key's messages run on one version at a time, and `--key-argument` does
+  not apply.
+- `stage` runs the check described above, also for the messages that wait. A
+  version that would stop an actor, or from which the actors could not come back,
+  is refused with the reason.
+- A shard moves once its running messages are saved. Taking the version back does
+  not wait: what was running there runs again on the old version.
+- After an abort or a rollback, state that the new version saved is converted back,
+  a few actors at a time. Then its nodes are closed. If that cannot finish,
+  `problem()` says why, and it is tried again every 30 seconds.
+- The socket's folder must be private to the user of the process, and only that
+  user can connect. Whoever can run programs as that user can deploy.
+- `AttoDeployEndpointV1.openService("orders")` makes a socket that
+  `atto-deploy inspect --service orders` finds, next to those of the other
+  processes of the service.
+
+**A restarted process runs the version it was built with.** A promoted version is
+not stored. Before the next restart, build it into the program, or pass it as
+`newer` if it has a `downgrade to` block. Otherwise the actors that it saved stop,
+with their data unchanged.
 
 ## Storage
 
@@ -115,8 +231,10 @@ been tested with it.
 
 - Messages and outputs are `int`, `double`, `bool` or `String`.
 - State is what a hot-upgrade checkpoint supports: `int`, `bool` and `String`
-  fields, whether or not the actor's methods declare `using state.read` or
-  `using state.write`.
+  fields, and enums of them. Saved state with an enum field cannot be converted
+  to another schema yet, because it does not hold the enum's definition: the
+  check reports it, and such a key stops with its state unchanged. Methods may
+  declare `using state.read` or `using state.write`.
 - Output from `on_start` is refused.
 - Mail an actor sends straight to another actor is neither held back nor saved.
 - A key's actor stays in memory once started.
@@ -130,5 +248,8 @@ downgrades of saved state. One test kills the owning process with SIGKILL at
 random moments, switches between two versions of the code on the way, and checks
 that every accepted message was applied once and in order. Set `-Datto.durable.kills=N` for a
 longer run and `-Datto.durable.seed=N` to repeat its timing choices.
+
+`AttoDurableDeployGuestTest` changes the code of 48 actors under constant load
+through the control socket, with the real command if `ATTO_DEPLOY` names one.
 
 SIGKILL does not show what a power loss would do.

@@ -88,6 +88,7 @@ final class MutexRuntimeTest {
     void actorLocalMutexFencesStaleGuardsAcrossPhysicalDispatchSegments() throws Exception {
         // Throughput=1 forces distinct physical dispatches for the messages,
         // even when the runtime reuses the same JVM carrier thread.
+        long liveBefore = OresMutex.liveGuardCount();
         var config = new ActorRuntime.DispatcherConfig(2, 2, 1);
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), config)) {
             CountDownLatch checked = new CountDownLatch(1);
@@ -122,6 +123,10 @@ final class MutexRuntimeTest {
             actor.send("check");
             assertTrue(checked.await(5, TimeUnit.SECONDS));
             assertNull(failure.get(), "a later turn must not reuse a stale mutex guard");
+            // No turn can release this guard any more, so stopping the actor must.
+            runtime.stop(actor);
+            actor.done().get(5, TimeUnit.SECONDS);
+            assertEquals(liveBefore, OresMutex.liveGuardCount());
         }
     }
 

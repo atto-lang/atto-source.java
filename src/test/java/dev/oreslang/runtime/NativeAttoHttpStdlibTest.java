@@ -20,7 +20,7 @@ final class NativeAttoHttpStdlibTest {
         assertThrows(IllegalArgumentException.class, () -> CoreLibrarySources.source("std.unknown"));
         assertThrows(IllegalArgumentException.class, () -> CoreLibrarySources.source("std/http.ores"));
         String source = CoreLibrarySources.source("std/http");
-        assertTrue(source.contains("use namespace http;"));
+        assertTrue(source.contains("stdlib/alloc/net/http.atto (atto-common-source)"));
         assertFalse(source.contains("java:"));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
