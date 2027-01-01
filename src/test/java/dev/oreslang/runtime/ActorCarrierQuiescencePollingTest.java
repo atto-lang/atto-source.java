@@ -242,4 +242,26 @@ final class ActorCarrierQuiescencePollingTest {
                     () -> second.httpCarrierQuiescent(actor));
         }
     }
+
+    /**
+     * A turn lets go of its actor before its thread has left completely. If that
+     * thread is paused in between, another one runs the next turn meanwhile.
+     */
+    @Test
+    void theNextTurnMayStartWhileTheLastThreadStillLeaves() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var handled = new CountDownLatch(2);
+            ActorRuntime.ActorRef<Integer> actor = runtime.spawnShared(() -> (message, context) -> handled.countDown());
+            actor.ready().get(5, TimeUnit.SECONDS);
+            eventuallyQuiescent(runtime, actor);
+            actor.carriersLeaving.incrementAndGet(); // a paused thread
+            actor.send(1);
+            actor.send(2);
+            assertTrue(handled.await(5, TimeUnit.SECONDS), () -> "alive " + actor.isAlive() + ", " + actor.failure());
+            assertTrue(actor.isAlive());
+            assertFalse(runtime.httpCarrierQuiescent(actor), "the paused thread has not left");
+            actor.carriersLeaving.decrementAndGet();
+            eventuallyQuiescent(runtime, actor);
+        }
+    }
 }
