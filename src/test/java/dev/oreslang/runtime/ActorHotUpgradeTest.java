@@ -283,31 +283,6 @@ final class ActorHotUpgradeTest {
     }
 
     @Test
-    void queuedMailOfARemovedMessageTypeIsRejectedToItsSink() throws Exception {
-        List<Seen> seen = new CopyOnWriteArrayList<>();
-        List<String> rejected = new CopyOnWriteArrayList<>();
-        AtomicReference<OresFuture<String>> held = new AtomicReference<>();
-        try (ActorRuntime runtime = new ActorRuntime()) {
-            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, held));
-            ref.send("hold");
-            await(() -> held.get() != null, "parked");
-            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen)
-                    .admitsQueued(message -> !message.startsWith("legacy:"))
-                    .onRejected(mail -> rejected.add(mail.value())));
-            for (String message : List.of("legacy:1", "keep:1", "legacy:2", "keep:2")) ref.send(message);
-            held.get().completeFromRuntime("done");
-            ActorUpgrade.Result result = upgrade.get(5, TimeUnit.SECONDS);
-            assertEquals(Outcome.COMMITTED, result.outcome());
-            assertEquals(2, result.rejectedMail(), "the outcome counts rejected mail");
-            ref.send("fresh");
-            await(() -> seen.size() == 5, "v2 turns");
-            assertEquals(List.of("legacy:1", "legacy:2"), rejected);
-            assertEquals(List.of("v1:hold", "v1-continuation:done", "v2:keep:1", "v2:keep:2", "v2:fresh"),
-                    versionsOf(seen), "admitted queued mail keeps its order; fresh mail is not filtered");
-        }
-    }
-
-    @Test
     void anUpgradeOfATerminatingIncarnationAborts() throws Exception {
         AtomicReference<OresFuture<String>> held = new AtomicReference<>();
         List<Seen> seen = new CopyOnWriteArrayList<>();

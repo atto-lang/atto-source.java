@@ -121,6 +121,7 @@ public final class SupervisorStrategy {
     /** One source child declaration in one live Director incarnation. */
     static final class SourceSlot {
         private ActorRuntime.ActorCodeExecutor installed;
+        private ActorRuntime.MailReader mailReader;
         private long incarnation;
 
         SourceSlot(ActorRuntime.ActorCodeExecutor initial) { installed = initial; }
@@ -129,8 +130,14 @@ public final class SupervisorStrategy {
 
         synchronized void bind(long generation) { incarnation = generation; }
 
-        synchronized void commit(long generation, ActorRuntime.ActorCodeExecutor candidate) {
-            if (generation == incarnation) installed = candidate;
+        /** How the installed code reads mail; null before the first upgrade. */
+        synchronized ActorRuntime.MailReader mailReader() { return mailReader; }
+
+        synchronized void commit(long generation, ActorRuntime.ActorCodeExecutor candidate,
+                                 ActorRuntime.MailReader reader) {
+            if (generation != incarnation) return;
+            installed = candidate;
+            mailReader = reader;
         }
     }
 

@@ -82,6 +82,14 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
         return delegate.acceptsMessage(type, message);
     }
 
+    @Override public Object readMessage(String type, Object message) {
+        return delegate.readMessage(type, message);
+    }
+
+    @Override public java.util.Optional<String> messageContract(String type) {
+        return delegate.messageContract(type);
+    }
+
     @Override public String checkpointStateDescriptor(String type, byte[] snapshot) {
         return delegate.checkpointStateDescriptor(type, snapshot);
     }

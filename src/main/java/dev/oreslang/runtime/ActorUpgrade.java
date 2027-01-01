@@ -14,7 +14,11 @@ import java.util.function.Predicate;
  * group memberships. It replaces the actor's code generation {@code N} with
  * {@code N+1}:</p>
  * <ol>
- *   <li><b>Freeze.</b> Admission of new user mail stops; mail keeps queueing.</li>
+ *   <li><b>Old mail.</b> Generation N handles the queued mail that N+1 cannot
+ *       read, and everything in front of it, in order (rule 19). From the
+ *       request on, a send is refused with a typed {@link ActorRuntime.SendError}
+ *       unless both generations can read the message.</li>
+ *   <li><b>Freeze.</b> Generation N takes no more user mail; mail keeps queueing.</li>
  *   <li><b>Drain.</b> Every generation-N invocation finishes on generation N:
  *       queued continuations, owned pending Futures, source tasks and a
  *       suspended receive. Nothing is migrated off a running stack. A
@@ -25,13 +29,14 @@ import java.util.function.Predicate;
  *       stay valid) or {@link #migrating migrate}, which reads the old heap and
  *       writes a fresh one. Behavior, heap and code generation are installed
  *       together; the old heap is then scrubbed and retired.</li>
- *   <li><b>Queued mail.</b> Mail queued before the switch reaches generation
- *       N+1 only if {@link #admitsQueued} accepts it. Rejected mail is handed
- *       to {@link #onRejected} (with its sender) and counted, never delivered
- *       against the wrong type and never silently dropped.</li>
+ *   <li><b>Queued mail.</b> The mail behind the last old message runs on
+ *       generation N+1. A compiled actor compares messages by their declared
+ *       type, and an enum message by its variant; a host Behavior declares
+ *       what N+1 reads with {@link #admitsQueued}.</li>
  * </ol>
  *
- * <p>Rollback: if the drain misses its deadline, or the rebind/migration
+ * <p>One deadline covers the old mail and the drain.
+ * Rollback: if it is missed, or the rebind/migration
  * throws, generation N and its unchanged heap stay installed, a fresh heap is
  * scrubbed and retired, and admission resumes. Waiting never blocks a carrier.</p>
  */
@@ -39,13 +44,15 @@ public final class ActorUpgrade<M> {
 
     /** What a missed drain deadline does (spec ch. 27 rule 12). */
     public enum DeadlinePolicy {
-        /** Abandon the upgrade: generation N stays installed and admission resumes. */
+        /** Abandon the upgrade: generation N stays installed, with all its mail, and admission resumes. */
         ROLL_BACK,
         /**
          * Cancel generation N's outstanding owned Futures. Their continuations
          * still run on N and observe the cancellation, so cleanup runs; then the
          * switch proceeds. If N still has not drained after a second deadline,
-         * the upgrade rolls back.
+         * the upgrade rolls back. Old mail that is left when the first deadline
+         * expires is lost if the switch happens: it is counted in
+         * {@link Result#rejectedMail} and handed to {@link #onRejected}.
          */
         CANCEL
     }
@@ -63,7 +70,7 @@ public final class ActorUpgrade<M> {
 
     /**
      * @param codeGeneration the generation installed when the upgrade settled
-     * @param rejectedMail   queued mail refused by the new generation
+     * @param rejectedMail   old mail lost to {@link DeadlinePolicy#CANCEL}; otherwise 0
      * @param heapMigrated   whether a fresh heap replaced the old one
      * @param failureType    the failure's class name for a migration rollback, else empty
      */
@@ -96,6 +103,8 @@ public final class ActorUpgrade<M> {
     }
 
     static final Duration DEFAULT_DRAIN_DEADLINE = Duration.ofSeconds(5);
+    /** The plan says nothing about mail. Compared by identity. */
+    static final Predicate<Object> ADMITS_ALL = message -> true;
 
     final Rebind<M> rebind;
     final Migrate<M> migrate;
@@ -103,14 +112,17 @@ public final class ActorUpgrade<M> {
     final ActorRuntime.ActorCodeExecutor sourceCandidate;
     final Predicate<? super M> admitsQueued;
     final Consumer<ActorRuntime.ActorInboxMail<M>> onRejected;
+    /** All queued mail goes to {@link #onRejected}, because the actor is moving elsewhere. */
+    final boolean handsOverMail;
     final Duration drainDeadline;
     final DeadlinePolicy deadlinePolicy;
 
     private ActorUpgrade(Rebind<M> rebind, Migrate<M> migrate,
                          ActorRuntime.ActorCodeExecutor sourceCandidate,
                          Predicate<? super M> admitsQueued,
-                         Consumer<ActorRuntime.ActorInboxMail<M>> onRejected, Duration drainDeadline,
-                         DeadlinePolicy deadlinePolicy) {
+                         Consumer<ActorRuntime.ActorInboxMail<M>> onRejected, boolean handsOverMail,
+                         Duration drainDeadline, DeadlinePolicy deadlinePolicy) {
+        this.handsOverMail = handsOverMail;
         this.deadlinePolicy = Objects.requireNonNull(deadlinePolicy, "deadlinePolicy");
         this.rebind = rebind;
         this.migrate = migrate;
@@ -125,12 +137,12 @@ public final class ActorUpgrade<M> {
 
     public static <M> ActorUpgrade<M> sameSchema(Rebind<M> rebind) {
         return new ActorUpgrade<>(Objects.requireNonNull(rebind, "rebind"), null, null,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
+                ADMITS_ALL, mail -> { }, false, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
     }
 
     public static <M> ActorUpgrade<M> migrating(Migrate<M> migrate) {
         return new ActorUpgrade<>(null, Objects.requireNonNull(migrate, "migrate"), null,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
+                ADMITS_ALL, mail -> { }, false, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
     }
 
     /**
@@ -140,34 +152,56 @@ public final class ActorUpgrade<M> {
      * and state are then published together; the actor's identity, refs,
      * supervisor and mailbox are kept.
      *
-     * <p>The candidate must declare the same state schema, DATA message ABI
-     * and CONTROL (supervisor) contract identities as generation N; only the
-     * code identity may change. A mismatch is refused before the freeze, and
-     * any snapshot/restore failure rolls back with generation N untouched.</p>
+     * <p>The candidate must declare the same CONTROL (supervisor) contract as
+     * generation N, and a state schema that N's state can migrate to. Its
+     * message type may differ if both versions can compare messages one by one
+     * ({@link ActorRuntime.ActorCodeExecutor#messageContract}). A mismatch is
+     * refused before the freeze, and any snapshot/restore failure rolls back
+     * with generation N untouched.</p>
      */
     public static ActorUpgrade<Object> sourceCheckpoint(ActorRuntime.ActorCodeExecutor candidate) {
         Objects.requireNonNull(candidate, "candidate");
         Objects.requireNonNull(candidate.codeImage(), "candidate code image");
         return new ActorUpgrade<>(null, null, candidate,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
+                ADMITS_ALL, mail -> { }, false, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
     }
 
-    /** Which mail queued under generation N generation N+1 still accepts. */
+    /**
+     * Not an upgrade but the end of an actor that continues elsewhere: it
+     * drains, and every queued message goes to {@code sink} in order.
+     */
+    static ActorUpgrade<Object> handingOverMail(ActorRuntime.ActorCodeExecutor candidate,
+                                                Consumer<ActorRuntime.ActorInboxMail<Object>> sink) {
+        return new ActorUpgrade<>(null, null, candidate,
+                ADMITS_ALL, sink, true, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK);
+    }
+
+    /**
+     * Which messages generation N+1 can read. Generation N handles the others
+     * before the switch, and later sends of them fail with
+     * {@link ActorRuntime.ActorMessageClosedException}. The predicate must be
+     * pure: it runs on sending threads and on the actor's turn. For a compiled
+     * actor it only narrows what the declared message types allow.
+     */
     public ActorUpgrade<M> admitsQueued(Predicate<? super M> admits) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, onRejected, drainDeadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, onRejected, handsOverMail, drainDeadline, deadlinePolicy);
     }
 
-    /** Receives each rejected queued message, with its sender, on the actor's turn. */
+    /**
+     * Receives each old message that is lost because {@link DeadlinePolicy#CANCEL}
+     * cut generation N short, with its sender, on the actor's turn. Under
+     * {@link DeadlinePolicy#ROLL_BACK} no mail is lost and this is never called.
+     */
     public ActorUpgrade<M> onRejected(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, sink, drainDeadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, sink, handsOverMail, drainDeadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> drainDeadline(Duration deadline) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, deadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, handsOverMail, deadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> onDrainDeadline(DeadlinePolicy policy) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, drainDeadline, policy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, handsOverMail, drainDeadline, policy);
     }
 
     /**

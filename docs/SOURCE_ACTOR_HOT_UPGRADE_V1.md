@@ -24,22 +24,65 @@ move an actor between generations.
    - `controlContractSha256`: kind, serial receive, `tear_down`, and the
      child-failure policy.
 
-   Any mismatch in the last three is refused with `IllegalArgumentException`,
-   and nothing is frozen. This matches LLVM's `atto_actor_<T>_abi_v1`
-   staging rule.
-2. **Freeze and drain.** This is `ActorUpgrade`'s standard freeze and drain
+   A mismatch is refused with `IllegalArgumentException`, and nothing is
+   frozen. `messageAbiSha256` may differ if both versions can compare their
+   messages one by one; see "Old mail".
+2. **Finish the old mail.** The installed version handles the queue up to and
+   including the last message that the candidate cannot read.
+3. **Freeze and drain.** This is `ActorUpgrade`'s standard freeze and drain
    (spec ch. 27 §3).
-3. **Switch, on the actor's own turn.** The installed executor checkpoints
+4. **Switch, on the actor's own turn.** The installed executor checkpoints
    actor-owned state; the format is described under "Checkpoint format".
    The candidate then restores it; it does **not** run `on_start` or field
    initializers. Executor, code image and state are published together.
-   Mail queued during the drain goes through `admitsQueued`.
-4. **Rollback.** A snapshot or restore failure, or a checkpoint over 1 MiB,
+   The mail still in the queue then runs on the candidate, in order.
+5. **Rollback.** A snapshot or restore failure, or a checkpoint over 1 MiB,
    returns `ROLLED_BACK_MIGRATION_FAILED`, and generation N keeps serving
    with its state untouched.
 
-The commit point is the per-actor publication in step 3 (CBC21, atto-spec
+The commit point is the per-actor publication in step 4 (CBC21, atto-spec
 #680). The old state is not held after commit.
+
+## Old mail
+
+This is spec ch. 27 rule 19. Mail that the new version cannot read is finished
+by the old version before the switch. It is not discarded.
+
+- **Which messages are old.** An enum message is compared by its own variant:
+  same enum name, variant name and payload type. It is delivered as that
+  variant even if its position moved. For any other message type, a change
+  anywhere in the type makes every queued message old.
+- **Sends while an upgrade waits.** The sender is told at once:
+
+  | Old version reads it | New version reads it | Result |
+  | --- | --- | --- |
+  | yes | yes | accepted |
+  | yes | no | `ActorMessageClosedException` (`CLOSED`) |
+  | no | yes | `ActorMailboxFullException`: try again after the upgrade |
+  | no | no | `ActorMessageClosedException` (`CLOSED`) |
+
+  After the switch, a message that the new version cannot read gives
+  `CLOSED`. If the upgrade rolls back, the old version reads its messages
+  again.
+- **Deadline.** `drainDeadline` covers the old mail and the drain together.
+  Under `ROLL_BACK` the old version stays, with all its mail. Under `CANCEL`
+  the old mail that is left is lost if the switch happens: each message goes to
+  `onRejected` with its sender and is counted in `Result.rejectedMail`.
+- **Host behaviors** have no declared message type. `admitsQueued` says which
+  messages the new version can read. It must be pure, because sending threads
+  call it too. Without it, the new version is taken to read everything.
+
+Limits:
+
+- Message types built from scalars, strings, enums, lists, tuples, inline
+  records, `ActorRef` and local aliases of these can be compared. An upgrade
+  that changes any other message type is still refused, and so is one that
+  changes the message type of an HTTP actor.
+- Whole numbers of every width look the same at run time. After a change from
+  `i32` to `i64`, a late sender's `i32` is therefore read as an `i64`. Mail
+  that was queued before the switch is not affected.
+- `AttoActorCohortV1`, `NativeHttp.Handler.upgrade` and
+  `--check --upgrade-from` still refuse a changed message type.
 
 ## Checkpoint format
 
@@ -141,6 +184,10 @@ incarnations using the committed image and the normal actor initializer.
 - `SourceActorHotUpgradeGuestTest`: a real `.atto` Counter v1 → v2 with its
   state kept (8 + 3 + 100 = 111, not v2's initializer), plus a refused schema
   change with v1 still serving.
+- `ActorUpgradeOldMailTest`: old mail on host behaviors: order, sends while an
+  upgrade waits, both deadline policies and concurrent senders.
+- `SourceActorUpgradeOldMailGuestTest`: the same rule on `.atto` actors: moved,
+  removed and retyped variants, a changed nested type, and a restart.
 - `SourceActorCheckpointCodecV1Test`: the checkpoint codec.
 - `DirectorInventoryTest`: linked source versions under a nested Director,
   authenticated inventory, same-incarnation rollback, and restart after a

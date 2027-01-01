@@ -46,6 +46,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -1021,7 +1022,7 @@ public final class ActorRuntime implements AutoCloseable {
     public interface SendError {
         enum Reason {
             TERMINATED, MAILBOX_FULL, INVALID_REFERENCE, SEALED,
-            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK
+            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK, CLOSED
         }
         Reason reason();
     }
@@ -1030,6 +1031,9 @@ public final class ActorRuntime implements AutoCloseable {
             extends IllegalStateException implements SendError {
         public ActorMailboxFullException(ActorId id) {
             super("actor mailbox limit exceeded for " + id);
+        }
+        private ActorMailboxFullException(ActorId id, String why) {
+            super("actor " + id + " " + why);
         }
         @Override public Reason reason() { return Reason.MAILBOX_FULL; }
     }
@@ -1058,6 +1062,18 @@ public final class ActorRuntime implements AutoCloseable {
             super("actor " + id + " is sealed against new messages");
         }
         @Override public Reason reason() { return Reason.SEALED; }
+    }
+
+    /**
+     * The actor's code, or the code it is being upgraded to, cannot read this
+     * message (spec ch. 27 rule 19). Sending it again does not help.
+     */
+    public static final class ActorMessageClosedException
+            extends IllegalStateException implements SendError {
+        private ActorMessageClosedException(ActorId id) {
+            super("actor " + id + " no longer reads this message");
+        }
+        @Override public Reason reason() { return Reason.CLOSED; }
     }
 
     /** A caller has exceeded the bounded number of outstanding drain observers. */
@@ -3421,6 +3437,8 @@ public final class ActorRuntime implements AutoCloseable {
         private ActorRef<M> latest;
         private boolean ended;
         private long abandoned;
+        /** What the next incarnation reads; null reads everything. */
+        private volatile MailGate successorGate;
 
         private ActorInstance(ActorRef<?> supervisor, ActorKind kind, IsolatePolicy policy,
                               LongConsumer onAbandoned) {
@@ -3516,6 +3534,8 @@ public final class ActorRuntime implements AutoCloseable {
                 estimateSharedTransportBytes(message, new IdentityHashMap<>(), 0, allowed);
             }
             Object prepared = prepareMailboxSnapshot(this, message, privateCopy);
+            MailGate gate = successorGate;
+            if (gate != null) gate.admit(id, prepared);
             long bytes = heldMailBytes(prepared);
             if (isPrivateKind(kind)) reservePrivateRuntimeBytes(bytes, id, "held actor mail");
             else reserveSharedRuntimeBytes(bytes, "held actor mail");
@@ -4307,6 +4327,24 @@ public final class ActorRuntime implements AutoCloseable {
                     "actor executor declares no message type");
         }
 
+        /** What {@link #readMessage} returns for a message that this version cannot read. */
+        Object UNREADABLE = new Object();
+
+        /**
+         * The message as this version's receive reads it, whichever version's
+         * code sent it, or {@link #UNREADABLE}.
+         */
+        default Object readMessage(String actorTypeName, Object message) { return message; }
+
+        /**
+         * The declared message type as text, equal in two versions when the type
+         * is unchanged. An enum is written by name only, because
+         * {@link #readMessage} compares its variants. Empty when this version
+         * cannot compare messages one by one; the message type may then not
+         * change in an upgrade.
+         */
+        default Optional<String> messageContract(String actorTypeName) { return Optional.empty(); }
+
         /**
          * LLVM-equal image ids (FNV-1a-64 over the canonical state, DATA
          * protocol and CONTROL contract strings of AttoActorCodeImageV1.hpp),
@@ -4487,7 +4525,12 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Null when compatible, else the first mismatching identity, with a reason. */
         String incompatibilityWith(SourceUpgradeIdentity candidate) {
-            if (!messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
+            return incompatibilityWith(candidate, false);
+        }
+
+        /** @param messagesCompared whether both versions can compare messages one by one */
+        String incompatibilityWith(SourceUpgradeIdentity candidate, boolean messagesCompared) {
+            if (!messagesCompared && !messageAbiSha256.equals(candidate.messageAbiSha256)) return "DATA message ABI";
             if (!controlContractSha256.equals(candidate.controlContractSha256)) return "CONTROL contract";
             return migratesStateTo(candidate) ? stateIncompatibility(stateDescriptor, downgradesTo, candidate) : null;
         }
@@ -4626,6 +4669,48 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * How one version of an actor reads mail (spec ch. 27 rule 19).
+     *
+     * @param code   null for a host Behavior, which has no declared message type
+     * @param strict whether the message type has changed, so that a message may be unreadable
+     */
+    record MailReader(ActorCodeExecutor code, String actorType, boolean strict, Predicate<Object> admits) {
+        /** The value to deliver, or {@link ActorCodeExecutor#UNREADABLE}. */
+        Object read(Object message) {
+            if (code == null) return message;
+            Object read = code.readMessage(actorType, message);
+            return read == ActorCodeExecutor.UNREADABLE && !strict ? message : read;
+        }
+
+        boolean reads(Object message) {
+            return admits.test(message) && read(message) != ActorCodeExecutor.UNREADABLE;
+        }
+    }
+
+    /** What senders are checked against: the installed code and, during an upgrade, the next one. */
+    private record MailGate(MailReader installed, PendingUpgrade<?> upgrade) {
+        /** Null when the code reads every message that it is sent. */
+        static MailGate of(MailReader reader) {
+            return reader == null || !reader.strict() && reader.admits() == ActorUpgrade.ADMITS_ALL
+                    ? null : new MailGate(reader, null);
+        }
+
+        void admit(ActorId id, Object message) {
+            if (upgrade == null) {
+                if (!installed.reads(message)) throw new ActorMessageClosedException(id);
+                return;
+            }
+            boolean now = upgrade.installed == null || upgrade.installed.reads(message);
+            if (now && upgrade.otherMessageType || !upgrade.next.reads(message)) {
+                throw new ActorMessageClosedException(id);
+            }
+            if (!now) {
+                throw new ActorMailboxFullException(id, "reads this message only after its upgrade");
+            }
+        }
+    }
+
+    /**
      * Opaque runtime handle used by Future/channel completion plumbing to
      * re-enter one actor through its serialized mailbox lane.
      *
@@ -4640,13 +4725,45 @@ public final class ActorRuntime implements AutoCloseable {
         volatile java.util.concurrent.ScheduledFuture<?> deadline;
         // Guarded by the cell's lifecycleLock.
         boolean cancelIssued;
+        /** False until the actor's turn has looked for old mail in the queue. */
+        boolean surveyed;
+        /** Messages at the head of the queue that generation N must still take: up to the last old one. */
+        int oldMail;
         // Written on the actor's own turn only.
         long rejected;
         boolean heapMigrated;
         long generation;
+        /** How generations N and N+1 read mail; null reads everything. */
+        final MailReader installed;
+        final MailReader next;
+        /** The message type is another one, so no message of N is a message of N+1. */
+        final boolean otherMessageType;
 
-        PendingUpgrade(ActorUpgrade<M> plan) {
+        PendingUpgrade(ActorUpgrade<M> plan, MailReader installed, MailReader next, boolean otherMessageType) {
             this.plan = plan;
+            this.installed = installed;
+            this.next = next;
+            this.otherMessageType = otherMessageType;
+            this.surveyed = !comparesMail();
+        }
+
+        /** Whether generation N+1 may be unable to read a message. */
+        boolean comparesMail() {
+            return !plan.handsOverMail && MailGate.of(next) != null;
+        }
+
+        boolean nextReadsQueued(Object message) {
+            return !otherMessageType && (next == null || next.reads(message));
+        }
+
+        /** Guarded by the cell's lifecycleLock: generation N still handles the mail only it can read. */
+        boolean takesOldMail() {
+            return surveyed && oldMail > 0 && !cancelIssued;
+        }
+
+        /** Guarded by the cell's lifecycleLock: what is queued now is for generation N+1. */
+        boolean oldMailFinished() {
+            return surveyed && (oldMail == 0 || cancelIssued);
         }
 
         void settle(ActorUpgrade.Outcome outcome, long installedGeneration, boolean migrated, String failureType) {
@@ -11076,12 +11193,19 @@ public final class ActorRuntime implements AutoCloseable {
         List<OresMutex.Shared<?>> sharedMutexReservations = List.of();
         boolean admitted = false;
         try {
+          while (!admitted) {
+            MailGate gate = cell.checkMail(prepared);
             synchronized (runtimeLifecycleLock) {
                 if (closed.get()) throw new IllegalStateException("actor runtime is closed");
                 if (cell.kind == ActorKind.SHARED) {
                     sharedMutexReservations = reserveSharedMutexBindings(prepared);
                 }
                 synchronized (cell.lifecycleLock) {
+                    if (cell.mailGate != gate) { // an upgrade began or ended meanwhile
+                        abortSharedMutexBindings(sharedMutexReservations);
+                        sharedMutexReservations = List.of();
+                        continue;
+                    }
                     // Revalidate under the publication lock. A host may have
                     // claimed the actor while message transport was freezing
                     // its graph. Such a racing raw send must not publish.
@@ -11119,6 +11243,7 @@ public final class ActorRuntime implements AutoCloseable {
                     commitSharedMutexBindings(sharedMutexReservations);
                 }
             }
+          }
         } finally {
             if (!admitted) {
                 abortSharedMutexBindings(sharedMutexReservations);
@@ -11375,14 +11500,21 @@ public final class ActorRuntime implements AutoCloseable {
             List<OresMutex.Shared<?>> sharedMutexReservations = List.of();
             boolean admitted = false;
             try {
+              while (!admitted) {
+                MailGate gate = cell.checkMail(prepared);
                 synchronized (runtimeLifecycleLock) {
                     if (closed.get()) {
                         throw new IllegalStateException("actor runtime is closed");
                     }
-                    if (cell.kind == ActorKind.SHARED) {
+                        if (cell.kind == ActorKind.SHARED) {
                         sharedMutexReservations = reserveSharedMutexBindings(prepared);
                     }
                     synchronized (cell.lifecycleLock) {
+                        if (cell.mailGate != gate) { // an upgrade began or ended meanwhile
+                            abortSharedMutexBindings(sharedMutexReservations);
+                            sharedMutexReservations = List.of();
+                            continue;
+                        }
                         // Async producers may have waited before the physical
                         // actor was enrolled; never bypass the new route.
                         cell.hotRouteIngress.require(routePermit);
@@ -11415,6 +11547,7 @@ public final class ActorRuntime implements AutoCloseable {
                         commitSharedMutexBindings(sharedMutexReservations);
                     }
                 }
+              }
                 cell.schedule();
                 sendLoan.close();
                 result.completeFromRuntime(null);
@@ -13562,6 +13695,10 @@ public final class ActorRuntime implements AutoCloseable {
         /** Guarded by lifecycleLock: a committed upgrade still filtering mail queued under N. */
         private PendingUpgrade<M> filteringUpgrade;
         private long upgradeFilterRemaining;
+        /** How the installed code reads mail; null until an upgrade. Replaced under lifecycleLock. */
+        private volatile MailReader mailReader;
+        /** Null while every message is readable. Replaced under lifecycleLock. */
+        private volatile MailGate mailGate;
         private final Set<ActorShardLease> shardLeases = ConcurrentHashMap.newKeySet();
         private final Set<ActorShardSnapshotLease> shardSnapshotLeases = ConcurrentHashMap.newKeySet();
         /** Guarded by lifecycleLock; private and shared shard bytes both counted. */
@@ -13733,6 +13870,9 @@ public final class ActorRuntime implements AutoCloseable {
             this.codeExecutor = codeExecutor;
             this.codeActorType = codeActorType;
             this.directorSourceSlot = directorSourceSlot;
+            // A restart runs the code of the last committed upgrade, which reads only its own mail.
+            this.mailReader = directorSourceSlot == null ? null : directorSourceSlot.mailReader();
+            this.mailGate = MailGate.of(mailReader);
             this.parent = parent;
             // USER mail and runtime continuations are physically distinct
             // channels. Do not inflate the USER channel with CONTROL headroom.
@@ -13817,7 +13957,8 @@ public final class ActorRuntime implements AutoCloseable {
             if (policy.adversarial()) {
                 throw new SecurityException("adversarial actors cannot be hot-upgraded");
             }
-            PendingUpgrade<M> pending = new PendingUpgrade<>(plan);
+            MailReader reader = mailReader;
+            PendingUpgrade<M> pending = pendingUpgrade(plan, current, reader);
             synchronized (lifecycleLock) {
                 if (stopped.get() || finalized) throw terminated(ref);
                 if (sourcePipe != null)
@@ -13825,7 +13966,12 @@ public final class ActorRuntime implements AutoCloseable {
                 if (pendingUpgrade != null || runningUpgrade != null || filteringUpgrade != null) {
                     throw new IllegalStateException("actor " + ref.id() + " already has an upgrade in progress");
                 }
+                if (codeExecutor != current || mailReader != reader) {
+                    throw new IllegalStateException("actor " + ref.id() + " was upgraded meanwhile");
+                }
                 pendingUpgrade = pending;
+                // From here on only mail that both generations read is admitted, so old mail is finite.
+                if (pending.comparesMail()) mailGate = new MailGate(mailReader, pending);
             }
             pending.deadline = ActorUpgrade.TIMERS.schedule(() -> expireUpgrade(pending),
                     plan.drainDeadline.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS);
@@ -13833,9 +13979,79 @@ public final class ActorRuntime implements AutoCloseable {
             return pending.result;
         }
 
+        /** Compares how the installed code and the plan's code read mail. */
+        private PendingUpgrade<M> pendingUpgrade(ActorUpgrade<M> plan, ActorCodeExecutor current, MailReader reader) {
+            @SuppressWarnings("unchecked")
+            Predicate<Object> admits = (Predicate<Object>) plan.admitsQueued;
+            if (current == null) {
+                return new PendingUpgrade<>(plan, reader, admits == ActorUpgrade.ADMITS_ALL ? null
+                        : new MailReader(null, null, false, admits), false);
+            }
+            ActorCodeExecutor candidate = plan.sourceCandidate;
+            boolean changed = !current.upgradeIdentity(codeActorType).messageAbiSha256()
+                    .equals(candidate.upgradeIdentity(codeActorType).messageAbiSha256());
+            // Strict stays strict: senders of the oldest version may still be running.
+            MailReader next = new MailReader(candidate, codeActorType,
+                    changed || reader != null && reader.strict(), admits);
+            MailReader installed = !changed ? reader : new MailReader(current, codeActorType, true,
+                    reader == null ? ActorUpgrade.ADMITS_ALL : reader.admits());
+            return new PendingUpgrade<>(plan, installed, next, changed
+                    && !current.messageContract(codeActorType).equals(candidate.messageContract(codeActorType)));
+        }
+
         /**
-         * Deadline: generation N did not drain in time. ROLL_BACK keeps N
-         * installed. CANCEL first cancels N's owned Futures and allows one more
+         * Refuses a message that the installed code or a pending upgrade's code
+         * cannot read. Runs the check outside every lock: the caller publishes
+         * only if {@link #mailGate} is still the returned gate.
+         */
+        private MailGate checkMail(Object message) {
+            MailGate gate = mailGate;
+            if (gate != null) gate.admit(ref.id(), message);
+            return gate;
+        }
+
+        /**
+         * On this actor's turn: finds the last queued message that only
+         * generation N can read. N handles the queue up to there (rule 19).
+         */
+        private void surveyOldMail(PendingUpgrade<M> pending, List<MessageEnvelope> queued) {
+            int old = queued.size();
+            try {
+                while (old > 0 && pending.nextReadsQueued(queued.get(old - 1).value())) old--;
+            } catch (VirtualMachineError | ThreadDeath fatal) {
+                throw fatal;
+            } catch (Throwable failure) {
+                synchronized (lifecycleLock) {
+                    if (pendingUpgrade != pending) return; // expired or aborted
+                    pendingUpgrade = null;
+                    mailGate = MailGate.of(mailReader);
+                }
+                if (pending.deadline != null) pending.deadline.cancel(false);
+                pending.settle(ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
+                        failure.getClass().getName());
+                return;
+            }
+            synchronized (lifecycleLock) {
+                pending.oldMail = old;
+                pending.surveyed = true;
+            }
+        }
+
+        /** Caller holds lifecycleLock and has installed generation N+1. True if no queued mail is left to judge. */
+        private boolean installMailReaderLocked(PendingUpgrade<M> pending) {
+            mailReader = pending.next;
+            mailGate = MailGate.of(mailReader);
+            // Old mail is left only when CANCEL cut it short; it is then counted and reported.
+            upgradeFilterRemaining = pending.plan.handsOverMail ? mailbox.size() : pending.oldMail;
+            boolean settled = upgradeFilterRemaining == 0;
+            filteringUpgrade = settled ? null : pending;
+            return settled;
+        }
+
+        /**
+         * Deadline: generation N did not finish its old mail and drain in time.
+         * ROLL_BACK keeps N installed, with all its mail. CANCEL gives up the
+         * old mail that is left, cancels N's owned Futures and allows one more
          * deadline for their continuations to finish on N, then rolls back.
          */
         private void expireUpgrade(PendingUpgrade<M> pending) {
@@ -13848,6 +14064,7 @@ public final class ActorRuntime implements AutoCloseable {
                     toCancel = new ArrayList<>(pendingOperations);
                 } else {
                     pendingUpgrade = null;
+                    mailGate = MailGate.of(mailReader);
                 }
             }
             if (toCancel != null) {
@@ -13879,7 +14096,9 @@ public final class ActorRuntime implements AutoCloseable {
             }
             SourceUpgradeIdentity installed = current.upgradeIdentity(codeActorType);
             SourceUpgradeIdentity next = candidate.upgradeIdentity(codeActorType);
-            String mismatch = installed.incompatibilityWith(next);
+            String mismatch = installed.incompatibilityWith(next,
+                    current.messageContract(codeActorType).isPresent()
+                            && candidate.messageContract(codeActorType).isPresent());
             if (mismatch != null) {
                 throw new IllegalArgumentException(
                         "source upgrade of " + codeActorType + " changes its " + mismatch);
@@ -13947,6 +14166,7 @@ public final class ActorRuntime implements AutoCloseable {
                 synchronized (lifecycleLock) {
                     terminated = stopped.get() || finalized;
                     runningUpgrade = null;
+                    mailGate = MailGate.of(mailReader);
                 }
                 pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
                         : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
@@ -13965,17 +14185,11 @@ public final class ActorRuntime implements AutoCloseable {
                     codeActorState = restored;
                     codeGeneration++;
                     if (directorSourceSlot != null) {
-                        directorSourceSlot.commit(ref.generation(), candidate);
-                    }
-                    long queued;
-                    synchronized (mailboxAccountingLock) {
-                        queued = queuedUserMessages;
+                        directorSourceSlot.commit(ref.generation(), candidate, pending.next);
                     }
                     pending.heapMigrated = false;
                     pending.generation = codeGeneration;
-                    upgradeFilterRemaining = queued;
-                    settleNow = queued == 0;
-                    filteringUpgrade = settleNow ? null : pending;
+                    settleNow = installMailReaderLocked(pending);
                 }
                 runningUpgrade = null;
             }
@@ -14031,6 +14245,7 @@ public final class ActorRuntime implements AutoCloseable {
                 synchronized (lifecycleLock) {
                     terminated = stopped.get() || finalized;
                     runningUpgrade = null;
+                    mailGate = MailGate.of(mailReader);
                 }
                 pending.settle(terminated ? ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
                         : ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, codeGeneration, false,
@@ -14051,15 +14266,9 @@ public final class ActorRuntime implements AutoCloseable {
                     heap = fresh;
                 }
                 codeGeneration++;
-                long queued;
-                synchronized (mailboxAccountingLock) {
-                    queued = queuedUserMessages;
-                }
                 pending.heapMigrated = fresh != null;
                 pending.generation = codeGeneration;
-                upgradeFilterRemaining = queued;
-                settleNow = queued == 0;
-                filteringUpgrade = settleNow ? null : pending;
+                settleNow = installMailReaderLocked(pending);
                 }
                 runningUpgrade = null;
             }
@@ -14074,17 +14283,22 @@ public final class ActorRuntime implements AutoCloseable {
             schedule();
         }
 
-        /** Mail queued under generation N reaches N+1 only if the plan admits it. */
-        private boolean rejectedByUpgrade(ActorInboxMail<M> mail) {
+        /** Mail handed over, or old mail that CANCEL left: it goes to the plan's sink, never to N+1. */
+        private boolean rejectedByUpgrade(ActorInboxMail<M> mail, boolean unreadable) {
             PendingUpgrade<M> filtering;
             boolean last;
             synchronized (lifecycleLock) {
                 filtering = filteringUpgrade;
-                if (filtering == null) return false;
+                if (filtering == null) {
+                    // Only a restart can get here: it took over old mail that CANCEL had left.
+                    if (unreadable) ref.abandonedMail.incrementAndGet();
+                    return unreadable;
+                }
                 last = --upgradeFilterRemaining == 0;
                 if (last) filteringUpgrade = null;
             }
-            boolean rejected = !filtering.plan.admitsQueued.test(mail.value());
+            boolean rejected = filtering.plan.handsOverMail || unreadable
+                    || !filtering.nextReadsQueued(mail.value());
             if (rejected) {
                 filtering.rejected++;
                 filtering.plan.onRejected.accept(mail);
@@ -14486,12 +14700,21 @@ public final class ActorRuntime implements AutoCloseable {
                             || (!sourceReceiveSuspended
                                 && (childControl.hasPending() || directorRetirementPending))
                             || userMailRunnableLocked()
-                            || (pendingUpgrade != null && generationDrainedLocked())));
+                            || (pendingUpgrade != null && (!pendingUpgrade.surveyed || upgradeReadyLocked()))));
         }
 
-        /** A pending upgrade freezes user mail, so queued mail is not work until it settles. */
+        /** Generation N has handled its old mail and has nothing else in flight. */
+        private boolean upgradeReadyLocked() {
+            return pendingUpgrade != null && pendingUpgrade.oldMailFinished() && generationDrainedLocked();
+        }
+
+        /** A pending upgrade lets generation N take only its old mail; the rest waits until it settles. */
+        private boolean takesUserMailLocked() {
+            return sourceDataAdmissibleLocked() && (pendingUpgrade == null || pendingUpgrade.takesOldMail());
+        }
+
         private boolean userMailRunnableLocked() {
-            return sourceDataAdmissibleLocked() && pendingUpgrade == null && !mailbox.isEmpty();
+            return takesUserMailLocked() && !mailbox.isEmpty();
         }
 
         private void mintTerminalNoticeIfAbsent() {
@@ -15700,6 +15923,8 @@ public final class ActorRuntime implements AutoCloseable {
                     ActorFailureNotice controlNotice = null;
                     boolean checkRetirements = false;
                     PendingUpgrade<M> upgradeToRun = null;
+                    PendingUpgrade<M> upgradeToSurvey = null;
+                    List<MessageEnvelope> queuedMail = null;
                     synchronized (lifecycleLock) {
                         // Stop closes user mail and freezes CONTROL admission
                         // under this same actor lifecycle lock.
@@ -15738,17 +15963,21 @@ public final class ActorRuntime implements AutoCloseable {
                                     checkRetirements = true;
                                 }
                             }
-                            if (controlNotice == null && !checkRetirements) {
+                            if (controlNotice == null && !checkRetirements
+                                    && pendingUpgrade != null && !pendingUpgrade.surveyed) {
+                                // Only this turn takes mail, so the head of the queue stays put.
+                                upgradeToSurvey = pendingUpgrade;
+                                queuedMail = mailbox.snapshot();
+                            } else if (controlNotice == null && !checkRetirements) {
                                 envelope = continuationMailbox.tryRead().orElse(null);
-                                // A pending hot upgrade freezes admission of new user mail
-                                // (spec ch. 27 rule 10); generation N keeps draining.
-                                if (envelope == null && sourceDataAdmissibleLocked()
-                                        && pendingUpgrade == null) {
+                                // Generation N takes the old mail, then a pending hot upgrade freezes
+                                // admission (spec ch. 27 rule 10); generation N keeps draining.
+                                if (envelope == null && takesUserMailLocked()) {
                                     envelope = mailbox.tryRead().orElse(null);
                                     mailInHand = envelope != null;
+                                    if (mailInHand && pendingUpgrade != null) pendingUpgrade.oldMail--;
                                 }
-                                if (envelope == null && pendingUpgrade != null
-                                        && generationDrainedLocked()) {
+                                if (envelope == null && upgradeReadyLocked()) {
                                     upgradeToRun = pendingUpgrade;
                                     runningUpgrade = upgradeToRun;
                                     pendingUpgrade = null;
@@ -15769,6 +15998,12 @@ public final class ActorRuntime implements AutoCloseable {
                         if (behavior instanceof SupervisorStrategy.Supervisor<M> director) {
                             director.resumeRestarts(context, childControl::hasPending);
                         }
+                        processed++;
+                        continue;
+                    }
+
+                    if (upgradeToSurvey != null) {
+                        surveyOldMail(upgradeToSurvey, queuedMail);
                         processed++;
                         continue;
                     }
@@ -15874,11 +16109,15 @@ public final class ActorRuntime implements AutoCloseable {
                             if (topologyReceipt != null) JavaPoolReceipt.actorSegment(true);
                             activeEnvelope.continuation().run();
                         } else {
+                            MailReader reader = mailReader;
+                            Object readable = reader == null
+                                    ? activeEnvelope.value() : reader.read(activeEnvelope.value());
+                            boolean unreadable = readable == ActorCodeExecutor.UNREADABLE;
                             ActorInboxMail<M> mail = new ActorInboxMail<>(
                                     ref.id(),
                                     Optional.ofNullable(activeEnvelope.sender()),
                                     activeEnvelope.sequence(),
-                                    (M) activeEnvelope.value(), activeEnvelope.sourceReply());
+                                    (M) (unreadable ? activeEnvelope.value() : readable), activeEnvelope.sourceReply());
                             try {
                                 synchronized (lifecycleLock) {
                                     // STOP may have won since the gate above. It has then fenced
@@ -15940,10 +16179,9 @@ public final class ActorRuntime implements AutoCloseable {
                             boolean actorTurnFailed = false;
                             try {
                                 if (codeExecutor != null) {
-                                    // Mail queued under generation N reaches a
-                                    // restored N+1 only if the upgrade admits it;
-                                    // rejected mail goes to the plan's sink.
-                                    if (!rejectedByUpgrade(mail)) {
+                                    // Old mail that CANCEL cut short, or mail
+                                    // handed over, never reaches this code.
+                                    if (!rejectedByUpgrade(mail, unreadable)) {
                                         if (codeActorState == null
                                                 || !codeActorState.ownerActorId().equals(ref.id())) {
                                             throw new SecurityException(
@@ -15961,7 +16199,7 @@ public final class ActorRuntime implements AutoCloseable {
                                                 sourceMail,
                                                 sourceContext);
                                     }
-                                } else if (!rejectedByUpgrade(mail)) {
+                                } else if (!rejectedByUpgrade(mail, unreadable)) {
                                     behavior.onMessage(mail.value(), context);
                                 }
                             } catch (Throwable failure) {
@@ -16246,6 +16484,7 @@ public final class ActorRuntime implements AutoCloseable {
         private void settleUnstartedMail(List<MessageEnvelope> unstarted, int unanswered) {
             synchronized (lifecycleLock) {
                 if (instance != null) {
+                    instance.successorGate = directorSourceSlot == null ? null : MailGate.of(mailReader);
                     instance.detach(ref, unstarted, unanswered, mailInHand, instanceMayContinue);
                     return;
                 }

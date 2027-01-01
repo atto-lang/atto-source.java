@@ -685,6 +685,12 @@ public final class ChannelRuntime {
             return size() == 0;
         }
 
+        /** What is queued in an actor's mailbox now, oldest first. Takes nothing. */
+        List<T> snapshot() {
+            if (!runtimePrivateMailbox) throw new IllegalStateException("only an actor mailbox can be inspected");
+            synchronized (runtimeMailboxLock) { return List.copyOf(buffer); }
+        }
+
         public boolean isClosed() {
             if (runtimePrivateMailbox) {
                 synchronized (runtimeMailboxLock) { return closed; }

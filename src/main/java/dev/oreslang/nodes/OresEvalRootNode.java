@@ -1054,6 +1054,120 @@ public final class OresEvalRootNode extends RootNode {
             return receive != null && oresTypeMatches(message, messageType(receive));
         }
 
+        @Override
+        public Object readMessage(String actorTypeName, Object message) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
+            // A unary HTTP actor's mail is a transport receipt, not a value of its message type.
+            if (receive == null || klass.actorConcurrency().unaryHttp()) return message;
+            return readAs(message, messageType(receive));
+        }
+
+        @Override
+        public java.util.Optional<String> messageContract(String actorTypeName) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
+            if (receive == null || klass.actorConcurrency().unaryHttp()) return java.util.Optional.empty();
+            Ast.TypeRef type = messageType(receive);
+            if (!comparableMail(type, new ArrayList<>())) return java.util.Optional.empty();
+            for (Ast.TypeAliasDecl alias; (alias = mailAlias(type)) != null; ) type = alias.target();
+            return java.util.Optional.of(nominalEnums.enums().containsKey(type.name())
+                    ? "enum " + type.name() : canonicalUpgradeType(type));
+        }
+
+        /** Scalars whose values {@link #oresTypeMatches} recognizes. */
+        private static final java.util.Set<String> SCALAR_MAIL = java.util.Set.of(
+                "int", "i8", "i16", "i32", "i64", "uint", "u8", "u16", "u32", "u64",
+                "float", "f32", "f64", "bool", "Bool", "string", "String");
+
+        private Ast.TypeAliasDecl mailAlias(Ast.TypeRef type) {
+            Ast.TypeAliasDecl alias = nominalEnums.enums().containsKey(type.name()) ? null : findTypeAlias(type.name());
+            return alias != null && alias.genericParameters().isEmpty() ? alias : null;
+        }
+
+        /** Whether {@link #readAs} decides every value of this type exactly. */
+        private boolean comparableMail(Ast.TypeRef type, List<Object> open) {
+            if (type == null) return false;
+            if (SCALAR_MAIL.contains(type.name())) return type.arguments().isEmpty();
+            if (type.name().equals("ActorRef")) return true;
+            if (type.isRecordType()) {
+                return type.recordMembers().values().stream().allMatch(member -> comparableMail(member, open));
+            }
+            if (type.isTupleType() || isListMail(type)) {
+                return type.arguments().stream().allMatch(element -> comparableMail(element, open));
+            }
+            NominalEnumRegistry.EnumType union = nominalEnums.enums().get(type.name());
+            Ast.TypeAliasDecl alias = mailAlias(type);
+            if (union == null && alias == null) return false;
+            Object declaration = union != null ? union : alias;
+            if (open.contains(declaration)) return true; // decided further out
+            open.add(declaration);
+            return union == null ? comparableMail(alias.target(), open) : union.cases().stream()
+                    .allMatch(each -> each.payload() == null || comparableMail(each.payload(), open));
+        }
+
+        private static boolean isListMail(Ast.TypeRef type) {
+            return (type.name().equals("List") || type.name().equals("Array")) && type.arguments().size() == 1;
+        }
+
+        /**
+         * A value from any version's code as this unit's {@code type}, or
+         * UNREADABLE. An enum value belongs to the unit that made it, so one of
+         * another unit becomes this unit's variant of the same name and payload,
+         * at this unit's position.
+         */
+        private Object readAs(Object value, Ast.TypeRef type) {
+            NominalEnumRegistry.EnumType union = nominalEnums.enums().get(type.name());
+            if (union != null) return value instanceof NominalEnumValue variant ? readVariant(variant, union) : UNREADABLE;
+            Ast.TypeAliasDecl alias = mailAlias(type);
+            if (alias != null) return readAs(value, alias.target());
+            if (type.isRecordType() && value instanceof Map<?, ?> fields) {
+                Map<Object, Object> changed = null;
+                for (Map.Entry<String, Ast.TypeRef> member : type.recordMembers().entrySet()) {
+                    Object field = fields.get(member.getKey());
+                    Object read = field == null ? UNREADABLE : readAs(field, member.getValue());
+                    if (read == UNREADABLE) return UNREADABLE;
+                    if (read == field) continue;
+                    if (changed == null) changed = new LinkedHashMap<>(fields);
+                    changed.put(member.getKey(), read);
+                }
+                return changed == null ? value : java.util.Collections.unmodifiableMap(changed);
+            }
+            if ((type.isTupleType() || isListMail(type)) && value instanceof List<?> items) {
+                if (type.isTupleType() && items.size() != type.arguments().size()) return UNREADABLE;
+                List<Object> read = new ArrayList<>(items.size());
+                boolean changed = false;
+                for (Object item : items) {
+                    Object element = readAs(item, type.arguments().get(type.isTupleType() ? read.size() : 0));
+                    if (element == UNREADABLE) return UNREADABLE;
+                    changed |= element != item;
+                    read.add(element);
+                }
+                return changed ? List.copyOf(read) : value;
+            }
+            if (type.name().equals("ActorRef")) return value instanceof ActorRuntime.ActorRef<?> ? value : UNREADABLE;
+            return oresTypeMatches(value, type) ? value : UNREADABLE;
+        }
+
+        private Object readVariant(NominalEnumValue sent, NominalEnumRegistry.EnumType union) {
+            NominalEnumRegistry.Case own = union.cases().stream()
+                    .filter(each -> each.name().equals(sent.variant())).findFirst().orElse(null);
+            if (own == null || !sent.enumName().equals(union.name())) return UNREADABLE;
+            if (!sent.ownerUnitId().equals(codeUnitId)) {
+                if (context == null || !(context.linkedCodeUnit(sent.ownerUnitId()) instanceof Evaluator sender)) {
+                    return UNREADABLE;
+                }
+                NominalEnumRegistry.Case theirs = sender.nominalEnums.caseOrNull(union.name() + "." + sent.variant());
+                if (theirs == null || !sender.canonicalUpgradeType(theirs.payload())
+                        .equals(canonicalUpgradeType(own.payload()))) return UNREADABLE;
+            }
+            if (own.payload() == null != (sent.payload() == null)) return UNREADABLE;
+            Object payload = own.payload() == null ? null : readAs(sent.payload(), own.payload());
+            if (payload == UNREADABLE) return UNREADABLE;
+            return sent.ownerUnitId().equals(codeUnitId) && payload == sent.payload() ? sent
+                    : new NominalEnumValue(codeUnitId, union.name(), own.name(), own.tag(), payload);
+        }
+
         /** The {@code P} of receive(ActorMail<P>). */
         private static Ast.TypeRef messageType(Ast.MethodDecl receive) {
             Ast.TypeRef mail = receive.parameters().getFirst().type();
