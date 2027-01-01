@@ -1,0 +1,7 @@
+define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let Array<int> a = [1]; let Array<int> b = [42]; if b[0] == 42 do set a <- b; fi b.add(1); return a[0];
+}

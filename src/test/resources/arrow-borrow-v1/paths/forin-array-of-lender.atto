@@ -1,0 +1,11 @@
+define class P as
+  pub let mut int v = 1;
+end
+define class Q as
+  pub let mut P p = new P();
+  pub let mut int v = 1;
+end
+pub fnc main(): int {
+  let mut n = 0;
+  let mut b = [1, 2]; let mut a = [3]; for x in b { set a <- b; b.add(a[0]); } return n;
+}

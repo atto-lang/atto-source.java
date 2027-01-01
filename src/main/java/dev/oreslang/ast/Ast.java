@@ -539,12 +539,17 @@ public final class Ast {
      * <p>{@code receives} is the modifier of a parameter that a caller may give a
      * value with {@code take!}, or null. It does not make the parameter an owner.
      */
+    /** @param defaultValue the constant a call may leave out, or null when the argument is required */
     public record Param(TypeRef type, String name, boolean structural, boolean mutable, boolean consuming,
-                        Receives receives) {
+                        Receives receives, Expr defaultValue) {
         public enum Receives {
             REBIND, MUT, REBIND_MUT;
             public boolean writes() { return this != REBIND; }
             public boolean rebinds() { return this != MUT; }
+        }
+        public Param(TypeRef type, String name, boolean structural, boolean mutable, boolean consuming,
+                     Receives receives) {
+            this(type, name, structural, mutable, consuming, receives, null);
         }
         public Param(TypeRef type, String name, boolean structural, boolean mutable, boolean consuming) {
             this(type, name, structural, mutable, consuming, null);
@@ -556,10 +561,13 @@ public final class Ast {
         }
         /** The same parameter with another type. */
         public Param withType(TypeRef other) {
-            return new Param(other, name, structural, mutable, consuming, receives);
+            return new Param(other, name, structural, mutable, consuming, receives, defaultValue);
         }
         public Param withReceives(Receives marker) {
-            return new Param(type, name, structural, mutable, consuming, marker);
+            return new Param(type, name, structural, mutable, consuming, marker, defaultValue);
+        }
+        public Param withDefault(Expr value) {
+            return new Param(type, name, structural, mutable, consuming, receives, value);
         }
     }
 

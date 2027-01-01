@@ -50,14 +50,15 @@ public final class AttoStrictI32NativeGuestBuild {
         System.out.println("CHECKED_GUEST_BYTECODE_SHA256=" + artifact.bytecodeSha256());
         System.out.println("CHECKED_GUEST_ASSURANCE=" + artifact.sourceReport().assurance());
 
-        // Neither unknown host I/O nor untyped legacy equality may bypass
-        // the strict frontend into an executable artifact.
+        // Neither unknown host I/O nor equality between different types may
+        // bypass the strict frontend into an executable artifact. `==` on two
+        // integers is legal since atto-spec decision 2026-12-31 (equality).
         rejectsWithoutArtifacts("ambient-stdio",
                 "pub fnc main(): i32 { stdio.println(42); return 42; }",
                 output.resolve("reject-io"));
-        rejectsWithoutArtifacts("legacy-equality",
-                "pub fnc main(): bool { return 7 == 7; }",
-                output.resolve("reject-legacy"));
+        rejectsWithoutArtifacts("mixed-type-equality",
+                "pub fnc main(): bool { return 7 == true; }",
+                output.resolve("reject-mixed"));
         System.out.println("STATIC_I32_NATIVE_GUEST_NEGATIVE_ADMISSION=2_FAIL_CLOSED");
     }
 }

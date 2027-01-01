@@ -1,0 +1,9 @@
+define class P as
+  pub let mut int v = 1;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let n = 0;
+  let mut a = new P(); let mut b = new P(); let mut c = new P();
+  set a <- b; if a.v == 1 do b.v = 5; fi return a.v;
+}

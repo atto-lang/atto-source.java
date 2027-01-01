@@ -133,7 +133,7 @@ final class ActorInstanceMailTest {
             letGo.countDown();
             await(() -> STARTED.size() == 22, "b's mail");
             assertEquals(numbered(0, 20), STARTED.stream().filter(m -> m.startsWith("m")).toList());
-            assertEquals(2, children.starts("b"));
+            await(() -> children.starts("b") == 2, "the start is counted after the mail is handed over");
             assertTrue(instance(children, "t").ended(), "a TEMPORARY sibling has no successor");
         }
     }

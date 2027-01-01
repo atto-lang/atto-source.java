@@ -15,13 +15,15 @@ import static org.junit.jupiter.api.Assertions.*;
  * A plain name after {@code <-} borrows (atto-spec
  * decisions/2026-12-31-arrow-borrows.md). {@code contract} holds the 43
  * programs of atto-platform-conformance contracts/arrow-borrow-v1.json;
- * {@code java} holds harder ones, including loans across branches, loops,
- * closures and defers, which this compiler refuses.
+ * {@code java} holds harder ones, and {@code paths} holds loans across
+ * branches, loops, jumps and errors. ArrowLoanPathsTest adds random ones.
  */
 final class ArrowBorrowV1Test {
     @TestFactory Stream<DynamicTest> contract() throws IOException { return programs("contract", 43); }
 
     @TestFactory Stream<DynamicTest> java() throws IOException { return programs("java", JAVA_PROGRAMS); }
+
+    @TestFactory Stream<DynamicTest> paths() throws IOException { return programs("paths", 100); }
 
     private static final int JAVA_PROGRAMS = 181;
 
@@ -41,6 +43,7 @@ final class ArrowBorrowV1Test {
             return;
         }
         OresCompiler.parseAndTypeCheck(source);
+        if (expected[1].equals("accepts")) return;
         try (Context context = Context.newBuilder("ores").allowAllAccess(false).build()) {
             assertEquals(Long.parseLong(expected[2]), context.eval("ores", source).asLong());
         }

@@ -677,7 +677,8 @@ final class ActorHotUpgradeTest {
         AtomicReference<Runnable> asTurnEnds = new AtomicReference<>();
         ActorRuntime.TurnExecutor turns = turn -> {
             turn.run();
-            Runnable hook = asTurnEnds.getAndSet(null);
+            // The actor is ready before its start turn has ended, so that turn can still come by here.
+            Runnable hook = seen.isEmpty() ? null : asTurnEnds.getAndSet(null);
             if (hook != null) hook.run();
         };
         try (ActorRuntime runtime = new ActorRuntime(

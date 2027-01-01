@@ -6,7 +6,8 @@ import java.util.List;
 
 /** Named arguments of a call whose parameter names are known. Immutable compiler plans carry whole
  * source items; argument expressions are evaluated in lexical order before
- * ABI placement. No dynamic label lookup, spread or defaults. Labels never select an overload. */
+ * ABI placement. No dynamic label lookup or spread. DefaultArgumentsV1
+ * has already written out every argument that the source leaves out. Labels never select an overload. */
 public final class DirectNamedCallV1 {
     private DirectNamedCallV1() {}
     public static boolean hasNamed(Ast.CallExpr call) {
@@ -21,7 +22,7 @@ public final class DirectNamedCallV1 {
         return false;
     }
     public static IllegalArgumentException unsupported() {
-        return new IllegalArgumentException("NAMED_CALL_BINDING_UNSUPPORTED: named arguments need a function, method or constructor whose parameter names are known here, and every parameter must be given");
+        return new IllegalArgumentException("NAMED_CALL_BINDING_UNSUPPORTED: named arguments need a function, method or constructor whose parameter names are known here");
     }
     private static boolean copyType(Ast.TypeRef type, int depth) {
         if (depth > 32 || type == null || type.inferArguments() || type.isBorrow()) return false;
@@ -92,7 +93,10 @@ public final class DirectNamedCallV1 {
         return sourceArguments(call.arguments());
     }
     public static List<Ast.Expr> sourceArguments(List<Ast.Expr> arguments) {
-        return arguments.stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
+        return arguments.stream().map(DirectNamedCallV1::value).toList();
+    }
+    static Ast.Expr value(Ast.Expr argument) {
+        return argument instanceof Ast.NamedArgExpr named ? named.value() : argument;
     }
     public static List<Ast.Param> sourceParameters(Ast.FunctionDecl target, CheckedCallPlan plan) {
         return sourceParameters(target.parameters(), plan);

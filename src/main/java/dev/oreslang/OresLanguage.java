@@ -282,6 +282,6 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         }
         RootCallTarget evaluator = new OresEvalRootNode(this, program, codeUnitId, checkedI64, stdioProof)
                 .getCallTarget();
-        return new OresInteropRootNode(this, evaluator).getCallTarget();
+        return new OresInteropRootNode(this, evaluator, codeUnitId, source).getCallTarget();
     }
 }

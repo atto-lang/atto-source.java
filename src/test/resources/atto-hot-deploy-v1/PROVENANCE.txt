@@ -6,3 +6,7 @@ canary-vectors-v1.txt is from atto-common-source@1bf132100db3f1b8d0c84223b657109
 c2af076e34b40a5cd72bb3b2967d1f9c05bfd75716680c66f67325c77ca2eb94  canary-vectors-v1.txt
 receipt-vectors-v1.txt is from atto-common-source@d54fada86d88f87a55f9674d59690c8d59f125e7 (same directory):
 afe4c70984c3a55189258132a0a5ea996016edee1942b7b79fc9593ba2ee46d0  receipt-vectors-v1.txt
+upgrade-wait-vectors-v1.txt is from atto-common-source@d5782b1f41ada87e7d3954aef75ca6e7fd9a2dc2 (same directory):
+be37e74aacc1933a6d7ea1220b8eb80a4594ebcfbdcc1a2bd56a0b16b4b99d78  upgrade-wait-vectors-v1.txt
+deploy_upgrade.atto is stdlib/core/deploy_upgrade.atto of the same commit:
+87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25  deploy_upgrade.atto

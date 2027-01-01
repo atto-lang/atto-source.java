@@ -1,0 +1,11 @@
+define class P as
+  pub let mut int v = 1;
+end
+define class Q as
+  pub let mut P p = new P();
+  pub let mut int v = 1;
+end
+pub fnc main(): int {
+  let mut n = 0;
+  let mut a = new Q(); let mut b = new Q(); let mut c = new Q(); set a <- b; match a.p over on P x -> { set a <- c; set b.p <- new P(); set n <- x.v; } end return n;
+}

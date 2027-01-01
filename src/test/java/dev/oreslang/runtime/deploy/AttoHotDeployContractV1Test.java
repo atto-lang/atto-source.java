@@ -49,7 +49,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(4, checked);
+        assertEquals(6, checked);
     }
 
     @Test

@@ -13,7 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Mandatory whole-source-graph proof for the linked typed request profile.
+/** Mandatory whole-source-graph proof for the linked typed request profile, and for each call of a
+ * function from another file while a loan is live: that function must not wait.
  * Every reachable ordinary callable is rechecked when any source body changes, including cached importers. */
 final class SourceRequestEffectVerifier {
     private final Map<String, IncrementalCompiler.CompiledUnit> units;
@@ -24,14 +25,32 @@ final class SourceRequestEffectVerifier {
         return visited.computeIfAbsent(unit, ignored -> Collections.newSetFromMap(new IdentityHashMap<>())).add(bodyOwner);
     }
 
+    /**
+     * What a body may contain and still be proven not to wait. Anything else is refused: a for loop over a
+     * channel or a generator, a resource block, or an operator that can also send or receive.
+     */
+    private static final Set<Class<?>> NO_WAIT_NODES = Set.of(
+            Ast.BindingStmt.class, Ast.ReturnStmt.class, Ast.ExprStmt.class, Ast.DeferStmt.class,
+            Ast.BlockStmt.class, Ast.BreakStmt.class, Ast.ContinueStmt.class, Ast.IfStmt.class,
+            Ast.MatchStmt.class, Ast.SwitchStmt.class, Ast.TryStmt.class, Ast.ForStmt.class,
+            Ast.DoWhileStmt.class, Ast.LoopStmt.class,
+            Ast.LiteralExpr.class, Ast.NameExpr.class, Ast.BinaryExpr.class, Ast.UnaryExpr.class,
+            Ast.AssignExpr.class, Ast.ConditionalExpr.class, Ast.MatchExpr.class, Ast.TypeTestExpr.class,
+            Ast.PatternTestExpr.class, Ast.CastExpr.class, Ast.NamedArgExpr.class, Ast.CallExpr.class,
+            Ast.RuntimeCallExpr.class, Ast.MemberExpr.class, Ast.IndexExpr.class, Ast.NewExpr.class,
+            Ast.TrapExpr.class, Ast.ListExpr.class, Ast.TupleExpr.class, Ast.ObjectExpr.class);
+    private final boolean provesNoWait;
+
     private SourceRequestEffectVerifier(Map<String, IncrementalCompiler.CompiledUnit> units,
-                                        Map<String, Map<String, String>> imports) {
+                                        Map<String, Map<String, String>> imports, boolean provesNoWait) {
         this.units = units;
         this.imports = imports;
+        this.provesNoWait = provesNoWait;
     }
 
     static void verify(Map<String, IncrementalCompiler.CompiledUnit> units, Map<String, Map<String, String>> imports) {
-        var proof = new SourceRequestEffectVerifier(units, imports);
+        verifyCallsUnderLoan(units, imports);
+        var proof = new SourceRequestEffectVerifier(units, imports, false);
         for (var unit : units.values()) {
             TypeChecker.RequestEffectFacts facts = unit.requestEffects();
             if (facts == null) continue;
@@ -40,6 +59,26 @@ final class SourceRequestEffectVerifier {
                 catch (IllegalArgumentException failure) {
                     throw new IllegalArgumentException("E_TYPED_REQUEST_EFFECT: " + unit.unitId() + " actor "
                             + actor.name() + ": " + failure.getMessage(), failure);
+                }
+            }
+        }
+    }
+
+    private static void verifyCallsUnderLoan(Map<String, IncrementalCompiler.CompiledUnit> units,
+                                             Map<String, Map<String, String>> imports) {
+        var proof = new SourceRequestEffectVerifier(units, imports, true);
+        for (var unit : units.values()) {
+            for (var call : unit.importedCallsUnderLoan()) {
+                try {
+                    Declaration target = proof.resolve(unit.unitId(), Parser.IMPORTS_NAMESPACE + "." + call.name(),
+                            Ast.FunctionDecl.class, call.arity());
+                    proof.function(target.unit(), (Ast.FunctionDecl) target.node());
+                } catch (IllegalArgumentException unproved) {
+                    List<Ast.ModuleDecl> modules = unit.program().modules();
+                    throw new SourceUnitDiagnosticException(unit.unitId(),
+                            modules.size() == 1 ? modules.getFirst().name() : "", unit.namespace(),
+                            new IllegalArgumentException(call.violation() + "; '" + call.name()
+                                    + "' is not proven to return without waiting: " + unproved.getMessage(), unproved));
                 }
             }
         }
@@ -83,6 +122,11 @@ final class SourceRequestEffectVerifier {
             checkCall(unit, guard);
             return;
         }
+        if (provesNoWait && (node instanceof Ast.Stmt || node instanceof Ast.Expr)
+                && (!NO_WAIT_NODES.contains(node.getClass())
+                        || node instanceof Ast.BlockStmt block && block.localStreamTerminal()
+                        || node instanceof Ast.BinaryExpr binary && Set.of("<<", ">>").contains(binary.operator())))
+            throw denied("unproved " + node.getClass().getSimpleName());
         if (node instanceof Ast.CallExpr call) checkCall(unit, call);
         if (node instanceof Ast.NewExpr created) checkCall(unit, created);
         if (node instanceof Ast.AwaitExpr || node instanceof Ast.TaskExpr || node instanceof Ast.ChannelOpExpr
@@ -113,6 +157,9 @@ final class SourceRequestEffectVerifier {
             throw denied(fact == null ? "missing checked effect for " + call : fact.detail());
         switch (fact.kind()) {
             case SAFE -> { }
+            case NO_WAIT -> {
+                if (!provesNoWait) throw denied("unproved member " + fact.detail());
+            }
             case FUNCTION -> {
                 Declaration resolved = resolve(unit, fact.symbol(), Ast.FunctionDecl.class, fact.arity());
                 function(resolved.unit(), (Ast.FunctionDecl) resolved.node());

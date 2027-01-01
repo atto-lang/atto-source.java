@@ -1057,6 +1057,11 @@ public final class OresEvalRootNode extends RootNode {
 
         // ---- In-place source actor hot upgrade (ActorUpgrade.source_checkpoint) ----
 
+        @Override
+        public boolean lacksStorage(String actorTypeName) {
+            return dev.oreslang.types.TypeChecker.isDurable(requireLocalActorClass(actorTypeName));
+        }
+
         /**
          * Code identity: this linked unit's program. The three compatibility
          * identities hash the same canonical strings as LLVM's
@@ -1655,7 +1660,11 @@ public final class OresEvalRootNode extends RootNode {
         private String classDefinition(Ast.ClassDecl klass, List<Object> open) {
             // A user class that extends List holds elements beside its fields.
             java.util.Set<String> parameters = java.util.Set.copyOf(klass.genericParameters());
-            return nested("class " + klass.name(), klass, open, () -> klass.parents().stream()
+            return nested("class " + klass.name(), klass, open, () -> klass.interfaces().stream()
+                    // A caller waits for the type of answer it was promised.
+                    .filter(each -> each.name().equals("UnaryRequest") && findInterface("UnaryRequest") == null)
+                    .map(each -> "answers " + canonicalUpgradeType(each.arguments().getFirst(), parameters, open) + ";")
+                    .collect(java.util.stream.Collectors.joining()) + klass.parents().stream()
                     .map(parent -> "is " + canonicalUpgradeType(parent, parameters, open) + ";")
                     .collect(java.util.stream.Collectors.joining()) + klass.fields().stream()
                     .map(field -> field.bindingKind() + (field.mutableReferent() ? " mut " : " ") + field.name()
@@ -2061,17 +2070,43 @@ public final class OresEvalRootNode extends RootNode {
                     || !(parts.get(0) instanceof String unit) || !(parts.get(1) instanceof String module)
                     || !(parts.get(2) instanceof String name))
                 throw new IllegalArgumentException("E_TYPED_REQUEST: invalid nominal request packet");
-            Ast.TypeRef expected = receive.parameters().getFirst().type().arguments().getFirst();
-            List<Ast.TypeRef> alternatives = expected.isUnion() ? expected.arguments() : List.of(expected);
-            for (Ast.TypeRef alternative : alternatives) {
+            ClassFacade nominal = requestClass(receive, unit, module, name);
+            if (nominal == null)
+                throw new IllegalArgumentException("E_TYPED_REQUEST: request not admitted by exact receiver layout");
+            RequestLayout layout = nominal.owner().requestRecordLayout(nominal, true, new LinkedHashSet<>());
+            return transformRequestData(layout, parts.get(3), false, new RequestWireBudget(), 0);
+        }
+
+        /**
+         * The class this receiver has for a request, or null. A caller may come
+         * from another version of the code: its class is the same one if the
+         * fields and the promised answer are.
+         */
+        private ClassFacade requestClass(Ast.MethodDecl receive, String unit, String module, String name) {
+            Ast.TypeRef expected = messageType(receive);
+            for (Ast.TypeRef alternative : expected.isUnion() ? expected.arguments() : List.of(expected)) {
+                if (findClass(alternative.name()) == null && importedConstructibleClass(alternative.name()) == null) continue;
                 ClassFacade nominal = requestNominal(alternative);
-                if (nominal.owner().codeUnitId.equals(unit) && nominal.klass().name().equals(name)
-                        && module.equals(nominal.owner().classModules.get(nominal.klass()))) {
-                    RequestLayout layout = nominal.owner().requestRecordLayout(nominal, true, new LinkedHashSet<>());
-                    return transformRequestData(layout, parts.get(3), false, new RequestWireBudget(), 0);
-                }
+                if (!nominal.klass().name().equals(name)
+                        || !module.equals(nominal.owner().classModules.get(nominal.klass()))) continue;
+                if (nominal.owner().codeUnitId.equals(unit)
+                        || context.linkedCodeUnit(unit) instanceof Evaluator caller && caller.findClass(name) != null
+                        && caller.requestDefinition(name).equals(nominal.owner().requestDefinition(name))) return nominal;
             }
-            throw new IllegalArgumentException("E_TYPED_REQUEST: request not admitted by exact receiver layout");
+            return null;
+        }
+
+        private String requestDefinition(String name) {
+            return enumDefinitions.computeIfAbsent("class " + name, key -> definition(name, new ArrayList<>()));
+        }
+
+        @Override
+        public boolean readsRequest(String actorTypeName, Object packet) {
+            Ast.MethodDecl receive = findMethod(
+                    requireLocalActorClass(actorTypeName), CallableSelector.instance("receive", 1));
+            return receive != null && packet instanceof List<?> parts && parts.size() == 4
+                    && parts.get(0) instanceof String unit && parts.get(1) instanceof String module
+                    && parts.get(2) instanceof String name && requestClass(receive, unit, module, name) != null;
         }
 
         @Override

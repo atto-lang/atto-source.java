@@ -32,7 +32,9 @@ jobs:
           git diff --cached --exit-code
           test "$(git ls-files 'src/test/resources/parity/step-demo-v1/*.ores' | wc -l)" -eq 13
           # Four actor-step fixtures + thirteen canonical demo fixtures.
-          test "$(git ls-files 'src/test/resources/parity/actor-*.ores' | wc -l)" -eq 4
+          for name in step-sequential step-parallel step-rejection coordinator-fork-join; do
+            git ls-files --error-unmatch "src/test/resources/parity/actor-$name.ores"
+          done
           test "$(git hash-object src/test/resources/parity/actor-coordinator-fork-join.ores)" = "6f089f24ca103f5cb4b074d4bc5540cd86ea5983"
           echo "NATIVE_GUEST_SOURCE_HEAD=$EXPECTED_SHA"
       - name: Set up GraalVM
