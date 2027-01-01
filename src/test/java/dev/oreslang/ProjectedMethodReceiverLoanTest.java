@@ -138,7 +138,7 @@ final class ProjectedMethodReceiverLoanTest {
     @Test void unknownReturnedLoanCannotMoveAnOwnedField() {
         var parsed = Parser.parse(TYPES + """
             fnc identity(borrow Holder holder):borrow Holder { return holder; }
-            fnc consumeItem(take! Item item):int { return item.value; }
+            fnc consumeItem(rebind Item item):int { return item.value; }
             fnc bad(borrow Holder holder):int { return consumeItem(take! identity(holder).item); }
             """);
         var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));

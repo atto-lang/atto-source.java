@@ -27,8 +27,9 @@ final class GuardedOwnedStateCallsGuestTest {
                   set self.count <- self.count + amount;
                   return self.count;
                 }
-                pub push(mut self)(take! Delta delta): Result<bool, String> {
-                  set self.count <- self.count + delta.value;
+                pub push(mut self)(rebind Delta delta): Result<bool, String> {
+                  val kept = take! delta;
+                  set self.count <- self.count + kept.value;
                   return Ok(true);
                 }
                 pub owned_snapshot(): Array<Delta> {
@@ -46,7 +47,7 @@ final class GuardedOwnedStateCallsGuestTest {
                   return take! result;
                 }
               end
-              pub fnc snapshot_of(borrow! CounterStore store): Array<int> {
+              pub fnc snapshot_of(CounterStore store): Array<int> {
                 return store.snapshot();
               }
             end
@@ -87,7 +88,7 @@ final class GuardedOwnedStateCallsGuestTest {
         Files.writeString(temp.resolve("batch.atto"), """
                 import module model from "./model.atto";
                 define pub module batch as
-                  pub fnc collect(borrow! model.CounterStore store): Array<model.Delta> {
+                  pub fnc collect(model.CounterStore store): Array<model.Delta> {
                     return store.owned_snapshot();
                   }
                 end
@@ -106,7 +107,7 @@ final class GuardedOwnedStateCallsGuestTest {
                 """);
         run(source);
         reject(PROVIDER, source.replace("val count = 21;", "val count = delta.value;"), "E_MOVED");
-        reject(PROVIDER, source.replace("take! delta", "borrow! delta"), "borrow");
+        reject(PROVIDER, source.replace("take! delta", "borrow! delta"), "take!");
     }
 
     private void run(String source) throws Exception {

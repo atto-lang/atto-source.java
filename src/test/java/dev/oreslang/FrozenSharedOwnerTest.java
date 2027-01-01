@@ -116,7 +116,7 @@ final class FrozenSharedOwnerTest {
             fnc twice(Shared<Witness> owner): int { return read(owner) + read(borrow! owner); }
             fnc same(Shared<Witness> left, Shared<Witness> right): bool { return left is right; }
             fnc retain(Shared<Witness> owner): Shared<Witness> { return share! owner; }
-            fnc store(take! Shared<Witness> owner): Holder { return new Holder(take! owner); }
+            fnc store(rebind Shared<Witness> owner): Holder { return new Holder(take! owner); }
             define class Token as
               val Shared<Witness> witness;
               pub matches_owner(Shared<Witness> expected): bool { return self.witness is expected; }

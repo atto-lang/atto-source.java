@@ -1,0 +1,30 @@
+// A saved actor whose state shows every message that it handled, in order.
+// The checks derive the other versions from this one by replacing text.
+define actor Ledger as
+  state {
+    let String log = "";
+    let int count = 0;
+    let bool odd = false;
+  }
+
+  on_start(): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.log <- s.log + "start,"; });
+  }
+
+  susp receive(ActorMail<String> mail): void using state.read, state.write {
+    val text = mail.value;
+    self.handle_state(critical-write |s| -> {
+      set s.log <- s.log + text + ",";
+      set s.count <- s.count + 1;
+      set s.odd <- not s.odd;
+    });
+    self.send(self.handle_state(critical-read |s| -> s.log));
+    if text eq "wait" do await process.sleep_async(20); fi
+    if text eq "long" do await process.sleep_async(60000); fi
+    if text eq "panic" do panic! new Error("asked to fail"); fi
+    self.send(self.handle_state(critical-read |s| -> s.count));
+    self.send(self.handle_state(critical-read |s| -> s.odd));
+  }
+end
+
+pub fnc main(): int { return 0; }

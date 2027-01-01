@@ -15,19 +15,21 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
-/** {@code TenantVmCApi.h}, version 4. */
+/** {@code TenantVmCApi.h}, version 10. */
 final class TenantVmCore {
-    private static final int REQUIRED_API_VERSION = 4;
-    private static final long LIMITS_BYTES = 64, USAGE_BYTES = 80; // OresVmCLimits, OresVmCUsage
+    private static final int REQUIRED_API_VERSION = 11;
+    private static final long LIMITS_BYTES = 64, USAGE_BYTES = 80, UPGRADE_BYTES = 32; // OresVmCLimits, OresVmCUsage, AttoVmCUpgrade
     private static TenantVmCore current;
 
     private final Path path;
     private final SymbolLookup library;
-    private final MethodHandle version, hostNew, guestLoad, openGuest, spawn, call, stopActor, beginShutdown, kill, waitClosed;
+    private final MethodHandle version, hostNew, coreScheduling, predictorFlush, guestLoad, openGuest, spawn, call, stopActor, beginShutdown, kill, waitClosed;
     private final MethodHandle hostFree, guestFree, vmFree, actorFree;
     private final MethodHandle queueNew, queueFree, queueClose, queueTake, start, turnEndFree;
-    private final MethodHandle defaultLimits, usage;
-    private final MethodHandle typesRead, typesFree, toFrame, fromFrame;
+    private final MethodHandle defaultLimits, usage, upgrade;
+    private final MethodHandle typesRead, typesFree, toFrame, toFrameWith, fromFrame;
+    private final MethodHandle waitIdle, filesNew, filesFree, filesOpen, httpHasTls, httpNew, httpFree, httpOpen;
+    private final MethodHandle deployNew, deployFree, deployOffer, deployOpen, deployPoll, deployStarted;
 
     /** One process has one core, because the core owns the process's fault handlers. */
     static synchronized TenantVmCore use(Path path) {
@@ -50,7 +52,9 @@ final class TenantVmCore {
         }
         if (found < REQUIRED_API_VERSION)
             throw new UnsupportedOperationException("libtenantvm has API version " + found + ", and " + REQUIRED_API_VERSION + " is needed");
-        hostNew = bind("host_new", FunctionDescriptor.of(ADDRESS, JAVA_INT, JAVA_INT));
+        hostNew = link("atto_vm_c_host_new", FunctionDescriptor.of(ADDRESS, ADDRESS));
+        coreScheduling = link("atto_vm_c_core_scheduling", FunctionDescriptor.of(JAVA_INT, ADDRESS));
+        predictorFlush = link("atto_vm_c_predictor_flush", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         guestLoad = bind("guest_load", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
         openGuest = bind("open_guest_limited", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         defaultLimits = bind("default_limits", FunctionDescriptor.ofVoid(ADDRESS));
@@ -74,12 +78,33 @@ final class TenantVmCore {
         typesRead = bind("types_read", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS));
         typesFree = bind("types_free", FunctionDescriptor.ofVoid(ADDRESS));
         toFrame = bind("to_frame", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS));
+        toFrameWith = bind("to_frame_with", FunctionDescriptor.of(
+                JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_LONG, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS));
         fromFrame = bind("from_frame", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG, ADDRESS, JAVA_LONG, ADDRESS));
+        waitIdle = bind("wait_idle", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+        filesNew = bind("files_new", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT));
+        filesFree = bind("files_free", FunctionDescriptor.ofVoid(ADDRESS));
+        FunctionDescriptor open = FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT);
+        filesOpen = bind("files_open", open);
+        httpHasTls = bind("http_has_tls", FunctionDescriptor.of(JAVA_INT));
+        httpNew = bind("http_new", FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+        httpFree = bind("http_free", FunctionDescriptor.ofVoid(ADDRESS));
+        httpOpen = bind("http_open", open);
+        upgrade = link("atto_vm_c_upgrade", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
+        deployNew = link("atto_vm_c_deploy_new", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+        deployFree = link("atto_vm_c_deploy_free", FunctionDescriptor.ofVoid(ADDRESS));
+        deployOffer = link("atto_vm_c_deploy_offer", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+        deployOpen = link("atto_vm_c_deploy_open", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        deployPoll = link("atto_vm_c_deploy_poll", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+        deployStarted = link("atto_vm_c_deploy_started", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     }
 
     private MethodHandle bind(String name, FunctionDescriptor type) {
-        MemorySegment symbol = library.find("ores_vm_c_" + name)
-                .orElseThrow(() -> new UnsatisfiedLinkError(path + " has no ores_vm_c_" + name));
+        return link("ores_vm_c_" + name, type);
+    }
+
+    private MethodHandle link(String name, FunctionDescriptor type) {
+        MemorySegment symbol = library.find(name).orElseThrow(() -> new UnsatisfiedLinkError(path + " has no " + name));
         return Linker.nativeLinker().downcallHandle(symbol, type);
     }
 
@@ -147,9 +172,30 @@ final class TenantVmCore {
     }
 
     /** Each of the functions below that makes an object returns null if the core refused. */
-    Handle hostNew(int carriers, int maxTenants) {
+    Handle hostNew(int carriers, int maxTenants, CoreScheduling scheduling, PredictorFlush flush) {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment options = arena.allocate(JAVA_INT, 8); // AttoVmCHostOptions. The rest stays 0.
+            options.setAtIndex(JAVA_INT, 0, carriers);
+            options.setAtIndex(JAVA_INT, 1, maxTenants);
+            options.setAtIndex(JAVA_INT, 2, scheduling.ordinal());
+            options.setAtIndex(JAVA_INT, 3, flush.ordinal());
+            return own((MemorySegment) hostNew.invokeExact(options), null, hostFree);
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    BesideGuests besideGuests(Handle host) {
         try {
-            return own((MemorySegment) hostNew.invokeExact(carriers, maxTenants), null, hostFree);
+            return BesideGuests.values()[(int) coreScheduling.invokeExact(host.raw)];
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    Predictors predictors(Handle host) {
+        try {
+            return Predictors.of((int) predictorFlush.invokeExact(host.raw));
         } catch (Throwable thrown) {
             throw unexpected(thrown);
         }
@@ -193,6 +239,28 @@ final class TenantVmCore {
             if (status != TenantVmStatus.OK) throw new TenantVmException("cannot read the usage", status);
             long[] u = to.toArray(JAVA_LONG);
             return new TenantUsage(u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9]);
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            vm.release();
+        }
+    }
+
+    TenantUpgrade upgrade(Handle vm, Handle next, int patienceMs) {
+        vm.acquire();
+        try {
+            next.acquire();
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment to = arena.allocate(UPGRADE_BYTES, 8);
+                TenantVmStatus status = TenantVmStatus.of((int) upgrade.invokeExact(vm.host(), vm.raw, next.raw, patienceMs, to));
+                if (status == TenantVmStatus.OK) return new TenantUpgrade(to.get(JAVA_LONG, 0), to.get(JAVA_LONG, 8), to.get(JAVA_LONG, 16));
+                int kind = to.get(JAVA_INT, 24);
+                if (status == TenantVmStatus.INTERFACE_CHANGED || status == TenantVmStatus.STATE_CHANGED)
+                    throw new TenantVmException("cannot upgrade the tenant, because of actor kind " + kind, status, kind);
+                throw new TenantVmException("cannot upgrade the tenant", status);
+            } finally {
+                next.release();
+            }
         } catch (Throwable thrown) {
             throw unexpected(thrown);
         } finally {
@@ -293,6 +361,193 @@ final class TenantVmCore {
             throw unexpected(thrown);
         } finally {
             types.release();
+        }
+    }
+
+    /** The same, and the JSON can name these actors. */
+    byte[] toFrame(Handle types, int kind, String type, byte[] json, Handle[] actors) {
+        types.acquire();
+        int held = 0;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment from = copy(json, arena), name = type == null ? MemorySegment.NULL : arena.allocateFrom(type);
+            MemorySegment list = arena.allocate(ADDRESS, Math.max(1, actors.length));
+            for (; held < actors.length; ++held) list.setAtIndex(ADDRESS, held, actors[held].acquire().raw);
+            return output(arena, (to, capacity, length) -> (int) toFrameWith.invokeExact(
+                    types.raw, kind, name, from, (long) json.length, list, actors.length, to, capacity, length));
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            while (held > 0) actors[--held].release();
+            types.release();
+        }
+    }
+
+    boolean waitIdle(Handle vm, int timeoutMs) {
+        vm.acquire();
+        try {
+            return TenantVmStatus.of((int) waitIdle.invokeExact(vm.host(), vm.raw, timeoutMs)) == TenantVmStatus.OK;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            vm.release();
+        }
+    }
+
+    Handle filesNew(Handle host, int threads) {
+        host.acquire(); // for the service
+        try {
+            return own((MemorySegment) filesNew.invokeExact(host.raw, threads), host, filesFree);
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    boolean httpHasTls() {
+        try {
+            return (int) httpHasTls.invokeExact() != 0;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    /** {@code caFile} is null for the system's certificates. */
+    Handle httpNew(Handle host, int lookups, String caFile) {
+        refuseNul(caFile);
+        host.acquire(); // for the service
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment file = caFile == null ? MemorySegment.NULL : arena.allocateFrom(caFile), why = arena.allocate(WHY_CAPACITY);
+            Handle http = own((MemorySegment) httpNew.invokeExact(host.raw, lookups, file, why, WHY_CAPACITY), host, httpFree);
+            return http == null ? refused(why) : http;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    // C would cut a text at a NUL, and then it would allow something else.
+    private static void refuseNul(String... texts) {
+        for (String text : texts) if (text != null && text.indexOf('\0') >= 0) throw new ValueRefusedException("a text holds a NUL");
+    }
+
+    private static final int WHY_CAPACITY = 512;
+
+    /** Null if the core gave no reason. */
+    private static Handle refused(MemorySegment why) {
+        String reason = why.getString(0);
+        if (!reason.isEmpty()) throw new ValueRefusedException(reason);
+        return null;
+    }
+
+    /** {@code texts} are those of {@code OresVmCFileGrant}, in its order, and a null is a NULL. */
+    Handle filesOpen(Handle files, Handle vm, int kind, Handle types, String[] texts, long maxWrittenBytes, TenantVmStatus[] status) {
+        return serviceOpen(filesOpen, files, vm, kind, types, texts, new long[] {maxWrittenBytes}, status);
+    }
+
+    /** {@code texts} are those of {@code OresVmCHttpGrant}. */
+    Handle httpOpen(Handle http, Handle vm, int kind, Handle types, String[] texts, int maxOpen, int timeoutMs, long maxBodyBytes,
+            TenantVmStatus[] status) {
+        // max_open and then timeout_ms, as they lie in memory on the machines that the core runs on
+        long[] numbers = {maxOpen | (long) timeoutMs << 32, maxBodyBytes};
+        return serviceOpen(httpOpen, http, vm, kind, types, texts, numbers, status);
+    }
+
+    // The grants of all services are pointers to texts, and then numbers.
+    private Handle serviceOpen(MethodHandle open, Handle service, Handle vm, int kind, Handle types, String[] texts, long[] numbers,
+            TenantVmStatus[] status) {
+        refuseNul(texts);
+        service.acquire();
+        types.acquire();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment code = arena.allocate(JAVA_INT), why = arena.allocate(WHY_CAPACITY);
+            MemorySegment grant = arena.allocate(8L * (texts.length + numbers.length), 8);
+            for (int i = 0; i < texts.length; ++i) if (texts[i] != null) grant.setAtIndex(ADDRESS, i, arena.allocateFrom(texts[i]));
+            MemorySegment.copy(numbers, 0, grant, JAVA_LONG, 8L * texts.length, numbers.length);
+            vm.acquire(); // for the new actor
+            Handle actor = own((MemorySegment) open.invokeExact(service.raw, vm.raw, kind, types.raw, grant, code, why, WHY_CAPACITY), vm, actorFree);
+            status[0] = TenantVmStatus.of(code.get(JAVA_INT, 0));
+            return actor == null ? refused(why) : actor;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            types.release();
+            service.release();
+        }
+    }
+
+    /** {@code texts} are those of {@code AttoVmCDeployOptions}, and a null is a NULL. */
+    Handle deployNew(Handle host, String socket, String service, String store, String build, TenantVmStatus[] status) {
+        String[] texts = {socket, service, store, build};
+        refuseNul(texts);
+        host.acquire(); // for the endpoint
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment code = arena.allocate(JAVA_INT), why = arena.allocate(WHY_CAPACITY), options = arena.allocate(ADDRESS, texts.length);
+            for (int i = 0; i < texts.length; ++i) if (texts[i] != null) options.setAtIndex(ADDRESS, i, arena.allocateFrom(texts[i]));
+            Handle deploy = own((MemorySegment) deployNew.invokeExact(host.raw, options, code, why, WHY_CAPACITY), host, deployFree);
+            status[0] = TenantVmStatus.of(code.get(JAVA_INT, 0));
+            return deploy == null ? refused(why) : deploy;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        }
+    }
+
+    /** What the core warns about, or null. */
+    String deployOffer(Handle deploy, String name, Handle builtIn) {
+        refuseNul(name);
+        deploy.acquire();
+        try {
+            builtIn.acquire();
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment why = arena.allocate(WHY_CAPACITY);
+                TenantVmStatus status = TenantVmStatus.of(
+                        (int) deployOffer.invokeExact(deploy.raw, arena.allocateFrom(name), builtIn.raw, why, WHY_CAPACITY));
+                if (status == TenantVmStatus.OK) return why.get(JAVA_BYTE, 0) == 0 ? null : why.getString(0);
+                refused(why);
+                throw new TenantVmException("cannot offer " + name, status);
+            } finally {
+                builtIn.release();
+            }
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            deploy.release();
+        }
+    }
+
+    Handle deployOpen(Handle deploy, String name, String tenant, TenantLimits limits, TenantVmStatus[] status) {
+        refuseNul(name, tenant);
+        deploy.acquire();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment code = arena.allocate(JAVA_INT), program = arena.allocateFrom(name), id = arena.allocateFrom(tenant);
+            Handle host = deploy.root().acquire(); // for the new tenant
+            MemorySegment vm = (MemorySegment) deployOpen.invokeExact(deploy.raw, program, id, copy(limits, arena), code);
+            status[0] = TenantVmStatus.of(code.get(JAVA_INT, 0));
+            return own(vm, host, vmFree);
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            deploy.release();
+        }
+    }
+
+    /** False if the socket failed. */
+    boolean deployPoll(Handle deploy, int timeoutMs) {
+        deploy.acquire();
+        try {
+            return (int) deployPoll.invokeExact(deploy.raw, timeoutMs) >= 0;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            deploy.release();
+        }
+    }
+
+    boolean deployStarted(Handle deploy) {
+        deploy.acquire();
+        try {
+            return TenantVmStatus.of((int) deployStarted.invokeExact(deploy.raw)) == TenantVmStatus.OK;
+        } catch (Throwable thrown) {
+            throw unexpected(thrown);
+        } finally {
+            deploy.release();
         }
     }
 

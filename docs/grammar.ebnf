@@ -487,11 +487,14 @@ value_match_stage_result
 conditional     = logic_or [ "?" assignment ":" conditional ] ;
 (* Canonical bool punctuation: && > ^^ > ||, left associative.
    && and || short-circuit. ^^ evaluates both sides once, left-to-right.
-   Outside condition heads, bare |, bare &, single ^ and word operators are
-   not logical syntax. *)
-logic_or        = logic_xor { "||" logic_xor } ;
+   The words and, or and not are &&, || and !, with the same precedence and
+   evaluation. They are operators only where one can stand, so a method can
+   still be named or. xor is not read yet.
+   Outside condition heads, bare |, bare & and single ^ are not logical
+   syntax. *)
+logic_or        = logic_xor { ( "||" | "or" ) logic_xor } ;
 logic_xor       = logic_and { "^^" logic_and } ;
-logic_and       = equality { "&&" equality } ;
+logic_and       = equality { ( "&&" | "and" ) equality } ;
 equality        = comparison { ( "eq" | "neq" | "!eq" | "==" | "!=" | "is" ) comparison } ;
 comparison      = shift
                   { ( "<" | "<=" | ">" | ">=" ) shift
@@ -504,7 +507,7 @@ comparison      = shift
 shift           = additive { ( "<<<" | ">>>" | "ashr" ) additive } ;
 additive        = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative  = unary { ( "*" | "/" | "%" ) unary } ;
-unary           = [ "!" | "-" | "+" | "await" ] postfix
+unary           = [ "!" | "not" | "-" | "+" | "await" ] postfix
                 | "&" [ "mut" ] unary
                 | channel_expr ;
 

@@ -124,8 +124,9 @@ var canary = new AttoDurableCanaryV1(table, List.of("new"), policy, seconds());
 canary.tick(seconds());
 ```
 
-A rollout is not stored. After a restart of the host, the new table starts on the
-first node's version again.
+The table does not store a rollout. After a restart of the host, a new table starts
+on the first node's version again. `startOn` gives it other nodes before its first
+message. `atto-deploy` with a store does that by itself, see below.
 
 ### Changing the versions of a running table
 
@@ -209,10 +210,26 @@ atto-deploy canary --cohort orders --steps 1,10,50,100 --samples 500 --step-time
   `atto-deploy inspect --service orders` finds, next to those of the other
   processes of the service.
 
-**A restarted process runs the version it was built with.** A promoted version is
-not stored. Before the next restart, build it into the program, or pass it as
-`newer` if it has a `downgrade to` block. Otherwise the actors that it saved stop,
-with their data unchanged.
+**After a restart** the process continues on the promoted version if the endpoint
+has a store. Call `keepPromoted` first, then `add`, and only then send messages or
+call `resume`:
+
+```java
+endpoint.keepPromoted(Path.of("/var/lib/shop/deploy"), BUILD_COMMIT, 10_000, log::warn);
+endpoint.add("orders", "Order", new AttoDurableDeployTargetV1(table, nodes, loader, closer));
+```
+
+- The stored version gets all shards before the first actor runs, also if several
+  deploys lie between it and the built-in version. The built-in nodes then leave.
+- If the table was used before `add`, or the stored version would stop more actors
+  than the built-in one, the built-in one runs, and the host's log says so.
+- Files, counted starts and damaged records: see
+  [After a restart](../SOURCE_ACTOR_HOT_UPGRADE_V1.md#after-a-restart).
+
+Without a store, and after a new build, the process runs the version it was built
+with. So build the promoted version into the next program, or pass it as `newer` if
+it has a `downgrade to` block. Otherwise the actors that it saved stop, with their
+data unchanged.
 
 ## Storage
 

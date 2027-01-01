@@ -122,7 +122,7 @@ final class ParameterizedActorStartupGuestTest {
         String[][] edits = {
                 {"val value = self.handle_state", "self.init(1, \"other\"); val value = self.handle_state", "reserved actor lifecycle hook"},
                 {"val value = self.handle_state", "val alias = self.init; val value = self.handle_state", "reserved actor lifecycle hook"},
-                {"init(int starting, String label)", "init(int starting, borrow! String label)", "verified immutable scalar or ActorRef"},
+                {"init(int starting, String label)", "init(int starting, borrow! String label)", "E_SIGNATURE"},
                 {"init(int starting, String label)", "susp init(int starting, String label)", "requires one private synchronous"}
         };
         for (var edit : edits) {

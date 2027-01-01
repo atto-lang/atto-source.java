@@ -28,7 +28,7 @@ final class NominalIdentityBoundaryTest {
                 define module guards as
                   pub fnc make(): Token { return new Token(); }
                   pub fnc child(): Token { return new RealChild(); }
-                  pub fnc accepts(take! Token value): bool {
+                  pub fnc accepts(rebind Token value): bool {
                     return (value as? Token).is_some();
                   }
                 end

@@ -313,10 +313,10 @@ final class AttoImportedModuleClassGuestTest {
                 () -> compiler.compile(Map.of("cells.atto", invalid, "main.atto", consumer)));
         assertTrue(invalidBody.getMessage().contains("E_BORROW"), invalidBody::getMessage);
         // Declaring consumption changes the exported ownership contract.
-        String consuming = invalid.replace("inspect(Item item)", "inspect(take! Item item)");
+        String consuming = invalid.replace("inspect(Item item)", "inspect(rebind Item item)");
         var problem = assertThrows(IllegalArgumentException.class,
                 () -> compiler.compile(Map.of("cells.atto", consuming, "main.atto", consumer)));
-        assertTrue(problem.getMessage().contains("E_MOVED"), problem::getMessage);
+        assertTrue(problem.getMessage().contains("must give it up with take!"), problem::getMessage);
         compiler.compile(fixture);
     }
 
@@ -324,7 +324,7 @@ final class AttoImportedModuleClassGuestTest {
     void importedArrayReaderAllowsRepeatUseButNeverReborrowsForAWriter() throws Exception {
         String provider = """
                 define pub module records as
-                  fnc head(borrow! Array<int> items): int { return items.get_copy(0).unwrap(); }
+                  fnc head(Array<int> items): int { return items.get_copy(0).unwrap(); }
                   pub define class Reader as
                     pub first(Array<int> items): int { return head(borrow! items); }
                   end
@@ -345,7 +345,7 @@ final class AttoImportedModuleClassGuestTest {
         Path entry = temp.resolve("main.atto");
         Files.writeString(entry, consumer);
         assertEquals("42", run(entry));
-        String writer = provider.replace("head(borrow! Array", "head(mut Array");
+        String writer = provider.replace("head(Array", "head(mut Array");
         var problem = assertThrows(IllegalArgumentException.class,
                 () -> new IncrementalCompiler().compile(
                         Map.of("records.atto", writer, "main.atto", consumer)));

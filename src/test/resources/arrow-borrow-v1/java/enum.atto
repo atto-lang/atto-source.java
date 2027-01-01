@@ -1,0 +1,7 @@
+define enum Color as
+  Red
+  Blue
+end
+pub fnc main(): int {
+  let a = Color.Red; let b = Color.Blue; set a <- b; return a == Color.Blue && b == Color.Blue ? 42 : 1;
+}

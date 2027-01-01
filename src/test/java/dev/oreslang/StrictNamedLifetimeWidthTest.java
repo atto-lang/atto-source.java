@@ -58,14 +58,14 @@ final class StrictNamedLifetimeWidthTest {
     @Test void lexicalLoansRemainLiveUntilAllOperandsAreEvaluated() {
         String source = """
                 define class Box as pub let int value = 21; end
-                fnc inspect(take! Box first, Box second): int { return first.value + second.value; }
+                fnc inspect(rebind Box first, Box second): int { return first.value + second.value; }
                 pub fnc main(): int {
                     val x = new Box();
                     return inspect(second: x, first: take! x);
                 }
                 """;
         rejects(source, "E_BORROW");
-        rejects(source.replace("take! Box first, Box second", "Box first, take! Box second")
+        rejects(source.replace("rebind Box first, Box second", "Box first, rebind Box second")
                 .replace("second: x, first: take! x", "second: take! x, first: x"), "E_MOVED");
     }
 

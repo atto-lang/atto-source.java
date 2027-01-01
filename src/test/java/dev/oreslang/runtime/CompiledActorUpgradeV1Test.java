@@ -83,8 +83,10 @@ final class CompiledActorUpgradeV1Test {
 
         Host() { this(IsolatePolicy.developer()); }
 
-        Host(IsolatePolicy ceiling) {
-            runtime = new ActorRuntime(ceiling);
+        Host(IsolatePolicy ceiling) { this(new ActorRuntime(ceiling)); }
+
+        Host(ActorRuntime actors) {
+            runtime = actors;
             http = new NativeHttp(runtime);
             server = http.listen("127.0.0.1", 0, 16, 1024, 10000);
         }
@@ -139,7 +141,7 @@ final class CompiledActorUpgradeV1Test {
 
         ActorUpgrade.Result upgrade(ActorRuntime.ActorRef<Object> actor, ActorRuntime.ActorCodeExecutor next)
                 throws Exception {
-            return runtime.upgrade(actor, ActorUpgrade.sourceCheckpoint(next)).get(5, TimeUnit.SECONDS);
+            return runtime.upgrade(actor, ActorUpgrade.source_checkpoint(next)).get(5, TimeUnit.SECONDS);
         }
 
         /** One request through the pool, as "status version". */
@@ -263,7 +265,7 @@ final class CompiledActorUpgradeV1Test {
             host.deliver(actor, "Counter", false);
             // Mail still queued would move to v2, so wait until v1 has really started.
             while (host.http.unclaimedTransfers() > 0) Thread.onSpinWait();
-            var upgrade = host.runtime.upgrade(actor, ActorUpgrade.sourceCheckpoint(v2));
+            var upgrade = host.runtime.upgrade(actor, ActorUpgrade.source_checkpoint(v2));
             var next = host.start(actor, "Counter", false);
             assertThrows(java.util.concurrent.TimeoutException.class, () -> next.get(300, TimeUnit.MILLISECONDS));
             assertFalse(upgrade.isDone(), "the switch must wait for the request in progress");
@@ -357,6 +359,36 @@ final class CompiledActorUpgradeV1Test {
             assertEquals(new NativeHttp.PoolUpgrade(1, null), retry.get(10, TimeUnit.SECONDS));
             assertEquals(java.util.Set.of("211 v2", "241 v2"),
                     java.util.Set.of(host.answer(pool), host.answer(pool)));
+        }
+    }
+
+    /** A cancelled worker needs one more turn to unwind its request; closing must not drop that turn. */
+    @Test @Timeout(60)
+    void runtimeCloseLetsACancelledWorkerUnwindItsRequest() throws Exception {
+        var oneLane = new ActorRuntime.DispatcherConfig(1, 1, 64);
+        try (var host = new Host(new ActorRuntime(IsolatePolicy.developer(), oneLane));
+             var slow = new java.net.Socket("127.0.0.1", host.server.port())) {
+            var entered = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            var busy = host.runtime.<String>spawnShared(() -> (message, context) -> {
+                entered.countDown();
+                release.await();
+            });
+            busy.ready().get(5, TimeUnit.SECONDS);
+            var pool = host.http.handler(host.compile(SLOW_V1, "Counter"), "Counter",
+                    ActorRuntime.ActorKind.SHARED).pooled(1);
+            sendHeaders(slow);
+            pool.dispatch((NativeHttp.Exchange) host.server.accept().get(5, TimeUnit.SECONDS));
+            while (host.http.unclaimedTransfers() > 0) Thread.onSpinWait();
+            busy.send("hold the only lane");
+            // The lane is free again only once the worker waits for its request body.
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            host.http.close(); // cancels the worker; its unwind turn is now queued behind busy
+            try (var timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()) {
+                timer.schedule(release::countDown, 50, TimeUnit.MILLISECONDS);
+                host.runtime.close();
+            }
         }
     }
 

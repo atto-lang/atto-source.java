@@ -27,8 +27,8 @@ final class BorrowedArrayIterationTest {
         return Files.writeString(root.resolve("main.atto"), """
                 import module width from "./width.atto";
                 define class Row as pub let int value; end
-                fnc consume(take! Row row) -> int { return row.value; }
-                fnc total(borrow! Array<Row> rows) -> int {
+                fnc consume(rebind Row row) -> int { return row.value; }
+                fnc total(Array<Row> rows) -> int {
                   let int amount = 0;
                   for (const row of rows) { %s }
                   return amount;
@@ -37,7 +37,7 @@ final class BorrowedArrayIterationTest {
                   val rows = new Array<Row>();
                   rows.add(new Row(19));
                   rows.add(new Row(23));
-                  return total(rows);
+                  return total(borrow! rows);
                 }
                 """.formatted(body));
     }

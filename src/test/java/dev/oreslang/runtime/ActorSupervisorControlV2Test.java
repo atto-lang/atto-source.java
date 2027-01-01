@@ -173,6 +173,8 @@ final class ActorSupervisorControlV2Test {
             });
             failed.send("fail");
             assertThrows(ExecutionException.class, () -> failed.done().get(5, TimeUnit.SECONDS));
+            // done() settles just before the actor gives its slot back.
+            assertTrue(failed.awaitTermination(5, TimeUnit.SECONDS));
             var first = runtime.pollRootSupervisionControlStrict().orElseThrow();
             var attempt = first.beginEffect(ActorRuntime.RootControlEffectKind.STOP);
             first.close();

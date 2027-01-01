@@ -6,4 +6,8 @@ public final class ActorFrameTestProbe {
     public static int currentPeakBytes() {
         return ActorRuntime.currentActorFrameArena().peakBytes();
     }
+    /** Bytes this actor has taken from its private heap so far. */
+    public static long currentHeapBytes() {
+        return ActorRuntime.currentActorHeap().allocatedBytes();
+    }
 }

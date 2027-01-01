@@ -138,8 +138,9 @@ public final class GuardedStateEffects {
             if (!array(sequence)) throw denied("only typed in-memory Array iteration is admitted");
             var inner = new HashMap<>(env);
             Ast.TypeRef element = sequence.arguments().getFirst();
-            inner.put(loop.bindingName(), SealedOwnedState.scalar(element)
-                    ? element : Ast.TypeRef.borrowed(element, false));
+            // `borrow! mut p of ps` may write its element only where the array itself may be written.
+            inner.put(loop.bindingName(), SealedOwnedState.scalar(element) ? element : Ast.TypeRef.borrowed(
+                    element, loop.mutableReferent() && writablePlace(loop.iterable(), env, write)));
             statements(loop.body(), inner, self, write);
         } else if (!(stmt instanceof Ast.BreakStmt) && !(stmt instanceof Ast.ContinueStmt)) {
             throw denied("unsupported statement " + stmt.getClass().getSimpleName());
@@ -251,11 +252,12 @@ public final class GuardedStateEffects {
                 Ast.TypeRef receiver = concrete(expression(member.receiver(), env, self, write));
                 for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
                 if (array(receiver)) {
-                    if (!writablePlace(member.receiver(), env, write) && Set.of("add", "set").contains(member.member()))
+                    if (!writablePlace(member.receiver(), env, write)
+                            && Set.of("add", "push", "set", "erase_swap").contains(member.member()))
                         throw denied("read-only call cannot mutate state Array");
                     return switch (member.member()) {
-                        case "get", "get_copy" -> receiver.arguments().getFirst();
-                        case "add", "set" -> VOID;
+                        case "get", "get_copy", "snapshot" -> receiver.arguments().getFirst();
+                        case "add", "push", "set", "erase_swap" -> VOID;
                         default -> throw denied("unverified Array operation " + member.member());
                     };
                 }

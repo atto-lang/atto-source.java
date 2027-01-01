@@ -177,7 +177,8 @@ final class BooleanIntrinsicsTest {
     }
 
     private static String shadowedCall(String name, boolean qualified, String mode) {
-        String declaration = "pub fnc " + name + "(" + mode + "Array<bool> values): bool { return true; }";
+        String receives = mode.isEmpty() ? "" : "rebind ";
+        String declaration = "pub fnc " + name + "(" + receives + "Array<bool> values): bool { return true; }";
         if (qualified) declaration = "define module BooleanOps as\n" + declaration + "\nend\n";
         return declaration + """
                 pub fnc main(): void {

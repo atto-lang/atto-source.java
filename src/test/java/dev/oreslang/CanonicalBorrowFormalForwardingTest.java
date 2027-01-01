@@ -52,15 +52,15 @@ final class CanonicalBorrowFormalForwardingTest {
                   pub val int value;
                 end
                 fnc fresh(): Box { return new Box(42); }
-                fnc read(borrow! Box value): int { return value.value; }
+                fnc read(Box value): int { return value.value; }
                 pub fnc main(): int { return read(fresh()); }
                 """;
         assertNotNull(OresCompiler.parseAndTypeCheck(base));
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
             assertEquals(42L, context.eval(Source.newBuilder(OresLanguage.ID,base,"fresh-loan.atto").build()).asLong());
         }
-        assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(base.replace("borrow! Box", "borrow! mut Box")));
+        // A `mut` parameter accepts ownership, so it can also take a fresh value.
+        assertNotNull(OresCompiler.parseAndTypeCheck(base.replace("read(Box value)", "read(mut Box value)")));
     }
 
     @Test void freshReadLoanCannotCrossLaterArgumentSuspension() {
@@ -69,7 +69,7 @@ final class CanonicalBorrowFormalForwardingTest {
                   pub val int value;
                 end
                 fnc fresh(): Box { return new Box(41); }
-                fnc read(borrow! Box value, int suffix): int { return value.value + suffix; }
+                fnc read(Box value, int suffix): int { return value.value + suffix; }
                 suspends fnc later(): int { rt cooperate; return 1; }
                 pub suspends fnc main(): int { return read(fresh(), later()); }
                 """;
@@ -86,11 +86,12 @@ final class CanonicalBorrowFormalForwardingTest {
         return ((Ast.FunctionDecl) p.modules().getFirst().declarations().getFirst()).parameters().getFirst();
     }
 
-    @Test void contextualMarkerPreservesExistingTypeAndBinding() {
-        for (String modifier : new String[]{"", "mut "}) {
-            assertEquals(param("borrow " + modifier + "Data"),param("borrow! " + modifier + "Data"));
+    @Test void anAdjacentOperatorIsRefusedAndASeparatedOneIsAComplementType() {
+        for (String written : new String[]{"borrow! Data", "borrow! mut Data"}) {
+            String message = assertThrows(IllegalArgumentException.class, () -> param(written)).getMessage();
+            assertTrue(message.contains("E_SIGNATURE"), message);
         }
-        assertNotEquals(param("borrow! Data").type(),param("borrow !Data").type());
+        assertNotEquals(param("borrow Data").type(),param("borrow !Data").type());
         assertThrows(IllegalArgumentException.class, () -> param("borrow!! Data"));
     }
 

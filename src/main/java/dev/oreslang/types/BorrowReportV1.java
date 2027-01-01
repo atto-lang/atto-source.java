@@ -1055,7 +1055,7 @@ public final class BorrowReportV1 {
                 for (int i = 0; i < target.parameters().size(); i++) {
                     Ast.Param formal = effectiveParam.apply(target.parameters().get(i));
                     Ast.Expr actual = call.arguments().get(i);
-                    if (!formal.consuming() || !plainDataClass(formal.type()) || formal.structural()
+                    if (!formal.consuming() && formal.receives() == null || !plainDataClass(formal.type()) || formal.structural()
                             || !(actual instanceof Ast.RuntimeCallExpr transfer) || !transfer.operation().equals("take")
                             || transfer.arguments().size() != 1 || !(transfer.arguments().getFirst() instanceof Ast.NameExpr source)
                             || !formal.type().equals(types.get(source.name())) || loans.containsKey(source.name())) {
@@ -1158,7 +1158,11 @@ public final class BorrowReportV1 {
             if (call.callee() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr receiver) {
                 Ast.MethodDecl method = method(receiver.name(), member.member(), call.arguments().size());
-                CallLoans temporary = arguments(method.parameters(), call.arguments());
+                CallLoans temporary = DirectNamedCallV1.hasNamed(call)
+                        ? arguments(DirectNamedCallV1.sourceParameters(method.parameters(), DirectNamedCallV1.accepted(
+                                DirectNamedCallV1.names(method.parameters()), call.arguments())),
+                                DirectNamedCallV1.sourceArguments(call))
+                        : arguments(method.parameters(), call.arguments());
                 // Two-phase receiver borrow: arguments are evaluated first, as in
                 // the production checker (receiver reads in arguments are allowed).
                 boolean mutating = mutatesReceiver(method);
@@ -1220,6 +1224,11 @@ public final class BorrowReportV1 {
                 Ast.Expr a = actuals.get(i);
                 if (p.type() == null || p.structural()) {
                     throw new Unsupported("structural or untyped formal");
+                }
+                if (p.receives() != null && a instanceof Ast.RuntimeCallExpr rt && rt.operation().equals("take")
+                        && rt.arguments().size() == 1 && rt.arguments().getFirst() instanceof Ast.NameExpr y) {
+                    consume(owner(y.name()));
+                    continue;
                 }
                 if (p.type().isBorrow()) {
                     // Effective loan formal: a temporary loan for the call,

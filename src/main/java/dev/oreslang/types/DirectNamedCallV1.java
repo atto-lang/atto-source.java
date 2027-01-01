@@ -4,22 +4,24 @@ import dev.oreslang.ast.Ast;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Bounded direct named-call profile. Immutable compiler plans carry whole
+/** Named arguments of a call whose parameter names are known. Immutable compiler plans carry whole
  * source items; argument expressions are evaluated in lexical order before
- * ABI placement. No dynamic label lookup, spread, defaults or virtual dispatch. */
+ * ABI placement. No dynamic label lookup, spread or defaults. Labels never select an overload. */
 public final class DirectNamedCallV1 {
     private DirectNamedCallV1() {}
     public static boolean hasNamed(Ast.CallExpr call) {
         // The evaluator also checks positional calls. CallExpr snapshots its
         // argument list, so this scan needs neither a stream nor an iterator.
-        var args = call.arguments();
+        return hasNamed(call.arguments());
+    }
+    public static boolean hasNamed(List<Ast.Expr> args) {
         for (int i = 0; i < args.size(); i++) {
             if (args.get(i) instanceof Ast.NamedArgExpr) return true;
         }
         return false;
     }
     public static IllegalArgumentException unsupported() {
-        return new IllegalArgumentException("NAMED_CALL_BINDING_UNSUPPORTED: named arguments require a checked local direct call with a scalar or tuple result");
+        return new IllegalArgumentException("NAMED_CALL_BINDING_UNSUPPORTED: named arguments need a function, method or constructor whose parameter names are known here, and every parameter must be given");
     }
     private static boolean copyType(Ast.TypeRef type, int depth) {
         if (depth > 32 || type == null || type.inferArguments() || type.isBorrow()) return false;
@@ -30,23 +32,30 @@ public final class DirectNamedCallV1 {
     public static boolean supportsLexicalPunType(Ast.TypeRef type) {
         return copyType(type, 0);
     }
-    public static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target) {
-        return bind(call, target, named -> false, formal -> false);
-    }
-    static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target,
-            java.util.function.Predicate<Ast.NamedArgExpr> provedNonPair,
-            java.util.function.Predicate<Ast.Param> provedNominal) {
-        if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent() || !hasNamed(call)
+    /** A call that the closed direct plan covers; every other named call uses its ordinary check. */
+    static boolean direct(Ast.CallExpr call, Ast.FunctionDecl target) {
+        return !(call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent() || !hasNamed(call)
                 || !(call.callee() instanceof Ast.NameExpr name) || !name.name().equals(target.name())
                 || target.actorKind() != Ast.ActorKind.NONE || target.async() || target.suspends()
                 || target.generator() || target.trapped() || target.structural() || target.nonLexical()
                 || !target.genericParameters().isEmpty() || target.parameters().size() > 64
-                || !copyType(target.returnType(), 0)
-                || target.parameters().stream().anyMatch(p -> p.mutable() || p.structural()
-                        || ((p.consuming() || !copyType(p.type(), 0)) && !provedNominal.test(p)))) throw unsupported();
+                || target.returnType() == null || target.returnType().isBorrow()
+                || target.parameters().stream().anyMatch(Ast.Param::structural));
+    }
+    public static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target) {
+        return bind(call, target, named -> false);
+    }
+    static CheckedCallPlan bind(Ast.CallExpr call, Ast.FunctionDecl target,
+            java.util.function.Predicate<Ast.NamedArgExpr> provedNonPair) {
+        if (!direct(call, target)) throw unsupported();
+        return bind(names(target.parameters()), call.arguments(), provedNonPair);
+    }
+    /** Matches each argument to one parameter name. Every parameter must be supplied. */
+    static CheckedCallPlan bind(List<String> parameters, List<Ast.Expr> arguments,
+            java.util.function.Predicate<Ast.NamedArgExpr> provedNonPair) {
         var inputs = new ArrayList<CheckedCallPlan.InputSlot>();
-        for (int i = 0; i < call.arguments().size(); i++) {
-            Ast.Expr item = call.arguments().get(i);
+        for (int i = 0; i < arguments.size(); i++) {
+            Ast.Expr item = arguments.get(i);
             if (item instanceof Ast.SpreadExpr) throw unsupported();
             if (item instanceof Ast.NamedArgExpr named) {
                 if (named.value() instanceof Ast.SpreadExpr) throw unsupported();
@@ -56,14 +65,14 @@ public final class DirectNamedCallV1 {
                 inputs.add(CheckedCallPlan.InputSlot.named(named.name(), i));
             } else inputs.add(CheckedCallPlan.InputSlot.positional(i));
         }
-        return CheckedCallPlan.required(target.parameters().stream().map(Ast.Param::name).toList(), inputs);
+        return CheckedCallPlan.required(parameters, inputs);
     }
     /**
      * Replay shape only for the exact source pun objects already admitted by
      * a checker-issued, program-local dispatch plan. This does not prove types
      * or authorize execution and never replaces the checker entry point.
      */
-    public static CheckedCallPlan replayCheckedShape(Ast.CallExpr call, Ast.FunctionDecl target,
+    public static CheckedCallPlan replayCheckedShape(Ast.CallExpr call, List<Ast.Param> parameters,
             List<Ast.NamedArgExpr> checkedPuns) {
         List<Ast.NamedArgExpr> sourcePuns = call.arguments().stream()
                 .filter(a -> a instanceof Ast.NamedArgExpr n && n.pun())
@@ -74,18 +83,38 @@ public final class DirectNamedCallV1 {
             if (sourcePuns.get(i) != checkedPuns.get(i))
                 throw new IllegalArgumentException("checked pun provenance identity mismatch");
         }
-        // Revalidate the shape of the checker-issued target. Nominal class
-        // identity and access were proved against the declaration environment.
-        return bind(call, target, n -> checkedPuns.stream().anyMatch(p -> p == n),
-                p -> p.type() != null && p.type().arguments().isEmpty() && !p.type().isBorrow()
-                        && !p.type().inferArguments() && !copyType(p.type(), 0));
+        // Revalidate the shape of the checker-issued target. Argument types
+        // were proved against the declaration environment.
+        return bind(names(parameters), call.arguments(), n -> checkedPuns.stream().anyMatch(p -> p == n));
     }
 
     public static List<Ast.Expr> sourceArguments(Ast.CallExpr call) {
-        return call.arguments().stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
+        return sourceArguments(call.arguments());
+    }
+    public static List<Ast.Expr> sourceArguments(List<Ast.Expr> arguments) {
+        return arguments.stream().map(a -> a instanceof Ast.NamedArgExpr n ? n.value() : a).toList();
     }
     public static List<Ast.Param> sourceParameters(Ast.FunctionDecl target, CheckedCallPlan plan) {
-        return plan.sourceOrder().stream().map(slot -> target.parameters().get(slot.parameterIndex())).toList();
+        return sourceParameters(target.parameters(), plan);
+    }
+    static List<Ast.Param> sourceParameters(List<Ast.Param> parameters, CheckedCallPlan plan) {
+        return plan.sourceOrder().stream().map(slot -> parameters.get(slot.parameterIndex())).toList();
+    }
+    static List<String> names(List<Ast.Param> parameters) {
+        return parameters.stream().map(Ast.Param::name).toList();
+    }
+    /** The binding of a call the type checker has accepted, for passes that know its parameters. */
+    static CheckedCallPlan accepted(List<String> parameters, List<Ast.Expr> arguments) {
+        return bind(parameters, arguments, pun -> true);
+    }
+    /** Argument {@code i} of the result fills parameter {@code i}; null when a label does not fit. */
+    static List<Ast.Expr> parameterOrder(List<Ast.Param> parameters, List<Ast.Expr> arguments) {
+        if (!hasNamed(arguments)) return arguments;
+        try {
+            return abiValues(accepted(names(parameters), arguments), sourceArguments(arguments));
+        } catch (IllegalArgumentException doesNotFit) {
+            return null;
+        }
     }
     public static <T> List<T> abiValues(CheckedCallPlan plan, List<T> sourceValues) {
         if (sourceValues.size() != plan.suppliedCount() || plan.omittedCount() != 0) {

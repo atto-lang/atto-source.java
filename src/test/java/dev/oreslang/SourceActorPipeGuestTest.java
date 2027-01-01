@@ -27,7 +27,7 @@ final class SourceActorPipeGuestTest {
               pub define class Event as
                 pub val String line;
               end
-              pub fnc encode(take! Event event) -> String {
+              pub fnc encode(rebind Event event) -> String {
                 let int n = 0;
                 loop {
                   if n eq 128 do break; fi

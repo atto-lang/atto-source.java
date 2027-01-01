@@ -139,7 +139,10 @@ public final class SealedOwnedState implements AutoCloseable {
                     if (!writable || fieldName == null) throw denied("only write guards may assign owned state");
                     var field = findField(actor, fieldName);
                     if (!field.rebindable() || !written.add(fieldName)) throw denied("owned guard requires distinct rebindable targets");
-                    Ast.Expr expression = assign.value();
+                    // A plain place after `<-`; only a copied value is admitted below.
+                    Ast.Expr expression = assign.value() instanceof Ast.RuntimeCallExpr arrow
+                            && arrow.operation().equals("$binding_transfer") && arrow.arguments().size() == 1
+                            ? arrow.arguments().getFirst() : assign.value();
                     boolean none = noneInitializer(field.type(), expression);
                     boolean some = false;
                     Ast.TypeRef expected = field.type();

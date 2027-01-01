@@ -121,16 +121,16 @@ public final class AsyncPrimitiveProbe {
         a.completeFromRuntime(1);
         check(all.join().equals(List.of(1,2)));
         var bad = OresFuture.failed(new IllegalArgumentException());
-        check(OresFutures.<Integer>firstSuccess(List.of(bad,a), e -> false).join() == 1);
         var cancelled = new OresFuture<>();
         cancelled.cancel(false);
         var never = new OresFuture<>();
         var observer = OresFutures.race(List.of(never));
         check(observer.cancel(false) && !never.isDone() && never.pendingRuntimeWaiterCount() == 0);
-        var fatal = OresFutures.settle(List.of(never,bad), e -> true, x -> 1);
-        check(fatal.isCompletedExceptionally() && never.pendingRuntimeWaiterCount() == 0);
-        var states = OresFutures.settle(List.of(bad,cancelled,a), e -> false,
-                outcome -> outcome.status().name()).join();
+        check(OresFutures.settleOne(bad, e -> true, x -> 1).isCompletedExceptionally());
+        var states = new java.util.ArrayList<String>();
+        for (OresFuture<?> input : List.of(bad,cancelled,a)) {
+            states.add(OresFutures.settleOne(input, e -> false, outcome -> outcome.status().name()).join());
+        }
         check(states.equals(List.of("FAILURE","CANCELLED","SUCCESS")));
     }
     static void scheduled(int workers) throws Exception {
@@ -186,25 +186,6 @@ public final class AsyncPrimitiveProbe {
             check(!retired.isDone());
             gate.completeFromRuntime(1);
             retired.get(5,TimeUnit.SECONDS);
-            rejects(IllegalArgumentException.class, () -> SourceOrchestration.mapLimit(
-                    scheduler, java.util.Collections.nCopies(65537,1),1,item -> { throw new AssertionError(); }));
-            var map = SourceOrchestration.mapLimit(scheduler,List.of(3,2,1),2,
-                    item -> r -> OresScheduler.done(item));
-            check(map.get(5,TimeUnit.SECONDS).equals(List.of(3,2,1)));
-            var entered = new CountDownLatch(1);
-            var release = new CountDownLatch(1);
-            var pending = SourceOrchestration.mapLimit(scheduler,List.of(1),1,
-                    item -> r -> {
-                        entered.countDown();
-                        // Test-only barrier holds the child physically active.
-                        check(release.await(5,TimeUnit.SECONDS));
-                        return OresScheduler.done(item);
-                    });
-            check(entered.await(5,TimeUnit.SECONDS));
-            try { check(pending.cancel(false) && !pending.isDone()); }
-            finally { release.countDown(); }
-            try { pending.get(5,TimeUnit.SECONDS); throw new AssertionError(); }
-            catch (CancellationException expected) {}
         }
     }
     static void waiterPressure() throws Exception {

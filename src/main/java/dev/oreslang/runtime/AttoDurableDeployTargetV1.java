@@ -8,7 +8,7 @@ import dev.oreslang.runtime.AttoDurableKeyedActorsV1.UpgradeCheck;
 import dev.oreslang.runtime.AttoKeyedActorShardsV1.Node;
 import dev.oreslang.runtime.deploy.AttoCohortRoutingV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
-import dev.oreslang.runtime.deploy.AttoDeployTargetV1;
+import dev.oreslang.runtime.deploy.AttoRestartDeployTargetV1;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -44,15 +44,19 @@ import java.util.function.Consumer;
  * are closed. If actors saved by it can only go on through its {@code downgrade
  * to} block, they are converted first, a few per tick.</p>
  *
- * <p><b>A restart</b> runs the version that the program was built with. That
- * must be able to continue what a promoted version saved, so build the promoted
- * version into the next program, or pass it to the table as {@code newer}.</p>
+ * <p><b>A restart</b> continues on the promoted version if the endpoint has a
+ * store ({@link dev.oreslang.runtime.deploy.AttoDeployEndpointV1#keepPromoted}).
+ * Offer this target before the table gets its first message. Otherwise, and for
+ * a new build, the program's own version runs. That must be able to continue
+ * what a promoted version saved, so build the promoted version into the next
+ * program, or pass it to the table as {@code newer}. Actors that it cannot
+ * continue stop, and what they saved stays.</p>
  *
  * <p>Only the thread that polls the endpoint may call this. {@code close} runs
  * there too. A polyglot context may only be closed by the thread that made it,
  * so a host whose nodes have contexts does both on one thread of its own.</p>
  */
-public final class AttoDurableDeployTargetV1 implements AttoDeployTargetV1 {
+public final class AttoDurableDeployTargetV1 implements AttoRestartDeployTargetV1 {
     private static final int CONVERT_PER_TICK = 8, RETRY_MILLISECONDS = 30_000;
     /** For all shards that one request moves, together. Most moves end within it. */
     private static final int WAIT_MILLISECONDS = 20;
@@ -200,6 +204,32 @@ public final class AttoDurableDeployTargetV1 implements AttoDeployTargetV1 {
         report = null;
         policy = null;
         return Outcome.of(status);
+    }
+
+    /**
+     * The promoted version was running every shard when the last process ended,
+     * so what it saved does not have to fit the program's own version. Actors
+     * may be left that neither can continue. Then the one that stops fewer runs.
+     */
+    @Override public Outcome begin(Object image) {
+        Version version = (Version) image;
+        long stops = stops(version);
+        if (stops > 0 && stops > stops(own)) return incompatible(stops + " saved actors or waiting messages do not fit it");
+        try {
+            if (!table.startOn(version.nodes)) return Outcome.refused(AttoDeployRouteV1.BUSY, "the actors are in use already");
+        } catch (IllegalArgumentException refused) {
+            return incompatible(refused.getMessage());
+        }
+        version.joined.addAll(version.nodes);
+        promoted = version;
+        leave(own);
+        return Outcome.of(AttoDeployRouteV1.OK);
+    }
+
+    private long stops(Version version) {
+        UpgradeCheck check = table.check(version.nodes.getFirst().executor());
+        return check.states().stream().filter(state -> state.problem() != null).mapToLong(state -> state.actors()).sum()
+                + check.messages().stream().filter(message -> message.problem() != null).mapToLong(message -> message.messages()).sum();
     }
 
     private static Outcome incompatible(String reason) { return Outcome.refused(AttoDeployRouteV1.INCOMPATIBLE, reason); }

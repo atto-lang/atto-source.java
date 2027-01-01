@@ -2,7 +2,7 @@ define class Resource as
   pub val int id = 7;
 end
 
-fnc consuming_predicate(take! Resource resource): bool {
+fnc consuming_predicate(rebind Resource resource): bool {
   return false;
 }
 
@@ -13,7 +13,7 @@ fnc borrowed_predicate(borrow Resource resource): bool {
 pub fnc main(): void {
   let Resource resource = new Resource();
   match 1 over
-    on int x when consuming_predicate(resource) -> {
+    on int x when consuming_predicate(take! resource) -> {
       stdio.stdout.write(1);
       return;
     }

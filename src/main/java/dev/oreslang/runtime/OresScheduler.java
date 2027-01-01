@@ -658,11 +658,19 @@ public final class OresScheduler implements AutoCloseable {
         if (!awaited.isCancelled()) {
             throw new IllegalStateException("the awaited Future was not cancelled");
         }
-        return new AwaitedCancellation();
+        return new TaskCancelled();
     }
 
-    private static final class AwaitedCancellation extends RuntimeException {
-        private AwaitedCancellation() { super("awaited Future was cancelled", null, false, false); }
+    /**
+     * What guest code is told if it awaits a task that was cancelled. Unlike its own
+     * cancellation, it can catch this. Uncaught, it cancels the awaiting task too.
+     */
+    public static RuntimeException taskCancelled() { return new TaskCancelled(); }
+
+    public static boolean isTaskCancelled(Throwable failure) { return failure instanceof TaskCancelled; }
+
+    private static final class TaskCancelled extends RuntimeException {
+        private TaskCancelled() { super("the task was cancelled", null, false, false); }
     }
 
     public static <T> Step<T> done(T value) {
@@ -1490,7 +1498,7 @@ public final class OresScheduler implements AutoCloseable {
                             "OresScheduler task returned null Step");
                 } catch (Throwable failure) {
                     if (TaskHandle.isAuthenticatedCheckpointCancellation(failure)
-                            || failure instanceof AwaitedCancellation
+                            || failure instanceof TaskCancelled
                                 && !(task instanceof CleanupAwareTask<?>)) {
                         // Only the winning checkpoint may change RUNNING to
                         // TERMINAL. A wall deadline or forced cancellation

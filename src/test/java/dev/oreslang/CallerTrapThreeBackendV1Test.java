@@ -113,7 +113,7 @@ final class CallerTrapThreeBackendV1Test {
                 end
                 define class Cat extends Animal as
                 end
-                fnc as_dog(take! Animal value): Dog { return value as Dog; }
+                fnc as_dog(rebind Animal value): Dog { return value as Dog; }
                 pub fnc main(): int {
                   val Result<Dog, Error> outcome = trap as_dog(new Cat());
                   if outcome.is_err() then return 9; fi

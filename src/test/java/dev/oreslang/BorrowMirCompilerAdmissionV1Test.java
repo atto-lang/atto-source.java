@@ -61,7 +61,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc echo(take! Resource x): Resource { return x; }
+                fnc echo(rebind Resource x): Resource { return x; }
                 """;
         var affineReport = OresCompiler.analyzeAffineReturnMirV2(affine);
         assertEquals(new BorrowMirAffineReturnReplayV2.Result(1, 0, 0, 1),
@@ -86,7 +86,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc observe(take! Resource x, int result): int {
+                fnc observe(Resource mut x, int result): int {
                   val a = rt borrow x;
                   val b = rt borrow x;
                   return result;
@@ -97,7 +97,7 @@ final class BorrowMirCompilerAdmissionV1Test {
         assertEquals(report, OresCompiler.analyzeParameterLoanMirV3(source));
         // An ordinary non-Copy formal can be inferred borrowed, not owned.
         // Do not manufacture ownership authority for such a parameter.
-        String implicit = source.replace("take! Resource x", "Resource x");
+        String implicit = source.replace("Resource mut x", "Resource x");
         assertEquals(new BorrowMirLoanReplayV3.Result(0, 1, 0),
                 BorrowMirLoanReplayV3.replay(OresCompiler.analyzeParameterLoanMirV3(implicit)));
         var unsupported = OresCompiler.analyzeParameterLoanMirV3("fnc echo(int x): int { return x; }");
@@ -144,7 +144,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 end
                 """;
         for (String selected : java.util.List.of("x", "a")) {
-            String source = types + "fnc observe(take! Resource x): int { val borrow Resource a = rt borrow x; return "
+            String source = types + "fnc observe(Resource mut x): int { val borrow Resource a = rt borrow x; return "
                     + selected + ".id; }";
             var report = OresCompiler.analyzeParameterLoanMirV3(source);
             assertEquals(new BorrowMirLoanReplayV3.Result(1, 0, 1), BorrowMirLoanReplayV3.replay(report));
@@ -214,7 +214,7 @@ final class BorrowMirCompilerAdmissionV1Test {
                 define class Resource as
                   pub val int id = 7;
                 end
-                fnc bad(take! Resource resource): int {
+                fnc bad(rebind Resource resource): int {
                   let Resource moved = rt take resource;
                   return resource.id;
                 }

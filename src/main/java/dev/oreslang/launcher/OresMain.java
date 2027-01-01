@@ -283,6 +283,8 @@ public final class OresMain {
         boolean coreDebug = "true".equalsIgnoreCase(debugEnv) || "1".equals(debugEnv);
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
+        String isolatedActors = null;
+        String threads = null;
         boolean strict = false;
         boolean strictStandaloneAtto = false;
         boolean qualifyClosedBufferedStdio = false;
@@ -335,6 +337,10 @@ public final class OresMain {
                     controlWorkers = arg.substring("--control-workers=".length());
                 else if (arg.startsWith("--actor-carriers-max="))
                     actorCarriersMax = arg.substring("--actor-carriers-max=".length());
+                else if (arg.startsWith("--isolated-actors="))
+                    isolatedActors = arg.substring("--isolated-actors=".length());
+                else if (arg.startsWith("--threads="))
+                    threads = arg.substring("--threads=".length());
                 else if (arg.equals("--build-analysis")) buildAnalysis = true;
                 else if (arg.equals("--require-full-guest-aot")) requireFullGuestAot = true;
                 else if (arg.equals("--require-zero-guest-tracing-gc")) requireZeroGuestTracingGc = true;
@@ -460,6 +466,8 @@ public final class OresMain {
         CorePerf.configure(corePerf);
         CoreDebug.configure(coreDebug);
         applyThreadBudget(controlWorkers, actorCarriersMax);
+        applyIsolatedActors(isolatedActors);
+        applyThreads(threads);
         try {
             NativeBuildMode.requireCompatible(ExecutionProfile.parse(mode, platform));
         } catch (IllegalArgumentException invalidOption) {
@@ -508,7 +516,9 @@ public final class OresMain {
             formatSelectReturnWarnings(path, directOresSource).forEach(System.err::println);
         }
 
-        IsolatePolicy policy = strict ? IsolatePolicy.strictFaas() : IsolatePolicy.developer();
+        // How many threads a program may run is the limit of --threads, which is 0 by default.
+        IsolatePolicy policy = strict ? IsolatePolicy.strictFaas()
+                : IsolatePolicy.developer().withCapabilities(IsolatePolicy.Capability.THREAD_CREATE);
         if (!additionalCapabilities.isEmpty()) {
             policy = policy.withCapabilities(additionalCapabilities.toArray(IsolatePolicy.Capability[]::new));
         }
@@ -806,6 +816,22 @@ public final class OresMain {
         }
     }
 
+    /** Without the flag the runtime reads ATTO_ISOLATED_ACTORS, or allows 64. */
+    static void applyIsolatedActors(String limit) {
+        if (limit == null) return;
+        String value = limit.trim();
+        if (!value.equals("0")) value = Integer.toString(boundedCount("--isolated-actors", value, 1024));
+        System.setProperty("ores.runtime.actor.isolated-actors", value);
+    }
+
+    /** Without the flag the runtime reads ATTO_THREADS, or allows none. */
+    static void applyThreads(String limit) {
+        if (limit == null) return;
+        String value = limit.trim();
+        if (!value.equals("0")) value = Integer.toString(boundedCount("--threads", value, 1024));
+        System.setProperty("ores.runtime.threads", value);
+    }
+
     private static int boundedCount(String flag, String raw, int max) {
         try {
             int value = Integer.parseInt(raw.trim());
@@ -819,7 +845,7 @@ public final class OresMain {
     private static void printUsage() {
         System.err.println(
                 "usage: oreslang-compiler [--check|--analyze|--build-analysis] "
-                        + "[--control-workers=N] [--actor-carriers-max=N|auto] "
+                        + "[--control-workers=N] [--actor-carriers-max=N|auto] [--isolated-actors=N] [--threads=N] "
                         + "[--permission-check=runtime|compile] [--allow-all] "
                         + "[--allow-read[=PATH,...]] [--deny-read[=PATH,...]] "
                         + "[--allow-write[=PATH,...]] [--deny-write[=PATH,...]] "

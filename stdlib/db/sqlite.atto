@@ -9,7 +9,7 @@ define pub module sqlite as
   @NoCopy
   pub define class Connection as
     val SqliteNativeHandle handle;
-    constructor(take! SqliteNativeHandle handle) { self.handle = take! handle; }
+    constructor(rebind SqliteNativeHandle handle) { self.handle = take! handle; }
     pub prepare(mut self)(String sql): Result<Statement, DbError> {
       throw! new Error("SQLite runtime unavailable");
       return Err(new DbError(21, "SQLite runtime unavailable"));
@@ -23,7 +23,7 @@ define pub module sqlite as
   @NoCopy
   pub define class Statement as
     val SqliteNativeHandle handle;
-    constructor(take! SqliteNativeHandle handle) { self.handle = take! handle; }
+    constructor(rebind SqliteNativeHandle handle) { self.handle = take! handle; }
     pub bind_text(mut self)(int index, String text): Result<bool, DbError> {
       throw! new Error("SQLite runtime unavailable");
       return Err(new DbError(21, "SQLite runtime unavailable"));

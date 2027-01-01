@@ -45,7 +45,7 @@ final class SourceSqliteNamespaceGuestTest {
         Files.writeString(temporary.resolve("access.atto"), """
                 import namespace sqlite as db_api from std.db.sqlite;
                 define pub module access as
-                  fnc read_user_row(borrow! mut db_api.Statement statement, String id): Result<String,String> {
+                  fnc read_user_row(mut db_api.Statement statement, String id): Result<String,String> {
                     if statement.bind_text(1, id).is_err() do return Err("bind"); fi
                     val stepped = statement.step();
                     if stepped.is_err() || !stepped.unwrap() do return Err("step"); fi
@@ -58,7 +58,7 @@ final class SourceSqliteNamespaceGuestTest {
                     if after.is_err() || after.unwrap() do return Err("duplicate"); fi
                     return Ok(name.unwrap());
                   }
-                  pub fnc find(borrow! mut db_api.Connection db, String id): Result<String,String> {
+                  pub fnc find(mut db_api.Connection db, String id): Result<String,String> {
                     val prepared = db.prepare("SELECT uuid, name, email FROM users WHERE uuid = ?1");
                     if prepared.is_err() do return Err("prepare"); fi
                     val statement = (take! prepared).unwrap();
@@ -155,7 +155,7 @@ final class SourceSqliteNamespaceGuestTest {
                   return take! current;
                 });
               }
-              private fnc put(take! db_api.Connection connection): void using state.write {
+              private fnc put(rebind db_api.Connection connection): void using state.write {
                 self.handle_state(critical-write |s| -> { set s.connection <- Some(take! connection); });
               }
               receive(ActorMail<int> mail): void using state.write {

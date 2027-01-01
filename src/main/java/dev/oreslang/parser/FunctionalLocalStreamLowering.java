@@ -63,7 +63,12 @@ final class FunctionalLocalStreamLowering {
             modules.add(new Ast.ModuleDecl(module.name(), module.annotations(), module.contracts(),
                     declarations, module.visibility()));
         }
-        if (plans == 0) throw unsupported("std." + namespace + " has no admitted local terminal plan");
+        if (plans == 0) {
+            // Without a stdio line source there is nothing to fuse, and the import
+            // names the shared library module. `write_lines` exists only here.
+            if (!rx && !usesLinePlan(program, alias)) return program;
+            throw unsupported("std." + namespace + " has no admitted local terminal plan");
+        }
         List<Ast.ImportDecl> retained = program.imports().stream().filter(i -> i != imported).toList();
         Ast.Program lowered = new Ast.Program(program.namespace(), retained, modules, program.exports());
         // The import is discharged only when ALL uses of its capability have
@@ -204,6 +209,16 @@ final class FunctionalLocalStreamLowering {
 
     private static Ast.Expr endpoint(String name) {
         return new Ast.MemberExpr(new Ast.NameExpr("stdio"), name);
+    }
+
+    private static boolean usesLinePlan(Ast.Program program, String alias) {
+        boolean[] found = {false};
+        walk(program, node -> {
+            if (node instanceof Ast.CallExpr call && (stdinSource(call)
+                    || call.callee().equals(new Ast.MemberExpr(new Ast.NameExpr(alias), "write_lines"))))
+                found[0] = true;
+        });
+        return found[0];
     }
 
     private static boolean stdinSource(Ast.Expr expression) {

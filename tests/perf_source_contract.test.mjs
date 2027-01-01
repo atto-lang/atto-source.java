@@ -29,7 +29,8 @@ test('bounded drop-on-full, no resizing or producer exports',()=>{
 });
 test('stable typed numeric IDs align with existing CorePerf phases',()=>{
  const matches=[...ids.matchAll(/pub fnc ([a-z0-9_]+)\(\) -> int \{ return (\d+); \}/g)];
- assert.equal(matches.length,7);
- assert.deepEqual(matches.map(m=>Number(m[2])),[23,24,25,26,27,28,29]);
- assert.equal(new Set(matches.map(m=>m[1])).size,7);
+ // 23 to 25 belong to the actor runtime and are not in this shared file.
+ assert.equal(matches.length,4);
+ assert.deepEqual(matches.map(m=>Number(m[2])),[26,27,28,29]);
+ assert.equal(new Set(matches.map(m=>m[1])).size,4);
 });

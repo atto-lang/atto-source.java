@@ -27,6 +27,10 @@ public final class TenantActor implements AutoCloseable {
         cleanable = TenantVmHost.CLEANER.register(this, handle::release);
     }
 
+    TenantVmCore.Handle handle() {
+        return handle;
+    }
+
     public TenantVm tenant() {
         return tenant;
     }

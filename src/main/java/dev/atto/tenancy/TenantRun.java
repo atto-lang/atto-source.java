@@ -4,13 +4,18 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Compiles an {@code .atto} file and runs one of its actors in a tenant VM inside this process.
@@ -30,7 +35,24 @@ public final class TenantRun {
               --deadline-ms N     CPU time for one message (1000)
               --lower-guest FILE  the build tool from atto-source.llvm, tools/tenant-vm/lower-guest (atto-lower-guest)
 
+            Files, for an actor that asks for them by messages. It can reach none, unless these allow it:
+              --files N           this kind of actor reads and writes the files. The messages can give it to others, as
+                                  {"ActorRef": 0}. Each message is then sent after all work of the one before it is done
+              --files-root FOLDER all paths are relative to it, and cannot leave it (.)
+              --allow-read[=PATH], --allow-write[=PATH]   this folder or file, or everything
+              --deny-read[=PATH], --deny-write[=PATH]     wins over what is allowed
+
+            Web servers, in the same way:
+              --http N            this kind of actor calls them. It is {"ActorRef": 0}, or 1 if there is --files as well
+              --allow-net[=LIST]  as in example.com,*.example.org:443, or every public server. Those of this machine or a
+                                  private network have to be allowed by address as well, or as localhost
+              --deny-net[=LIST]   wins over what is allowed
+              --ca-file FILE      the certificates to trust, in place of the system's
+
             Exit status: 0 every message was answered, 1 one was not, 2 wrong arguments, 3 the program was refused""";
+
+    private static final List<String> FILES = List.of("--allow-read", "--allow-write", "--deny-read", "--deny-write");
+    private static final List<String> NET = List.of("--allow-net", "--deny-net");
 
     private String file;
     private Path core;
@@ -39,6 +61,11 @@ public final class TenantRun {
     private Duration deadline = Duration.ofSeconds(1);
     private final List<String> messages = new ArrayList<>();
     private List<String> lowerOptions = List.of();
+    private Integer files;
+    private Path filesRoot;
+    private Integer http;
+    private Path caFile;
+    private final Map<String, String> permissions = new HashMap<>();
 
     private TenantRun(String[] args) {
         for (int i = 0; i < args.length; ++i) {
@@ -52,6 +79,7 @@ public final class TenantRun {
                 else messages.add(argument);
                 continue;
             }
+            if (permission(argument)) continue;
             if (++i == args.length) throw new IllegalArgumentException(argument + " needs a value");
             String value = args[i];
             switch (argument) {
@@ -59,11 +87,30 @@ public final class TenantRun {
                 case "--kind" -> kind = number(argument, value);
                 case "--deadline-ms" -> deadline = Duration.ofMillis(number(argument, value));
                 case "--lower-guest" -> lowerGuest = value;
+                case "--files" -> files = number(argument, value);
+                case "--files-root" -> filesRoot = Path.of(value);
+                case "--http" -> http = number(argument, value);
+                case "--ca-file" -> caFile = Path.of(value);
                 default -> throw new IllegalArgumentException("bad option: " + argument);
             }
         }
         if (file == null) throw new IllegalArgumentException("no file");
         if (core == null) throw new IllegalArgumentException("no --core");
+        if (files == null && (filesRoot != null || FILES.stream().anyMatch(permissions::containsKey)))
+            throw new IllegalArgumentException("permissions for files need --files");
+        if (http == null && (caFile != null || NET.stream().anyMatch(permissions::containsKey)))
+            throw new IllegalArgumentException("permissions for web servers need --http");
+    }
+
+    /** Whether it is one. */
+    private boolean permission(String argument) {
+        int equals = argument.indexOf('=');
+        String name = equals < 0 ? argument : argument.substring(0, equals);
+        if (!FILES.contains(name) && !NET.contains(name)) return false;
+        String scope = equals < 0 ? "*" : argument.substring(equals + 1);
+        if (scope.isEmpty()) throw new IllegalArgumentException(name + "= is empty");
+        if (permissions.put(name, scope) != null) throw new IllegalArgumentException(name + " can be given only once");
+        return true;
     }
 
     private static int number(String name, String value) {
@@ -76,32 +123,68 @@ public final class TenantRun {
         throw new IllegalArgumentException("bad number for " + name + ": " + value);
     }
 
-    /** A message that the actor does not take. */
-    private static final class WrongMessage extends RuntimeException {
+    /** A message that the actor does not take, or a grant that is not valid. */
+    private static final class WrongArguments extends RuntimeException {
         private static final long serialVersionUID = 1;
 
-        WrongMessage(String reason) {
-            super("not a message: " + reason);
+        WrongArguments(String reason) {
+            super(reason);
         }
     }
 
-    private byte[] message(ActorTypes types, String text) {
+    /** Null without {@code --http}. */
+    private TenantHttp newHttp(TenantVmHost host) {
+        if (http == null) return null;
+        try {
+            return new TenantHttp(host, 1, caFile);
+        } catch (ValueRefusedException refused) {
+            throw new WrongArguments(refused.getMessage());
+        }
+    }
+
+    /** Null without {@code --http}. */
+    private TenantActor openHttp(TenantHttp caller, TenantVm vm, ActorTypes types) throws IOException {
+        if (caller == null) return null;
+        if (types == null) throw new IOException("--http needs an actor with typed messages");
+        try {
+            return caller.open(vm, http, types, new HttpGrant(new HttpScopes(permissions.get("--allow-net"), permissions.get("--deny-net"))));
+        } catch (ValueRefusedException refused) {
+            throw new WrongArguments(refused.getMessage());
+        }
+    }
+
+    /** Null without {@code --files}. */
+    private TenantActor openFiles(TenantFiles service, TenantVm vm, ActorTypes types) throws IOException {
+        if (files == null) return null;
+        if (types == null) throw new IOException("--files needs an actor with typed messages");
+        try {
+            Path root = (filesRoot == null ? Path.of("") : filesRoot).toRealPath();
+            return service.open(vm, files, types, new FileGrant(root, new FileScopes(permissions.get("--allow-read"),
+                    permissions.get("--allow-write"), permissions.get("--deny-read"), permissions.get("--deny-write"))));
+        } catch (NoSuchFileException missing) {
+            throw new WrongArguments("no folder " + filesRoot);
+        } catch (ValueRefusedException refused) {
+            throw new WrongArguments(refused.getMessage());
+        }
+    }
+
+    private byte[] message(ActorTypes types, String text, List<TenantActor> actors) {
         if (text.equals("empty")) return new byte[0];
         try {
             if (text.startsWith("bytes:")) {
                 int length = Integer.parseInt(text.substring(6));
                 if (length >= 0 && length <= 65535) return new byte[length];
             } else if (types != null) {
-                return text.startsWith("init:") ? types.arguments(kind, text.substring(5)) : types.message(kind, text);
+                return text.startsWith("init:") ? types.arguments(kind, text.substring(5), actors) : types.message(kind, text, actors);
             } else {
                 return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(Long.parseLong(text)).array();
             }
         } catch (NumberFormatException notANumber) {
             // Reported below.
         } catch (ValueRefusedException refused) {
-            throw new WrongMessage(text + "\n" + refused.getMessage());
+            throw new WrongArguments("not a message: " + text + "\n" + refused.getMessage());
         }
-        throw new WrongMessage(text);
+        throw new WrongArguments("not a message: " + text);
     }
 
     /** {@code GuestError} for {@code GUEST_ERROR}, as the other compilers print it. */
@@ -160,12 +243,21 @@ public final class TenantRun {
                     TenantGuest guest = host.loadGuest(folder.resolve(field(manifest, "library")), field(manifest, "sha256"), GuestTrust.REVIEWED);
                     ActorTypes types = types(host, folder, field(manifest, "sha256"));
                     TenantVm vm = host.open("run", guest, deadline);
-                    TenantActor actor = vm.spawn(kind)) {
+                    TenantActor actor = vm.spawn(kind);
+                    TenantFiles service = new TenantFiles(host, 1);
+                    TenantActor openedFiles = openFiles(service, vm, types);
+                    TenantHttp caller = newHttp(host);
+                    TenantActor openedHttp = openHttp(caller, vm, types)) {
                 boolean answered = true;
-                for (byte[] message : messages.stream().map(text -> message(types, text)).toList()) {
+                List<TenantActor> actors = Stream.of(openedFiles, openedHttp).filter(Objects::nonNull).toList();
+                for (byte[] message : messages.stream().map(text -> message(types, text, actors)).toList()) {
                     TenantActor.Turn turn = actor.callAsync(message).join();
                     answered &= turn.status() == TenantVmStatus.OK;
                     System.out.println(describe(types, turn));
+                    if (!actors.isEmpty() && !vm.waitIdle(Duration.ofSeconds(30))) {
+                        System.err.println("its work is not done after 30 seconds");
+                        answered = false;
+                    }
                 }
                 vm.beginShutdown();
                 TenantVmEnd end = vm.waitClosed();
@@ -192,7 +284,7 @@ public final class TenantRun {
         int status;
         try {
             status = run.run() ? 0 : 1;
-        } catch (WrongMessage wrong) {
+        } catch (WrongArguments wrong) {
             System.err.println(wrong.getMessage() + "\n" + USAGE);
             status = 2;
         } catch (IOException | InterruptedException | RuntimeException refused) {

@@ -75,9 +75,7 @@ final class CallbackResultTest {
             "return await sleep(1).map(|void x| : int -> 42);",
             "return await sleep(1).flat_map(|void x| : Future<int> -> task { return 42; });",
             "return await pause().map(|void x| : int -> 42);",
-            "const r = await Future.all_settled([sleep(1), sleep(2)]); return r.length + 40;",
             "await Future.all([sleep(1), sleep(2)]); return 42;",
-            "await Future.any([sleep(1), sleep(2)]); return 42;",
             "await Future.race([sleep(1), sleep(2)]); return 42;",
             "const Future<void> f = sleep(1); await f; await sleep(1); return 42;",
     })

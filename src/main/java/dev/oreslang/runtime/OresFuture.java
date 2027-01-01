@@ -164,6 +164,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     private volatile TaskHandle<?> sourceTaskHandle;
     // Source-only rights. Host/runtime observers do not consume guest result rights.
     private final java.util.concurrent.atomic.AtomicInteger sourceResultRight = new java.util.concurrent.atomic.AtomicInteger();
+    /** The program took the result. {@code share!} uses up the right without taking it. */
+    private volatile boolean sourceResultTaken;
     private volatile boolean sourcePrincipalTask;
     private volatile boolean sourceTaskReceipt;
     private volatile Object sourceTaskOwner;
@@ -188,6 +190,7 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     void claimPrincipalResult() {
         if (!sourcePrincipalTask || !sourceResultRight.compareAndSet(0, 1))
             throw new IllegalStateException("E_TASK_RESULT_CONSUMED: TaskFuture result already transferred");
+        sourceResultTaken = true;
     }
 
     synchronized void projectLegacyTaskResult(Object owner, Object domain) {
@@ -196,6 +199,7 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         sourcePrincipalTask = false;
         sourceTaskReceipt = true;
         sourceResultRight.set(0);
+        sourceResultTaken = false;
         sourceTaskOwner = null;
         sourceTaskDomain = null;
     }
@@ -218,10 +222,16 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         sourceTaskReceipt = false;
     }
 
+    /** True once the program took this task's result: awaited it, or gave it to a Future operation. */
+    boolean sourceResultTaken() {
+        return sourceResultTaken;
+    }
+
     /** Called only at a source await or a selected Future's committed winner. */
     public void claimSourceResultObservation() {
         if ((sourcePrincipalTask || sourceTaskReceipt) && !sourceResultRight.compareAndSet(0, 1))
             throw new IllegalStateException("E_TASK_RESULT_CONSUMED: task result already transferred or observed");
+        sourceResultTaken = true;
     }
 
 

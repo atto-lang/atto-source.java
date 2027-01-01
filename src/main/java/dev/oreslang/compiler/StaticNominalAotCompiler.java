@@ -119,10 +119,12 @@ public final class StaticNominalAotCompiler {
     private record ClassId(Module module, Ast.ClassDecl ast) { }
     private record Callable(Module module, ClassId owner, Ast.FunctionDecl function,
                             Ast.MethodDecl method, Ast.ConstructorDecl constructor) {
+        /** With each parameter that the body gives away marked as consuming: its caller hands it over, as the ownership check has proved. */
         List<Ast.Param> parameters() {
-            if (function != null) return function.parameters();
-            if (method != null) return method.parameters();
-            return constructor.parameters();
+            List<Ast.Param> written = function != null ? function.parameters()
+                    : method != null ? method.parameters() : constructor.parameters();
+            return written.stream().map(p -> p.consuming() || p.mutable() || p.type() == null || p.type().isBorrow() || !dev.oreslang.types.OwnershipChecker.givesAway(body(), p) ? p
+                    : new Ast.Param(p.type(), p.name(), p.structural(), p.mutable(), true, p.receives())).toList();
         }
         boolean instance() { return method != null && !method.isStatic(); }
         String name() {
@@ -715,7 +717,8 @@ public final class StaticNominalAotCompiler {
         if (callable.instance()) {
             declarations.add(javaType(nominal(callable.owner)) + " self");
             frame.locals.put("self", new Local(nominal(callable.owner), "self", false,
-                    mutableSelf(callable.method), false));
+                    // Without a written mode, the ownership check has proved each write through self and each caller.
+                    callable.method.explicitReceiverType() == null || mutableSelf(callable.method), false));
         } else if (callable.constructor != null) {
             frame.locals.put("self", new Local(nominal(callable.owner), "self", false, true, false));
             for (Field field : layout(callable.owner).fields.values()) {
@@ -887,7 +890,11 @@ public final class StaticNominalAotCompiler {
                     if (ret.value() == null) { require(VOID, function.result); line("return;"); }
                     else {
                         if (emitSelfTail(ret.value(), depth + 1)) continue;
-                        Value value = expression(ret.value(), true, depth + 1, function.result);
+                        // `return x` hands an owned x over, like `return take! x`.
+                        Value value = ret.value() instanceof Ast.NameExpr name && function.resultMode == ValueMode.OWNER
+                                && locals.containsKey(name.name()) && local(name.name()).slot
+                                ? new Value(local(name.name()).type, local(name.name()).code + ".take()", ValueMode.OWNER)
+                                : expression(ret.value(), true, depth + 1, function.result);
                         require(function.result, value.type);
                         if (value.type.reference() && value.mode != function.resultMode)
                             throw unsupported("returned reference has the wrong ownership mode");
@@ -988,8 +995,7 @@ public final class StaticNominalAotCompiler {
                 require(expected, value.type);
                 if (formal.consuming() && value.type.reference() && value.mode != ValueMode.OWNER)
                     throw unsupported("tail call requires an owned argument");
-                if (!formal.consuming() && (formal.mutable() || formal.type().isBorrow() && formal.type().mutableBorrow()))
-                    writablePlace(call.arguments().get(index));
+                if (lentWritable(formal, value)) writablePlace(call.arguments().get(index));
                 String temp = "tailArgument" + nextLocal++;
                 line(javaType(expected) + " " + temp + " = " + value.code + ";");
                 temps.add(temp);
@@ -1233,7 +1239,7 @@ public final class StaticNominalAotCompiler {
             Value left = expression(b.left(), false, depth + 1), right = expression(b.right(), false, depth + 1);
             require(left.type, right.type);
             String l = left.code, r = right.code;
-            return switch (b.operator()) {
+            return switch (b.valueOperator()) {
                 case "is" -> {
                     if (left.type.kind != Kind.SHARED) throw unsupported("unsupported identity domain");
                     yield copy(BOOL, "(" + l + " == " + r + ")");
@@ -1241,7 +1247,7 @@ public final class StaticNominalAotCompiler {
                 case "eq", "neq" -> {
                     if (!scalar(left.type)) throw unsupported("unsupported equality domain");
                     String equality = left.type == TEXT ? "(" + l + ").equals(" + r + ")" : "(" + l + " == " + r + ")";
-                    yield copy(BOOL, b.operator().equals("neq") ? "!(" + equality + ")" : equality);
+                    yield copy(BOOL, b.valueOperator().equals("neq") ? "!(" + equality + ")" : equality);
                 }
                 case "+" -> {
                     if (left.type == TEXT) yield copy(TEXT, "(" + l + " + " + r + ")");
@@ -1309,8 +1315,7 @@ public final class StaticNominalAotCompiler {
                     Ast.Param formal = slot.source.parameters().get(index);
                     Value argument = expression(call.arguments().get(index), false, depth + 1, slot.params.get(index));
                     require(slot.params.get(index), argument.type);
-                    if (!formal.consuming() && (formal.mutable() || formal.type().isBorrow() && formal.type().mutableBorrow()))
-                        writablePlace(call.arguments().get(index));
+                    if (lentWritable(formal, argument)) writablePlace(call.arguments().get(index));
                     if (formal.consuming() && argument.type.reference() && argument.mode != ValueMode.OWNER)
                         throw unsupported("interface call requires an owned argument");
                     arguments.add(argument);
@@ -1513,7 +1518,7 @@ public final class StaticNominalAotCompiler {
                 Ast.Param formal = target.parameters().get(i);
                 Value value = expression(args.get(i), false, depth + 1, code.params.get(i));
                 require(code.params.get(i), value.type);
-                if (!formal.consuming() && (formal.mutable() || formal.type().isBorrow() && formal.type().mutableBorrow())) {
+                if (lentWritable(formal, value)) {
                     Value writable = writablePlace(args.get(i));
                     require(value.type, writable.type);
                 }
@@ -1525,6 +1530,11 @@ public final class StaticNominalAotCompiler {
         }
     }
 
+    /** Whether the argument is a loan the callee writes through. An owned value, such as `take! x`, needs no place. */
+    private static boolean lentWritable(Ast.Param formal, Value argument) {
+        return !formal.consuming() && argument.mode != ValueMode.OWNER
+                && (formal.mutable() || formal.type().isBorrow() && formal.type().mutableBorrow());
+    }
     private static ValueMode mode(Type type) { return type.reference() ? ValueMode.OWNER : ValueMode.COPY; }
     private static Value copy(Type type, String java) { return new Value(type, java, ValueMode.COPY); }
     private static String join(List<Value> values) { return String.join(", ", values.stream().map(Value::code).toList()); }

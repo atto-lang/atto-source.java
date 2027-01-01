@@ -23,7 +23,7 @@ define module alloc_vec as
     return self.values.size == 0;
   }
 
-  pub mtd (mut self: Vec<T>) push(take! T item) -> void {
+  pub mtd (mut self: Vec<T>) push(rebind T item) -> void {
     self.values.add(take! item);
     return;
   }

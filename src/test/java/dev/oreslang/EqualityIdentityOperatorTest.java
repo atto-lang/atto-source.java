@@ -74,10 +74,17 @@ final class EqualityIdentityOperatorTest {
     }
 
     @Test
-    void assignmentInsideCallArgumentRemainsAssignmentNotNamedArgument() {
-        Ast.Expr expression = new Parser(new Lexer("callStuff(foo = \"bar\")").scan()).parseExpression();
-        Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class, expression);
+    void equalsInACallArgumentIsALabelAndOnlyAGroupedOneAssigns() {
+        // atto-spec chapter 27: f(x = 2) and f(x: 2) bind the same parameter.
+        Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class,
+                new Parser(new Lexer("callStuff(foo = \"bar\")").scan()).parseExpression());
         assertEquals(1, call.arguments().size());
+        Ast.NamedArgExpr named = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().getFirst());
+        assertEquals("foo", named.name());
+        assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, named.value()).value());
+
+        call = assertInstanceOf(Ast.CallExpr.class,
+                new Parser(new Lexer("callStuff((foo = \"bar\"))").scan()).parseExpression());
         Ast.AssignExpr assignment = assertInstanceOf(Ast.AssignExpr.class, call.arguments().getFirst());
         assertEquals("foo", assertInstanceOf(Ast.NameExpr.class, assignment.target()).name());
         assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, assignment.value()).value());

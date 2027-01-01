@@ -307,7 +307,7 @@ final class StdioLogAndSpreadTest {
                         end
 
                         define class Sink as
-                          pub log(take! Payload value): void {
+                          pub log(rebind Payload value): void {
                             return;
                           }
                         end
@@ -316,9 +316,9 @@ final class StdioLogAndSpreadTest {
                           pub val Sink stdout;
                         end
 
-                        fnc use(LocalStdio stdio, take! Payload payload): void {
-                          stdio.stdout.log(payload);
-                          stdio.stdout.log(payload);
+                        fnc use(LocalStdio stdio, rebind Payload payload): void {
+                          stdio.stdout.log(take! payload);
+                          stdio.stdout.log(take! payload);
                           return;
                         }
                         """)));

@@ -43,7 +43,7 @@ final class AttoActorMigrationBlockTest {
 
     private static ActorUpgrade.Outcome upgrade(ActorRuntime.ActorRef<Object> ref,
                                                 ActorRuntime.ActorCodeExecutor to) throws Exception {
-        return ref.upgrade(ActorUpgrade.sourceCheckpoint(to)).get(30, TimeUnit.SECONDS).outcome();
+        return ref.upgrade(ActorUpgrade.source_checkpoint(to)).get(30, TimeUnit.SECONDS).outcome();
     }
 
     private static ActorRuntime.ActorRef<Object> spawn(AttoActorCohortGuestTest.Host host,
@@ -101,7 +101,7 @@ final class AttoActorMigrationBlockTest {
                 assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
                 assertEquals(reply(total + 1, count + 1, 1), tell(ref, 1));
                 assertThrows(IllegalArgumentException.class,
-                        () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(v1)), "v3 has no way back");
+                        () -> ref.upgrade(ActorUpgrade.source_checkpoint(v1)), "v3 has no way back");
                 assertEquals(reply(total + 2, count + 2, 1), tell(ref, 1));
             }
         }
@@ -336,7 +336,7 @@ final class AttoActorMigrationBlockTest {
             var changed = host.link("v3.atto", inPlace + MAIN);
             var ref = spawn(host, v1);
             assertEquals(1603, tell(ref, 3));
-            assertThrows(IllegalArgumentException.class, () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(changed)));
+            assertThrows(IllegalArgumentException.class, () -> ref.upgrade(ActorUpgrade.source_checkpoint(changed)));
             assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
             assertEquals(52_603, tell(ref, 0));
         }
@@ -352,12 +352,17 @@ final class AttoActorMigrationBlockTest {
     void blocksRefuseWhatIsNotAnEnumValue() {
         String block = "upgrade from (Level level, int count) as |old, s| -> {";
         assertTrue(MOOD_ACTOR.contains(block));
-        String helper = "define class Box as\n  pub static fnc make(int by): Mood { return Mood.Calm; }\nend\n";
+        String helper = "define class Box as\n  pub static fnc make(int by): Mood { return Mood.Calm; }\n"
+                + "  pub static susp fnc later(int by): Mood { return Mood.Calm; }\nend\n";
         for (String[] bad : new String[][]{
                 {"s.mood = Box.make(old.count); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
                 {"s.mood = match old.level over on Level.Low -> Mood.Calm end; }", "Level"},
                 {"s.mood = match old.level over on _ -> Box.make(1) end; }", "E_UPGRADE_MIGRATE_IMPURE"},
                 {"s.mood = match old.level over on _ -> s.mood end; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                // A block runs between two turns, so nothing in it may wait.
+                {"s.mood = await Box.later(old.count); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"s.mood = match old.level over on _ -> await Box.later(1) end; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"await sleep(1ms); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
                 {"s.mood = old.level; }", "migration of actor field 'mood'"},
                 {"drop! old.level; }", "E_UPGRADE_FIELD_UNSOURCED"},
         }) {
@@ -607,7 +612,7 @@ final class AttoActorMigrationBlockTest {
                 }
             }
         }
-        assertEquals(17, files);
+        assertEquals(18, files);
         assertEquals(List.of(), problems);
     }
 

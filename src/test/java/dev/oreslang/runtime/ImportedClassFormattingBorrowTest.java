@@ -25,7 +25,7 @@ final class ImportedClassFormattingBorrowTest {
               pub fnc make() -> Box {
                 return new Box(7, "x");
               }
-              pub fnc consume(take! Box item) -> String {
+              pub fnc consume(rebind Box item) -> String {
                 val Box kept = item;
                 return "consumed";
               }

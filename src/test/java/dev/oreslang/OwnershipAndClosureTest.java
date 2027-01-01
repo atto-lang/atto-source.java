@@ -220,13 +220,13 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void {
+                        fnc consume(rebind Bar b): void {
                           return;
                         }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          consume(b);
+                          consume(take! b);
                           stdio.println(b.foo);
                           return;
                         }
@@ -310,12 +310,12 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
                           val borrow Bar read = rt borrow b;
-                          consume(b);
+                          consume(take! b);
                           stdio.println(read.foo);
                           return;
                         }
@@ -355,14 +355,14 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc consume(take! Bar b): void { return; }
+                fnc consume(rebind Bar b): void { return; }
 
                 fnc ok(bool flag): void {
                   let Bar b = new Bar();
                   if flag; do
-                    consume(b);
+                    consume(take! b);
                   else
-                    consume(b);
+                    consume(take! b);
                   fi
                   return;
                 }
@@ -374,14 +374,14 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(bool flag): void {
                           let Bar b = new Bar();
                           if flag; do
-                            consume(b);
+                            consume(take! b);
                           else
-                            consume(b);
+                            consume(take! b);
                           fi
                           stdio.println(b.foo);
                           return;
@@ -509,7 +509,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(take! Bar b): borrow Bar {
+                        fnc bad(rebind Bar b): borrow Bar {
                           return rt borrow b;
                         }
                         """)));

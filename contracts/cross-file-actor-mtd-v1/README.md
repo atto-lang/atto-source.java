@@ -67,10 +67,9 @@ A duplicate embedded instance slot is an error. These changes are
 compiler-side metadata checks and do not prove guest execution.
 
 `CrossFileActorReceiverBindingTest` now has **24 authored JUnit test methods**
-for the positive two-file source and negative/edge cases. The focused
-`.github/workflows/cross-file-actor-mtd-junit.yml` workflow pins the exact
-source head, reports the Git tree and fixture hashes and requires real
-non-skipped Surefire reports for all three actor binder/parser suites.
+for the positive two-file source and negative/edge cases.
+`.github/workflows/fast-ci.yml` runs them, with the two other actor
+binder/parser suites, as part of the full test suite.
 
 **Evidence remains NOT EXECUTED** until a runner executes the exact latest
 head. Zero-step GitHub Actions failures are runner-admission failures, not

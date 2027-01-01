@@ -231,6 +231,7 @@ public final class TreeShaker {
             if (expression instanceof Ast.CaptureExpr capture) return containsLambda(capture.value());
             if (expression instanceof Ast.CastExpr cast) return containsLambda(cast.value());
             if (expression instanceof Ast.SpreadExpr spread) return containsLambda(spread.expression());
+            if (expression instanceof Ast.NamedArgExpr named) return containsLambda(named.value());
             if (expression instanceof Ast.BinaryExpr binary) {
                 return containsLambda(binary.left()) || containsLambda(binary.right());
             }
@@ -360,6 +361,9 @@ public final class TreeShaker {
             if (expression instanceof Ast.SpreadExpr spread) {
                 return new Ast.SpreadExpr(substitute(spread.expression(), substitutions, shadowed));
             }
+            if (expression instanceof Ast.NamedArgExpr named) {
+                return new Ast.NamedArgExpr(named.name(), substitute(named.value(), substitutions, shadowed), named.pun());
+            }
             if (expression instanceof Ast.BinaryExpr binary) {
                 return new Ast.BinaryExpr(
                         binary.operator(),
@@ -426,7 +430,10 @@ public final class TreeShaker {
                 return new Ast.NewExpr(created.type(), arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
-                return new Ast.AwaitExpr(substitute(awaited.expression(), substitutions, shadowed));
+                Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
+                        substitute(awaited.expression(), substitutions, shadowed), awaited.coreAdapter());
+                Ast.copyCheckedMetadata(awaited, rebuilt);
+                return rebuilt;
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -967,6 +974,9 @@ public final class TreeShaker {
             if (expression instanceof Ast.SpreadExpr spread) {
                 return new Ast.SpreadExpr(rewriteExpression(spread.expression(), module, locals));
             }
+            if (expression instanceof Ast.NamedArgExpr named) {
+                return new Ast.NamedArgExpr(named.name(), rewriteExpression(named.value(), module, locals), named.pun());
+            }
             if (expression instanceof Ast.BinaryExpr binary) {
                 Ast.Expr left = rewriteExpression(binary.left(), module, locals);
                 Ast.Expr right = rewriteExpression(binary.right(), module, locals);
@@ -1050,7 +1060,10 @@ public final class TreeShaker {
                 return new Ast.NewExpr(created.type(), arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
-                return new Ast.AwaitExpr(rewriteExpression(awaited.expression(), module, locals));
+                Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
+                        rewriteExpression(awaited.expression(), module, locals), awaited.coreAdapter());
+                Ast.copyCheckedMetadata(awaited, rebuilt);
+                return rebuilt;
             }
             if (expression instanceof Ast.TaskExpr task) {
                 return new Ast.TaskExpr(
@@ -1500,6 +1513,8 @@ public final class TreeShaker {
                 scanType(cast.targetType());
             } else if (expression instanceof Ast.SpreadExpr spread) {
                 scanExpression(module, spread.expression(), locals);
+            } else if (expression instanceof Ast.NamedArgExpr named) {
+                scanExpression(module, named.value(), locals);
             } else if (expression instanceof Ast.BinaryExpr binary) {
                 scanExpression(module, binary.left(), locals);
                 scanExpression(module, binary.right(), locals);

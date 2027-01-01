@@ -148,12 +148,13 @@ final class NamedCallSyntaxGateTest {
     }
 
     @Test
-    void parsedNamedCallsRemainFailClosedUntilTypeOwnershipAndRuntimeConsumePlan() {
+    void namedCallsToUnsupportedCalleesFailClosed() {
+        // Type, ownership and run time now all use the plan, so a plain function
+        // is accepted (NamedArgumentGuestTest), as is a module function
+        // (NamedMemberArgumentGuestTest). A function value has no parameter names.
         Ast.Program program = Parser.parse("""
-                fnc combine(int left, int right): int {
-                    return left + right;
-                }
                 pub fnc main(): int {
+                    val combine = |int left, int right| -> left + right;
                     return combine(right: 2, left: 1);
                 }
                 """);

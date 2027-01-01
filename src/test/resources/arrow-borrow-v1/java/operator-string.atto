@@ -1,0 +1,6 @@
+define class P as
+  pub let int v = 42;
+end
+pub fnc main(): int {
+  let a = "x" + "y"; let b <- a; return b eq "xy" && a eq b ? 42 : 0;
+}

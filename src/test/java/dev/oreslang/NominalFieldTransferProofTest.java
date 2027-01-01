@@ -13,7 +13,7 @@ final class NominalFieldTransferProofTest {
         define class Parcel as
           pub let Leaf child = new Leaf();
         end
-        fnc consume(take! Leaf item): int { return item.number; }
+        fnc consume(rebind Leaf item): int { return item.number; }
         """;
     private static void reject(String body) {
         var error = assertThrows(IllegalArgumentException.class,
@@ -24,10 +24,10 @@ final class NominalFieldTransferProofTest {
         reject("fnc bad(): int { let original = new Parcel(); val alias = original.child; return alias.number; }");
     }
     @Test void returnedFieldCannotManufactureAnOwner() {
-        reject("fnc bad(take! Parcel original): Leaf { return original.child; }");
+        reject("fnc bad(Parcel mut original): Leaf { return original.child; }");
     }
     @Test void ownedArgumentCannotManufactureAnOwner() {
-        reject("fnc bad(take! Parcel original): int { return consume(take! original.child); }");
+        reject("fnc bad(rebind Parcel original): int { return consume(take! original.child); }");
     }
     @Test void scalarReadAndWholeOwnerTransferRemainLegal() {
         assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES

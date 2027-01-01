@@ -248,7 +248,7 @@ final class StreamOperatorGuestTest {
     /** A callback failure is sticky. */
     @Test
     void opThrows() throws Exception {
-        assertEquals("[Ok(Step[done=false, value=1])][Err(Error{message=two})][Err(Error{message=two})]", run("""
+        assertEquals("Ok(Step[done=false, value=1])Err(Error{message=two})Err(Error{message=two})", run("""
                 fnc bad(int x): int {
                   if x == 2; do throw! Error("two"); fi
                   return x;
@@ -260,9 +260,9 @@ final class StreamOperatorGuestTest {
                   writech ch, 3;
                   ch.close();
                   val it = Stream.from_ch(ch).map(bad).async_iter();
-                  stdio.stdout.write(await Future.all_settled([it.next()]));
-                  stdio.stdout.write(await Future.all_settled([it.next()]));
-                  stdio.stdout.write(await Future.all_settled([it.next()]));
+                  stdio.stdout.write(await Future.settle(it.next()));
+                  stdio.stdout.write(await Future.settle(it.next()));
+                  stdio.stdout.write(await Future.settle(it.next()));
                   await it.close();
                 }
                 """));
@@ -364,13 +364,13 @@ final class StreamOperatorGuestTest {
     /** close cancels the pending pull. */
     @Test
     void opClosePending() throws Exception {
-        assertEquals("[Err(#cancelled)]5", run("""
+        assertEquals("Err(#cancelled)5", run("""
                 pub susp fnc main(): void {
                   val Channel<int> ch = Channel.new<int>(4);
                   val it = Stream.from_ch(ch).map(|int x| -> x).async_iter();
                   val pending = it.next();
                   await it.close();
-                  stdio.stdout.write(await Future.all_settled([pending]));
+                  stdio.stdout.write(await Future.settle(pending));
                   writech ch, 5;
                   stdio.stdout.write(readch ch);
                 }
@@ -386,7 +386,7 @@ final class StreamOperatorGuestTest {
                   val it = Stream.from_ch(ch).map(|int x| -> x).async_iter();
                   val first = it.next();
                   val second = it.next();
-                  stdio.stdout.write(await Future.all_settled([second]));
+                  stdio.stdout.write(await Future.settle(second));
                   writech ch, 7;
                   val step = await first;
                   stdio.stdout.write(step.value);
@@ -506,7 +506,7 @@ final class StreamOperatorGuestTest {
                   val s = Stream.from_ch(ch).map(slow);
                 }
                 """));
-        assertTrue(e.getMessage().contains("cannot be used as a first-class callable"), e.getMessage());
+        assertTrue(e.getMessage().contains("its type is susp fnc"), e.getMessage());
     }
 
     /** Rejected: wrong callback parameter. */

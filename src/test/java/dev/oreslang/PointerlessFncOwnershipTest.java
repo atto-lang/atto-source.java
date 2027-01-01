@@ -344,10 +344,10 @@ final class PointerlessFncOwnershipTest {
                         define class Box as
                           pub let String value = "start";
                         end
-                        fnc overlap(structural Box a, take! Box b): void { return; }
+                        fnc overlap(structural Box a, rebind Box b): void { return; }
                         fnc bad(): void {
                           let mut Box box = new Box();
-                          overlap(box, box);
+                          overlap(box, take! box);
                           return;
                         }
                         """)));
@@ -386,10 +386,11 @@ final class PointerlessFncOwnershipTest {
                   return;
                 }
                 """;
-        for (String formal : List.of("Box b", "take! Box b")) {
+        for (String formal : List.of("Box b", "rebind Box b")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(source.formatted(formal))), formal);
-            assertTrue(error.getMessage().contains("E_BORROW"), error.getMessage());
+            assertTrue(error.getMessage().contains("E_BORROW") || error.getMessage().contains("E_OWNERSHIP"),
+                    error.getMessage());
         }
     }
 
@@ -418,10 +419,10 @@ final class PointerlessFncOwnershipTest {
                         define class Container as
                           pub let Inner inner = new Inner();
                         end
-                        fnc overlap(structural Inner view, take! Container moved): void { return; }
+                        fnc overlap(structural Inner view, rebind Container moved): void { return; }
                         fnc bad(): void {
                           let mut Container container = new Container();
-                          overlap(container.inner, container);
+                          overlap(container.inner, take! container);
                           return;
                         }
                         """)));
@@ -481,11 +482,11 @@ final class PointerlessFncOwnershipTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
                           pub let int value = 1;
-                          pub combine(take! Box other): int { return self.value; }
+                          pub combine(rebind Box other): int { return self.value; }
                         end
                         fnc bad(): void {
                           let mut Box box = new Box();
-                          box.combine(box);
+                          box.combine(take! box);
                           return;
                         }
                         """)));

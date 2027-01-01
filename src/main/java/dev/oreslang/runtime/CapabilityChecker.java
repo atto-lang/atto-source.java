@@ -617,7 +617,7 @@ public final class CapabilityChecker {
         else if (expr instanceof Ast.IndexExpr e) { checkExpr(e.receiver(), policy); checkExpr(e.index(), policy); }
         else if (expr instanceof Ast.NewExpr e) {
             checkType(e.type(), policy);
-            for (Ast.Expr a : e.arguments()) checkExpr(a, policy);
+            for (Ast.Expr a : e.arguments()) checkExpr(a instanceof Ast.NamedArgExpr named ? named.value() : a, policy);
         }
         else if (expr instanceof Ast.AwaitExpr e) checkExpr(e.expression(), policy);
         // Trapping an ordinary guest error does not change operand authority.

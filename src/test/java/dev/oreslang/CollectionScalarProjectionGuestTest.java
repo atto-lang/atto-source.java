@@ -14,7 +14,7 @@ final class CollectionScalarProjectionGuestTest {
             define class Window as
               val mut Array<Row> rows = new Array<Row>();
               let int cursor = 0;
-              pub measure(mut self)(take! Row row): int {
+              pub measure(mut self)(rebind Row row): int {
                 self.rows.add(take! row);
                 let int total = 7;
                 set total <- total + self.rows.get(self.cursor).amount;

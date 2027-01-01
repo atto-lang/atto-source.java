@@ -32,9 +32,10 @@ class StringBindingTransferTest {
 
     @Test void loanedStringCannotBeRebound() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-                fnc keep(borrow! String text): int {
+                fnc keep(String text): int {
                   let String kept = "";
-                  set kept <- text;
+                  val view = borrow! text;
+                  set kept <- view;
                   return 1;
                 }
                 pub fnc main(): int { val text = "one"; return keep(borrow! text); }

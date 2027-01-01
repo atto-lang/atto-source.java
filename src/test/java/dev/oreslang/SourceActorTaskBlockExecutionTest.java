@@ -102,7 +102,7 @@ final class SourceActorTaskBlockExecutionTest {
     void trustedActorCountedGuestUsesAggregateAndPublishesResult() throws Exception {
         assertEquals("42|99", run("""
                 define actor Worker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val Channel<int> incoming = Channel.new<int>(3);
                     writech incoming, 10;
                     writech incoming, 11;
@@ -110,7 +110,7 @@ final class SourceActorTaskBlockExecutionTest {
                     val Future<Array<int>> pending = select<int>(2) {
                       when readch incoming: int n -> { return n * 2; }
                     };
-                    nb select over
+                    select over
                       when await pending: Array[int] values -> {
                         self.send(values[0] + values[1]);
                         self.send(readch incoming);

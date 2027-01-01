@@ -41,7 +41,7 @@ jobs:
           test "$(git hash-object formal/CheckedI32ReturnFlow.smt2)" = 4345290730db03f360b7e45202507a0b5fe93e1c
           test "$(git hash-object formal/CheckedI32UnitStrideLoop.smt2)" = 2fa32b730bda8f1299d39dbfea35473fc7631c23
           test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = 19bff6b018cfd1f0789d648fe681e574b8165391
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = 7051b4a5e3cb8c830bfc1b1087b524ed2354fdc1
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = 02aab2237f04380940fafde36a48b6b1f4f1ccc1
           test "$(git hash-object src/test/java/dev/oreslang/RealtimePrimitiveValueMatchTest.java)" = 7bba75e1c3c5fbb1635e1daadce94c07adcfcbcf
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CallSummaryTest.java)" = 7528dc795577220447d5179a8c5c1c4e0c19540b
@@ -89,7 +89,7 @@ jobs:
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245
           test "$(git hash-object docs/ALLOCATION_DOMAINS.md)" = 78711587c98e14f667d8d64d432c0e378e45a63d
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = 8d0e8102781d8979a5a9d96215fb26cb43c28757
-          test "$(git hash-object src/test/java/dev/oreslang/CopyPolicyCompilerTest.java)" = 2c8542dda645ab983839a3be476e18369db14fdf
+          test "$(git hash-object src/test/java/dev/oreslang/CopyPolicyCompilerTest.java)" = 848a3ed3cf9034c9bb2641344dfddea42ed6903b
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorLocalHeapCorrespondenceTest.java)" = 96dce1c4af1d3de73f366a45ad998f745c5b4780
           test "$(git hash-object src/test/java/dev/oreslang/runtime/ActorNativeRegionCopyTest.java)" = 67c6292a42ccb1bf91c7a936170ac1808579c6d1
           mvn -B -ntp -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true '-Dtest=CheckedI32BranchRefinementTest,CheckedI32CallSummaryTest,CheckedI32CompoundRefinementTest,CheckedI32ContextSummaryTest,CheckedI32PrimitiveCompilerTest,CheckedI32ReturnFlowTest,CheckedI32UnitLoopTest,CheckedI32StridedLoopTest,CheckedI32LoopAccumulatorTest,CheckedI32StridePlanDifferentialTest,RealtimePrimitiveValueMatchTest,CopyPolicyCompilerTest,ActorLocalHeapCorrespondenceTest,ActorNativeRegionCopyTest' test

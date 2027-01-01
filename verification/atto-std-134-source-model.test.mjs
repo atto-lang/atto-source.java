@@ -76,11 +76,11 @@ function compileSubset(module,source) {
         module + "." + name + " public ABI");
     const locals = [];
     const body = text.slice(start,end - 1).replace(
-      /if\s+([\s\S]*?)\s+then\s+return\s+([^;]+);\s*fi/g,
+      /if\s+([\s\S]*?)\s+(?:then|do)\s+return\s+([^;]+);\s*fi/g,
       (_,condition,result) => "if (" + condition.trim() + ") return " + result.trim() + ";")
       .replace(/\bInteger\.rem\(([a-z_][a-z0-9_]*), (\d+)\)/g,"($1 % $2)")
       .replace(/\b(?:let|val) (?:bool|int) ([a-z_][a-z0-9_]*) =/g,(_,local) => { locals.push(local); return "const " + local + " ="; });
-    assert.doesNotMatch(body, /\b(?:fi|then|for|while|await|import|new|class|rt|asm|ffi)\b|[{}]/,
+    assert.doesNotMatch(body, /\b(?:fi|then|do|for|while|await|import|new|class|rt|asm|ffi)\b|[{}]/,
       module + "." + name + " out of source-only subset");
     const whitelist = new Set(["if","return","const",...locals,"true","false",...params.map(x => x.name),...names]);
     for(const token of body.matchAll(/[a-z_][a-z0-9_]*/g))
@@ -130,7 +130,7 @@ test("five negative mutants cannot receive a source-model PASS",()=>{
     "return scalar == 47 || (windows && scalar == 92);",
     "return false;")),"path separator inversion");
   assert.throws(()=>verify(mutated("sync",
-    "return released <= capacity - available;",
+    "return released >= 1 && released <= capacity - available;",
     "return released >= 0;")),"permit over-release");
   assert.throws(()=>verify(mutated("telemetry",
     "return Integer.rem(flags, 2) == 1;",

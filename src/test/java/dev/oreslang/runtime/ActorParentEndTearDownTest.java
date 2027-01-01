@@ -168,6 +168,28 @@ final class ActorParentEndTearDownTest {
         }
     }
 
+    /** Closing refuses a queued tear_down turn. The actor must still retire, without running it. */
+    @Test
+    void closeRetiresAnActorWhoseQueuedTearDownTurnWasRefused() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
+                new ActorRuntime.DispatcherConfig(1, 1, 64))) {
+            // Keyed actors share the private pool, so both use its only lane.
+            var ending = runtime.spawnKeyedCodeActor(ActorRuntime.ActorKind.PRIVATE, IsolatePolicy.developer(),
+                    first, "Worker");
+            var busy = runtime.spawnKeyedCodeActor(ActorRuntime.ActorKind.PRIVATE, IsolatePolicy.developer(),
+                    second, "Worker");
+            ending.ready().get(10, TimeUnit.SECONDS);
+            busy.send("busy");
+            assertTrue(second.busy.await(10, TimeUnit.SECONDS));
+            ending.gracefulStop(); // its tear_down turn waits for the only lane
+            runtime.sealShutdownAdmission();
+            second.receiveMayEnd.countDown();
+            Thread.sleep(100); // the lane drops the refused turn before close stops the actor
+            runtime.close();
+            first.requireRetired(0);
+        }
+    }
+
     @Test
     void stoppingOrCancellingTheSupervisorTearsItsChildrenDown() throws Exception {
         for (boolean cancel : new boolean[] {false, true}) {

@@ -3,7 +3,7 @@ define pub module fs as
   @NoCopy
   pub define class TextTail as
     val TextTailNativeHandle handle;
-    constructor(take! TextTailNativeHandle handle) { self.handle = take! handle; }
+    constructor(rebind TextTailNativeHandle handle) { self.handle = take! handle; }
     pub initial_count(): int {
       throw! new Error("Text tail runtime unavailable");
       return 0;

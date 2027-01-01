@@ -315,7 +315,8 @@ final class AttoKeyedActorShardsGuestTest {
             assertFalse(others.isEmpty());
             for (String key : others) c.table.tell(key, 1L);
             for (String key : others) await(key, () -> c.out(key).size() == 1);
-            c.table.tell(busy, -5_000_000L);
+            // Long enough to outlast the 100 ms limit on a fast, warmed-up machine.
+            c.table.tell(busy, -50_000_000L);
             await("turn started", () -> c.out(busy).size() == 1);
             String owner = c.table.placement(shard).owner();
             var move = c.table.move(shard, c.other(shard), 1);

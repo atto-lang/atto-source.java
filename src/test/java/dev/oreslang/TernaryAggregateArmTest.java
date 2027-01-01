@@ -42,6 +42,19 @@ final class TernaryAggregateArmTest {
         }
     }
 
+    @Test void optionAndResultConstructorsArePureArms() {
+        String f = "fnc f(bool c, int n): Result<int, String> { return c ? Ok(%s) : Err(\"no\"); }";
+        assertDoesNotThrow(() -> Parser.parseStrictAtto(f.formatted("n")));
+        assertDoesNotThrow(() -> Parser.parseStrictAtto("fnc f(bool c): Option<int> { return c ? Some(1) : None; }"));
+        for (String program : new String[]{
+                // An argument with an effect, and a function of the program with the same name.
+                f.formatted("noisy()") + " fnc noisy(): int { stdio.println(1); return 1; }",
+                f.formatted("n") + " fnc Ok(int n): Result<int, String> { stdio.println(n); return Err(\"own\"); }"}) {
+            var error = assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(program), program);
+            assertTrue(error.getMessage().contains("E_IF_EFFECT"), error::getMessage);
+        }
+    }
+
     @Test void legacyExplicitStructSyntaxStillParses() {
         assertDoesNotThrow(() -> Parser.parse("fnc f(): void { val x = struct{status: int}{status: 42}; return; }"));
         assertDoesNotThrow(() -> Parser.parse("fnc f(): void { val x = infer struct{status: 42}; return; }"));

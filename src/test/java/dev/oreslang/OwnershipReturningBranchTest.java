@@ -17,7 +17,7 @@ final class OwnershipReturningBranchTest {
               pub val int id = 7;
             end
 
-            fnc consume(take! Resource value): int { return value.id; }
+            fnc consume(rebind Resource value): int { return value.id; }
             """;
 
     private static void accepts(String body) {
@@ -34,7 +34,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void moveInReturningIfBranchDoesNotPoisonLaterUse() {
         accepts("""
-                fnc pick(take! Resource resource, bool early): int {
+                fnc pick(rebind Resource resource, bool early): int {
                   if early then
                     return consume(take! resource);
                   fi
@@ -46,7 +46,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void moveInReturningElseBranchDoesNotPoisonLaterUse() {
         accepts("""
-                fnc pick(take! Resource resource, bool keep): int {
+                fnc pick(rebind Resource resource, bool keep): int {
                   if keep then
                     stdio.println("keep");
                   else
@@ -60,7 +60,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void moveInNestedFullyReturningIfStillCountsAsReturning() {
         accepts("""
-                fnc pick(take! Resource resource, bool early, bool odd): int {
+                fnc pick(rebind Resource resource, bool early, bool odd): int {
                   if early then
                     if odd then
                       return consume(take! resource);
@@ -76,7 +76,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void moveInFallThroughBranchStillPoisonsLaterUse() {
         rejectsMoved("""
-                fnc pick(take! Resource resource, bool early): int {
+                fnc pick(rebind Resource resource, bool early): int {
                   if early then
                     let int ignored = consume(take! resource);
                   fi
@@ -88,7 +88,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void partiallyReturningNestedIfStillPoisonsLaterUse() {
         rejectsMoved("""
-                fnc pick(take! Resource resource, bool early, bool odd): int {
+                fnc pick(rebind Resource resource, bool early, bool odd): int {
                   if early then
                     let int ignored = consume(take! resource);
                     if odd then
@@ -105,7 +105,7 @@ final class OwnershipReturningBranchTest {
         // break reaches code after the loop; the loop rule rejects the move first.
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(RESOURCE + """
-                fnc pick(take! Resource resource): int {
+                fnc pick(rebind Resource resource): int {
                   let int count = 0;
                   loop do
                     let int ignored = consume(take! resource);
@@ -120,7 +120,7 @@ final class OwnershipReturningBranchTest {
     @Test
     void moveInsideReturningBranchIsStillCheckedWithinThatBranch() {
         rejectsMoved("""
-                fnc pick(take! Resource resource, bool early): int {
+                fnc pick(rebind Resource resource, bool early): int {
                   if early then
                     let int first = consume(take! resource);
                     return consume(take! resource);

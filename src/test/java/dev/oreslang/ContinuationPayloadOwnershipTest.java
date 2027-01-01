@@ -19,7 +19,7 @@ final class ContinuationPayloadOwnershipTest {
               pub val int code;
               pub val Option<Future<int>> pending;
             end
-            susp fnc forward(take! Future<int> f) -> Receipt {
+            susp fnc forward(rebind Future<int> f) -> Receipt {
               return new Receipt(0, Some(take! f));
             }
             pub susp fnc main() -> int {
@@ -49,7 +49,7 @@ final class ContinuationPayloadOwnershipTest {
               pub val Option<Future<int>> pending;
             end
             susp fnc run_scoped(bool block_work, Channel<bool> barrier,
-                    take! Future<int> follower_done) -> Outcome {
+                    rebind Future<int> follower_done) -> Outcome {
               val work = task<int> {
                 if block_work do val signal = readch barrier; fi
                 return 7;
@@ -146,12 +146,12 @@ final class ContinuationPayloadOwnershipTest {
     @Test void futuresCannotHideNonSendPayloadsOrGrantTaskTransfer() {
         for (String type : new String[]{"Result<Future<int>, Rc<int>>", "Future<Rc<int>>",
                 "Result<Mutex<int>, Future<int>>", "Future<Option<Rc<int>>>", "Channel<Rc<int>>"}) {
-            reject("susp fnc bad(take! " + type + " value) -> int { return 0; } "
+            reject("susp fnc bad(rebind " + type + " value) -> int { return 0; } "
                     + "pub fnc main() -> int { return 42; }", "task-safe data");
         }
         // A susp call runs in its caller's task, and async fnc means susp fnc.
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(
-                "susp fnc local(take! Channel<Future<int>> value) -> int { return 0; } "
+                "susp fnc local(rebind Channel<Future<int>> value) -> int { return 0; } "
                         + "pub fnc main() -> int { return 42; }"));
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(
                 SOURCE.replace("susp fnc forward", "async fnc forward")));

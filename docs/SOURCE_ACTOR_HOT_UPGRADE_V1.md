@@ -6,7 +6,7 @@ references, supervisor, mailbox or state.
 ```java
 OresContext runtime = OresContext.get(null);            // inside the guest context
 ActorCodeExecutor next = runtime.sourceActorExecutor("counter-v2.atto");
-ActorUpgrade.Result r = ref.upgrade(ActorUpgrade.sourceCheckpoint(next)).get();
+ActorUpgrade.Result r = ref.upgrade(ActorUpgrade.source_checkpoint(next)).get();
 ```
 
 Both code units must be linked into the **same** context. Each
@@ -24,22 +24,68 @@ move an actor between generations.
    - `controlContractSha256`: kind, serial receive, `tear_down`, and the
      child-failure policy.
 
-   Any mismatch in the last three is refused with `IllegalArgumentException`,
-   and nothing is frozen. This matches LLVM's `atto_actor_<T>_abi_v1`
-   staging rule.
-2. **Freeze and drain.** This is `ActorUpgrade`'s standard freeze and drain
+   A changed contract, or a state that cannot be carried over, is refused with
+   `IllegalArgumentException`, and nothing is frozen. The message type may
+   change if it can be compared (see "Changed messages").
+2. **Old mail, freeze and drain.** The running version first handles the queued
+   messages that only it can read. This is `ActorUpgrade`'s standard freeze and drain
    (spec ch. 27 §3).
 3. **Switch, on the actor's own turn.** The installed executor checkpoints
    actor-owned state; the format is described under "Checkpoint format".
    The candidate then restores it; it does **not** run `on_start` or field
    initializers. Executor, code image and state are published together.
-   Mail queued during the drain goes through `admitsQueued`.
+   The messages that are still queued run on the candidate, in order.
 4. **Rollback.** A snapshot or restore failure, or a checkpoint over 1 MiB,
    returns `ROLLED_BACK_MIGRATION_FAILED`, and generation N keeps serving
    with its state untouched.
 
 The commit point is the per-actor publication in step 3 (CBC21, atto-spec
 #680). The old state is not held after commit.
+
+## Changed messages
+
+The rule is atto-spec chapter 27, rule 19. Two versions share a message if its
+type has the same full definition. For an enum message only the sent case
+counts: the enum, the case and the payload need the same names and types, and the
+position of the case does not matter. An enum inside another message is compared
+whole.
+
+A record, list or number does not say which type its sender meant. So if the type
+of such a message changes in any way, every queued message is old mail. After the
+switch, the new code takes each message that fits its type, as with any other send.
+
+Every accepted message is handled. The actor stays on its old code up to and
+including the last queued message that the new code cannot read, and then it
+switches. This time is part of the drain deadline. If it runs out, the actor
+keeps its old code and all its mail. With `DeadlinePolicy.CANCEL` it may switch
+without the old mail that is left. That mail goes to `on_rejected` and is counted
+in the result.
+
+A send is checked when it is made:
+
+| The message can be read by | `send` |
+| --- | --- |
+| the code it runs and the code it is switching to | accepted |
+| not the code it is switching to | `ActorMessageClosedException` |
+| only the code it is switching to | `ActorMailboxFullException`: try again after the switch |
+
+After the switch the actor still reads messages made by a program on the other
+version, if both share them. So upgrade an actor that sends new messages after
+the actors that receive them.
+
+Limits:
+
+- The two types must be comparable. `Object`, interfaces and an unresolved
+  import can only stay as they are.
+- Directly compiled actors cannot change their message type.
+- Saved actors (`AttoDurableKeyedActorsV1`) cannot change their message type while
+  two versions share a table. Stored messages move with their shard.
+- Only messages to an actor are translated. An enum that an upgraded actor
+  sends to its own `outputs` belongs to its new version, and a reader on the old
+  version does not match it.
+- `--check --upgrade-from` applies the same rule. A manifest written by an
+  earlier compiler does not have the message types, so there any change is
+  refused.
 
 ## Checkpoint format
 
@@ -83,7 +129,7 @@ into `IMAGE` and prints the SHA-256 of that file. The running program loads it:
 ```java
 var image = ActorImageV1.load(path, sha256, store, http);
 pool.upgrade(image.code(), drainDeadline);                               // a worker pool
-runtime.upgrade(ref, ActorUpgrade.sourceCheckpoint(image.code())).get(); // or one actor
+runtime.upgrade(ref, ActorUpgrade.source_checkpoint(image.code())).get(); // or one actor
 ```
 
 - An image holds compiled classes only. Nothing is compiled or interpreted in
@@ -98,8 +144,86 @@ runtime.upgrade(ref, ActorUpgrade.sourceCheckpoint(image.code())).get(); // or o
   the authority of the program, so tenant code must not be loaded this way. It
   belongs in its tenant VM.
 
-There is no operator command for this yet; the host program calls the API. A
-Native Image cannot load class files, so this needs a JVM.
+A Native Image cannot load class files, so this needs a JVM.
+
+### From the command line
+
+`atto-deploy` can do this for a worker pool while it serves requests. Start the
+compiled program with a control socket:
+
+```sh
+java ... Main --allow-net-listen=127.0.0.1:8080 --actor-control-service=shop
+
+atto-deploy stage   --service shop --cohort Counter --image counter.image --sha256 HEX
+atto-deploy traffic --service shop --cohort Counter --percent 25
+atto-deploy canary  --service shop --cohort Counter --steps 25,50,100 --samples 500 --step-timeout 60
+```
+
+Each worker pool is a cohort with the name of its actor; further pools of the
+same actor are `Counter-2` and so on. `--actor-control-socket=PATH` uses one
+socket path instead. The thread that prints the program's output serves the
+socket, so there is no extra thread. Without either option nothing listens.
+
+A host program in Java offers a pool itself, and polls from a thread that runs
+no actors:
+
+```java
+endpoint.add("counters", "Counter", new AttoPoolDeployTargetV1(http, pool, store, Duration.ofSeconds(5)));
+while (running) endpoint.poll(100);
+```
+
+For a group of ordinary actors, `AttoCohortDeployTargetV1` offers an
+`AttoActorCohortV1` in the same way. There the share is a share of the actors,
+chosen by their keys. The rest of this section is about worker pools.
+
+- **Share:** each listener gives the new version that share of its workers, at
+  least one if it is above 0. Requests go to the workers in turn.
+- **State:** workers switch one at a time and keep their state. One that is busy
+  for longer than the drain deadline is tried again a second later. On the way
+  back to the old version, what it still waits for is cancelled.
+- **Canary:** a good sample is an answer below 500 from a worker on the new
+  version. A failure is an answer from 500 on, a crash, or a worker that could
+  not switch. Too many failures, or too few samples in time, roll it back. So a
+  pool without requests never promotes a version.
+- **One-way versions:** a version whose state cannot go back to the old one takes
+  all traffic or none, and cannot be a canary.
+- **Afterwards:** the target owns the pool's code, and `Handler.upgrade` is
+  refused.
+
+#### After a restart
+
+Without more options, a restarted program runs the versions it was built with.
+To start on the promoted ones, give it a directory of its own:
+
+```sh
+mkdir -m 700 /var/lib/shop/deploy
+java ... Main --allow-net-listen=127.0.0.1:8080 --actor-control-service=shop --actor-control-store=/var/lib/shop/deploy
+```
+
+A host program in Java calls `keepPromoted` before its first `add`, and `add`
+before the pool gets a request or the cohort its first member:
+
+```java
+endpoint.keepPromoted(Path.of("/var/lib/shop/deploy"), BUILD_COMMIT, 10_000, log::warn);
+```
+
+- **What is kept:** `stage` copies the image, and `promote` (or a canary that
+  succeeds) records its SHA-256. Versions that were only staged are not kept, and
+  neither is the state of actors. The files are the same as on LLVM and .NET.
+- **Good starts:** each start with a stored version is counted before its code is
+  loaded. Ten seconds later, or when the program returns 0, the count goes back to
+  zero. After three starts without that, the program uses the version it was built
+  with until something is promoted again.
+- **Ordinary releases win:** a program with other class files forgets what was
+  promoted to the one before it.
+- **Damaged files** are reported and never run.
+- **Failed writes:** `stage` is refused. `promote` still works, its reply says
+  what a restart would run (`after_restart`), and each later request tries to
+  write again.
+- **One process per directory:** a second one does not start. So several processes
+  of one service need one directory each.
+- **Saved actors** (`AttoDurableDeployTargetV1`) take part too. What they saved
+  survives anyway, see [DURABLE_KEYED_ACTORS_V1](runtime/DURABLE_KEYED_ACTORS_V1.md).
 
 The path has not been run in a Native Image.
 

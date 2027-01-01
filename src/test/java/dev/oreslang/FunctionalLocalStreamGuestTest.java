@@ -33,24 +33,24 @@ final class FunctionalLocalStreamGuestTest {
                 if line eq "skip" do return new Event(line, "skip"); fi
                 return new Event(line, "keep");
               }
-              pub susp fnc lookup(take! Event event) -> Event {
+              pub susp fnc lookup(rebind Event event) -> Event {
                 if event.level eq "skip" do throw! new Error("filter ran too late"); fi
                 await process.sleep_async(1);
                 return take! event;
               }
-              pub susp fnc pause(take! Event event, Channel<bool> entered) -> Event {
+              pub susp fnc pause(rebind Event event, Channel<bool> entered) -> Event {
                 writech entered, true;
                 await process.sleep_async(10000);
                 return take! event;
               }
-              pub fnc keep(borrow! Event row) -> bool { return row.level eq "keep"; }
-              pub fnc bad_predicate(take! Event row) -> bool { return row.level eq "keep"; }
+              pub fnc keep(Event row) -> bool { return row.level eq "keep"; }
+              pub fnc bad_predicate(rebind Event row) -> bool { val kept = take! row; return kept.level eq "keep"; }
               pub susp fnc delayed_decode(String line) -> Event {
                 await process.sleep_async(1);
                 return decode(line);
               }
-              pub fnc encode(take! Event row) -> String { return row.line; }
-              pub fnc checked_encode(take! Event row) -> String {
+              pub fnc encode(rebind Event row) -> String { return row.line; }
+              pub fnc checked_encode(rebind Event row) -> String {
                 // Force a cooperative helper inside the callback's concatenation.
                 let int n = 0;
                 loop {

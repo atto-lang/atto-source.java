@@ -45,12 +45,12 @@ final class OwnershipDiagnosticCodeTest {
                 define class Bar as
                   pub let String foo = "start";
                 end
-                fnc consume(take! Bar b): void {
+                fnc consume(rebind Bar b): void {
                   return;
                 }
                 fnc bad(): void {
                   let Bar b = new Bar();
-                  consume(b);
+                  consume(take! b);
                   stdio.println(b.foo);
                   return;
                 }

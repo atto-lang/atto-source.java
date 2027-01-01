@@ -83,7 +83,7 @@ final class DirectorInventoryTest {
                 assertTrue(order.endsWith("\"kind\":\"supervisor\"}]}}"));
 
                 assertEquals(ActorUpgrade.Outcome.COMMITTED,
-                        counter.upgrade(ActorUpgrade.sourceCheckpoint(v2)).get(5, TimeUnit.SECONDS).outcome());
+                        counter.upgrade(ActorUpgrade.source_checkpoint(v2)).get(5, TimeUnit.SECONDS).outcome());
                 assertEquals(32L, send(counter, 3L));
                 var upgraded = request(client, url, boot, counter, TOKEN);
                 assertEquals(200, upgraded.statusCode(), upgraded.body());
@@ -91,10 +91,10 @@ final class DirectorInventoryTest {
                 assertTrue(upgraded.body().contains(v2.upgradeIdentity("Counter").codeSha256()));
 
                 assertEquals(ActorUpgrade.Outcome.COMMITTED,
-                        counter.upgrade(ActorUpgrade.sourceCheckpoint(v1)).get(5, TimeUnit.SECONDS).outcome());
+                        counter.upgrade(ActorUpgrade.source_checkpoint(v1)).get(5, TimeUnit.SECONDS).outcome());
                 assertEquals(33L, send(counter, 1L), "rollback preserves acknowledged writes");
                 assertEquals(ActorUpgrade.Outcome.COMMITTED,
-                        counter.upgrade(ActorUpgrade.sourceCheckpoint(v2)).get(5, TimeUnit.SECONDS).outcome());
+                        counter.upgrade(ActorUpgrade.source_checkpoint(v2)).get(5, TimeUnit.SECONDS).outcome());
                 counter.send(0L); // The guest fails during the upgraded receive turn.
                 ActorRuntime.ActorRef<Object> replacement = awaitReplacement(children, counter, subtree);
                 assertTrue(counter.failure().isPresent());
@@ -110,6 +110,9 @@ final class DirectorInventoryTest {
             } finally {
                 http.stop(0);
             }
+            // The last reply arrives mid-turn, and a context cannot close while a turn runs in it.
+            root.cancel();
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 

@@ -65,6 +65,21 @@ public final class OresContext implements AutoCloseable {
     // native I/O retirement so no clock callback outlives the context.
     private final OresTimers guestTimers;
     public OresTimers guestTimers() { return guestTimers; }
+    private final NativeThreads nativeThreads = new NativeThreads(
+            NativeThreads.configuredLimit(), turn -> executeGuestTurn(turn, false), this::isCancelling);
+
+    private boolean isCancelling() {
+        TruffleContext context = env.getContext();
+        return context.isCancelling() || context.isExiting();
+    }
+
+    /** Threads of {@code thread.create}, which a program may start only if its host allows it. */
+    public NativeThreads nativeThreads() {
+        requireCapability(IsolatePolicy.Capability.THREAD_CREATE, "thread.create");
+        if (isolatePolicy.adversarial() || ActorRuntime.currentActorKind() == ActorRuntime.ActorKind.UNTRUSTED)
+            throw new SecurityException("untrusted code cannot start threads");
+        return nativeThreads;
+    }
     /** Typed intrinsic only; returns guest-owned scalar data, never host handles. */
     public OresFuture<java.util.List<Object>> submitWorkflowGuest(Object payload) {
         requireCapability(IsolatePolicy.Capability.WORKFLOW_STORAGE, "rt workflow_request");
@@ -116,7 +131,7 @@ public final class OresContext implements AutoCloseable {
             new SemanticTraceBuffer(autoTrace, 4096);
     private final boolean autoTraceReceipt;
     private final ReentrantLock adversarialActorTurnLock = new ReentrantLock(true);
-    private final Map<String, Object> linkedCodeUnits = new HashMap<>();
+    private final Map<String, Object> linkedCodeUnits = new java.util.concurrent.ConcurrentHashMap<>();
     // Exactly one immutable code image per linked source unit for all actor kinds.
     // Per-actor mutable heaps/closures are never published into this store.
     private final SharedCodeImageStore sharedCodeImages = new SharedCodeImageStore();
@@ -450,6 +465,7 @@ public final class OresContext implements AutoCloseable {
      */
     public void schedulerSafepoint() {
         schedulerSafepoints.incrementAndGet();
+        nativeThreads.checkpoint();
         OresScheduler.checkpointCurrentTurn();
         actors.schedulerSafepoint();
     }
@@ -497,14 +513,15 @@ public final class OresContext implements AutoCloseable {
         }
     }
 
-    public synchronized Object linkedCodeUnit(String codeUnitId) {
+    /** Takes no lock, because an actor's mailbox asks for the version that made a message. */
+    public Object linkedCodeUnit(String codeUnitId) {
         return linkedCodeUnits.get(codeUnitId);
     }
 
     /**
      * Host/supervisor seam for in-place source actor upgrade: the linked
      * code unit's actor executor, bound to this context's ActorRuntime. Pass
-     * it to {@code ActorUpgrade.sourceCheckpoint} to move an actor spawned
+     * it to {@code ActorUpgrade.source_checkpoint} to move an actor spawned
      * from another unit of this context onto this unit's code.
      */
     public synchronized ActorRuntime.ActorCodeExecutor sourceActorExecutor(String codeUnitId) {
@@ -690,6 +707,21 @@ public final class OresContext implements AutoCloseable {
             // On interrupted guest entry, revoke the root task rather than
             // leave an observer parked on an abandoned scheduler continuation.
             if (!task.isDone()) task.cancel(true);
+            else awaitNativeThreads(location);
+        }
+    }
+
+    /** A program that ends by itself, also with an error, waits for its threads. */
+    private void awaitNativeThreads(Node location) {
+        if (location != null) {
+            com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                    location, NativeThreads::awaitIdle, nativeThreads);
+            return;
+        }
+        try {
+            nativeThreads.awaitIdle();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -825,6 +857,10 @@ public final class OresContext implements AutoCloseable {
         // retirement can still emit final telemetry. The bounded record queue
         // remains live until all producer shutdown phases have completed.
         guestTimers.close();
+        if (!nativeThreads.close(TimeUnit.SECONDS.toNanos(5))) {
+            output.flush();
+            throw new IllegalStateException("native thread retirement incomplete; context quarantined");
+        }
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.
         try {

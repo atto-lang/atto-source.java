@@ -198,11 +198,11 @@ final class ValuePipeOperatorTest {
                 () -> TypeChecker.check(Parser.parse("""
                     define class Box as
                     end
-                    fnc consume(Option<Box> value): int { return 1; }
+                    fnc consume(rebind Option<Box> value): int { val kept = take! value; return 1; }
                     fnc bad(): int {
                       val Option<Box> owned = None;
-                      val int first = owned |> consume;
-                      return owned |> consume;
+                      val int first = take! owned |> consume;
+                      return take! owned |> consume;
                     }
                     """)));
         assertTrue(moved.getMessage().contains("moved value"), moved::toString);
@@ -385,7 +385,7 @@ final class ValuePipeOperatorTest {
                       return value |> Option.map(step);
                     }
                     """)));
-        assertTrue(direct.getMessage().contains("first-class callable"), direct::toString);
+        assertTrue(direct.getMessage().contains("susp fnc("), direct::toString);
 
         IllegalArgumentException aliased = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
@@ -395,7 +395,7 @@ final class ValuePipeOperatorTest {
                       return value |> Result.map(local_callback);
                     }
                     """)));
-        assertTrue(aliased.getMessage().contains("first-class callable"), aliased::toString);
+        assertTrue(aliased.getMessage().contains("requires a synchronous"), aliased::toString);
     }
 
     @Test

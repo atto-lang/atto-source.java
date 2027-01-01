@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java)" = aa1d2a4c2c52ed0552b0caaecc95de2a7bd38cd8
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 1609ddb86bb25527db1059fb6413de1581a379b2
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 9d771a2d471d5f05fe1d98dfab88e5fb5782a95f
           test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 947ac116e4334b850c577d8cabf75153f57e121a
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           jdk="${JAVA_HOME_21_X64:?JDK 21 required}"

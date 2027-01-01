@@ -90,10 +90,22 @@ final class AttoActorStateManifestV1Test {
                 refusals(V1, counter("int", "let int sum;")));
         assertEquals(List.of("E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'count' changed type from int to bool, "
                 + "which needs an explicit migrator"), refusals(V1, counter("int", "let bool count = true;")));
-        assertEquals(List.of("E_UPGRADE_SEAM_INCOMPATIBLE: actor Counter: message protocol changed"),
-                refusals(V1, counter("String", "let int count = 0;")));
+        assertEquals(List.of(), refusals(V1, counter("String", "let int count = 0;")));
+        String unknown = counter("Object", "let int count = 0;");
+        assertEquals(List.of("E_UPGRADE_SEAM_INCOMPATIBLE: actor Counter: message protocol changed, and cannot be compared"),
+                refusals(V1, unknown));
+        assertEquals(List.of("E_UPGRADE_SEAM_INCOMPATIBLE: actor Counter: message protocol changed, and cannot be compared"),
+                AttoActorStateManifestV1.refusals(AttoActorStateManifestV1.parse(withoutMessages(V1)),
+                        identities(counter("String", "let int count = 0;"))));
+        assertEquals(List.of(), AttoActorStateManifestV1.refusals(
+                AttoActorStateManifestV1.parse(withoutMessages(V1)), identities(V1)));
         assertEquals(List.of("E_UPGRADE_ACTOR_REMOVED: actor Counter: not defined by this version"),
                 refusals(V1, V1.replace("Counter", "Gauge")));
+    }
+
+    /** The manifest that earlier compilers wrote. */
+    private static String withoutMessages(String source) {
+        return AttoActorStateManifestV1.render(identities(source)).replace("java.v2", "java.v1").replaceAll("messages .*\n", "");
     }
 
     /** Moving a field into {@code state { }} keeps its name, and refusals use that name. */
@@ -115,7 +127,9 @@ final class AttoActorStateManifestV1Test {
         List<String> bad = new ArrayList<>();
         for (int n = 0; n < text.length(); n++) bad.add(text.substring(0, n));
         bad.add(text + "x");
-        bad.add(text.replace("java.v1", "java.v2"));
+        bad.add(text.replace("java.v2", "java.v3"));
+        bad.add(text.replace("java.v2", "java.v1"));
+        bad.add(text.replace("on_message(int)", "on_message(String)"));
         bad.add(text.replace("count:int", "sum:int"));
         bad.add(text.replace("actor Counter", "actor Gauge"));
         bad.add(text.replace("end\n", text.substring(text.indexOf("actor "))));

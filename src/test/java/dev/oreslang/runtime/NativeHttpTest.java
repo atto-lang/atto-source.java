@@ -191,17 +191,16 @@ class NativeHttpTest {
             });
     }
 
-    @Test void suspendingDispatcherDoesNotAuthorizeOrdinaryReceiverLoan() {
-        String actor = """
+    @Test void suspendingDispatcherDoesNotAuthorizeWritingItsReceiver() {
+        String program = """
                 define class Dispatcher as
-                  pub susp dispatch(take! HttpExchange mut request): void {
+                  let int seen = 0;
+                  pub susp dispatch(rebind HttpExchange request): void {
+                    %s
                     await request.respond(200, "text/plain", "ok");
                     return;
                   }
                 end
-                """;
-        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(actor));
-        var failure = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(actor + """
                 pub susp fnc main(): void {
                   val server = http.listen("127.0.0.1", 0, 1, 1024, 1000);
                   val request = await server.accept();
@@ -209,7 +208,10 @@ class NativeHttpTest {
                   dispatcher.dispatch(take! request);
                   return;
                 }
-                """));
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program.formatted("")));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(program.formatted("self.seen = self.seen + 1;")));
         assertTrue(failure.getMessage().contains("E_LOAN_SUSPEND"), failure::getMessage);
     }
 
@@ -222,7 +224,7 @@ class NativeHttpTest {
                 self.server = server;
                 self.responses = arr["original"];
               }
-              pub susp dispatch(take! HttpExchange mut request) -> void {
+              pub susp dispatch(rebind HttpExchange request) -> void {
                 if request.target == "/stop" do
                   await request.respond(200, "text/plain", "stop");
                   await self.server.shutdown(1000);
@@ -262,7 +264,7 @@ class NativeHttpTest {
               val Shared<Witness> original;
               val Shared<Witness> retained;
               val Shared<Witness> distinct;
-              pub dispatch(self, take! HttpExchange mut request) -> void {
+              pub dispatch(self, rebind HttpExchange request) -> void {
                 if request.target eq "/stop" do
                   request.respond(200, "text/plain", "stop");
                   self.server.shutdown(1000);
@@ -317,15 +319,17 @@ class NativeHttpTest {
             }
             """;
         for (String signature : List.of(
-                "mut self, take! HttpExchange request",
+                "mut self, rebind HttpExchange request",
                 "self, HttpExchange request",
                 "self, borrow HttpExchange request")) {
             Exception failure = assertThrows(Exception.class,
                     () -> OresCompiler.parseAndTypeCheck(template.formatted(signature)));
-            assertTrue(failure.getMessage().contains("readonly self and take! HttpExchange"), failure.toString());
+            assertTrue(failure.getMessage().contains("readonly self and rebind HttpExchange"), failure.toString());
         }
-        assertDoesNotThrow(() ->
-                OresCompiler.parseAndTypeCheck(template.formatted("self, take! HttpExchange request")));
+        for (String signature : List.of("self, rebind HttpExchange request", "self, mut HttpExchange request",
+                "self, rebind mut HttpExchange request")) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(template.formatted(signature)), signature);
+        }
     }
 
     @Test void acceptTimingSeparatesWaitingConsumerFromQueuedRequest() throws Exception {

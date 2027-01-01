@@ -62,6 +62,7 @@ public final class ConditionCaptures {
         else if (expression instanceof Ast.PatternTestExpr e) children.add(e.value());
         else if (expression instanceof Ast.CastExpr e) children.add(e.value());
         else if (expression instanceof Ast.SpreadExpr e) children.add(e.expression());
+        else if (expression instanceof Ast.NamedArgExpr e) children.add(e.value());
         else if (expression instanceof Ast.CallExpr e) { children.add(e.callee()); children.addAll(e.arguments()); }
         else if (expression instanceof Ast.RuntimeCallExpr e) children.addAll(e.arguments());
         else if (expression instanceof Ast.MemberExpr e) children.add(e.receiver());

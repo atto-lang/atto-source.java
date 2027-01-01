@@ -18,7 +18,7 @@ class BorrowReportImportsTest {
     void standaloneReportDoesNotInventAVerdictForALinkedCall() throws Exception {
         Path lib = temp.resolve("read.atto");
         Files.writeString(lib, """
-                pub fnc total(borrow! Array<int> values): int {
+                pub fnc total(Array<int> values): int {
                   return values.get(0) + values.get(1);
                 }
                 """);

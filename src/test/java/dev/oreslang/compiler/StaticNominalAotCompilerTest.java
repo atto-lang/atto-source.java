@@ -226,7 +226,7 @@ final class StaticNominalAotCompilerTest {
                 end
                 define class Marker as final int value = 0; end
                 fnc marker(): Shared<Marker> { return share! new Marker(); }
-                fnc same(borrow! Shared<Marker> left, borrow! Shared<Marker> right): bool {
+                fnc same(Shared<Marker> left, Shared<Marker> right): bool {
                   return left is right;
                 }
                 fnc answer(int value): Result<Cell, String> {
@@ -386,6 +386,36 @@ final class StaticNominalAotCompilerTest {
                     pub fnc main(): int { return f(%s) + f(%s); }
                     """.formatted(c[0], c[1], c[2])), c[0] + " with " + c[2]);
         }
+    }
+
+    @Test
+    void valuesMoveAndFieldsChangeWithoutOlderMarks() throws Exception {
+        String source = """
+                define class Cell as pub let int value; end
+                define class Box as
+                  val mut Array<Cell> cells = new Array<Cell>();
+                  let int writes = 0;
+                  pub put(rebind Cell cell): void { self.cells.add(take! cell); set self.writes <- self.writes + 1; return; }
+                  pub writes_seen(): int { return self.writes; }
+                  pub pop(): Option<Cell> { return self.cells.pop(); }
+                end
+                fnc same(rebind Cell cell): Cell { return cell; }
+                fnc made(int value): Cell { val cell = new Cell(value); return cell; }
+                fnc bump(mut Cell cell): int { set cell.value <- cell.value + 1; return cell.value; }
+                fnc checked(int value): Result<int, String> { if value == 0 do return Err("zero"); fi return Ok(value); }
+                pub fnc main(): int {
+                  val box = new Box();
+                  box.put(same(made(39)));
+                  if box.writes_seen() != 1 do return 1; fi
+                  if checked(0).is_ok() || checked(1).is_err() do return 2; fi
+                  val cell = box.pop().unwrap();
+                  return bump(take! cell) + 2;
+                }
+                """;
+        assertEquals(42L, run("unmarked", source));
+        var moved = assertThrows(RuntimeException.class, () -> run("unmarkedmoved",
+                source.replace("return bump(take! cell) + 2;", "return bump(take! cell) + cell.value;")));
+        assertTrue(moved.getMessage().contains("E_MOVED"), moved::toString);
     }
 
     @Test

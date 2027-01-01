@@ -1,0 +1,7 @@
+// exit: 1
+// says: thread limit reached: the program may run 0 at once
+// Without a limit from outside, a program may start no thread, and says why it ended.
+fnc work(int n): int { return n; }
+pub susp fnc main(): int {
+  return await thread.create(work, 42).run().join();
+}

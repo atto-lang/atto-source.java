@@ -19,6 +19,8 @@ public final class TenantVmHost implements AutoCloseable {
     private final TenantVmCore.Handle handle;
     private final AtomicBoolean closed = new AtomicBoolean(); // the handle itself stays open while a tenant uses it
     private final Cleaner.Cleanable cleanable;
+    private final BesideGuests besideGuests;
+    private final Predictors predictors;
 
     /**
      * @param corePath absolute path of libtenantvm. A process can use only one.
@@ -26,11 +28,38 @@ public final class TenantVmHost implements AutoCloseable {
      * @param maxTenants tenants that can be open at once
      */
     public TenantVmHost(Path corePath, int carriers, int maxTenants) {
+        this(corePath, carriers, maxTenants, CoreScheduling.OFF);
+    }
+
+    /** As {@link #TenantVmHost(Path, int, int)}, and says what may run beside a guest. */
+    public TenantVmHost(Path corePath, int carriers, int maxTenants, CoreScheduling coreScheduling) {
+        this(corePath, carriers, maxTenants, coreScheduling, PredictorFlush.OFF);
+    }
+
+    /** As {@link #TenantVmHost(Path, int, int)}, and says what may run beside a guest and what a processor remembers of it. */
+    public TenantVmHost(Path corePath, int carriers, int maxTenants, CoreScheduling coreScheduling, PredictorFlush predictorFlush) {
+        Objects.requireNonNull(coreScheduling);
+        Objects.requireNonNull(predictorFlush);
         if (carriers <= 0 || maxTenants <= 0) throw new IllegalArgumentException("carriers and maxTenants must be positive");
         core = TenantVmCore.use(corePath);
-        handle = core.hostNew(carriers, maxTenants);
-        if (handle == null) throw new IllegalStateException("the tenant-VM core could not start");
+        handle = core.hostNew(carriers, maxTenants, coreScheduling, predictorFlush);
+        if (handle == null)
+            throw new IllegalStateException("the tenant-VM core could not start"
+                    + (coreScheduling == CoreScheduling.REQUIRED ? ", or this system cannot schedule cores" : "")
+                    + (predictorFlush == PredictorFlush.REQUIRED ? ", or this system cannot flush branch predictors" : ""));
         cleanable = CLEANER.register(this, handle::release);
+        besideGuests = core.besideGuests(handle);
+        predictors = core.predictors(handle);
+    }
+
+    /** As it was when the host started. */
+    public BesideGuests besideGuests() {
+        return besideGuests;
+    }
+
+    /** As it was when the host started. If a flush fails later, the process ends. */
+    public Predictors predictors() {
+        return predictors;
     }
 
     /**
@@ -91,6 +120,14 @@ public final class TenantVmHost implements AutoCloseable {
     public void close() {
         closed.set(true);
         cleanable.clean();
+    }
+
+    TenantVmCore core() {
+        return core;
+    }
+    TenantVmCore.Handle open() {
+        checkOpen();
+        return handle;
     }
 
     private void checkOpen() {

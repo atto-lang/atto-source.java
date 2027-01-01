@@ -183,7 +183,7 @@ final class InferredReceiverWritesTest {
         String handler = """
                 define class Handler as
                   pub let int hits = 0;
-                  pub dispatch(take! HttpExchange mut request) -> void { CALL
+                  pub dispatch(rebind mut HttpExchange request) -> void { CALL
                     request.respond(200, "text/plain", "ok");
                     return;
                   }

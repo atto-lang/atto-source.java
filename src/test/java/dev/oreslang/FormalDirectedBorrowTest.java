@@ -42,10 +42,10 @@ final class FormalDirectedBorrowTest {
 
     @Test void anImplicitReadEndsBeforeTheFollowingTransfer() throws Exception {
         String program = TYPES + """
-                fnc keep(borrow! LoanCell row, bool matched): bool {
+                fnc keep(LoanCell row, bool matched): bool {
                   return !matched || row.total == 1;
                 }
-                fnc encode(take! LoanCell row): int { return row.total + 41; }
+                fnc encode(rebind LoanCell row): int { return row.total + 41; }
                 pub fnc main(): int {
                   val row = new LoanCell();
                   if keep(row, true) do return encode(take! row); fi
@@ -75,7 +75,7 @@ final class FormalDirectedBorrowTest {
     }
 
     @Test void cannotUpgradeAnIncomingReadLoan() {
-        var text = TYPES + "fnc bad(borrow! LoanCell input): void { bump(borrow! input); return; }";
+        var text = TYPES + "fnc bad(LoanCell input): void { bump(borrow! input); return; }";
         assertNotNull(Parser.parse(text));
         reject(text, "E_BORROW");
     }
@@ -94,19 +94,17 @@ final class FormalDirectedBorrowTest {
     }
 
     @Test void aReadFormalCannotBecomeAnOwnedResultEvenWhenUncalled() {
-        for (String formal : new String[]{"LoanCell", "borrow! LoanCell"}) {
-            for (String result : new String[]{"arg", "take! arg"}) {
-                String source = TYPES + "fnc leak(" + formal + " arg): LoanCell { return " + result + "; }";
-                reject(source, "E_BORROW");
-                reject(source + "pub fnc main(): int { val item = new LoanCell(); return leak(item).total; }", "E_BORROW");
-            }
+        for (String result : new String[]{"arg", "take! arg"}) {
+            String source = TYPES + "fnc leak(LoanCell arg): LoanCell { return " + result + "; }";
+            reject(source, "E_BORROW");
+            reject(source + "pub fnc main(): int { val item = new LoanCell(); return leak(item).total; }", "E_BORROW");
         }
     }
 
     @Test void anOwnedDestinationDoesNotUpgradeItsCaller() {
-        String declarations = TYPES + "fnc eat(take! LoanCell cell): int { return cell.total; }";
+        String declarations = TYPES + "fnc eat(rebind LoanCell cell): int { val kept = take! cell; return kept.total; }";
         reject(declarations + "fnc bad(LoanCell input): int { return eat(take! input); }", "E_BORROW");
-        reject(declarations + "fnc bad(LoanCell input): int { return eat(input); }", "E_BORROW");
+        reject(declarations + "fnc bad(LoanCell input): int { return eat(input); }", "E_OWNERSHIP");
     }
 
     @Test void neitherWriteNorForwardingCanGrantExclusiveAuthority() {
@@ -116,7 +114,7 @@ final class FormalDirectedBorrowTest {
 
     @Test void explicitOwnershipSurvivesAForwardingCall() throws Exception {
         execute(TYPES + """
-                fnc move_out(take! LoanCell item): LoanCell { return take! item; }
+                fnc move_out(rebind LoanCell item): LoanCell { return take! item; }
                 pub fnc main(): int {
                   val item = new LoanCell();
                   val detached = move_out(take! item);
@@ -166,7 +164,7 @@ final class FormalDirectedBorrowTest {
                 }
                 """);
         reject("""
-                fnc consume(take! Array<int> values): int { return 0; }
+                fnc consume(rebind Array<int> values): int { return 0; }
                 pub fnc main(): int {
                   val Array<int> values = Array.of(42);
                   return values.get(consume(take! values));

@@ -174,9 +174,11 @@ final class CallableReturningTaskTest {
 
     @Test
     void mapLimitOwnsATaskFromAWorkerWithALoop() throws Exception {
-        assertEquals("true true", run(NOTE + "fnc f(Channel<int> log): Future<int> { " + LOOP + WAITING + " }", """
+        assertEquals("true true", runLinked(NOTE + "fnc f(Channel<int> log): Future<int> { " + LOOP + WAITING + " }", """
                 val Channel<int> log = Channel.new<int>(4);
-                val t = task { return await Future.map_limit([log, log], 2, f); };
+                val Future<List<int>> t = task {
+                  return await future.map_limit([log, log], 2, susp |Channel<int> one| : int -> await f(one));
+                };
                 await sleep(80);
                 t.cancel();
                 val how = await t.get_done();
@@ -277,8 +279,16 @@ final class CallableReturningTaskTest {
                 """));
     }
 
+    private static String program(String declarations, String body) {
+        return declarations + "\npub suspends routine main(): void {\n" + body + "  return;\n}\n";
+    }
+
+    private static String runLinked(String declarations, String body) throws Exception {
+        return LinkedGuest.run("import module future from \"atto.std/future\";\n" + program(declarations, body));
+    }
+
     private static String run(String declarations, String body) throws Exception {
-        String text = declarations + "\npub suspends routine main(): void {\n" + body + "  return;\n}\n";
+        String text = program(declarations, body);
         Source source = Source.newBuilder(OresLanguage.ID, text, "callable-returning-task.atto")
                 .mimeType(OresLanguage.MIME_TYPE)
                 .build();

@@ -785,7 +785,7 @@ public final class HttpReceiveAotCompiler {
                 if (!scalar || lhs.kind != rhs.kind || !lhs.after.isEmpty() || !rhs.after.isEmpty())
                     throw unsupported("unsupported scalar binary operands");
                 String left = lhs.java, right = rhs.java, args = left + ", " + right;
-                String operator = binary.operator();
+                String operator = binary.valueOperator();
                 if (operator.equals("eq") || operator.equals("neq")) {
                     String eq = lhs.kind == Kind.TEXT ? "(" + left + ").equals(" + right + ")"
                             : "(" + left + " == " + right + ")";
@@ -930,6 +930,11 @@ public final class HttpReceiveAotCompiler {
         return new Helper(unit, functions.getFirst());
     }
 
+    /** `mut T x` whose body keeps the value, or the older `take! T mut x`. */
+    private static boolean ownsWritable(Ast.Param param) {
+        return param.receives() != null ? param.receives().writes() : param.consuming() && param.mutable();
+    }
+
     private String lowerHelper(Terminal terminal) {
         Helper helper = terminal.helper;
         if (activeHelpers.contains(terminal)) throw unsupported("recursive terminal helper");
@@ -942,7 +947,7 @@ public final class HttpReceiveAotCompiler {
                 || !fn.genericParameters().isEmpty() || !fn.annotations().isEmpty()
                 || !fn.effects().equals(Ast.EffectSpec.none()) || !type(fn.returnType(), "Future", "void")
                 || fn.parameters().size() != 3 || !type(fn.parameters().get(0).type(), "HttpExchange")
-                || !fn.parameters().get(0).consuming() || !fn.parameters().get(0).mutable()
+                || !ownsWritable(fn.parameters().get(0))
                 || fn.parameters().stream().anyMatch(Ast.Param::structural)
                 || fn.parameters().subList(1, 3).stream().anyMatch(p -> p.mutable() || p.consuming())
                 || !type(fn.parameters().get(1).type(), "int")

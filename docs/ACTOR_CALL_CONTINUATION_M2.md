@@ -130,3 +130,24 @@ evaluator behavior. This is bounded argument lowering; the evaluator still
 uses JVM environments, Java arrays and CPS callbacks. General actor-owned
 local/reference storage, suspended callee PCs, native AOT and zero-GC remain
 separate implementation work.
+
+## Frame bytes live in the actor's private heap
+
+`ActorNativeFrameStorage` keeps the bytes of every frame above in the actor's
+own 32-bit heap (`ActorNativeArena`) instead of a JVM `byte[]`. Only the storage
+changed; the frame layout and the scheduler protocol are the same.
+
+- The heap page is charged once, as heap. The frame arena still enforces its
+  own limits on frame count and frame bytes.
+- The heap never issues an offset twice, so a freed block goes back to a free
+  list by size and is used again. Pages start at 256 bytes and double up to
+  64 KiB; a larger free block is split when a small frame needs room.
+  They stay with the actor until it stops or a hot upgrade replaces its heap.
+- Cancellation and STOP can retire frames outside the actor's turn, where the
+  heap refuses access. Freeing therefore does not touch the bytes. A block is
+  zeroed when it is handed out again, on the actor's turn.
+- After a hot upgrade with a new heap, blocks of the old heap are dropped and
+  the old heap frees its own pages.
+
+Still in JVM objects: values that do not fit the 64-byte task root (more than
+six scalars), text, class values, and the evaluator's environments.

@@ -6,7 +6,7 @@ import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Literal-only pilot. This is not evidence of named-source ownership or Native Image. */
+/** Literals after {@code <-}. Names and objects are covered by ArrowBorrowV1Test. */
 final class BindingTransferLiteralGuestTest {
     private static String program(String body) {
         return "pub fnc main(): int { " + body + " }";
@@ -39,8 +39,6 @@ final class BindingTransferLiteralGuestTest {
                 "set a <- 42; return 0;",
                 "const a = 0; set a <- 42; return a;",
                 "let a = 0; set a <- true; return a;",
-                "let b = 42; let a <- b; return a;",
-                "let a <- 21 + 21; return a;",
                 "let a • 42; return a;",
                 "let a < - 42; return a;"}) {
             assertThrows(IllegalArgumentException.class,

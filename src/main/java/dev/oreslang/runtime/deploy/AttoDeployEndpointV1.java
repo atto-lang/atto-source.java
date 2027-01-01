@@ -29,6 +29,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * The control endpoint for {@code atto-deploy} (one process, one host): a Unix
@@ -46,7 +49,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *
  * <p>It has no thread. The host calls {@link #poll} again and again from one
  * control thread that runs no actors. Connections are served one after the
- * other; one that stalls is closed after {@link #IO_MILLISECONDS}.</p>
+ * other; one that stalls is closed after {@link #IO_MILLISECONDS}. With
+ * {@link #keepPromoted} a virtual thread writes to the disk, so that a poll does
+ * not wait for it.</p>
  *
  * <p><b>Authority.</b> The directory of the socket must be private to this user,
  * and the connecting process must run as the same user. Whoever can run programs
@@ -59,8 +64,8 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     private static final String[] STATUS = {"OK", "INVALID_ARTIFACT", "INCOMPATIBLE", "STALE_EPOCH", "BUSY", "NO_CANDIDATE",
             "BAD_MEMBER", "INVALID_ARGUMENT", "RESOURCE_LIMIT", "ROLLBACK_UNAVAILABLE", "NO_ELIGIBLE_ROUTE",
             "OPERATION_CONFLICT", "RECEIPT_EXPIRED", "OUTCOME_UNKNOWN"};
-    // Nothing is stored, so the next process runs the version it is built with.
-    private static final String AFTER_RESTART = "after_restart\thost\n";
+    private static final int MAXIMUM_STARTS = 3;
+    private static final CompletableFuture<Void> DONE = CompletableFuture.completedFuture(null);
 
     private record Receipt(long sequence, String request, String kind, AttoDeployTargetV1.Outcome outcome, AttoDeployTargetV1.State after) { }
 
@@ -72,6 +77,19 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         final long namespace = new SecureRandom().nextLong() | 1;
         long issued, high;
         final Receipt[] receipts = new Receipt[RECEIPT_CAPACITY];
+
+        // With a store:
+        /** What its record names, or null. */
+        String saved;
+        /** Starts with that version which were not good ones, unsigned. */
+        long starts;
+        /** The record cannot be read. */
+        boolean damaged;
+        /** The image that the record is about, and one that it should be about. */
+        Object recorded, unsaved;
+        /** When this start counts as a good one, or 0. */
+        long confirmAt;
+        String fault;
 
         Entry(String name, String type, AttoDeployTargetV1 target) {
             this.name = name;
@@ -101,11 +119,21 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     private final Selector selector;
     private final SelectionKey accepting;
     private final String user;
-    private final List<Entry> entries = new ArrayList<>();
+    private final List<Entry> entries = new CopyOnWriteArrayList<>();
     private final Queue<Runnable> steps = new ConcurrentLinkedQueue<>();
     private Client client;
     private boolean ticks;
     private long nextTick;
+
+    private AttoDeployStoreV1 store;
+    private String build;
+    private int confirmMilliseconds;
+    private Consumer<String> report;
+    /** The last writing, which ends on the polling thread. */
+    private CompletableFuture<Void> storing = DONE;
+    private boolean storeChanged, sweep;
+    /** SHA-256 of an image that is in the store and not loaded yet, or null. */
+    private String staging;
 
     private AttoDeployEndpointV1(Path path, FileChannel lockFile, ServerSocketChannel listener, Selector selector, String user)
             throws IOException {
@@ -216,7 +244,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         if (shared(found.permissions())) throw unusable(directory, "others can enter it");
     }
 
-    private static boolean shared(Set<PosixFilePermission> permissions) {
+    static boolean shared(Set<PosixFilePermission> permissions) {
         return permissions.stream().anyMatch(access -> !access.name().startsWith("OWNER_"));
     }
 
@@ -265,17 +293,107 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     }
 
     /**
-     * Offer a target under a name.
+     * Keep promoted versions in a directory. Call it before the first {@link #add}
+     * and {@link #poll}. From then on a target that is an {@link AttoRestartDeployTargetV1}
+     * starts on the version that an earlier process of the same build promoted. If that
+     * version cannot be used, this is reported, and the target starts as it was built.
+     *
+     * <p>A version that was promoted, but not started well in three attempts, is not
+     * started again.</p>
+     *
+     * @param directory           an absolute path that only this user can enter. One process uses it at a time
+     * @param build               identifies the program without what was deployed to it: up to 127 letters, digits, dots, dashes
+     *                            and underscores. What was promoted on another build is forgotten
+     * @param confirmMilliseconds a start is a good one this long after {@link #add}, or when {@link #confirmStart} says so
+     * @param report              takes one line for the host's log. Called by the thread that adds or polls
+     * @throws IOException if the directory cannot be used
+     */
+    public void keepPromoted(Path directory, String build, int confirmMilliseconds, Consumer<String> report) throws IOException {
+        Objects.requireNonNull(report, "report");
+        if (!build.matches("[A-Za-z0-9._-]{1,127}")) throw new IllegalArgumentException("not a name for a build: " + oneLine(build));
+        if (confirmMilliseconds < 1) throw new IllegalArgumentException("the time until a start is a good one must be positive");
+        if (store != null || !entries.isEmpty()) throw new IllegalStateException("the store must be chosen once, and before the first target");
+        AttoDeployStoreV1 opened = AttoDeployStoreV1.open(directory);
+        try {
+            opened.forgetOtherBuilds(build);
+            opened.sweep(Set.of()); // images that a crash left
+        } catch (IOException | RuntimeException failure) {
+            opened.close();
+            throw failure;
+        }
+        this.build = build;
+        this.confirmMilliseconds = confirmMilliseconds;
+        this.report = report;
+        store = opened;
+    }
+
+    /**
+     * Offer a target under a name. Any thread may call this. With {@link #keepPromoted}
+     * call it before the target has members. It then waits for the disk and for
+     * {@link AttoDeployTargetV1#load}, which must not need the calling thread to finish.
      *
      * @param name 1 to 63 letters, digits, dots, dashes or underscores
      * @return false if the name is taken or cannot be used, or there are too many
      */
-    public boolean add(String name, String actorType, AttoDeployTargetV1 target) {
+    public synchronized boolean add(String name, String actorType, AttoDeployTargetV1 target) {
         Objects.requireNonNull(target, "target");
         if (!name.matches("[A-Za-z0-9._-]{1,63}") || !actorType.matches("[A-Za-z0-9._]{1,127}")
                 || entries.size() == MAXIMUM_TARGETS || entry(name) != null) return false;
-        entries.add(new Entry(name, actorType, target));
+        Entry entry = new Entry(name, actorType, target);
+        if (store != null && target instanceof AttoRestartDeployTargetV1 restarts) begin(entry, restarts);
+        entries.add(entry);
+        if (store != null) onPoll(() -> { // unload an image that did not fit
+            ticks = true;
+            nextTick = now();
+        });
         return true;
+    }
+
+    /** Start on the stored version. The entry is not visible to the polling thread yet. */
+    private void begin(Entry entry, AttoRestartDeployTargetV1 target) {
+        try {
+            AttoDeployStoreV1.Promoted record = store.read(entry.name);
+            if (record == null) return;
+            entry.saved = record.sha256();
+            entry.starts = record.starts();
+            if (!starts(entry)) throw new IOException("none of its last " + MAXIMUM_STARTS + " starts with the stored version was a good one");
+            if (!record.type().equals(entry.type)) throw new IOException("the stored version is one of " + record.type());
+            // Counted before any code of the image runs.
+            entry.starts++;
+            store.write(entry.name, new AttoDeployStoreV1.Promoted(record.build(), record.type(), entry.saved, entry.starts));
+            Object image;
+            try {
+                image = target.load(store.image(entry.saved), entry.saved).join();
+            } catch (CompletionException failure) {
+                throw new IOException(String.valueOf(cause(failure).getMessage()), failure);
+            }
+            entry.images.put(image, entry.saved);
+            AttoDeployTargetV1.Outcome begun = target.begin(image);
+            if (begun.status() != AttoDeployRouteV1.OK)
+                throw new IOException("the stored version does not fit this program: " + (begun.reason() != null ? begun.reason() : STATUS[begun.status()]));
+            entry.recorded = image;
+            entry.confirmAt = now() + confirmMilliseconds;
+        } catch (IOException | RuntimeException failure) {
+            entry.damaged = entry.saved == null;
+            report.accept("actor " + entry.name + " starts on the program's own version: " + oneLine(String.valueOf(failure.getMessage())));
+        }
+    }
+
+    private static boolean starts(Entry entry) { return Long.compareUnsigned(entry.starts, MAXIMUM_STARTS) < 0; }
+
+    private static Throwable cause(Throwable failure) {
+        return failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
+    }
+
+    /** The program runs well, so the next process may start on the same versions. Any thread may call this. */
+    public void confirmStart() { onPoll(() -> entries.forEach(this::confirm)); }
+
+    private void confirm(Entry entry) {
+        if (entry.confirmAt == 0) return;
+        entry.confirmAt = 0;
+        if (entry.unsaved != null) return; // another one was promoted, and starts without a count
+        entry.unsaved = entry.recorded;
+        storeChanged = true;
     }
 
     private Entry entry(String name) {
@@ -294,14 +412,19 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             long wait = end - now();
             if (ticks) wait = Math.min(wait, nextTick - now());
             if (client != null && (client.answer == null || client.reply != null)) wait = Math.min(wait, client.deadline - now());
+            for (Entry entry : entries) if (entry.confirmAt != 0) wait = Math.min(wait, entry.confirmAt - now());
             if (wait > 0) selector.select(wait); else selector.selectNow();
             selector.selectedKeys().clear();
-            for (Runnable step; (step = steps.poll()) != null; ) step.run();
+            step();
+            for (Entry entry : entries) if (entry.confirmAt != 0 && now() - entry.confirmAt >= 0) confirm(entry);
             if (client == null) accept();
             if (client != null) serve();
             if (ticks && now() - nextTick >= 0) tick();
+            if (storeChanged) store();
         } while (now() - end < 0);
     }
+
+    private void step() { for (Runnable step; (step = steps.poll()) != null; ) step.run(); }
 
     private static long now() { return System.nanoTime() / 1_000_000; }
 
@@ -336,7 +459,8 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 String request = read();
                 if (request == null) return;
                 client.channel.keyFor(selector).interestOps(0);
-                client.answer = answer(request.split("\t", -1));
+                // A canary may have promoted its version since. What could not be written is tried again.
+                client.answer = store().thenCompose(stored -> answer(request.split("\t", -1)));
             }
             if (client.reply == null) {
                 if (!client.answer.isDone()) return;
@@ -385,9 +509,19 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 more |= entry.target.tick(now());
                 if (entry.images.isEmpty()) continue;
                 AttoDeployTargetV1.State state = entry.target.state();
+                if (store != null && entry.target instanceof AttoRestartDeployTargetV1 && state.stable() != null
+                        && state.stable() != (entry.unsaved != null ? entry.unsaved : entry.recorded)) {
+                    entry.unsaved = state.stable();
+                    storeChanged = true;
+                }
                 for (Object image : List.copyOf(entry.images.keySet())) {
                     if (image == state.stable() || image == state.candidate()) continue;
-                    if (entry.target.retire(image)) entry.images.remove(image); else more = true;
+                    if (!entry.target.retire(image)) {
+                        more = true;
+                        continue;
+                    }
+                    entry.images.remove(image);
+                    storeChanged = sweep = true;
                 }
             } catch (RuntimeException failure) {
                 more = true; // the other cohorts go on, and this one is asked again
@@ -395,6 +529,69 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         }
         ticks = more;
         nextTick = now() + TICK_MILLISECONDS;
+    }
+
+    // ---- The store ----
+
+    private record Save(Entry entry, Object image, AttoDeployStoreV1.Promoted record) { }
+
+    private static void offPoll(Runnable work) { Thread.ofVirtual().name("atto-deploy-store").start(work); }
+
+    /**
+     * Records what was promoted, and removes the copies that nobody needs. The
+     * result is done, on the polling thread, when all that was known by now is
+     * written or has failed.
+     */
+    private CompletableFuture<Void> store() {
+        if (!storing.isDone()) return storing.thenCompose(stored -> store());
+        storeChanged = false;
+        if (store == null) return DONE;
+        List<Save> saves = new ArrayList<>();
+        Set<String> used = new HashSet<>();
+        if (staging != null) used.add(staging);
+        for (Entry entry : entries) {
+            used.addAll(entry.images.values());
+            if (entry.unsaved != null) saves.add(new Save(entry, entry.unsaved,
+                    new AttoDeployStoreV1.Promoted(build, entry.type, entry.images.get(entry.unsaved), 0)));
+        }
+        if (saves.isEmpty() && !sweep) return DONE;
+        sweep = false;
+        return storing = CompletableFuture.supplyAsync(() -> {
+            List<String> faults = new ArrayList<>();
+            for (Save save : saves) {
+                try {
+                    store.write(save.entry().name, save.record());
+                    faults.add(null);
+                } catch (IOException | RuntimeException failure) {
+                    faults.add(oneLine(failure.toString()));
+                }
+            }
+            try { store.sweep(used); } catch (IOException | RuntimeException failure) { /* the next one removes them */ }
+            return faults;
+        }, AttoDeployEndpointV1::offPoll).thenAcceptAsync(faults -> {
+            for (int i = 0; i < saves.size(); i++) saved(saves.get(i), faults.get(i));
+        }, this::onPoll);
+    }
+
+    private void saved(Save save, String fault) {
+        Entry entry = save.entry();
+        if (fault != null) {
+            if (!fault.equals(entry.fault)) report.accept("the promoted version of " + entry.name + " could not be stored: " + fault);
+            entry.fault = fault;
+            return;
+        }
+        entry.saved = save.record().sha256();
+        entry.recorded = save.image();
+        entry.starts = 0;
+        entry.damaged = false;
+        entry.fault = null;
+        if (entry.unsaved == entry.recorded) entry.unsaved = null; // else another one was promoted meanwhile
+    }
+
+    /** What the next process would run. */
+    private static String afterRestart(Entry entry) {
+        return "after_restart\t" + (entry.damaged ? "unknown" : entry.saved != null && starts(entry) ? entry.saved : "host") + "\n"
+                + (entry.starts == 0 ? "" : "unconfirmed_starts\t" + Long.toUnsignedString(entry.starts) + "\n");
     }
 
     // ---- Requests ----
@@ -407,7 +604,11 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
 
     private CompletableFuture<String> answer(String[] fields) {
         if (fields.length > 1 && fields[0].equals(PROTOCOL) && fields[1].equals("stage")) return stage(fields);
-        return CompletableFuture.completedFuture(answerNow(fields));
+        String reply = answerNow(fields);
+        if (!reply.contains("\nkind\tpromote\n")) return CompletableFuture.completedFuture(reply);
+        // The answer says what a restart would run.
+        Entry entry = entry(fields[2]);
+        return store().thenApply(stored -> reply + "stable\t" + image(entry, entry.target.state().stable(), "host") + "\n" + afterRestart(entry));
     }
 
     private static final String MALFORMED = nothing(AttoDeployRouteV1.INVALID_ARGUMENT, "malformed request");
@@ -472,21 +673,36 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         if (admit(entry, own, sequence, request) != AttoDeployReceiptV1.RUN)
             return CompletableFuture.completedFuture(submit(entry, own, sequence, request, "stage", null, epoch));
         if (entry.target.state().epoch() != epoch) return CompletableFuture.completedFuture(nothing(AttoDeployRouteV1.STALE_EPOCH, null));
-        CompletableFuture<Object> loading;
-        try {
-            loading = entry.target.load(Path.of(fields[7]), sha256);
-        } catch (RuntimeException failure) {
-            loading = CompletableFuture.failedFuture(failure);
+        CompletableFuture<Path> file = CompletableFuture.completedFuture(Path.of(fields[7]));
+        boolean kept = store != null && entry.target instanceof AttoRestartDeployTargetV1;
+        if (kept) {
+            staging = sha256;
+            file = file.thenApplyAsync(path -> {
+                try {
+                    return store.keep(path, sha256);
+                } catch (AttoDeployStoreV1.UnusableImage unusable) {
+                    throw new CompletionException(unusable);
+                } catch (IOException failure) {
+                    throw new NotStored(failure);
+                }
+            }, AttoDeployEndpointV1::offPoll).thenApplyAsync(copy -> copy, this::onPoll);
         }
-        // The rest runs on the polling thread, like every other change.
-        return loading.handleAsync((image, failure) -> {
+        // All but the copying runs on the polling thread, like every other change.
+        return file.thenCompose(path -> entry.target.load(path, sha256)).handleAsync((image, failure) -> {
+            staging = null;
             if (failure != null) {
-                Throwable cause = failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
-                return nothing(AttoDeployRouteV1.INVALID_ARTIFACT, String.valueOf(cause.getMessage()));
+                if (kept) storeChanged = sweep = true;
+                return nothing(cause(failure) instanceof NotStored ? AttoDeployRouteV1.RESOURCE_LIMIT : AttoDeployRouteV1.INVALID_ARTIFACT,
+                        String.valueOf(cause(failure).getMessage()));
             }
             entry.images.put(image, sha256);
             return submit(entry, own, sequence, request, "stage", new AttoDeployTargetV1.Change.Stage(image), epoch);
         }, this::onPoll);
+    }
+
+    private static final class NotStored extends RuntimeException {
+        private static final long serialVersionUID = 1;
+        NotStored(IOException failure) { super("the version could not be stored: " + failure, failure); }
     }
 
     /** Runs the step in the next round of {@link #poll}. Any thread may call this. */
@@ -548,7 +764,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 + "\nmembers\t" + (after.stableMembers() + after.candidateMembers()) + "\non_candidate\t" + after.candidateMembers()
                 + "\nmoved_to_candidate\t" + outcome.movedToCandidate() + "\nmoved_to_stable\t" + outcome.movedToStable() + "\n";
         if (outcome.reason() != null) text += "reason\t" + oneLine(outcome.reason()) + "\n";
-        return receipt.kind().equals("promote") ? text + "stable\t" + image(entry, entry.target.state().stable(), "host") + "\n" + AFTER_RESTART : text;
+        return text;
     }
 
     private static String image(Entry entry, Object image, String none) {
@@ -572,7 +788,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             put(text, "candidate_unhealthy", state.candidateUnhealthy());
             put(text, "stable", image(entry, state.stable(), "host"));
             put(text, "candidate", image(entry, state.candidate(), "none"));
-            text.append(AFTER_RESTART);
+            text.append(afterRestart(entry));
             AttoDeployTargetV1.Canary canary = state.canary();
             if (canary == null) continue;
             put(text, "canary", canary.phase().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-'));
@@ -619,13 +835,27 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
 
     public Path path() { return path; }
 
-    /** Stop serving and remove the socket. Running canaries stop where they are. */
+    /** Stop serving, finish what has to be stored, and remove the socket. Running canaries stop where they are. */
     @Override public void close() throws IOException {
         if (!listener.isOpen()) return;
-        if (client != null) client.channel.close();
-        selector.close();
-        listener.close();
-        Files.deleteIfExists(path);
-        if (lockFile != null) lockFile.close(); // the lock's file stays: removing it could let two processes lock different ones
+        try {
+            if (client != null) client.channel.close();
+            accepting.interestOps(0);
+            step();
+            if (store != null) {
+                tick(); // a canary may have promoted its version
+                CompletableFuture<Void> last = store();
+                while (!last.isDone()) {
+                    selector.select();
+                    step();
+                }
+            }
+        } finally {
+            selector.close();
+            listener.close();
+            Files.deleteIfExists(path);
+            if (lockFile != null) lockFile.close(); // the lock's file stays: removing it could let two processes lock different ones
+            if (store != null) store.close();
+        }
     }
 }

@@ -180,7 +180,7 @@ final class RecordWriteVarianceCurrentMainTest {
                     pub val string bar = "ok";
                     pub show(string value): void { return; }
                   end
-                  fnc inspect(take! Base value): int {
+                  fnc inspect(rebind Base value): int {
                     match value over
                       on structural Readable view -> {
                         view.show(view.bar);

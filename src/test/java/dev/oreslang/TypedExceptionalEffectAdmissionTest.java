@@ -81,7 +81,7 @@ final class TypedExceptionalEffectAdmissionTest {
         }
         // This patch is an exceptional-operation gate, not a reserved-name ban.
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(fake
-                + "fnc identity(take! Error value): Error { return value; }")));
+                + "fnc identity(rebind Error value): Error { return value; }")));
     }
 
     @Test

@@ -45,7 +45,7 @@ final class SetArrowComputedValueGuestTest {
     @Test
     void uncheckedTransfersAndInvalidTargetsStillFail() {
         for (String body : new String[]{
-                "let Cell a = new Cell(); let Cell b = new Cell(); set a <- b; return b.value;",
+                "let Cell a = new Cell(); let Cell b = new Cell(); set a <- b; let c = take! a; return c.value;",
                 "let int x = 1; set x <- x > 0; return 0;",
                 "let int x = 1; set x <- \"b\"; return 0;",
                 "val int x = 1; set x <- x + 1; return x;",

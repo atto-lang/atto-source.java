@@ -42,7 +42,7 @@ class OwnedBindingUpdateTest {
 
     @Test void bytesReadTheirOperandThroughALoan() throws Exception {
         assertEquals("7", run("""
-                fnc join(borrow! Bytes left, borrow! Bytes right): Bytes {
+                fnc join(Bytes left, Bytes right): Bytes {
                   let joined = Bytes.from_string("<").concat(left);
                   set joined <- joined.concat(right);
                   return joined;
@@ -57,7 +57,7 @@ class OwnedBindingUpdateTest {
                 """));
     }
 
-    @Test void movedNamesAndPlainAliasesStayRejected() {
+    @Test void movedNamesStayRejected() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(BOX + """
                 pub fnc main(): int {
                   let Box box = make(0);
@@ -66,7 +66,11 @@ class OwnedBindingUpdateTest {
                   return next.value;
                 }
                 """));
-        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(BOX + """
+    }
+
+    /** atto-spec decisions/2026-12-31-arrow-borrows.md: a plain name is lent. */
+    @Test void aPlainNameIsLent() throws Exception {
+        assertEquals("6", run(BOX + """
                 pub fnc main(): int {
                   let Box box = make(0);
                   val next = make(3);
@@ -78,7 +82,7 @@ class OwnedBindingUpdateTest {
 
     @Test void aLoanFromACallCannotOutliveItsOwner() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(BOX + """
-                fnc same(borrow! Box box): borrow! Box { return box; }
+                fnc same(Box box): borrow! Box { return box; }
                 pub fnc main(): int {
                   let Box kept = make(0);
                   val next = make(3);

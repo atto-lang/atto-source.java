@@ -15,7 +15,7 @@ define module slab as
     pub val int slot;
     pub val int generation;
 
-    pub constructor(take! Shared<OwnerToken> owner_token, int domain, int slot, int generation) {
+    pub constructor(rebind Shared<OwnerToken> owner_token, int domain, int slot, int generation) {
       self.owner_token = take! owner_token;
       self.domain = domain;
       self.slot = slot;

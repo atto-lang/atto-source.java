@@ -169,7 +169,7 @@ final class TheatreRecoveryTest {
             assertEquals(2L, request(worker, request(ingress, 2L)));
             var candidate = (ActorRuntime.ActorCodeExecutor) language.linkedCodeUnit("v2.atto");
             assertEquals(ActorUpgrade.Outcome.COMMITTED,
-                    worker.upgrade(ActorUpgrade.sourceCheckpoint(candidate)).get(5, TimeUnit.SECONDS).outcome());
+                    worker.upgrade(ActorUpgrade.source_checkpoint(candidate)).get(5, TimeUnit.SECONDS).outcome());
             var before = request(worker, 3L);
             assertEquals(32L, before, "upgrade keeps state and changes behavior");
             topic.publish("receipt-" + before).get(5, TimeUnit.SECONDS);

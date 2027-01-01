@@ -120,7 +120,7 @@ final class ArrayIntGetCopyLanguageTest {
     @Test
     void movedArrayCannotReturnNoneThroughCheckedCopy() {
         admittedByBothCheckers("""
-                fnc consume(take! Array<int> input): void { return; }
+                fnc consume(rebind Array<int> input): void { return; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
@@ -129,7 +129,7 @@ final class ArrayIntGetCopyLanguageTest {
                 }
                 """);
         Ast.Program source = parsedGuest("""
-                fnc consume(take! Array<int> input): void { return; }
+                fnc consume(rebind Array<int> input): void { return; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
@@ -194,7 +194,7 @@ final class ArrayIntGetCopyLanguageTest {
         // Ensure moving a collection into an explicitly consuming argument
         // is admissible without an active get_copy receiver loan.
         admittedByBothCheckers("""
-                fnc consume(take! Array<int> input): int { return 0; }
+                fnc consume(rebind Array<int> input): int { return 0; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);
@@ -203,7 +203,7 @@ final class ArrayIntGetCopyLanguageTest {
                 }
                 """);
         Ast.Program source = parsedGuest("""
-                fnc consume(take! Array<int> input): int { return 0; }
+                fnc consume(rebind Array<int> input): int { return 0; }
                 pub fnc main(): void {
                   let mut Array<int> values = new Array<int>();
                   values.add(7);

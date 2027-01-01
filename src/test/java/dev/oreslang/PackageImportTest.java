@@ -96,7 +96,7 @@ final class PackageImportTest {
                   define interface Hidden as
                     fnc read(): int;
                   end
-                  pub fnc invoke(borrow! Reader reader): int { return reader.read(); }
+                  pub fnc invoke(Reader reader): int { return reader.read(); }
                 end
                 """);
         String imported = "import module api as api_alias from pkg '@acme.bar.baz/api';\n";

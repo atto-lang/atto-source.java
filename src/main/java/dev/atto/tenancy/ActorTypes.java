@@ -1,9 +1,11 @@
 package dev.atto.tenancy;
 
+import java.lang.ref.Reference;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -12,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>An enum is {@code "Case"} or <code>{"Case": {its fields}}</code>, an {@code Option} {@code "None"} or
  * <code>{"Some": value}</code>, and a class an object with all its fields. An {@code int} can be longer than what a
- * {@code double} holds. An {@code ActorRef} has no JSON.
+ * {@code double} holds. An {@code ActorRef} has no JSON, except <code>{"ActorRef": n}</code> in the methods that take a
+ * list of actors.
  */
 public final class ActorTypes implements AutoCloseable {
     private final TenantVmCore core;
@@ -46,6 +49,32 @@ public final class ActorTypes implements AutoCloseable {
     /** The arguments of an actor, as a JSON array. They are its first message, if it has any. */
     public byte[] arguments(int kind, String json) {
         return message(kind, "init", json);
+    }
+
+    /**
+     * {@link #message(int, String)} in which <code>{"ActorRef": n}</code> stands for {@code actors.get(n)}, which must be
+     * of the right kind, and in the tenant that the message goes to. This lets the receiver send to that actor, so never
+     * pass JSON from someone else.
+     */
+    public byte[] message(int kind, String json, List<TenantActor> actors) {
+        return frame(kind, null, json, actors);
+    }
+
+    /** {@link #arguments(int, String)}, with actors as in {@link #message(int, String, List)}. */
+    public byte[] arguments(int kind, String json, List<TenantActor> actors) {
+        return frame(kind, "init", json, actors);
+    }
+
+    private byte[] frame(int kind, String type, String json, List<TenantActor> actors) {
+        try {
+            return core.toFrame(handle, index(kind), type, encode(json), actors.stream().map(TenantActor::handle).toArray(TenantVmCore.Handle[]::new));
+        } finally {
+            Reference.reachabilityFence(actors);
+        }
+    }
+
+    TenantVmCore.Handle handle() {
+        return handle;
     }
 
     /** What an actor of that kind replied. An actor that answers nothing has empty replies, and they have no JSON. */

@@ -112,6 +112,8 @@ final class GuestRecursionLanguageTest {
                   stdio.stdout.write("|");
                   stdio.stdout.write(second.value);
                   await healthy.get_done();
+                  // The program must outlive the recursion, which is slow when the JIT is off.
+                  await broken.get_done();
                   return;
                 }
                 """));

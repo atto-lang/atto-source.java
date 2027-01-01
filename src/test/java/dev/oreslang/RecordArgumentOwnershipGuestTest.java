@@ -18,7 +18,7 @@ final class RecordArgumentOwnershipGuestTest {
               pub define class Part as
                 pub val int code;
               end
-              pub fnc combine(borrow! Part a, take! Part b, borrow! Part c) -> int {
+              pub fnc combine(Part a, rebind Part b, Part c) -> int {
                 return a.code + b.code + c.code;
               }
             end
@@ -31,7 +31,7 @@ final class RecordArgumentOwnershipGuestTest {
               pub val service.Part b;
               pub val service.Part c;
             end
-            fnc consume(take! Triple record) -> int {
+            fnc consume(rebind Triple record) -> int {
               val result = %s;
               return result;
             }

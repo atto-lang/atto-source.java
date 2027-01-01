@@ -879,8 +879,16 @@ public final class LinkedProgramRunner {
         }
         Ast.Program program = Parser.parse(mixed.oresSource());
         java.util.List<CoreLibrarySources.LibraryUnit> dependencies = new java.util.ArrayList<>();
+        java.util.List<String> olderStdModules = new java.util.ArrayList<>();
         for (Ast.ImportDecl imported : program.imports()) {
             ImportRules.validate(imported);
+            // Some std modules, such as atto.std/time, are still in the older registry.
+            if (library.layer() == CoreLibrarySources.Layer.STD
+                    && CoreLibrarySources.isCompilerOwnedAttoStdModule(imported.path())) {
+                olderStdModules.add(imported.path());
+                recordImportResolution(importResolutions, id, imported.path(), CoreLibrarySources.unitId(imported.path()));
+                continue;
+            }
             if (!CoreLibrarySources.isLayeredLibraryImport(imported.path())) {
                 throw new IllegalArgumentException("compiler-owned atto."
                         + library.layer().label() + " modules may import only atto.core/*, atto.alloc/* or atto.std/*: "
@@ -899,6 +907,9 @@ public final class LinkedProgramRunner {
         units.put(id, mixed);
         for (CoreLibrarySources.LibraryUnit dependency : dependencies) {
             collectLayeredLibraryClosure(dependency, units, importResolutions, budget, depth + 1);
+        }
+        for (String path : olderStdModules) {
+            collectStdImportClosure(path, units, importResolutions, budget, depth + 1);
         }
     }
 

@@ -123,25 +123,25 @@ final class ChannelStreamGuestTest {
                   val it = Stream.from_ch(ch).async_iter();
                   val first = it.next();
                   val second = it.next();
-                  stdio.stdout.write(await Future.all_settled([second]));
+                  stdio.stdout.write(await Future.settle(second));
                   writech ch, 7;
                   val step = await first;
                   stdio.stdout.write(step.value);
                 }
                 """);
-        assertTrue(out.startsWith("[Err(") && out.contains("E_CONCURRENT_PULL") && out.endsWith("Some(7)"), out);
+        assertTrue(out.startsWith("Err(") && out.contains("E_CONCURRENT_PULL") && out.endsWith("Some(7)"), out);
     }
 
     /** close cancels the pending pull, and later items stay in the channel. */
     @Test
     void streamClosePending() throws Exception {
-        assertEquals("[Err(#cancelled)]5", run("""
+        assertEquals("Err(#cancelled)5", run("""
                 pub susp fnc main(): void {
                   val Channel<int> ch = Channel.new<int>(4);
                   val it = Stream.from_ch(ch).async_iter();
                   val pending = it.next();
                   await it.close();
-                  stdio.stdout.write(await Future.all_settled([pending]));
+                  stdio.stdout.write(await Future.settle(pending));
                   writech ch, 5;
                   stdio.stdout.write(readch ch);
                 }
@@ -180,7 +180,8 @@ final class ChannelStreamGuestTest {
     /** A stage closing its output ends the downstream loop. */
     @Test
     void streamPipeline() throws Exception {
-        assertEquals("2 4 6 8 |count=4", run("""
+        assertEquals("2 4 6 8 |count=4", LinkedGuest.run("""
+                import module future from "atto.std/future";
                 susp fnc dbl(int x): int { rt cooperate; return x * 2; }
                 pub susp fnc main(): void {
                   val Channel<int> a = Channel.new<int>(1);
@@ -194,7 +195,7 @@ final class ChannelStreamGuestTest {
                     a.close();
                     return;
                   };
-                  val stage = Future.map_limit(a, 2, dbl, b);
+                  val stage = future.map_limit(a, 2, dbl, b);
                   for await const v of Stream.from_ch(b).async_iter() {
                     stdio.stdout.write(v);
                     stdio.stdout.write(" ");

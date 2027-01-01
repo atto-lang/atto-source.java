@@ -110,6 +110,9 @@ public final class NativeHttp implements AutoCloseable {
                 "NativeHttp actor runtime not initialized");
     }
 
+    /** Called with every new worker pool, by the thread that makes it. Must not block. */
+    volatile java.util.function.Consumer<Handler> poolOpened;
+
     private OresVM vm() { return context == null ? compiledVm : context.vm(); }
 
     /**
@@ -464,6 +467,9 @@ public final class NativeHttp implements AutoCloseable {
                 new HttpPooledWorkerGenerationRegistry<>();
         private boolean upgrading;
         private Worker draining;
+        /** A deploy target owns the code of this pool. */
+        private boolean operated;
+        private volatile java.util.function.BiConsumer<SharedCodeImageStore.CodeImage, Boolean> outcomes;
         private volatile boolean poolDiscarded;
         private boolean poolDrainRequested;
         NativeHttp ownerHttp() { return NativeHttp.this; }
@@ -488,13 +494,14 @@ public final class NativeHttp implements AutoCloseable {
         public Handler pooled(int size) {
             supervisor();
             if (size < 1 || size > 4096) throw new IllegalArgumentException("HTTP pool size must be 1..4096");
+            Handler pool = new Handler(code, type, kind, unary, binding, authorityClass, scopeGeneration);
+            pool.listenerSlots = new HttpPooledWorkerListenerSlots<>(size);
             synchronized (NativeHttp.this) {
                 if (closed) throw new IllegalStateException("HTTP runtime closed");
-                Handler pool = new Handler(code, type, kind, unary, binding, authorityClass, scopeGeneration);
-                pool.listenerSlots = new HttpPooledWorkerListenerSlots<>(size);
                 pools.add(pool);
-                return pool;
             }
+            if (poolOpened != null) poolOpened.accept(pool); // it has no workers yet
+            return pool;
         }
         public synchronized long created() { supervisor(); return created; }
         public synchronized long reused() { supervisor(); return reused; }
@@ -566,11 +573,12 @@ public final class NativeHttp implements AutoCloseable {
          */
         public OresFuture<PoolUpgrade> upgrade(ActorRuntime.ActorCodeExecutor next, java.time.Duration drainDeadline) {
             supervisor();
-            ActorUpgrade<Object> plan = ActorUpgrade.sourceCheckpoint(next).drainDeadline(drainDeadline);
+            ActorUpgrade<Object> plan = ActorUpgrade.source_checkpoint(next).drain_deadline(drainDeadline);
             synchronized (this) {
                 if (listenerSlots == null) throw new IllegalStateException("only a pooled HTTP handler can be upgraded");
                 if (poolDiscarded || NativeHttp.this.closed)
                     throw new RejectedExecutionException("HTTP worker pool discarded or transport closed");
+                if (operated) throw new IllegalStateException("HTTP worker pool is upgraded through its deploy target");
                 if (upgrading) throw new IllegalStateException("HTTP worker pool already has an upgrade in progress");
                 String mismatch = code.upgradeIdentity(type).incompatibilityWith(next.upgradeIdentity(type));
                 if (mismatch != null)
@@ -633,6 +641,167 @@ public final class NativeHttp implements AutoCloseable {
                         upgradeNext(next, plan, seen, committed ? upgraded + 1 : upgraded, receipt));
             } else if (failure != null) receipt.failFromRuntime(OresFuture.unwrap(failure));
             else receipt.completeFromRuntime(new PoolUpgrade(upgraded, result));
+        }
+
+        String actorType() { return type; }
+
+        /**
+         * Hand the pool's code to one deploy target, for good. The returned
+         * view is the only way to change it from then on.
+         *
+         * @param outcomes called with the code that ran a request and whether it
+         *                 went well: false for a 5xx answer or a crash. Must not block
+         */
+        PoolCode operate(java.util.function.BiConsumer<SharedCodeImageStore.CodeImage, Boolean> outcomes) {
+            supervisor();
+            synchronized (this) {
+                if (listenerSlots == null) throw new IllegalStateException("only a pooled HTTP handler can be upgraded");
+                if (operated || upgrading) throw new IllegalStateException("HTTP worker pool already has an upgrade in progress");
+                operated = true;
+                this.outcomes = Objects.requireNonNull(outcomes, "outcomes");
+            }
+            return new PoolCode();
+        }
+
+        /**
+         * @param workers     live workers of every listener
+         * @param wanted      how many of them should run the candidate
+         * @param onCandidate how many do
+         * @param onStable    how many run the stable code
+         * @param next        the next one to switch, or null
+         * @param to          the code it should run
+         */
+        record PoolPlan(int workers, int wanted, int onCandidate, int onStable,
+                        Object next, ActorRuntime.ActorCodeExecutor to) { }
+
+        /** Which code the workers of an operated pool run. */
+        final class PoolCode {
+            private PoolCode() { }
+
+            String actorType() { return type; }
+            boolean unary() { return unary; }
+            ActorRuntime.ActorCodeExecutor startsOn() { synchronized (Handler.this) { return code; } }
+
+            /** New workers start on this. Those that run already are not changed. */
+            void startOn(ActorRuntime.ActorCodeExecutor next) { synchronized (Handler.this) { code = next; } }
+
+            boolean runs(ActorRuntime.ActorCodeExecutor image) {
+                for (Worker worker : generations.snapshot()) {
+                    if (!worker.actor.done().isDone() && (worker.code == image || worker.switchingTo == image)) return true;
+                }
+                return false;
+            }
+
+            /**
+             * Each listener gives the candidate the same share of its workers:
+             * none at 0, all at 10,000, and at least one in between.
+             *
+             * @param candidate null if there is none
+             * @param later     workers not to choose now
+             */
+            PoolPlan plan(ActorRuntime.ActorCodeExecutor candidate, int bps, Set<Object> later) {
+                synchronized (Handler.this) {
+                    Map<Object, List<Worker>> byListener = new IdentityHashMap<>();
+                    for (Worker worker : generations.snapshot()) {
+                        if (worker.actor.done().isDone() || worker.admission.sealed()) continue;
+                        byListener.computeIfAbsent(worker.owner == null ? this : worker.owner, key -> new ArrayList<>()).add(worker);
+                    }
+                    int all = 0, wanted = 0, onCandidate = 0, onStable = 0;
+                    Worker next = null;
+                    ActorRuntime.ActorCodeExecutor to = null;
+                    for (List<Worker> workers : byListener.values()) {
+                        int share = candidate == null ? 0 : (int) ((workers.size() * (long) bps + 9_999) / 10_000), has = 0;
+                        for (Worker worker : workers) {
+                            if (worker.code == candidate) has++;
+                            else if (worker.code == code) onStable++;
+                        }
+                        all += workers.size();
+                        wanted += share;
+                        onCandidate += has;
+                        for (Worker worker : workers) {
+                            if (next != null) break;
+                            boolean candidates = candidate != null && worker.code == candidate;
+                            ActorRuntime.ActorCodeExecutor right = candidates ? has > share ? code : candidate
+                                    : has < share ? candidate : code;
+                            if (worker.code == right || later.contains(worker)) continue;
+                            next = worker;
+                            to = right;
+                        }
+                    }
+                    return new PoolPlan(all, wanted, onCandidate, onStable, next, to);
+                }
+            }
+
+            /** Switch the worker of a plan. Requests go to other workers meanwhile. */
+            OresFuture<ActorUpgrade.Result> switchOver(PoolPlan plan, ActorUpgrade<Object> how) {
+                Worker worker = (Worker) plan.next();
+                synchronized (Handler.this) {
+                    draining = worker;
+                    worker.switchingTo = plan.to();
+                }
+                OresFuture<ActorUpgrade.Result> receipt = new OresFuture<>();
+                OresFuture<ActorUpgrade.Result> switched;
+                try {
+                    switched = actors().upgrade(worker.actor, how);
+                } catch (RuntimeException | Error failure) {
+                    switched = OresFuture.failed(failure);
+                }
+                switched.whenCompleteRuntime((result, failure) -> {
+                    synchronized (Handler.this) {
+                        draining = null;
+                        worker.switchingTo = null;
+                        if (result != null && result.outcome() == ActorUpgrade.Outcome.COMMITTED) worker.code = plan.to();
+                    }
+                    if (failure != null) receipt.failFromRuntime(OresFuture.unwrap(failure));
+                    else receipt.completeFromRuntime(result);
+                });
+                return receipt;
+            }
+
+            /** The worker ended, or its listener is stopping it. */
+            boolean ended(PoolPlan plan) {
+                Worker worker = (Worker) plan.next();
+                return worker.admission.sealed() || !actors().isAlive(worker.actor);
+            }
+        }
+
+        /** One claimed request of a worker, for {@link #operate}'s outcomes. */
+        private static final class Turn {
+            final SharedCodeImageStore.CodeImage image;
+            Boolean good;
+            Turn(SharedCodeImageStore.CodeImage image) { this.image = image; }
+        }
+
+        private void claimed(State state) {
+            if (outcomes == null) return;
+            Turn turn = new Turn(actors().currentCodeImage());
+            synchronized (state.poolWorker) { state.turn = state.poolWorker.lastTurn = turn; }
+        }
+
+        private void answered(State state, int status) {
+            Turn turn = state.turn;
+            // Without an answer the client left, which says nothing about the code.
+            if (turn == null || status == 0) return;
+            boolean good = status < 500;
+            synchronized (state.poolWorker) {
+                if (turn.good != null) return;
+                turn.good = good;
+            }
+            outcomes.accept(turn.image, good);
+        }
+
+        private void crashed(Worker worker, Throwable failure) {
+            if (outcomes == null || failure == null
+                    || OresFuture.unwrap(failure) instanceof ActorRuntime.ActorCancelledException) return;
+            SharedCodeImageStore.CodeImage image;
+            synchronized (worker) {
+                Turn turn = worker.lastTurn;
+                // The request that crashed it is the same failure.
+                if (turn != null && Boolean.FALSE.equals(turn.good)) return;
+                if (turn != null && turn.good == null) turn.good = false;
+                image = turn == null ? worker.code.codeImage() : turn.image;
+            }
+            outcomes.accept(image, false);
         }
 
         /** Stop an unpublished failed/stale pool; never use for active retirement. */
@@ -719,6 +888,7 @@ public final class NativeHttp implements AutoCloseable {
             Worker attached = worker;
             worker.actor.done().whenCompleteRuntime((ignored, failure) -> {
                 attached.admission.seal();
+                crashed(attached, failure);
                 // This callback may hold actor locks. Aborts and retirement run elsewhere.
                 hostTurn(() -> {
                     for (State state : List.copyOf(attached.requests)) state.abort(500);
@@ -773,11 +943,15 @@ public final class NativeHttp implements AutoCloseable {
             /** The only listener this worker serves; null while it is warmed but unused. */
             volatile Server owner;
             /** The code this worker runs; guarded by the handler. */
-            ActorRuntime.ActorCodeExecutor code;
+            volatile ActorRuntime.ActorCodeExecutor code;
+            volatile ActorRuntime.ActorCodeExecutor switchingTo;
+            /** Guarded by this worker. */
+            Turn lastTurn;
             Worker(ActorRuntime.ActorRef<Object> actor, ActorRuntime.ActorCodeExecutor code) {
                 this.actor = actor;
                 this.code = code;
             }
+            Handler pool() { return Handler.this; }
             void attach(Server listener) {
                 owner = listener;
                 listener.pooledWorkers.add(this);
@@ -923,6 +1097,7 @@ public final class NativeHttp implements AutoCloseable {
             if (!transfers.remove(token, exchange)) throw new IllegalStateException("HTTP transfer already claimed");
             exchange.state.ticket = null;
             exchange.state.claimedNanos = System.nanoTime();
+            if (exchange.state.poolWorker != null) exchange.state.poolWorker.pool().claimed(exchange.state);
             CorePerf.elapsed(CorePerf.HTTP_CLAIM, exchange.state.spawnNanos, exchange.state.claimedNanos);
             return exchange;
         }
@@ -1494,6 +1669,7 @@ public final class NativeHttp implements AutoCloseable {
         OresFuture<Void> deadline;
         ActorRuntime.ActorRef<?> actor;
         Handler.Worker poolWorker;
+        volatile Handler.Turn turn;
         // Only a fresh handler spawned for this exchange is request-owned.
         // Manual and pooled destinations may handle unrelated requests.
         boolean ownsActorLifetime;
@@ -1698,7 +1874,10 @@ public final class NativeHttp implements AutoCloseable {
                 synchronized (this) { completedStatus = responseStatus; }
                 SemanticTraceBuffer.finish(serverSpan, completedStatus,
                         completedStatus == 0 || completedStatus >= 500);
-                if (poolWorker != null) poolWorker.requests.remove(this);
+                if (poolWorker != null) {
+                    poolWorker.requests.remove(this);
+                    poolWorker.pool().answered(this, completedStatus);
+                }
                 if (CorePerf.enabled()) {
                     CorePerf.elapsed(CorePerf.HTTP_LIFETIME, admittedNanos, System.nanoTime());
                 }

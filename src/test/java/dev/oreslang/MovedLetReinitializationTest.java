@@ -17,7 +17,7 @@ final class MovedLetReinitializationTest {
               pub val int number;
             end
 
-            fnc consume(take! Box value): void { return; }
+            fnc consume(rebind Box value): void { return; }
             """;
 
     @Test
@@ -25,7 +25,7 @@ final class MovedLetReinitializationTest {
         assertEquals("9", run(BOX + """
                 pub routine main(): void {
                   let Box current = new Box(1);
-                  consume(current);
+                  consume(take! current);
                   current = new Box(9);
                   stdio.stdout.write(current.number);
                   return;
@@ -41,7 +41,7 @@ final class MovedLetReinitializationTest {
                   let int i = 0;
                   loop do
                     if i >= 2 then break; fi
-                    consume(current);
+                    consume(take! current);
                     current = new Box(i + 2);
                     i = i + 1;
                   done
@@ -55,10 +55,10 @@ final class MovedLetReinitializationTest {
     void movedBindingStillCannotBeReadInsideItsReplacement() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(BOX + """
-                        fnc id(take! Box value): Box { return value; }
+                        fnc id(rebind Box value): Box { return value; }
                         fnc bad(): void {
                           let Box current = new Box(1);
-                          consume(current);
+                          consume(take! current);
                           current = id(current);
                           return;
                         }
@@ -72,7 +72,7 @@ final class MovedLetReinitializationTest {
                 () -> TypeChecker.check(Parser.parse(BOX + """
                         fnc bad(): void {
                           val Box current = new Box(1);
-                          consume(current);
+                          consume(take! current);
                           current = new Box(3);
                           return;
                         }

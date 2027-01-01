@@ -57,7 +57,7 @@ final class BoundedQueueSourceSurfaceTest {
                     self.generation = 1;
                   }
 
-                  pub try_push(take! T value): Result<bool, String> {
+                  pub try_push(rebind T value): Result<bool, String> {
                     if self.items.is_closed(); then
                       return Err("closed");
                     fi
@@ -122,12 +122,14 @@ final class BoundedQueueSourceSurfaceTest {
     }
 
     @Test
-    void waitingMethodCannotKeepItsReceiverLoanAcrossSuspension() {
+    void waitingMethodCannotKeepItsReceiverWritableLoanAcrossSuspension() {
         String source = """
                 define class QueueSlice as
+                  let int pushed;
                   val Channel<int> items;
-                  constructor() { self.items = Channel.new<int>(1); }
+                  constructor() { self.pushed = 0; self.items = Channel.new<int>(1); }
                   pub suspends push_blocking(int value): bool {
+                    self.pushed = self.pushed + 1;
                     do select first {
                       when writech self.items, value: { return true; }
                     }

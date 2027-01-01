@@ -120,6 +120,28 @@ final class OwnershipParametersTest {
     }
 
     @ParameterizedTest
+    @CsvSource(delimiter = '#', quoteCharacter = '`', value = {
+            // The body keeps the function, in each spelling of its type.
+            "fnc f(rebind (fnc(int) => int) g): (fnc(int) => int) { return |int n| -> g(n) + 1; } # val k = |int n| -> n * 2 + 1; val h = f(take! k); return h(20);",
+            "fnc f(rebind fnc(int) => int g): (fnc(int) => int) { return |int n| -> g(n) + 2; }   # val h = f(|int n| -> n * 2); return h(20);",
+            "fnc f(rebind (int) => int g): (fnc(int) => int) { return |int n| -> g(n) + 2; }      # val h = f(|int n| -> n * 2); return h(20);",
+            "fnc f<A, B>(rebind (fnc(A) => B) g, A a): B { return g(a); }                         # return f<int, int>(|int n| -> n * 2, 21);",
+            // A declared function is passed by name, without take!.
+            "fnc d(int n): int { return n * 2; } fnc f(rebind (fnc(int) => int) g): (fnc(int) => int) { return |int n| -> g(n) + 2; } # val h = f(d); return h(20);",
+    })
+    void keepsFunctions(String declarations, String body) throws Exception {
+        assertEquals("42", run(program(declarations, body)));
+    }
+
+    @Test
+    void aKeptFunctionVariableNeedsTake() {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                program("fnc f(rebind (fnc(int) => int) g): (fnc(int) => int) { return |int n| -> g(n); }",
+                        "val k = |int n| -> n; val h = f(k); return h(1);"))));
+        assertTrue(failure.getMessage().contains("E_OWNERSHIP:"), failure.getMessage());
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "rebind take! P p", "rebind borrow! P p", "rebind structural P p",
     })

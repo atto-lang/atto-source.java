@@ -158,14 +158,17 @@ public final class AttoSuite {
     }
 
     public static void main(String[] args) throws Exception {
+        System.exit(runAll(args));
+    }
+
+    /** What {@code main} does, without the exit. */
+    static int runAll(String[] args) throws Exception {
         if (args.length != 3) {
             System.err.println("usage: LIBTENANTVM GUESTS_FOLDER CASES_TSV");
-            System.exit(2);
+            return 2;
         }
-        int result;
         try (TenantVmHost host = new TenantVmHost(Path.of(args[0]).toAbsolutePath(), 8, 1000)) {
-            result = new AttoSuite(host).run(Path.of(args[1]), args[2]);
+            return new AttoSuite(host).run(Path.of(args[1]), args[2]);
         }
-        System.exit(result);
     }
 }

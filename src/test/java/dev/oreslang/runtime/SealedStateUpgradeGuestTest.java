@@ -65,7 +65,7 @@ final class SealedStateUpgradeGuestTest {
 
     private static ActorUpgrade.Outcome upgrade(ActorRuntime.ActorRef<Object> ref,
             ActorRuntime.ActorCodeExecutor to) throws Exception {
-        return ref.upgrade(ActorUpgrade.sourceCheckpoint(to)).get(30, TimeUnit.SECONDS).outcome();
+        return ref.upgrade(ActorUpgrade.source_checkpoint(to)).get(30, TimeUnit.SECONDS).outcome();
     }
 
     /** The label says which version's literal is in the state: a carried one stays "first". */
@@ -165,7 +165,7 @@ final class SealedStateUpgradeGuestTest {
             var ref = spawn(host, v1);
             assertEquals(53, tell(ref, 5));
             var refused = assertThrows(IllegalArgumentException.class,
-                    () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(v2)));
+                    () -> ref.upgrade(ActorUpgrade.source_checkpoint(v2)));
             assertTrue(refused.getMessage().contains("on_start assigns it"), refused::getMessage);
             assertEquals(63, tell(ref, 1), "v1 still serving");
         }

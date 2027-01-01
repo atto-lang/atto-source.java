@@ -21,21 +21,8 @@ final class MemberSuspensionLanguageTest {
     @TempDir Path temp;
 
     @Test
-    void importedPolymorphicPullCannotSuspendWithBorrowedReceiver() throws Exception {
-        Files.writeString(temp.resolve("library.ores"), """
-                define module library
-                  pub define class Pull as
-                    pub susp next(): int { return self.pull(); }
-                    pub susp pull(): int { return 0; }
-                  end
-                  pub define class ChannelPull extends Pull as
-                    val Channel<int> input;
-                    pub constructor(Channel<int> input) { self.input = input; }
-                    pub susp pull(): int { return await (nb readch self.input); }
-                  end
-                end
-                """);
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run("""
+    void importedPolymorphicPullMaySuspendOnlyIfNoOverrideWrites() throws Exception {
+        String app = """
                 import class Pull, ChannelPull from './library.ores';
                 define module app
                   pub async fnc main(): void {
@@ -48,27 +35,17 @@ final class MemberSuspensionLanguageTest {
                     return;
                   }
                 end
-                """));
-        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND: method next cannot suspend while an ordinary"),
-                error.getMessage());
+                """;
+        pullLibrary("return;");
+        assertEquals("42", run(app));
+        pullLibrary("self.looks = self.looks + 1; return;");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(app));
+        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND"), error.getMessage());
     }
 
     @Test
-    void importedReceiverNamedLikeBuiltinNamespaceCannotHideBorrowedSuspension() throws Exception {
-        Files.writeString(temp.resolve("library.ores"), """
-                define module library
-                  pub define class Pull as
-                    pub susp next(): int { return self.pull(); }
-                    pub susp pull(): int { return 0; }
-                  end
-                  pub define class ChannelPull extends Pull as
-                    val Channel<int> input;
-                    pub constructor(Channel<int> input) { self.input = input; }
-                    pub susp pull(): int { return await (nb readch self.input); }
-                  end
-                end
-                """);
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run("""
+    void importedReceiverNamedLikeBuiltinNamespaceCannotHideWritingOverride() throws Exception {
+        String app = """
                 import class Pull, ChannelPull from './library.ores';
                 define module app
                   susp fnc consume(ChannelPull Math): int {
@@ -85,9 +62,12 @@ final class MemberSuspensionLanguageTest {
                     return;
                   }
                 end
-                """));
-        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND: method next cannot suspend while an ordinary"),
-                error.getMessage());
+                """;
+        pullLibrary("return;");
+        assertEquals("43", run(app));
+        pullLibrary("self.looks = self.looks + 1; return;");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(app));
+        assertTrue(error.getMessage().contains("E_MUTABILITY"), error.getMessage());
     }
 
     @Test
@@ -165,6 +145,26 @@ final class MemberSuspensionLanguageTest {
                     end
                     """));
         }
+    }
+
+    /** A base method that waits after calling {@code looked}, and an override of {@code looked} with this body. */
+    private void pullLibrary(String looked) throws Exception {
+        Files.writeString(temp.resolve("library.ores"), """
+                define module library
+                  pub define class Pull as
+                    pub susp next(): int { self.looked(); return self.pull(); }
+                    pub looked(): void { return; }
+                    pub susp pull(): int { return 0; }
+                  end
+                  pub define class ChannelPull extends Pull as
+                    val Channel<int> input;
+                    let int looks = 0;
+                    pub constructor(Channel<int> input) { self.input = input; }
+                    pub looked(): void { %s }
+                    pub susp pull(): int { return await (nb readch self.input); }
+                  end
+                end
+                """.formatted(looked));
     }
 
     private String run(String program) throws Exception {

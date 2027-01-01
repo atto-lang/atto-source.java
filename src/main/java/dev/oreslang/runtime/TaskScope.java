@@ -38,6 +38,48 @@ public final class TaskScope implements AutoCloseable {
     /** Fail-fast: the first failed child cancels its siblings (Kotlin/Loom). */
     private volatile boolean cancelSiblingsOnFailure;
 
+    /**
+     * Failed children whose result nobody had taken yet, kept only for the
+     * hidden scope of a function body. Guarded by {@link #admissionLock}.
+     */
+    private ArrayList<UntakenFailure> untakenFailures;
+    private int untakenLimit = 16;
+
+    private record UntakenFailure(TaskHandle<?> child, TaskHandle.Failed<?> outcome) { }
+
+    /**
+     * For the scope of a function body: whoever takes a child's result gets its
+     * failure too, so the scope reports only failures that nobody took.
+     */
+    public void reportOnlyUntakenFailures() {
+        synchronized (admissionLock) {
+            if (active != 0 || firstNonSuccess != null) {
+                throw new IllegalStateException("the scope already has children");
+            }
+            untakenFailures = new ArrayList<>();
+        }
+    }
+
+    /** The first failure that the scope itself has to report, or null. Ask after {@link #getDone()}. */
+    public Throwable untakenFailure() {
+        synchronized (admissionLock) {
+            dropTakenFailures();
+            return untakenFailures.isEmpty() ? null : untakenFailures.getFirst().outcome().failure();
+        }
+    }
+
+    private void dropTakenFailures() {
+        untakenFailures.removeIf(entry -> entry.child().result().sourceResultTaken()
+                && !mustEscape(entry.outcome().failure()));
+    }
+
+    /** A panic or a failed cleanup is never absorbed by whoever takes the result. */
+    public static boolean mustEscape(Throwable failure) {
+        return failure instanceof UntrappableTaskFailure
+                || failure instanceof TaskOwnedLeases.CleanupFailure
+                || failure instanceof OresScheduler.CleanupIncompleteError;
+    }
+
     /** A fail-fast scope has seen a child fail. Set before {@link #onFailure} runs. */
     private volatile boolean failed;
     private volatile Runnable onFailure;
@@ -54,7 +96,8 @@ public final class TaskScope implements AutoCloseable {
     public boolean followsFromFailure(Throwable failure) {
         Throwable cause = OresFuture.unwrap(failure);
         return failed && (cause instanceof SealedAdmissionException
-                || cause instanceof java.util.concurrent.CancellationException);
+                || cause instanceof java.util.concurrent.CancellationException
+                || OresScheduler.isTaskCancelled(cause));
     }
 
     /** Runs {@code action} when a child of a fail-fast scope fails, on the child's thread. */
@@ -69,6 +112,11 @@ public final class TaskScope implements AutoCloseable {
 
     TaskScope(OresScheduler scheduler) {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+    }
+
+    /** Children run on the scheduler that made the scope, which for an actor is its own. */
+    boolean runsOn(OresScheduler candidate) {
+        return scheduler == candidate;
     }
 
     /** Atomically reserve a child slot or reject a sealed scope. */
@@ -138,12 +186,13 @@ public final class TaskScope implements AutoCloseable {
                     } catch (RuntimeException cleanupObservationFailure) {
                         failedReleases = List.of(cleanupObservationFailure);
                     }
-                    childDone(outcome, completionFailure, failedReleases);
+                    childDone(child, outcome, completionFailure, failedReleases);
                 });
         return child;
     }
 
     private void childDone(
+            TaskHandle<?> child,
             TaskHandle.TaskOutcome<?> outcome,
             Throwable observationFailure,
             List<Throwable> failedReleases) {
@@ -174,6 +223,16 @@ public final class TaskScope implements AutoCloseable {
                         && !(outcome instanceof TaskHandle.Success<?>)) {
                     firstNonSuccess = outcome;
                 }
+            }
+            if (untakenFailures != null
+                    && (observationFailure != null || outcome instanceof TaskHandle.Failed<?>)) {
+                // A long loop of failing tasks must not pile up here.
+                if (untakenFailures.size() >= untakenLimit) {
+                    dropTakenFailures();
+                    untakenLimit = Math.max(16, 2 * untakenFailures.size());
+                }
+                untakenFailures.add(new UntakenFailure(child, observationFailure != null
+                        ? new TaskHandle.Failed<>(observationFailure) : (TaskHandle.Failed<?>) outcome));
             }
             active--;
             publish = sealed && active == 0;

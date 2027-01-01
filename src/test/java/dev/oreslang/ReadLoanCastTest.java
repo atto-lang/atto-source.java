@@ -24,7 +24,7 @@ final class ReadLoanCastTest {
     @Test
     void aParameterThatTakesOwnershipCanBeDowncast() throws Exception {
         String program = TYPES + """
-                fnc read(take! Animal animal): int {
+                fnc read(rebind Animal animal): int {
                   val Dog dog = animal as Dog;
                   return dog.age + dog.legs;
                 }

@@ -18,8 +18,8 @@ class BorrowReportV1Test {
     @Test
     void acceptedStraightLineFunctionsExportCanonicalMir() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc g(take! C c): int { return 1; }\n"
-                + "pub fnc main(): int { val c = new C(); val d = take! c; return g(d); }\n", "s.atto", SHA);
+                + "fnc g(rebind C c): int { return 1; }\n"
+                + "pub fnc main(): int { val c = new C(); val d = take! c; return g(take! d); }\n", "s.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("\"schema\":\"atto-borrow-backend-report-v1\""), main);
         assertTrue(main.contains("\"backend\":\"java\""), main);
@@ -35,7 +35,7 @@ class BorrowReportV1Test {
     @Test
     void theCheckerVerdictIsAttributedToTheFailingFunction() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc g(take! C c): int { return 1; }\n"
+                + "fnc g(rebind C c): int { return 1; }\n"
                 + "pub fnc main(): int { val c = new C(); val n = g(take! c); return g(take! c); }\n", "m.atto", SHA);
         assertTrue(line(report, "g").contains("\"verdict\":\"accept\""), report);
         String main = line(report, "main");
@@ -63,9 +63,9 @@ class BorrowReportV1Test {
     @Test
     void declaredConsumingFormalReportsTheSameConsumptionAsTheChecker() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc consume(take! C x): int { return x.x; }\n"
-                + "fnc forward(take! C x): int { return consume(take! x); }\n"
-                + "fnc forwardAgain(take! C x): int { return forward(take! x); }\n"
+                + "fnc consume(rebind C x): int { return x.x; }\n"
+                + "fnc forward(rebind C x): int { return consume(take! x); }\n"
+                + "fnc forwardAgain(rebind C x): int { return forward(take! x); }\n"
                 + "pub fnc main(): int { val x = new C(); return forwardAgain(take! x) + x.x; }\n",
                 "declared-owned.atto", SHA);
         for (String function : new String[] {"forward", "forwardAgain"}) {
@@ -85,8 +85,8 @@ class BorrowReportV1Test {
     @Test
     void sameNamedFormalsKeepTheirOwnDeclaredOwnershipContracts() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc consume(take! C x): int { return x.x; }\n"
-                + "fnc forward(take! C x): int { return consume(take! x); }\n"
+                + "fnc consume(rebind C x): int { return x.x; }\n"
+                + "fnc forward(rebind C x): int { return consume(take! x); }\n"
                 + "fnc read(C x): int { return x.x; }\n"
                 + "pub fnc main(): int { val x = new C(); val n = read(x); return n + forward(take! x); }\n",
                 "mixed-formals.atto", SHA);

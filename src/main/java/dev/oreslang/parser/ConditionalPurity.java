@@ -9,6 +9,9 @@ import java.util.Set;
 final class ConditionalPurity {
     private final Set<String> pure = new HashSet<>();
 
+    /** Constructors of Option and Result that the program does not declare or import itself. They only store their argument. */
+    private final Set<String> constructors = new HashSet<>();
+
     private boolean regionOnly;
     private boolean sawCall;
 
@@ -20,6 +23,11 @@ final class ConditionalPurity {
         var pass = new ConditionalPurity();
         pass.regionOnly = true;
         for (var fn : verified) pass.pure.add(fn.name());
+        pass.constructors.addAll(Set.of("Some", "Ok", "Err"));
+        for (var imported : program.imports()) pass.constructors.removeAll(imported.names());
+        for (var module : program.modules())
+            for (var declaration : module.declarations())
+                if (declaration instanceof Ast.FunctionDecl fn) pass.constructors.remove(fn.name());
         for (var root : roots) pass.expression(root, Set.of(), true);
         if (pass.sawCall) check(program, verified);
     }
@@ -129,6 +137,8 @@ final class ConditionalPurity {
         } else if (expr instanceof Ast.CallExpr c) {
             if (restricted && integerRemainder(c, locals)) {
                 // A compiler-owned scalar operation, not a dispatch.
+            } else if (restricted && c.callee() instanceof Ast.NameExpr n && constructors.contains(n.name()) && !locals.contains(n.name())) {
+                // Checked below: the arguments.
             } else if (restricted) {
                 sawCall = true;
                 if (!(c.callee() instanceof Ast.NameExpr n) || locals.contains(n.name())

@@ -24,7 +24,34 @@ final class ActorFrameArena {
             this.arenaIdentity = arenaIdentity; this.execution = execution;
         }
     }
-    private record Frame(FrameRef ref, byte[] bytes, Frame previous) { }
+    /** Where frame bytes live. Called only under this arena's lock, without reentry. */
+    interface Storage {
+        /** Returns zeroed storage of exactly this size. */
+        Block allocate(int size);
+    }
+    interface Block {
+        int size();
+        void write(int offset, byte[] source);
+        byte[] read(int offset, int length);
+        /** Erases the contents if this storage can do so outside the actor's turn. */
+        default void clear() { }
+        /** Gives the storage back, once, after its charge was released. May run outside the actor's turn. */
+        default void free() { }
+    }
+    private record ArrayBlock(byte[] bytes) implements Block {
+        @Override public int size() { return bytes.length; }
+        @Override public void write(int offset, byte[] source) { System.arraycopy(source, 0, bytes, offset, source.length); }
+        @Override public byte[] read(int offset, int length) { return Arrays.copyOfRange(bytes, offset, offset + length); }
+        @Override public void clear() { Arrays.fill(bytes, (byte) 0); }
+    }
+    private static Storage arrays(IntFunction<byte[]> allocator) {
+        Objects.requireNonNull(allocator);
+        return size -> {
+            byte[] bytes = allocator.apply(size);
+            return bytes == null ? null : new ArrayBlock(bytes);
+        };
+    }
+    private record Frame(FrameRef ref, Block block, Frame previous) { }
     private static final class Stack {
         Frame top;
         boolean suspended;
@@ -36,7 +63,7 @@ final class ActorFrameArena {
     private final int maxFrames, maxBytes, maxIssuedExecutions;
     private final ActorChargeLedger ledger;
     private final LongConsumer runtimeCharge, runtimeRefund;
-    private final IntFunction<byte[]> allocator;
+    private final Storage storage;
     private ExecutionContext pendingOwner;
     private int pendingBytes;
     private final IdentityHashMap<ExecutionContext, Stack> issued = new IdentityHashMap<>();
@@ -57,20 +84,29 @@ final class ActorFrameArena {
     ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
             ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund,
             int queuedExecutionCapacity) {
-        this(owner, maxFrames, maxBytes, ledger, runtimeCharge, runtimeRefund, byte[]::new,
+        this(owner, maxFrames, maxBytes, ledger, runtimeCharge, runtimeRefund, arrays(byte[]::new),
                 queuedExecutionCapacity);
+    }
+    /**
+     * Frames in storage that carries its own charge, such as the actor heap.
+     * This arena then counts only its own quota.
+     */
+    ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
+            Storage storage, int queuedExecutionCapacity) {
+        this(owner, maxFrames, maxBytes, new ActorChargeLedger(maxBytes), n -> {}, n -> {},
+                storage, queuedExecutionCapacity);
     }
     /** Trusted allocator must return a fresh zeroed exact-size array, without reentry. */
     ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
             ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund,
             IntFunction<byte[]> allocator) {
-        this(owner, maxFrames, maxBytes, ledger, runtimeCharge, runtimeRefund, allocator, 0);
+        this(owner, maxFrames, maxBytes, ledger, runtimeCharge, runtimeRefund, arrays(allocator), 0);
     }
     private ActorFrameArena(ExecutionContext.AllocationDomain owner, int maxFrames, int maxBytes,
             ActorChargeLedger ledger, LongConsumer runtimeCharge, LongConsumer runtimeRefund,
-            IntFunction<byte[]> allocator, int queuedExecutionCapacity) {
+            Storage storage, int queuedExecutionCapacity) {
         this.owner = Objects.requireNonNull(owner);
-        this.allocator = Objects.requireNonNull(allocator);
+        this.storage = Objects.requireNonNull(storage);
         this.ledger = Objects.requireNonNull(ledger);
         this.runtimeCharge = Objects.requireNonNull(runtimeCharge);
         this.runtimeRefund = Objects.requireNonNull(runtimeRefund);
@@ -122,7 +158,7 @@ final class ActorFrameArena {
         return s;
     }
     private static void bounds(Frame f, int offset, int length) {
-        if (offset < 0 || length < 0 || offset > f.bytes.length || length > f.bytes.length - offset)
+        if (offset < 0 || length < 0 || offset > f.block.size() || length > f.block.size() - offset)
             throw new IndexOutOfBoundsException("frame bounds");
     }
     /**
@@ -160,15 +196,17 @@ final class ActorFrameArena {
         ledger.reserve(ActorChargeLedger.Kind.FRAME, size, runtimeCharge);
         pendingOwner = e; pendingBytes = size;
         final Frame prepared;
+        Block block = null;
         try {
             FrameRef f = new FrameRef(arenaIdentity, e);
-            byte[] bytes = allocator.apply(size);
-            if (bytes == null || bytes.length != size) throw new IllegalStateException("invalid frame allocator result");
-            if (prefix != null) System.arraycopy(prefix, 0, bytes, 0, prefix.length);
-            prepared = new Frame(f, bytes, s.top);
+            block = storage.allocate(size);
+            if (block == null || block.size() != size) throw new IllegalStateException("invalid frame allocator result");
+            if (prefix != null) block.write(0, prefix);
+            prepared = new Frame(f, block, s.top);
         } catch (RuntimeException | Error failure) {
             // Refund before acknowledging a failed admission. A failed refund
             // retains a separate debt, with no published frame or guest authority.
+            if (block != null) block.free();
             refundPending();
             throw failure;
         }
@@ -179,11 +217,11 @@ final class ActorFrameArena {
     synchronized void write(ExecutionContext e, FrameRef f, int offset, byte[] bytes) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol();
         Frame frame = s.top; Objects.requireNonNull(bytes); bounds(frame, offset, bytes.length);
-        System.arraycopy(bytes, 0, frame.bytes, offset, bytes.length);
+        frame.block.write(offset, bytes);
     }
     synchronized byte[] read(ExecutionContext e, FrameRef f, int offset, int length) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol();
-        Frame frame = s.top; bounds(frame, offset, length); return Arrays.copyOfRange(frame.bytes, offset, offset + length);
+        Frame frame = s.top; bounds(frame, offset, length); return frame.block.read(offset, length);
     }
     synchronized void suspend(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); requireExecutable(); if (s.suspended) throw protocol(); s.suspended = true;
@@ -203,16 +241,17 @@ final class ActorFrameArena {
     }
     private void clearTop(Stack s) {
         Frame f = s.top;
-        Arrays.fill(f.bytes, (byte) 0);
+        f.block.clear();
         try {
-            ledger.release(ActorChargeLedger.Kind.FRAME, f.bytes.length, runtimeRefund);
+            ledger.release(ActorChargeLedger.Kind.FRAME, f.block.size(), runtimeRefund);
         } catch (RuntimeException | Error failure) {
-            // Keep the zeroed frame linked and charged. No guest use after failure.
+            // Keep the frame linked and charged. No guest use after failure.
             poisoned = true;
             throw failure;
         }
         s.top = f.previous;
-        frames--; usedBytes -= f.bytes.length;
+        frames--; usedBytes -= f.block.size();
+        f.block.free();
     }
     synchronized void pop(ExecutionContext e, FrameRef f) {
         Stack s = top(e, f); if (s.suspended) throw protocol();

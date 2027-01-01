@@ -68,8 +68,8 @@ the bit domain is inherently boolean.
 ## Material evidence
 
 The branch has eight Java JUnit methods and three executable `.atto`
-fixtures; exact-head tests in `.github/workflows/atto-alloc-collections-guest.yml`
-must run nonzero steps and prove the actual guest returned exit 42.
+fixtures. `.github/workflows/fast-ci.yml` runs them as part of the full test
+suite; it must run nonzero steps and prove the actual guest returned exit 42.
 Queued/zero-step CI is `NOT_EXECUTED`. The LLVM source embedding
 and source-free reference oracle are not JVM, Graal Native Image, or cross-
 backend guest execution evidence.

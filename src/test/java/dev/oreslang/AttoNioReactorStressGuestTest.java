@@ -50,7 +50,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 final class AttoNioReactorStressGuestTest {
 
     private static final String SERVER = """
-            pub async fnc echo_session(NioConnection socket): void {
+            pub async fnc echo_session(mut NioConnection socket): void {
               loop {
                 val bytes = await socket.read_bytes_async(512);
                 if bytes.size == 0 then
@@ -69,7 +69,7 @@ final class AttoNioReactorStressGuestTest {
                   if accepted == %d then break; fi
                   val socket = await listener.accept_async();
                   let Future<void> session = task {
-                    await echo_session(socket);
+                    await echo_session(take! socket);
                     return;
                   };
                   accepted = accepted + 1;

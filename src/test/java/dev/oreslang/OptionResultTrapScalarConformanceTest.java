@@ -192,7 +192,7 @@ final class OptionResultTrapScalarConformanceTest {
                 end
                 define class Cat extends Animal as
                 end
-                trap fnc as_dog(take! Animal animal): Dog { return animal as Dog; }
+                trap fnc as_dog(rebind Animal animal): Dog { return animal as Dog; }
                 pub fnc main(): int {
                   val Result<Dog, Error> result = as_dog(new Cat());
                   if result.is_err(); then

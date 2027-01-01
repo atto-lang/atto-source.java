@@ -1,0 +1,3 @@
+pub fnc main(): int {
+  let mut b = [40]; let mut a <- b; let c <- take! a; return c[0];
+}

@@ -132,7 +132,7 @@ define module time as
 
   define pub class Deadline as
     pub val Instant due;
-    pub constructor(take! Instant due) { self.due = take! due; }
+    pub constructor(rebind Instant due) { self.due = take! due; }
     pub expired(Instant now): Result<bool, String> {
       if now.clock_id != self.due.clock_id; do return Err("ClockDomainMismatch"); fi
       return Ok(now.ticks_ns >= self.due.ticks_ns);
@@ -155,7 +155,7 @@ define module time as
     let Deadline deadline;
     let mut bool armed = true;
     let mut bool fired = false;
-    pub constructor(take! Deadline deadline) { self.deadline = take! deadline; }
+    pub constructor(rebind Deadline deadline) { self.deadline = take! deadline; }
     pub poll(mut self)(Instant now): Result<bool, String> {
       if !self.armed; do return Ok(false); fi
       if now.clock_id != self.deadline.due.clock_id; do
@@ -179,7 +179,7 @@ define module time as
     pub is_armed(): bool { return self.armed; }
     pub did_fire(): bool { return self.fired; }
   end
-  pub fnc one_shot(take! Deadline due): Timer { return new Timer(take! due); }
+  pub fnc one_shot(rebind Deadline due): Timer { return new Timer(take! due); }
 
   // Fixed-delay interval. Coalesces missed polls; no catch-up storm.
   define pub class Interval as

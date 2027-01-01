@@ -31,7 +31,7 @@ define module io as
     pub val Array<int> bytes;
     pub val bool eof;
 
-    pub constructor(take! Array<int> bytes, bool eof) {
+    pub constructor(rebind Array<int> bytes, bool eof) {
       self.bytes = take! bytes;
       self.eof = eof;
     }

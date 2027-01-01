@@ -96,8 +96,15 @@ final class HttpScalarGuardAotCompiler {
             Scalar value = new Scalar(types.get(member.member()), "");
             return new Scalar(value.type, "loan.read" + value.accessor() + "(" + quote(member.member()) + ")");
         }
-        if (expression instanceof Ast.RuntimeCallExpr copy && copy.operation().equals("copy!!") && copy.arguments().size() == 1)
+        // `set a <- b` of a scalar is a copy.
+        if (expression instanceof Ast.RuntimeCallExpr copy && copy.arguments().size() == 1
+                && (copy.operation().equals("copy!!") || copy.operation().equals("$binding_transfer")))
             return expression(copy.arguments().getFirst(), locals);
+        // SealedScalarState has checked that this is the predeclared Integer.
+        if (expression instanceof Ast.CallExpr call && call.arguments().size() == 2
+                && call.callee() instanceof Ast.MemberExpr member && member.member().equals("div_trunc"))
+            return new Scalar("int", "StrictIntegerArithmetic.div(" + expression(call.arguments().get(0), locals).java + ", "
+                    + expression(call.arguments().get(1), locals).java + ")");
         if (expression instanceof Ast.UnaryExpr unary) {
             Scalar operand = expression(unary.operand(), locals);
             return switch (unary.operator()) {
@@ -109,7 +116,7 @@ final class HttpScalarGuardAotCompiler {
         if (expression instanceof Ast.BinaryExpr binary) {
             Scalar left = expression(binary.left(), locals), right = expression(binary.right(), locals);
             String args = left.java + ", " + right.java;
-            return switch (binary.operator()) {
+            return switch (binary.valueOperator()) {
                 case "+" -> new Scalar("int", "Math.addExact(" + args + ")");
                 case "-" -> new Scalar("int", "Math.subtractExact(" + args + ")");
                 case "*" -> new Scalar("int", "Math.multiplyExact(" + args + ")");
@@ -119,7 +126,7 @@ final class HttpScalarGuardAotCompiler {
                 case "eq", "neq" -> {
                     String equal = left.type.equals("String") ? "(" + left.java + ").equals(" + right.java + ")"
                             : "(" + left.java + " == " + right.java + ")";
-                    yield new Scalar("bool", binary.operator().equals("eq") ? equal : "!(" + equal + ")");
+                    yield new Scalar("bool", binary.valueOperator().equals("eq") ? equal : "!(" + equal + ")");
                 }
                 default -> throw denied("unsupported critical binary operation");
             };

@@ -65,6 +65,8 @@ final class AttoDurableDeployGuestTest {
     private final Map<String, List<Context>> contexts = new ConcurrentHashMap<>();
     private final Set<String> closed = ConcurrentHashMap.newKeySet();
     private final AtomicInteger loads = new AtomicInteger();
+    /** What the endpoint told the host's log. */
+    private final List<String> reports = Collections.synchronizedList(new ArrayList<>());
     private final List<CompletableFuture<?>> loading = Collections.synchronizedList(new ArrayList<>());
     private AttoDurableKeyedActorsGuestTest.Host h;
     private AttoDurableDeployTargetV1 target;
@@ -78,13 +80,30 @@ final class AttoDurableDeployGuestTest {
         // Short, because a socket path may have about 100 bytes, and private to this user.
         base.folder = Files.createTempDirectory(Path.of("/tmp"), "atto-dur-", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         socket = base.folder.resolve("ctl");
-        h = base.new Host(AttoDurableKeyedActorsGuestTest.version("v1"), SHARDS);
+        process(null, null, () -> { });
+    }
+
+    private interface Before { void run() throws Exception; }
+
+    /**
+     * Another process with v1 built in, on the same saved actors.
+     *
+     * @param build  it has a store and is this build, or null
+     * @param newer  as for the table
+     * @param before runs between making the table and offering it
+     */
+    private void process(String build, String newer, Before before) throws Exception {
+        stop = false;
+        h = base.new Host(AttoDurableKeyedActorsGuestTest.version("v1"), SHARDS, newer);
         target = new AttoDurableDeployTargetV1(h.table, h.nodes, this::load, node -> {
             List<Context> own = contexts.remove(node.name());
             if (own != null) CompletableFuture.runAsync(() -> own.forEach(context -> context.close(true)), linker).join();
             assertTrue(closed.add(node.name()), "closed twice");
         });
         endpoint = AttoDeployEndpointV1.open(socket);
+        if (build != null) endpoint.keepPromoted(Files.createDirectories(base.folder.resolve("store"),
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))), build, 60_000, reports::add);
+        before.run();
         assertTrue(endpoint.add("counters", "Counter", target));
         assertFalse(endpoint.add("counters", "Counter", target));
         control = new Thread(() -> {
@@ -97,14 +116,21 @@ final class AttoDurableDeployGuestTest {
         control.start();
     }
 
-    @AfterEach void end() throws Exception {
+    private void endProcess() throws Exception {
         stop = true;
         control.join();
         for (var load : loading) load.handle((nodes, failure) -> null).join();
         endpoint.close();
         assertFalse(Files.exists(socket));
         base.closeAll();
+        base.open.clear();
         CompletableFuture.runAsync(() -> contexts.values().forEach(all -> all.forEach(context -> context.close(true))), linker).join();
+        contexts.clear();
+        closed.clear();
+    }
+
+    @AfterEach void end() throws Exception {
+        endProcess();
         linker.shutdown();
         try (var files = Files.walk(base.folder)) {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);
@@ -158,6 +184,17 @@ final class AttoDurableDeployGuestTest {
             Thread.sleep(5);
         }
     }
+
+    /** Until each key has answered this many messages. Slow storage may take long
+     *  for the backlog, so this fails only if the slowest key stands still. */
+    private void answered(List<String> keys, int messages) throws Exception {
+        for (int least; (least = slowest(keys)) < messages; ) {
+            int before = least;
+            until("messages run", () -> slowest(keys) > before);
+        }
+    }
+
+    private int slowest(List<String> keys) { return keys.stream().mapToInt(key -> h.out(key).size()).min().orElseThrow(); }
 
     /** One raw request; an empty reply if the connection was closed without one. */
     private String raw(byte[] request) {
@@ -288,7 +325,7 @@ final class AttoDurableDeployGuestTest {
             sender.join();
         }
         assertNull(sending.failure);
-        until("everything ran", () -> keys.stream().allMatch(key -> h.out(key).size() == sent.get()));
+        answered(keys, sent.get());
         digits(keys, null);
         for (String key : keys) assertNotEquals(KeyState.STOPPED, h.status(key).state());
         System.out.println("PASS atto-deploy of saved actors, " + (sent.get() * KEYS) + " messages, "
@@ -298,7 +335,7 @@ final class AttoDurableDeployGuestTest {
     /** Waits until each key has run a message that was sent after this call. Returns the versions' digits of the last answers. */
     private String digits(List<String> keys, AtomicInteger sent) throws Exception {
         int from = sent == null ? 0 : sent.get() + 1;
-        until("messages run", () -> keys.stream().allMatch(key -> h.out(key).size() > from));
+        answered(keys, from + 1);
         Set<Character> digits = new TreeSet<>();
         for (String key : keys) {
             List<String> out = h.out(key);
@@ -412,6 +449,94 @@ final class AttoDurableDeployGuestTest {
         for (String key : keys) h.tell(key, "m3", 1L);
         until("they go on", () -> keys.stream().allMatch(key -> h.out(key).size() == 3));
         for (String key : keys) assertEquals("m3/0=3035", h.out(key).getLast());
+    }
+
+    /** Message n to every key, and the digit that tells which version ran it. */
+    private void ran(List<String> keys, int n, int digit) throws Exception {
+        for (String key : keys) h.tell(key, "m" + n, 1L);
+        until("message " + n, () -> keys.stream().allMatch(key -> !h.out(key).isEmpty() && h.out(key).getLast().startsWith("m" + n + "/")));
+        for (String key : keys) assertEquals("m" + n + "/0=" + n * 101 + digit, h.out(key).getLast());
+    }
+
+    @Test void aRestartedProcessContinuesOnThePromotedVersion() throws Exception {
+        List<String> keys = IntStream.range(0, 30).mapToObj(i -> "k" + i).toList();
+        String[] v2 = image("v2");
+        endProcess();
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        endProcess();
+
+        // It had all traffic, but nobody promoted it.
+        process("build-1", null, () -> { });
+        assertEquals("host", field(ask("inspect"), "stable"));
+        ran(keys, 2, 7);
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        // Half of them are saved by the new version, the others still by the old one.
+        ran(keys.subList(0, 15), 3, 1);
+        assertEquals(v2[1], field(operate(0, "promote"), "after_restart"));
+        endProcess();
+        Files.delete(Path.of(v2[0]));       // the store has its own copy
+
+        process("build-1", null, () -> { });
+        assertEquals(SHARDS, onNew(), "from the first message on");
+        String now = ask("inspect");
+        assertEquals(v2[1], field(now, "stable"));
+        assertEquals(v2[1], field(now, "after_restart"));
+        assertEquals("0", field(now, "stable_unhealthy"));
+        ran(keys.subList(15, 30), 3, 1);
+        ran(keys, 4, 1);
+        until("the built-in version leaves", () -> h.table.nodes().size() == 2 && closed.equals(Set.of("a", "b")));
+        assertNull(target.problem());
+        // The next deploy starts from there.
+        stage(0, "crash");
+        operate(0, "abort");
+        ran(keys, 5, 1);
+        endProcess();
+
+        // Another build runs its own version, which here can read what the promoted one saved.
+        process("build-2", AttoDurableKeyedActorsGuestTest.version("v2"), () -> { });
+        assertEquals("host", field(ask("inspect"), "stable"));
+        ran(keys, 6, 5);
+        assertEquals(List.of(), reports);
+    }
+
+    @Test void aTableInUseStaysOnItsVersion() throws Exception {
+        endProcess();
+        process("build-1", null, () -> { });
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        operate(0, "promote");
+        endProcess();
+        process("build-1", null, () -> h.tell("k", "m1", 1L));
+        assertEquals(1, reports.size());
+        assertTrue(reports.getFirst().contains("the actors are in use already"), reports.getFirst());
+        assertEquals(0, onNew());
+        assertEquals("host", field(ask("inspect"), "stable"));
+        ran(List.of("k"), 2, 7);
+        until("the stored version is unloaded", () -> field(ask("inspect"), "images").equals("0"));
+        assertEquals(Set.of("a", "b"), h.table.nodes());
+    }
+
+    @Test void aStoredVersionThatStopsMoreActorsDoesNotStart() throws Exception {
+        ran(List.of("k"), 1, 7);
+        endProcess();
+        process(null, null, () -> {
+            Path file = base.folder.resolve("other.atto");
+            Files.writeString(file, AttoDurableKeyedActorsGuestTest.COUNTER);
+            Object other = target.load(file, sha(Files.readAllBytes(file))).get(60, TimeUnit.SECONDS);
+            var refused = target.begin(other);
+            assertEquals(AttoDeployRouteV1.INCOMPATIBLE, refused.status());
+            assertEquals("1 saved actors or waiting messages do not fit it", refused.reason());
+            assertEquals(Set.of("a", "b"), h.table.nodes());
+            until("its nodes are closed", () -> target.retire(other) | !target.tick(0));
+        });
+        ran(List.of("k"), 2, 7);
     }
 
     @Test void aFailureWhileOldCodeLeavesIsReportedAndTriedAgain() throws Exception {

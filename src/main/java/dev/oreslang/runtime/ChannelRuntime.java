@@ -749,6 +749,19 @@ public final class ChannelRuntime {
             return Optional.of(value);
         }
 
+        /** The position of the last queued value of an actor mailbox that matches, from 1; 0 if none does. */
+        int lastQueued(java.util.function.Predicate<? super T> matches) {
+            if (!runtimePrivateMailbox) throw new IllegalStateException("only an actor mailbox can be inspected");
+            synchronized (runtimeMailboxLock) {
+                int position = 0, last = 0;
+                for (T value : buffer) {
+                    position++;
+                    if (matches.test(value)) last = position;
+                }
+                return last;
+            }
+        }
+
         /** Runtime-only drain of committed mailbox values, including after close. */
         boolean drainOne(java.util.function.Consumer<? super T> consumer) {
             Objects.requireNonNull(consumer, "consumer");

@@ -16,7 +16,7 @@ define module actor_heap as
     pub val int incarnation;
     pub val int block_index;
     pub val int generation;
-    pub constructor(take! Shared<OwnerToken> owner_token, int incarnation, int block_index, int generation) {
+    pub constructor(rebind Shared<OwnerToken> owner_token, int incarnation, int block_index, int generation) {
       self.owner_token = take! owner_token;
       self.incarnation = incarnation;
       self.block_index = block_index;
