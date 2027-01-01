@@ -6,30 +6,30 @@ define module slab as
   // Each slab creates a fresh reference-identity token. Public construction of
   // another token does not reveal or reproduce the private instance token.
   pub define class OwnerToken as
-    pub constructor() { return; }
+    pub final int marker = 0;
   end
 
   pub define class Handle as
-    let OwnerToken owner_token;
+    let Shared<OwnerToken> owner_token;
     pub val int domain;
     pub val int slot;
     pub val int generation;
 
-    pub constructor(OwnerToken owner_token, int domain, int slot, int generation) {
-      self.owner_token = owner_token;
+    pub constructor(rebind Shared<OwnerToken> owner_token, int domain, int slot, int generation) {
+      self.owner_token = take! owner_token;
       self.domain = domain;
       self.slot = slot;
       self.generation = generation;
     }
 
     // Identity must be checked before numeric slot and generation checks.
-    pub matches_owner(OwnerToken expected): bool {
+    pub matches_owner(Shared<OwnerToken> expected): bool {
       return self.owner_token is expected;
     }
   end
 
   pub define class Slab as
-    let OwnerToken owner_token;
+    let Shared<OwnerToken> owner_token;
     let int domain;
     let int limit;
     let mut Array<int> values = new Array<int>();
@@ -41,7 +41,7 @@ define module slab as
     let mut bool closed = false;
 
     pub constructor(int domain, int limit) {
-      self.owner_token = new OwnerToken();
+      self.owner_token = share! new OwnerToken();
       if domain < 1 || limit < 1 || limit > 1048576 do
         throw! new Error("slab: invalid domain or bounded capacity");
       fi
@@ -71,8 +71,8 @@ define module slab as
       return Ok(new Handle(share! self.owner_token, self.domain, index, 1));
     }
 
-    pub contains(borrow! Handle handle): bool {
-      if self.closed || !handle.matches_owner(self.owner_token) ||
+    pub contains(Handle handle): bool {
+      if self.closed || !handle.matches_owner(borrow! self.owner_token) ||
          handle.domain != self.domain ||
          handle.slot < 0 || handle.slot >= self.values.size ||
          handle.generation < 1 do
@@ -82,12 +82,12 @@ define module slab as
              self.generations.get(handle.slot) == handle.generation;
     }
 
-    pub read(borrow! Handle handle): Result<int, String> {
+    pub read(Handle handle): Result<int, String> {
       if !self.contains(handle) do return Err("InvalidHandle"); fi
       return Ok(self.values.get(handle.slot));
     }
 
-    pub replace(mut self)(borrow! Handle handle, int value): bool {
+    pub replace(mut self)(Handle handle, int value): bool {
       if !self.contains(handle) do return false; fi
       self.values.set(handle.slot, value);
       return true;
@@ -95,7 +95,7 @@ define module slab as
 
     // Removal invalidates the old handle, including when the same slot is reused.
     // A slot at generation INT_MAX is quarantined forever (no ABA wrap).
-    pub remove(mut self)(borrow! Handle handle): Result<int, String> {
+    pub remove(mut self)(Handle handle): Result<int, String> {
       if !self.contains(handle) do return Err("InvalidHandle"); fi
       let int index = handle.slot;
       let int previous = self.values.get(index);

@@ -8,7 +8,7 @@ end
 define class Cat extends Animal as
 end
 
-fnc cast_dog(Animal animal): Dog {
+fnc cast_dog(rebind Animal animal): Dog {
   return animal as Dog;
 }
 pub fnc main(): int {

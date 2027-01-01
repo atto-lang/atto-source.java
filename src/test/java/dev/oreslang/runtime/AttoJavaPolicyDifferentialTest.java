@@ -173,8 +173,7 @@ final class AttoJavaPolicyDifferentialTest {
         }
         expressions.add("task_parallel_policy.next_admission_budget(4, 2, 1, 3, 0)");
         expected.add("-1");
-        // Pure contract test only: Java TaskMapParallel does not expose a
-        // callable budget oracle; only its scheduler owns real slot admission.
+        // Pure contract test only: no scheduler asks this policy for a slot.
         assertGuestMatrix("task_parallel_policy", expressions, expected);
     }
 }

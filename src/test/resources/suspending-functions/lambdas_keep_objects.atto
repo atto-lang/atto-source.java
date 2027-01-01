@@ -1,0 +1,29 @@
+// Lambdas that keep objects, and lambdas that only borrow them.
+define pub class Shelf as
+  let mut Array<string> titles;
+  pub constructor(rebind Array<string> titles) { self.titles = take! titles; }
+  pub title(int n): string { return self.titles.get(n); }
+  pub size(): int { return self.titles.size; }
+  pub add(mut self)(string t): void { self.titles.add(t); return; }
+end
+fnc titles(rebind Shelf shelf): fnc(int) => string { return |int n| : string -> shelf.title(n); }
+fnc adder(rebind mut Shelf shelf): fnc(string) => int { return |string t| : int -> { shelf.add(t); return shelf.size(); }; }
+fnc twice(rebind (fnc(int) => int) f): fnc(int) => int { return |int n| : int -> f(f(n)); }
+fnc apply((fnc(int) => int) f, int n): int { return f(n) + f(n + 1); }
+fnc latest(): fnc(string) => int {
+  let mut Shelf inner = new Shelf(["x"]);
+  return |string t| : int -> { val int before = inner.size(); set inner = new Shelf([t, t + "!"]); return before * 10 + inner.size(); };
+}
+pub fnc main(): int {
+  val t = titles(new Shelf(["a", "b"]));
+  stdio.println(t(0) + t(1) + t(0));
+  val a = adder(new Shelf(["q"]));
+  stdio.println(a("r")); stdio.println(a("s"));
+  val shelf = new Shelf(["one", "two", "three"]);
+  val g = twice(|int n| -> n * 3);
+  stdio.println(g(2)); stdio.println(apply(g, 1));
+  val kept = |int n| : string -> shelf.title(n);
+  stdio.println(kept(1));
+  val l = latest(); stdio.println(l("m")); stdio.println(l("n"));
+  return 0;
+}

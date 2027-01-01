@@ -28,12 +28,16 @@ public final class CapabilityChecker {
     private final Set<String> ambiguousFunctions = new HashSet<>();
     private final Map<String, String> javaImports = new HashMap<>();
     private final Set<String> importedRoots = new HashSet<>();
-    private final Set<Ast.FunctionDecl> callableStack =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    private final Set<Ast.MethodDecl> methodStack =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    private final Set<Object> typeExpansionStack =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+    // What a declaration may do depends only on these three, and a refusal ends the
+    // whole check. So each combination is checked once, also in a recursive cycle.
+    private record Checked(Identity declaration, IsolatePolicy policy, boolean inActor) { }
+    private record Identity(Object value) {
+        @Override public boolean equals(Object other) {
+            return other instanceof Identity identity && identity.value == value;
+        }
+        @Override public int hashCode() { return System.identityHashCode(value); }
+    }
+    private final Set<Checked> checked = new HashSet<>();
     private final PermissionCheckMode permissionCheckMode;
     // Track lexical actor entry while recursively checking reachable helpers.
     // An actor may perform actor-local cleanup, never a JVM-wide GC request.
@@ -110,19 +114,20 @@ public final class CapabilityChecker {
         return ambiguousFunctions.contains(name) ? null : functions.get(name);
     }
 
+    /** True the first time a declaration is reached under this policy. */
+    private boolean firstCheck(Object declaration, IsolatePolicy policy) {
+        return checked.add(new Checked(new Identity(declaration), policy, actorExecutionDepth > 0));
+    }
+
     private void checkReferencedFunction(Ast.FunctionDecl fn, IsolatePolicy policy) {
-        if (!callableStack.add(fn)) return;
-        try {
-            IsolatePolicy effective = actorPolicy(fn.actorKind(), policy);
-            if (fn.actorKind() == Ast.ActorKind.SHARED) {
-                require(effective, IsolatePolicy.Capability.SHARED_MEMORY, "shared actor fnc " + fn.name());
-            }
-            checkCallableTypes(fn.parameters(), fn.returnType(), effective);
-            checkActorStatements(fn.body(), effective,
-                    fn.actorKind() != Ast.ActorKind.NONE);
-        } finally {
-            callableStack.remove(fn);
+        if (!firstCheck(fn, policy)) return;
+        IsolatePolicy effective = actorPolicy(fn.actorKind(), policy);
+        if (fn.actorKind() == Ast.ActorKind.SHARED) {
+            require(effective, IsolatePolicy.Capability.SHARED_MEMORY, "shared actor fnc " + fn.name());
         }
+        checkCallableTypes(fn.parameters(), fn.returnType(), effective);
+        checkActorStatements(fn.body(), effective,
+                fn.actorKind() != Ast.ActorKind.NONE);
     }
 
     private Ast.MethodDecl findStaticMethod(Ast.Expr callee, int arity) {
@@ -161,14 +166,10 @@ public final class CapabilityChecker {
     }
 
     private void checkReferencedMethod(Ast.MethodDecl method, IsolatePolicy policy) {
-        if (!methodStack.add(method)) return;
-        try {
-            checkType(method.explicitReceiverType(), policy);
-            checkCallableTypes(method.parameters(), method.returnType(), policy);
-            checkStatements(method.body(), policy);
-        } finally {
-            methodStack.remove(method);
-        }
+        if (!firstCheck(method, policy)) return;
+        checkType(method.explicitReceiverType(), policy);
+        checkCallableTypes(method.parameters(), method.returnType(), policy);
+        checkStatements(method.body(), policy);
     }
 
     private void checkProgram(Ast.Program program, IsolatePolicy policy) {
@@ -282,35 +283,25 @@ public final class CapabilityChecker {
         if (type.isBorrow()) checkType(type.borrowedTarget(), policy);
 
         Ast.TypeAliasDecl alias = findAlias(type.name());
-        if (alias != null && typeExpansionStack.add(alias)) {
-            try {
-                checkType(alias.target(), policy);
-            } finally {
-                typeExpansionStack.remove(alias);
-            }
-        }
+        if (alias != null && firstCheck(alias, policy)) checkType(alias.target(), policy);
 
         Ast.ClassDecl klass = findClass(type.name());
-        if (klass != null && typeExpansionStack.add(klass)) {
-            try {
-                for (Ast.TypeRef parent : klass.parents()) checkType(parent, policy);
-                for (Ast.TypeRef iface : klass.interfaces()) checkType(iface, policy);
-                for (Ast.FieldDecl field : klass.fields()) {
-                    checkType(field.type(), policy);
-                    if (field.initializer() != null) checkExpr(field.initializer(), policy);
-                }
-                // An object stored in a private actor is itself an authority
-                // carrier. Its instance methods must therefore be admissible
-                // under the actor's policy; otherwise an ordinary class could
-                // hide a SharedMutex/process.share_readonly call behind a method.
-                for (Ast.MethodDecl method : klass.methods()) {
-                    if (method.isStatic()) continue;
-                    checkType(method.explicitReceiverType(), policy);
-                    checkCallableTypes(method.parameters(), method.returnType(), policy);
-                    checkStatements(method.body(), policy);
-                }
-            } finally {
-                typeExpansionStack.remove(klass);
+        if (klass != null && firstCheck(klass, policy)) {
+            for (Ast.TypeRef parent : klass.parents()) checkType(parent, policy);
+            for (Ast.TypeRef iface : klass.interfaces()) checkType(iface, policy);
+            for (Ast.FieldDecl field : klass.fields()) {
+                checkType(field.type(), policy);
+                if (field.initializer() != null) checkExpr(field.initializer(), policy);
+            }
+            // An object stored in a private actor is itself an authority
+            // carrier. Its instance methods must therefore be admissible
+            // under the actor's policy; otherwise an ordinary class could
+            // hide a SharedMutex/process.share_readonly call behind a method.
+            for (Ast.MethodDecl method : klass.methods()) {
+                if (method.isStatic()) continue;
+                checkType(method.explicitReceiverType(), policy);
+                checkCallableTypes(method.parameters(), method.returnType(), policy);
+                checkStatements(method.body(), policy);
             }
         }
     }
@@ -470,7 +461,7 @@ public final class CapabilityChecker {
             if (referenced != null) checkReferencedFunction(referenced, policy);
         }
         else if (expr instanceof Ast.RuntimeCallExpr runtime) {
-            if (SealedScalarState.isGuard(runtime.operation())) return; // checked scalar-only, no host capabilities
+            if (SealedScalarState.isGuard(runtime.operation())) return; // checked scalar expressions or direct typed slot transfers; no host calls
             if (runtime.operation().equals("spawn")) {
                 // Parser-only encoding for source `spawn Actor()`. There is no
                 // guest-visible `rt spawn` spelling: admission is the actor
@@ -484,6 +475,17 @@ public final class CapabilityChecker {
                 }
                 return;
             }
+            if (runtime.operation().equals("$source_actor_pipe")) {
+                require(policy, IsolatePolicy.Capability.STDIN, "actor pipe input");
+                require(policy, IsolatePolicy.Capability.STDOUT, "actor pipe output");
+                for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
+                return;
+            }
+            if (runtime.operation().equals("$stdin_flow_subscribe")) {
+                require(policy, IsolatePolicy.Capability.STDIN, "Flow stdin subscription");
+                for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
+                return;
+            }
             if (runtime.operation().equals("workflow_request")) {
                 require(policy, IsolatePolicy.Capability.WORKFLOW_STORAGE,
                         "rt workflow_request");
@@ -491,6 +493,16 @@ public final class CapabilityChecker {
                     throw new SecurityException("rt workflow_request requires one scalar payload");
                 }
                 for (Ast.Expr argument : runtime.arguments()) checkExpr(argument, policy);
+                return;
+            }
+            if (runtime.operation().equals("$actor_graceful_stop")) {
+                // Only the compiler emits this operation. The runtime checks
+                // the caller's lifecycle authority over the exact incarnation.
+                if (runtime.arguments().size() != 1
+                        || !(runtime.arguments().getFirst() instanceof Ast.NameExpr)
+                        || isZeroAuthorityAdversarial(policy))
+                    throw new SecurityException("unauthorized named actor stop");
+                checkExpr(runtime.arguments().getFirst(), policy);
                 return;
             }
             // Compiler-generated strict caught-binding rethrow. The independent
@@ -530,6 +542,7 @@ public final class CapabilityChecker {
             Ast.MethodDecl staticMethod = findStaticMethod(c.callee(), c.arguments().size());
             if (staticMethod != null) checkReferencedMethod(staticMethod, policy);
             checkExpr(c.callee(), policy);
+            for (Ast.TypeRef argument : c.typeArguments()) checkType(argument, policy);
             // A label carries no authority. Inspect the actual operand, in
             // lexical order, exactly as for a positional call. NamedArgExpr
             // outside a call remains rejected by the fail-closed visitor.
@@ -604,7 +617,7 @@ public final class CapabilityChecker {
         else if (expr instanceof Ast.IndexExpr e) { checkExpr(e.receiver(), policy); checkExpr(e.index(), policy); }
         else if (expr instanceof Ast.NewExpr e) {
             checkType(e.type(), policy);
-            for (Ast.Expr a : e.arguments()) checkExpr(a, policy);
+            for (Ast.Expr a : e.arguments()) checkExpr(a instanceof Ast.NamedArgExpr named ? named.value() : a, policy);
         }
         else if (expr instanceof Ast.AwaitExpr e) checkExpr(e.expression(), policy);
         // Trapping an ordinary guest error does not change operand authority.
@@ -710,6 +723,7 @@ public final class CapabilityChecker {
             }
         }
         else if (expr instanceof Ast.LambdaExpr e) {
+            checkCallableTypes(e.parameters(), e.declaredReturnType(), policy);
             if (e.expressionBody() != null) checkExpr(e.expressionBody(), policy);
             if (e.blockBody() != null) checkStatements(e.blockBody(), policy);
         } else if (expr instanceof Ast.TypedEmptyAggregateExpr e) {

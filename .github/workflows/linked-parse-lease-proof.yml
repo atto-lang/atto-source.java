@@ -31,7 +31,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/LinkedParseLease.smt2)" = 886fef7bdd229f20719bcff7d317f0d1b68fe580
-          test "$(git hash-object src/main/java/dev/oreslang/OresLanguage.java)" = 7b589997c4660b6f37344292df6fa2302d8aabdd
+          test "$(git hash-object src/main/java/dev/oreslang/OresLanguage.java)" = 2f196e72e172a32e29a50e9db7f06824dc198d86
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

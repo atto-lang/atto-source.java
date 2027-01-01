@@ -373,4 +373,437 @@ final class NoZalgoCallbackDispatchTest {
             }
         }
     }
+
+    @Test
+    void postStopContinuationRegistrationDoesNotCancelUnownedFuture()
+            throws Exception {
+        AtomicReference<ActorRuntime.ContinuationTarget> target = new AtomicReference<>();
+        AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
+        AtomicInteger guestCallbacks = new AtomicInteger();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                try {
+                    target.set(runtime.captureCurrentContinuationTarget());
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("receive release timed out");
+                    }
+                } catch (Throwable problem) {
+                    receiveFailure.compareAndSet(null, problem);
+                }
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("hold");
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertTrue(actor.cancel(), "actor must be marked stopped");
+                // The actor still occupies its receive turn, so its ActorCell
+                // has not finalized. The target is valid but no longer admits
+                // any new operation. A producer not yet owned by this actor
+                // must remain independently settleable.
+                var independent = new OresFuture<Integer>();
+                runtime.enqueueOnCompletion(independent, target.get(),
+                        (value, failure) -> guestCallbacks.incrementAndGet());
+                assertFalse(independent.isDone(),
+                        "rejected post-stop registration cancelled external Future");
+                assertEquals(0, independent.pendingRuntimeWaiterCount(),
+                        "rejected registration leaked a Future waiter");
+                assertTrue(independent.completeFromRuntime(17),
+                        "rejected registration must not consume producer authority");
+                assertEquals(17, independent.get(0, TimeUnit.MILLISECONDS));
+                assertEquals(0, guestCallbacks.get(),
+                        "stopped actor accepted a new guest continuation");
+            } finally {
+                release.countDown();
+            }
+            assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+            assertNull(receiveFailure.get(),
+                    () -> String.valueOf(receiveFailure.get()));
+            assertEquals(0, guestCallbacks.get());
+        }
+    }
+
+    @Test
+    void continuationTargetCannotBeTransferredIntoAnotherRuntime()
+            throws Exception {
+        AtomicReference<Throwable> observedFailure = new AtomicReference<>();
+        CountDownLatch verified = new CountDownLatch(1);
+        try (var owner = new ActorRuntime(IsolatePolicy.developer());
+                var foreign = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = owner.<String>spawnShared(() -> (message, context) -> {
+                try {
+                    var target = owner.captureCurrentContinuationTarget();
+                    var source = new OresFuture<Integer>();
+                    var rejection = assertThrows(SecurityException.class,
+                            () -> foreign.enqueueOnCompletion(source, target,
+                                    (value, error) -> fail("foreign actor continuation ran")));
+                    assertTrue(rejection.getMessage().contains("another runtime"));
+                    assertFalse(source.isDone(),
+                            "invalid target must be rejected before owning or cancelling source");
+                    assertEquals(0, source.pendingRuntimeWaiterCount(),
+                            "invalid target must not register a foreign runtime waiter");
+                } catch (Throwable failure) {
+                    observedFailure.compareAndSet(null, failure);
+                } finally {
+                    verified.countDown();
+                }
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("check");
+            assertTrue(verified.await(5, TimeUnit.SECONDS));
+            assertNull(observedFailure.get(),
+                    () -> String.valueOf(observedFailure.get()));
+            actor.cancel();
+        }
+    }
+
+    @Test
+    void foreignProducerCompletionIsEnqueuedAfterActorReceiveAndOnlyOnce()
+            throws Exception {
+        AtomicBoolean insideReceive = new AtomicBoolean();
+        AtomicReference<OresFuture<Integer>> pending = new AtomicReference<>();
+        AtomicReference<Thread> producerThread = new AtomicReference<>();
+        AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+        AtomicInteger callbacks = new AtomicInteger();
+        CountDownLatch registered = new CountDownLatch(1);
+        CountDownLatch producerCompleted = new CountDownLatch(1);
+        CountDownLatch callbackRan = new CountDownLatch(1);
+
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                insideReceive.set(true);
+                try {
+                    var future = new OresFuture<Integer>();
+                    var target = runtime.captureCurrentContinuationTarget();
+                    runtime.enqueueOnCompletion(future, target, (value, failure) -> {
+                        try {
+                            assertFalse(insideReceive.get(),
+                                    "foreign producer reentered a live actor receive");
+                            assertNotSame(producerThread.get(), Thread.currentThread(),
+                                    "producer thread executed the guest continuation");
+                            assertTrue(runtime.currentThreadOwnsActorExecutionLease(),
+                                    "callback escaped serialized actor execution");
+                            assertNull(failure);
+                            assertEquals(42, value);
+                            callbacks.incrementAndGet();
+                        } catch (Throwable error) {
+                            callbackFailure.compareAndSet(null, error);
+                        } finally {
+                            callbackRan.countDown();
+                        }
+                    });
+                    pending.set(future);
+                    registered.countDown();
+                    assertTrue(producerCompleted.await(5, TimeUnit.SECONDS),
+                            "foreign producer did not settle during receive");
+                    assertEquals(0, callbacks.get(),
+                            "guest callback ran before receive relinquished its actor lane");
+                } finally {
+                    insideReceive.set(false);
+                }
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("register");
+            assertTrue(registered.await(5, TimeUnit.SECONDS));
+            Thread producer = Thread.startVirtualThread(() -> {
+                producerThread.set(Thread.currentThread());
+                try {
+                    assertTrue(pending.get().completeFromRuntime(42));
+                    assertFalse(pending.get().completeFromRuntime(43),
+                            "late duplicate completion must lose");
+                } catch (Throwable failure) {
+                    callbackFailure.compareAndSet(null, failure);
+                } finally {
+                    producerCompleted.countDown();
+                }
+            });
+            producer.join(5_000);
+            assertFalse(producer.isAlive());
+            assertTrue(callbackRan.await(5, TimeUnit.SECONDS),
+                    "producer completion was lost instead of enqueued");
+            assertNull(callbackFailure.get(),
+                    () -> String.valueOf(callbackFailure.get()));
+            assertEquals(1, callbacks.get());
+            actor.cancel();
+        }
+    }
+
+    @Test
+    void failedOrCancelledForeignFutureOnlyResumesOnSerializedActorLane()
+            throws Exception {
+        for (boolean cancellation : new boolean[] {false, true}) {
+            AtomicBoolean insideReceive = new AtomicBoolean();
+            AtomicReference<OresFuture<Integer>> pending = new AtomicReference<>();
+            AtomicReference<Thread> producerThread = new AtomicReference<>();
+            AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
+            AtomicInteger guestCallbacks = new AtomicInteger();
+            CountDownLatch registered = new CountDownLatch(1);
+            CountDownLatch producerCompleted = new CountDownLatch(1);
+            CountDownLatch callbackRan = new CountDownLatch(1);
+            try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+                var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                    insideReceive.set(true);
+                    try {
+                        var future = new OresFuture<Integer>();
+                        var target = runtime.captureCurrentContinuationTarget();
+                        runtime.enqueueOnCompletion(future, target, (value, failure) -> {
+                            try {
+                                assertFalse(insideReceive.get(),
+                                        "terminal failure reentered active receive");
+                                assertNotSame(producerThread.get(), Thread.currentThread(),
+                                        "producer thread ran an actor continuation");
+                                assertTrue(runtime.currentThreadOwnsActorExecutionLease(),
+                                        "failed/cancelled callback bypassed the actor lane");
+                                assertNull(value);
+                                if (cancellation) {
+                                    assertInstanceOf(
+                                            java.util.concurrent.CancellationException.class,
+                                            failure);
+                                } else {
+                                    assertInstanceOf(IllegalStateException.class, failure);
+                                    assertEquals("producer failed", failure.getMessage());
+                                }
+                                guestCallbacks.incrementAndGet();
+                            } catch (Throwable problem) {
+                                callbackFailure.compareAndSet(null, problem);
+                            } finally {
+                                callbackRan.countDown();
+                            }
+                        });
+                        pending.set(future);
+                        registered.countDown();
+                        assertTrue(producerCompleted.await(5, TimeUnit.SECONDS),
+                                "producer did not settle during the actor receive");
+                        assertEquals(0, guestCallbacks.get(),
+                                "terminal callback ran before receive released its lane");
+                    } finally {
+                        insideReceive.set(false);
+                    }
+                });
+                actor.ready().get(5, TimeUnit.SECONDS);
+                actor.send("register");
+                assertTrue(registered.await(5, TimeUnit.SECONDS));
+                Thread producer = Thread.startVirtualThread(() -> {
+                    producerThread.set(Thread.currentThread());
+                    try {
+                        OresFuture<Integer> source = pending.get();
+                        if (cancellation) {
+                            assertTrue(source.cancel(false));
+                        } else {
+                            assertTrue(source.failFromRuntime(
+                                    new IllegalStateException("producer failed")));
+                        }
+                        assertFalse(source.completeFromRuntime(99),
+                                "a terminal Future must reject a late success");
+                    } catch (Throwable problem) {
+                        callbackFailure.compareAndSet(null, problem);
+                    } finally {
+                        producerCompleted.countDown();
+                    }
+                });
+                producer.join(5_000);
+                assertFalse(producer.isAlive(), "producer deadlocked");
+                assertTrue(callbackRan.await(5, TimeUnit.SECONDS),
+                        "failed/cancelled Future lost its actor callback");
+                assertNull(callbackFailure.get(),
+                        () -> String.valueOf(callbackFailure.get()));
+                assertEquals(1, guestCallbacks.get());
+                assertEquals(0, pending.get().pendingRuntimeWaiterCount(),
+                        "settled Future retained runtime waiter registrations");
+                actor.cancel();
+            }
+        }
+    }
+
+    @Test
+    void throwingActorContinuationFailsItsActorWithoutBeingSwallowed()
+            throws Exception {
+        IllegalStateException original = new IllegalStateException(
+                "continuation consumer failed");
+        CountDownLatch registered = new CountDownLatch(1);
+        AtomicInteger invoked = new AtomicInteger();
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                var target = runtime.captureCurrentContinuationTarget();
+                runtime.enqueueOnCompletion(OresFuture.completed(5), target,
+                        (value, failure) -> {
+                            invoked.incrementAndGet();
+                            assertTrue(runtime.currentThreadOwnsActorExecutionLease(),
+                                    "throwing continuation must still own the actor turn");
+                            throw original;
+                        });
+                registered.countDown();
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("register");
+            assertTrue(registered.await(5, TimeUnit.SECONDS));
+            var thrown = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> actor.done().get(5, TimeUnit.SECONDS));
+            assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class, thrown.getCause());
+            assertTrue(thrown.getCause().getMessage().contains(original.getClass().getName()),
+                    "the actor's failure must name the original continuation failure");
+            assertEquals(1, invoked.get(),
+                    "a throwing continuation cannot be retried or duplicated");
+        }
+    }
+
+    @Test
+    void cancellationAfterCompletionEnqueueDropsQueuedGuestContinuation()
+            throws Exception {
+        AtomicReference<OresFuture<Integer>> sourceRef = new AtomicReference<>();
+        AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
+        AtomicInteger guestCallbacks = new AtomicInteger();
+        CountDownLatch registered = new CountDownLatch(1);
+        CountDownLatch releaseReceive = new CountDownLatch(1);
+        CountDownLatch receiveReturned = new CountDownLatch(1);
+
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                try {
+                    var source = new OresFuture<Integer>();
+                    var target = runtime.captureCurrentContinuationTarget();
+                    runtime.enqueueOnCompletion(source, target, (value, failure) ->
+                            guestCallbacks.incrementAndGet());
+                    sourceRef.set(source);
+                    registered.countDown();
+                    if (!releaseReceive.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException(
+                                "receive was never released after cancellation");
+                    }
+                } catch (Throwable failure) {
+                    receiveFailure.compareAndSet(null, failure);
+                } finally {
+                    receiveReturned.countDown();
+                }
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("register");
+            try {
+                assertTrue(registered.await(5, TimeUnit.SECONDS));
+                OresFuture<Integer> source = sourceRef.get();
+                assertNotNull(source);
+                assertTrue(source.completeFromRuntime(9),
+                        "producer must complete before actor cancellation");
+                assertEquals(0, guestCallbacks.get(),
+                        "queued continuation must not bypass an active receive");
+                assertTrue(actor.cancel(), "cancellation must fence queued actor work");
+            } finally {
+                // Never strand the carrier if a preceding assertion fails.
+                releaseReceive.countDown();
+            }
+            assertTrue(receiveReturned.await(5, TimeUnit.SECONDS));
+            assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS),
+                    "actor must fully finalize before checking callback suppression");
+            assertNull(receiveFailure.get(),
+                    () -> String.valueOf(receiveFailure.get()));
+            assertEquals(0, guestCallbacks.get(),
+                    "cancelled actor must discard its already-enqueued continuation");
+            assertEquals(0, sourceRef.get().pendingRuntimeWaiterCount(),
+                    "completed Future must not retain an actor waiter");
+        }
+    }
+
+    @Test
+    void failedInternalContinuationEnqueueFailsActorInsteadOfLosingNotification()
+            throws Exception {
+        AtomicReference<OresFuture<Integer>> sourceRef = new AtomicReference<>();
+        AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
+        AtomicInteger guestCallbacks = new AtomicInteger();
+        CountDownLatch registered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                try {
+                    var source = new OresFuture<Integer>();
+                    runtime.enqueueOnCompletion(source,
+                            runtime.captureCurrentContinuationTarget(),
+                            (value, failure) -> guestCallbacks.incrementAndGet());
+                    sourceRef.set(source);
+                    registered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("fault injection release timed out");
+                    }
+                } catch (Throwable failure) {
+                    receiveFailure.compareAndSet(null, failure);
+                }
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("register");
+            try {
+                assertTrue(registered.await(5, TimeUnit.SECONDS));
+                // Model a broken internal channel after admission but before
+                // publication. A runtime waiter exception alone would be
+                // swallowed by OresFuture.notifyWaiter. ActorRuntime must
+                // terminate the actor instead of losing a guest continuation.
+                var actorsField = ActorRuntime.class.getDeclaredField("actors");
+                actorsField.setAccessible(true);
+                java.util.Map<?, ?> cells =
+                        (java.util.Map<?, ?>) actorsField.get(runtime);
+                Object cell = cells.get(actor.id());
+                assertNotNull(cell);
+                var continuationField =
+                        cell.getClass().getDeclaredField("continuationMailbox");
+                continuationField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                ChannelRuntime.Channel<Object> channel =
+                        (ChannelRuntime.Channel<Object>) continuationField.get(cell);
+                channel.close(new IllegalStateException("injected channel fault"));
+
+                assertTrue(sourceRef.get().completeFromRuntime(42),
+                        "producer terminal result must remain authoritative");
+                assertEquals(0, guestCallbacks.get(),
+                        "failed enqueue must not run guest code inline");
+            } finally {
+                release.countDown();
+            }
+            var failed = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> actor.done().get(5, TimeUnit.SECONDS));
+            Throwable terminal = failed.getCause();
+            assertInstanceOf(ActorRuntime.ActorFailureSnapshotException.class, terminal);
+            assertTrue(terminal.getMessage().contains("ChannelClosedException")
+                            || terminal.getMessage().contains("IllegalStateException"),
+                    () -> "unexpected actor failure cause: " + terminal);
+            assertNull(receiveFailure.get(),
+                    () -> String.valueOf(receiveFailure.get()));
+            assertEquals(0, guestCallbacks.get());
+            assertEquals(0, sourceRef.get().pendingRuntimeWaiterCount(),
+                    "failed notification retained a Future waiter");
+        }
+    }
+
+    @Test
+    void actorCancellationRevokesPendingCompletionAndDropsLateProducer()
+            throws Exception {
+        AtomicReference<OresFuture<Integer>> pending = new AtomicReference<>();
+        AtomicInteger guestCallbacks = new AtomicInteger();
+        CountDownLatch registered = new CountDownLatch(1);
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> {
+                var source = new OresFuture<Integer>();
+                var target = runtime.captureCurrentContinuationTarget();
+                runtime.enqueueOnCompletion(source, target, (value, failure) ->
+                        guestCallbacks.incrementAndGet());
+                pending.set(source);
+                registered.countDown();
+            });
+            actor.ready().get(5, TimeUnit.SECONDS);
+            actor.send("register");
+            assertTrue(registered.await(5, TimeUnit.SECONDS),
+                    "receive did not register its pending actor-owned Future");
+            assertTrue(actor.cancel(), "actor must accept structured cancellation");
+
+            OresFuture<Integer> source = pending.get();
+            assertNotNull(source);
+            assertTrue(source.isCancelled(),
+                    "actor shutdown must cancel and revoke its pending Future");
+            assertFalse(source.completeFromRuntime(77),
+                    "late producer must not resurrect cancelled actor work");
+            assertEquals(0, source.pendingRuntimeWaiterCount(),
+                    "cancelled operation must not retain its actor waiter");
+            assertEquals(0, guestCallbacks.get(),
+                    "guest continuations must not execute after actor termination");
+        }
+    }
 }

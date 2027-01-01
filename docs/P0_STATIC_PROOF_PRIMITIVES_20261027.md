@@ -13,7 +13,7 @@ These helpers cannot be treated as compiler front-end admission **until** they a
 
 ## Tests and limitations
 
-Run `mvn -B -ntp -Dtest=AssociatedTypeWitnessesTest,SessionProtocolProofTest,RefinementProofsTest test`. Exact-head workflow: `.github/workflows/p0-static-proof-helpers.yml`.
+Run `mvn -B -ntp -Dtest=AssociatedTypeWitnessesTest,SessionProtocolProofTest,RefinementProofsTest test`. `.github/workflows/fast-ci.yml` also runs these as part of the full test suite.
 
 Required next gates:
 

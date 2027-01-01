@@ -540,7 +540,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                         end
                         """)));
         assertTrue(
-                overloadedEnd.getMessage().contains("use self.endWithCleanup"),
+                overloadedEnd.getMessage().contains("use self.end_with_cleanup"),
                 overloadedEnd.getMessage());
 
         IllegalArgumentException missingCleanup = assertThrows(
@@ -548,7 +548,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
                           receive(ActorMail<String> mail): void {
-                            self.endWithCleanup();
+                            self.end_with_cleanup();
                             return;
                           }
                         end
@@ -560,7 +560,7 @@ final class ActorDeclarationLexicalBoundaryTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    self.endWithCleanup(|| -> { return; });
+                    self.end_with_cleanup(|| -> { return; });
                     return;
                   }
                 end
@@ -570,7 +570,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
-                          pub endWithCleanup(): void { return; }
+                          pub end_with_cleanup(): void { return; }
                           receive(ActorMail<String> mail): void { return; }
                         end
                         """)));

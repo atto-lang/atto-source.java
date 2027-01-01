@@ -76,8 +76,8 @@ final class ActorContractSignatureWitnessTest {
                 METHOD.replace("int y","int mut y"));
         assertEquals(1,ActorContractSignatureWitness.verify("pkg",mutable).actors().size());
     }
-    @Test void consumingScalarParameterStillRequiresOwnershipProof() {
-        reject(CONTRACT.replace("int x","take! int x"),METHOD,"unsupported scalar parameter");
+    @Test void anOwnershipOperatorIsNotPartOfAContractParameter() {
+        reject(CONTRACT.replace("int x","take! int x"),METHOD,"E_SIGNATURE");
     }
 
     @Test void zeroAritySignatureMatches() {

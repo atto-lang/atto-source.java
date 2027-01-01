@@ -192,7 +192,7 @@ public final class AttoActorStateMigratorV1 {
      * Plans and performs the value side of a schema-changing upgrade.
      *
      * @param oldValues     the old snapshot: exactly the old descriptor's fields,
-     *                      in order, as {@code Long}/{@code Boolean}/{@code String}
+     *                      in order, as {@code Long}/{@code Boolean}/{@code String}, or an enum value
      * @param initializable new fields for which the candidate declares an initializer
      * @param explicitDrops removed fields the deployer explicitly agreed to discard
      */
@@ -258,7 +258,10 @@ public final class AttoActorStateMigratorV1 {
                 case "int" -> v instanceof Long;
                 case "bool" -> v instanceof Boolean;
                 case "String" -> v instanceof String;
-                default -> false;
+                // NAME#DIGEST is an enum and its definition.
+                default -> f.type().startsWith("ActorRef<") ? v instanceof ActorRuntime.ActorRef<?>
+                        : v instanceof NominalEnumValue value
+                        && f.type().startsWith(value.enumName() + "#");
             };
             if (!ok) return "snapshot value for " + f.name() + " is not a v1 " + f.type();
         }

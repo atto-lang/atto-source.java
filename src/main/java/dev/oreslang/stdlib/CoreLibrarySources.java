@@ -43,11 +43,9 @@ public final class CoreLibrarySources {
             "math.atto",
             "hash.atto",
             "cell.atto",
-            "slice.atto",
             "error.atto",
             "ptr.atto",
             "atomic.atto",
-            "iter.atto",
             "borrow_admission.atto");
 
     // Preserve the complete existing hosted std registry. New hosted modules
@@ -60,7 +58,7 @@ public final class CoreLibrarySources {
 
     private static final Set<String> STD_SOURCES = Set.of(
             "core.atto", "testing.ores", "assert.atto", "trace.atto", "telemetry.atto",
-            "http_wire.atto", "compute.atto", "db_pool.atto",
+            "http_wire.atto", "compute.atto", "db_pool.atto", "db/sqlite.atto", "fs.atto",
             "actor_persistence.atto",
             "data_pool.ores",
             "otp/supervisor.ores",
@@ -161,9 +159,9 @@ public final class CoreLibrarySources {
     private static final String LIB_RESOURCE_PREFIX = "dev/oreslang/lib/";
 
     private static final java.util.Map<Layer, Set<String>> V1_UNITS = java.util.Map.of(
-            Layer.CORE, Set.of("num", "cmp", "option", "result", "mem", "range", "cell", "contracts", "utf8_width_v1", "budget_growth_v2", "html_text_width_v1"),
+            Layer.CORE, Set.of("num", "cmp", "slice", "iter", "ordering", "collection", "io", "option", "result", "mem", "range", "cell", "contracts", "utf8_width_v1", "budget_growth_v2", "html_text_width_v1"),
             Layer.ALLOC, Set.of("box", "vec", "string", "arena", "heap", "region", "bitset", "linked_list", "map", "allocator", "arc", "drop", "pool", "set", "weak", "actor_heap", "deque", "slab", "aligned", "secure", "stats", "json", "budget_growth_v2"),
-            Layer.STD, Set.of("io", "path", "html_text_width_v1", "json_text_object"));
+            Layer.STD, Set.of("io", "path", "future", "stream", "timer", "observable", "html_text_width_v1", "json_text_object"));
 
     /** OS family for platform-variant units (std/path). */
     public static boolean targetIsWindows() {
@@ -173,12 +171,19 @@ public final class CoreLibrarySources {
         return selected.toLowerCase(java.util.Locale.ROOT).startsWith("windows");
     }
 
+    private static final Set<String> MOVED_CORE_IMPORTS = Set.of(
+            "ores.core/slice", "ores.core/slice.atto", "ores.core/iter", "ores.core/iter.atto");
+
     private record Selector(Layer layer, String rest, boolean v1Root) { }
 
     private static Selector selector(String importPath) {
         if (importPath == null) return null;
+        // These two modules moved into the registry. Their old import names still work.
+        if (MOVED_CORE_IMPORTS.contains(importPath)) {
+            return new Selector(Layer.CORE, importPath.substring(CORE_IMPORT_PREFIX.length()), true);
+        }
         String[][] prefixes = {
-                // AttoLang names only: ores.* never selects a v1 unit.
+                // AttoLang names only: no other ores.* name selects a v1 unit.
                 {"atto.core/", "CORE", "1"}, {"core/", "CORE", "1"},
                 {"atto.alloc/", "ALLOC", "1"}, {"alloc/", "ALLOC", "1"},
                 {"atto.std/", "STD", "1"}, {"std/", "STD", "0"}};
@@ -234,6 +239,12 @@ public final class CoreLibrarySources {
             return false;
         }
         return false;
+    }
+
+    /** True for an {@code atto.std/<x>} module that is compiler-owned .atto source outside the layered registry. */
+    public static boolean isCompilerOwnedAttoStdModule(String importPath) {
+        return importPath.startsWith("atto.std/") && !isLayeredLibraryImport(importPath)
+                && isCompilerOwnedAttoImport(importPath);
     }
 
     /** atto.core/<x> or atto.std/<x> naming an existing legacy module. */

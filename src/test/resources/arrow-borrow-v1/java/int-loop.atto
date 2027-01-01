@@ -1,0 +1,3 @@
+pub fnc main(): int {
+  let a = 0; let b = 3; while a < b do set a <- a + 1; done return a;
+}

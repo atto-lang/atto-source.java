@@ -51,7 +51,7 @@ final class AtomicIsolationBoundaryTest {
         String message = reject("""
                 pub fnc main(): void {
                     val counter: Atomic<int> = Atomic.new(0);
-                    val leaked = rt share counter;
+                    val leaked = share! counter;
                     return;
                 }
                 """);
@@ -76,7 +76,7 @@ final class AtomicIsolationBoundaryTest {
                 pub fnc main(): void {
                     val counter: Atomic<int> = Atomic.new(0);
                     val nested: Option<Atomic<int>> = Some(counter);
-                    val leaked = rt share nested;
+                    val leaked = share! nested;
                     return;
                 }
                 """);

@@ -75,9 +75,14 @@ final class NamedGenericDeclarationAdmissionTest {
     }
 
     @Test
-    void runtimeNamedArgumentsMustNotSilentlyBecomePositionalUntilTheirCompilerPlanIsEnabled() {
+    void runtimeNamedArgumentsBindByNameAndNeverByPosition() {
+        // By position this call would pass 5 to the string parameter.
+        OresCompiler.parseAndTypeCheck("""
+                fnc choose(string foo, int bar): string { return foo; }
+                fnc use(): string { return choose(bar: 5, foo: "ok"); }
+                """);
         for (String call : List.of(
-                "choose(bar: 5, foo: \"ok\")",
+                "choose(bar: \"ok\", foo: 5)",
                 "choose(foo: \"ok\", 5)",
                 "choose(foo: \"ok\", foo: \"again\")")) {
             assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""

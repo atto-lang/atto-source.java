@@ -19,6 +19,8 @@ public final class TenantVmHost implements AutoCloseable {
     private final TenantVmCore.Handle handle;
     private final AtomicBoolean closed = new AtomicBoolean(); // the handle itself stays open while a tenant uses it
     private final Cleaner.Cleanable cleanable;
+    private final BesideGuests besideGuests;
+    private final Predictors predictors;
 
     /**
      * @param corePath absolute path of libtenantvm. A process can use only one.
@@ -26,11 +28,38 @@ public final class TenantVmHost implements AutoCloseable {
      * @param maxTenants tenants that can be open at once
      */
     public TenantVmHost(Path corePath, int carriers, int maxTenants) {
+        this(corePath, carriers, maxTenants, CoreScheduling.OFF);
+    }
+
+    /** As {@link #TenantVmHost(Path, int, int)}, and says what may run beside a guest. */
+    public TenantVmHost(Path corePath, int carriers, int maxTenants, CoreScheduling coreScheduling) {
+        this(corePath, carriers, maxTenants, coreScheduling, PredictorFlush.OFF);
+    }
+
+    /** As {@link #TenantVmHost(Path, int, int)}, and says what may run beside a guest and what a processor remembers of it. */
+    public TenantVmHost(Path corePath, int carriers, int maxTenants, CoreScheduling coreScheduling, PredictorFlush predictorFlush) {
+        Objects.requireNonNull(coreScheduling);
+        Objects.requireNonNull(predictorFlush);
         if (carriers <= 0 || maxTenants <= 0) throw new IllegalArgumentException("carriers and maxTenants must be positive");
         core = TenantVmCore.use(corePath);
-        handle = core.hostNew(carriers, maxTenants);
-        if (handle == null) throw new IllegalStateException("the tenant-VM core could not start");
+        handle = core.hostNew(carriers, maxTenants, coreScheduling, predictorFlush);
+        if (handle == null)
+            throw new IllegalStateException("the tenant-VM core could not start"
+                    + (coreScheduling == CoreScheduling.REQUIRED ? ", or this system cannot schedule cores" : "")
+                    + (predictorFlush == PredictorFlush.REQUIRED ? ", or this system cannot flush branch predictors" : ""));
         cleanable = CLEANER.register(this, handle::release);
+        besideGuests = core.besideGuests(handle);
+        predictors = core.predictors(handle);
+    }
+
+    /** As it was when the host started. */
+    public BesideGuests besideGuests() {
+        return besideGuests;
+    }
+
+    /** As it was when the host started. If a flush fails later, the process ends. */
+    public Predictors predictors() {
+        return predictors;
     }
 
     /**
@@ -47,26 +76,58 @@ public final class TenantVmHost implements AutoCloseable {
     }
 
     /**
-     * @param tenantId up to 128 ASCII letters, digits, and the characters {@code . _ -}
-     * @param turnDeadline CPU time that one turn may use. A turn that takes longer ends its tenant.
-     * @throws TenantVmException if the core refused, for example because the tenant is already open
+     * Reads the types of a guest whose actors take typed messages. They stay valid without the host and the guest.
+     *
+     * @param actorsJson the text of {@code actors.json}, which is next to the guest's library
+     * @param sha256 the digest that the library was loaded with. The file of another build is refused.
+     * @throws ValueRefusedException that says what does not fit
      */
-    public TenantVm open(String tenantId, TenantGuest guest, Duration turnDeadline) {
+    public ActorTypes readActorTypes(String actorsJson, String sha256) {
         checkOpen();
-        Objects.requireNonNull(guest);
+        return new ActorTypes(core, actorsJson, checkText(sha256));
+    }
+
+    /** The core's own defaults. */
+    public TenantLimits defaultLimits() {
+        return core.defaultLimits();
+    }
+
+    /** As {@link #open(String, TenantGuest, TenantLimits)}, with the default limits and this CPU time for one turn. */
+    public TenantVm open(String tenantId, TenantGuest guest, Duration turnDeadline) {
         if (turnDeadline.compareTo(Duration.ofMillis(1)) < 0 || turnDeadline.compareTo(Duration.ofMillis(Integer.MAX_VALUE)) > 0)
             throw new IllegalArgumentException("bad turn deadline " + turnDeadline);
+        return open(tenantId, guest, defaultLimits().withTurnDeadlineMs((int) turnDeadline.toMillis()));
+    }
+
+    /**
+     * @param tenantId up to 128 ASCII letters, digits, and the characters {@code . _ -}
+     * @throws TenantVmException if the core refused, for example because the tenant is already open
+     */
+    public TenantVm open(String tenantId, TenantGuest guest, TenantLimits limits) {
+        checkOpen();
+        Objects.requireNonNull(guest);
         TenantVmStatus[] status = new TenantVmStatus[1];
-        TenantVmCore.Handle vm = core.openGuest(handle, checkText(tenantId), guest.handle, (int) turnDeadline.toMillis(), status);
+        TenantVmCore.Handle vm = core.openGuest(handle, checkText(tenantId), guest.handle, limits, status);
         if (vm == null) throw new TenantVmException("cannot open tenant " + tenantId, status[0]);
         return new TenantVm(core, vm);
     }
 
-    /** Accepts no more tenants. Open ones go on, and the core stops once they and their actors are closed. */
+    /**
+     * Accepts no more tenants. Open ones go on, and the core stops once they and their actors are closed. Close all of them
+     * before you tear down a Graal isolate. Whatever is still open then goes on running until the process ends.
+     */
     @Override
     public void close() {
         closed.set(true);
         cleanable.clean();
+    }
+
+    TenantVmCore core() {
+        return core;
+    }
+    TenantVmCore.Handle open() {
+        checkOpen();
+        return handle;
     }
 
     private void checkOpen() {

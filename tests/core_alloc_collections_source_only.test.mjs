@@ -23,9 +23,10 @@ test("text-producing methods only appear in alloc tier",()=>{
 });
 test("collection loans are read-only and outputs newly allocated",()=>{
   const code=stripComments(source("stdlib/std/collections.atto"));
-  assert.match(code,/borrow Array<int> values/);
-  assert.match(code,/borrow Array<int> left,\s*borrow Array<int> right/);
-  assert.doesNotMatch(code,/borrow mut Array<int>/);
+  // A plain parameter is a read-only loan.
+  assert.match(code,/\(Array<int> values/);
+  assert.match(code,/Array<int> left,\s*Array<int> right/);
+  assert.doesNotMatch(code,/(?:\bmut\s+|\btake!\s*)Array<int> (?:values|left|right)/);
   assert.doesNotMatch(code,/\b(?:values|left|right)\.(?:set|add|remove|clear|push|pop)\(/);
   assert.doesNotMatch(code,/is_sorted_int\s*\(\s*(?:values|left|right)\s*\)/,
     "do not create implicit nested reborrows of collection inputs");
@@ -33,7 +34,7 @@ test("collection loans are read-only and outputs newly allocated",()=>{
   assert.match(code,/new Array<int>\(\)/);
   const bound=code.indexOf("values.size > 4096"), alloc=code.indexOf("new Array<int>()");
   assert.ok(bound>=0&&alloc>bound,"CPU budget must precede allocation");
-  assert.match(code,/return Ok\(rt take output\)/);
+  assert.match(code,/return Ok\(take! output\)/);
 });
 test("borrow fixtures are explicitly unexecuted semantic candidates",()=>{
   const manifest=JSON.parse(source("tests/fixtures/core-alloc-ownership/manifest.json"));
@@ -53,9 +54,9 @@ test("borrow fixtures are explicitly unexecuted semantic candidates",()=>{
 test("decimal formatter extracts digits by bounded negative subtraction (host model only)",()=>{
   const code=stripComments(source("stdlib/alloc/text_fmt.atto"));
   const decimal=code.slice(code.indexOf("pub fnc format_int("),code.indexOf("pub fnc format_hex_byte("));
-  const powers=decimal.match(/val powers = arr\[([^\]]*)\]/)[1].split(",").map(p=>BigInt(p.trim()));
+  const powers=decimal.match(/val Array<int> powers = \[([^\]]*)\]/)[1].split(",").map(p=>BigInt(p.trim()));
   assert.deepEqual(powers,Array.from({length:19},(_,i)=>-(10n**BigInt(18-i))));
-  const steps=[...decimal.matchAll(/if remaining <= power(?: \* (\d))?; do\s+remaining = remaining - power(?: \* (\d))?;\s+digit = digit \+ (\d);/g)];
+  const steps=[...decimal.matchAll(/if remaining <= power(?: \* (\d))?; do\s+set remaining <- remaining - power(?: \* (\d))?;\s+set digit <- digit \+ (\d);/g)];
   assert.deepEqual(steps.map(m=>[m[1]??"1",m[2]??"1",m[3]]),[8,4,2,1].map(n=>Array(3).fill(String(n))));
   const min=-(1n<<63n),max=(1n<<63n)-1n;
   const model=value=>{

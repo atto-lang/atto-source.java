@@ -49,3 +49,35 @@ availability. An accepted policy decision never authorizes memory or I/O.
 Do not turn these `.atto` implementations into Java/C#/C++/JS runtime bodies.
 Backends may expose minimal, sealed low-level primitives, and future language
 libraries should use those primitives from native Atto code.
+
+## Local stdin Flow and Rx
+
+The compiler admits the bounded source profile of `std.flow` and `std.rx`
+through explicit named namespace imports. The source contracts follow
+`atto-spec/spec/23-pull-push-and-lazy-collections.md` and
+`atto-spec/language/iterator-stream-lazy-v1.md`; the one-credit terminal
+protocol is also exercised by `atto-common-source/contracts/v1/reactive-credit-stream.v1.json`.
+
+- `flow.Flow.from_stream(stdio.in.stream(), capacity: 1, max_bytes: N)`
+  constructs a cold descriptor. The fixed local descriptor's immediately
+  following `subscribe()` creates an exclusive subscription to the admitted
+  stdin cursor. `N` is a literal integer in `1..65536`. `request(1)` returns a
+  checked result and cannot duplicate outstanding demand. Directly awaited
+  `next()` consumes one credit, returning `Result<Option<String>, IoError>`.
+  Empty strings are data, EOF is `None`, and a quota or I/O failure is sticky.
+  Directly awaited `close()` retires the lease and the owner's registered
+  cleanup releases it on ordinary errors or cancellation.
+- `rx.Observable.from_ch(stdio.in, strategy: #reliable, capacity: 1,
+  max_bytes: N)` is cold. The fixed local chain can use typed `map`, `filter`
+  and `concat_map_async(..., max_in_flight: 1)` callbacks. Its directly awaited
+  `write_to(stdio.out, demand: 1, flush_on_complete: true)` terminal owns the
+  same checked Flow subscription, admits one item after the previous callback
+  and output admission, writes raw text, and awaits the physical stdout flush.
+
+These source profiles use checked local compiler lowering, the normal type
+and ownership analysis, and the existing source task scheduler. Lease and
+read cleanup run in the owning source task. No dedicated input worker or
+unbounded reactive queue is introduced. General first-class Flow/Observable
+objects, retained pull futures, arbitrary channel adapters, multicast and
+competing consumers require additional proofs; unsupported source shapes fail
+admission rather than silently dropping or duplicating demand.

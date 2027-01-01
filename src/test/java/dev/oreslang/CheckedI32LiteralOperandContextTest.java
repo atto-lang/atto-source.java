@@ -36,7 +36,7 @@ final class CheckedI32LiteralOperandContextTest {
     @Test
     void deadShortCircuitDoesNotAuthorizeUnsupportedOperationsOrCallees() {
         String[] sources = {
-                "pub fnc main(i32 x): i32 { do if x < -2147483648 && x / x > 0 then return 1; else return 0; fi }",
+                "pub fnc main(i32 x): i32 { do if x < -2147483648 && x / x > 0.5 then return 1; else return 0; fi }",
                 "fnc bad_factor(i32 x): i32 { return x * x; } pub fnc main(i32 x): i32 { do if x < -2147483648 && bad_factor(x) > 0 then return 1; else return 0; fi }"
         };
         for (int i = 0; i < sources.length; ++i) {

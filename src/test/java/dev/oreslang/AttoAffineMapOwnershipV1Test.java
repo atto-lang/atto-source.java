@@ -79,7 +79,7 @@ final class AttoAffineMapOwnershipV1Test {
     void disallowAliasCopyShareAndImplicitOwnedTransfer() {
         reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = m; return; }");
         reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = rt copy m; return; }");
-        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = rt share m; return; }");
+        reject("pub fnc main(): void { val Map<string,int> m = Map.of<string,int>(); val alias = share! m; return; }");
         reject("""
                 fnc consume(Map<string,int> m): void { return; }
                 pub fnc main(): void {

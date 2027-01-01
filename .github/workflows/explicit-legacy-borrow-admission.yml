@@ -8,8 +8,8 @@ permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: explicit-legacy-borrow-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: explicit-legacy-borrow-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   java:
@@ -27,7 +27,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = 187a48f8ee8ee4b8a56db8bdf56c77a44682e89e
+          test "$(git rev-parse HEAD:tests/borrow-admission-executable-v1.mjs)" = 2eb3e581e2e9560e0c001d576866c91eacc32d4d
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           echo "SOURCE_SHA=$SOURCE_SHA" >> "$GITHUB_ENV"
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173

@@ -20,11 +20,11 @@ final class FunctionArityOwnershipTest {
                 end
 
                 fnc consume(int marker): void { return; }
-                fnc consume(take! Resource value, int marker): void { return; }
+                fnc consume(rebind Resource value, int marker): void { return; }
 
                 fnc bad(): void {
                   let Resource resource = new Resource();
-                  consume(resource, 42);
+                  consume(take! resource, 42);
                   stdio.println(resource.id);
                   return;
                 }
@@ -44,11 +44,11 @@ final class FunctionArityOwnershipTest {
                 end
 
                 routine consume(int marker): void { return; }
-                routine consume(take! Resource value, int marker): void { return; }
+                routine consume(rebind Resource value, int marker): void { return; }
 
                 routine bad(): void {
                   let Resource resource = new Resource();
-                  consume(resource, 42);
+                  consume(take! resource, 42);
                   stdio.println(resource.id);
                   return;
                 }
@@ -65,7 +65,7 @@ final class FunctionArityOwnershipTest {
         String source = """
                 define module library as
                   pub fnc consume(int marker): void { return; }
-                  pub fnc consume(take! Resource value, int marker): void { return; }
+                  pub fnc consume(rebind Resource value, int marker): void { return; }
                 end
 
                 define class Resource as
@@ -74,7 +74,7 @@ final class FunctionArityOwnershipTest {
 
                 fnc bad(): void {
                   let Resource resource = new Resource();
-                  library.consume(resource, 1);
+                  library.consume(take! resource, 1);
                   stdio.println(resource.id);
                   return;
                 }

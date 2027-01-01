@@ -280,7 +280,7 @@ public final class StaticSafetyAnalyzer {
                 }
                 walk(call.callee()); for (Ast.Expr arg : call.arguments()) walk(arg);
             } else if (expr instanceof Ast.RuntimeCallExpr rt) {
-                if (rt.operation().equals("spawn") && rt.arguments().size() == 1
+                if (rt.operation().equals("spawn") && !rt.arguments().isEmpty()
                         && rt.arguments().get(0) instanceof Ast.NewExpr n) {
                     String actor = module + "::" + n.type().name();
                     String dest = actorHandlers.get(actor);
@@ -304,6 +304,7 @@ public final class StaticSafetyAnalyzer {
             else if (expr instanceof Ast.TypeTestExpr t) walk(t.value());
             else if (expr instanceof Ast.PatternTestExpr p) walk(p.value());
             else if (expr instanceof Ast.SpreadExpr s) walk(s.expression());
+            else if (expr instanceof Ast.NamedArgExpr n) walk(n.value());
             else if (expr instanceof Ast.MatchExpr m) {
                 walk(m.subject());
                 for (Ast.MatchValueArm arm : m.arms()) { walk(arm.guard()); walk(arm.value()); }

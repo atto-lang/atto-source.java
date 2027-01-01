@@ -59,10 +59,30 @@ final class OwnershipBangGuestTest {
     }
 
     @Test
+    void deepCopyOfImmutableTextPreservesBothResults() {
+        String text = """
+                define class Profile as
+                  pub let String name = "Ada";
+                  pub snapshot(): String { return copy!! self.name; }
+                end
+                pub fnc main(): int {
+                  val Profile p = new Profile();
+                  val String first = p.snapshot();
+                  if first == (copy!! "Ada") && first == p.snapshot(); then return 42; fi
+                  return 0;
+                }
+                """;
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            assertEquals(42, context.eval(OresLanguage.ID, text).asInt());
+        }
+    }
+
+    @Test
     void deepCopyRejectsTypesOutsideTheScalarProfile() {
         String text = """
                 pub fnc main(): int {
-                    stdio.println(copy!! "Atto");
+                    val xs = new Array<int>();
+                    val duplicate = copy!! xs;
                     return 42;
                 }
                 """;

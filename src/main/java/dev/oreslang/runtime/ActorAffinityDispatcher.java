@@ -272,7 +272,7 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
      */
     int executeOnLane(int lane, Runnable command) {
         Objects.requireNonNull(command);
-        return executeOnLane(lane, ignored -> command.run(), command);
+        return executeOnLane(lane, ignored -> command.run(), command, false);
     }
 
     /**
@@ -283,19 +283,33 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
      * not by a submitting or completion thread. This is no ownership token.
      */
     int executeOnLane(int lane, IntConsumer command) {
-        return executeOnLane(lane, command, null);
+        return executeOnLane(lane, command, null, false);
+    }
+
+    /**
+     * Dispatch the next turn of an actor whose turn is ending on {@code lane},
+     * from that lane's own carrier. The lane counts as busy only because of the
+     * ending turn, so with nothing queued there the carrier takes this turn
+     * next. Moving it would wake another carrier for every turn of an actor
+     * that has more work.
+     */
+    int continueOnLane(int lane, IntConsumer command) {
+        return executeOnLane(lane, command, null, true);
     }
 
     /** Preserve the original Runnable for legacy shutdownNow() callers only. */
-    private int executeOnLane(int lane, IntConsumer command, Runnable legacyCommand) {
+    private int executeOnLane(int lane, IntConsumer command, Runnable legacyCommand,
+                              boolean endingTurn) {
         Objects.requireNonNull(command);
         if (closed.get() || !queueSlots.tryAcquire()) throw new RejectedExecutionException("actor lane queue unavailable");
         // This is a dispatch-placement choice, not an ownership transfer:
         // ActorCell's physical execution lease still guards serial entry.
+        boolean stay = endingTurn && queuedByLane.get(lane * PAD) == 0
+                && runningByLane.get(lane * PAD) == 1;
         int target;
         long failedStarts = laneStartFailures.get();
         try {
-            target = selectLane(lane);
+            target = stay ? lane : selectLane(lane);
         } catch (RuntimeException | Error failure) {
             queueSlots.release();
             throw failure;
@@ -313,7 +327,8 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
             // Checked only after the turn is in the lane's queue: a lane that
             // goes idle first looks there (see offerWaitingTurnTo), so either
             // this thread sees that lane idle or that lane sees this turn.
-            if (stealGraceNanos >= 0 && hasTurnBehindOtherWork(target) && task.pending()) {
+            // A turn that stays is behind only the turn that is ending here.
+            if (!stay && stealGraceNanos >= 0 && hasTurnBehindOtherWork(target) && task.pending()) {
                 offerToIdleLane(task, target, failedStarts);
             }
             return target;
@@ -434,12 +449,13 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
 
     private static boolean removeQueued(ExecutorService lane, QueuedTurn turn) {
         if (lane instanceof NativeCarrierExecutor nativeLane) return nativeLane.remove(turn);
+        if (lane instanceof ActorRuntime.ReceiptActorExecutor counted) return counted.withdrawQueued(turn);
         return lane instanceof ThreadPoolExecutor pool && pool.remove(turn);
     }
 
     private boolean offerProbe(QueuedTurn task, int lane) {
         int slot = lane * PAD;
-        if (queuedByLane.get(slot) != 0 || runningByLane.get(slot) != 0
+        if (closed.get() || queuedByLane.get(slot) != 0 || runningByLane.get(slot) != 0
                 || !probesByLane.compareAndSet(slot, 0, 1)) return false;
         try {
             lanes.get(lane).execute(new StealProbe(task, lane));
@@ -457,6 +473,12 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
         private StealProbe(QueuedTurn task, int thief) {
             this.task = task;
             this.thief = thief;
+        }
+
+        void withdrawAfterSeal() {
+            // This physical probe has been removed, so it cannot claim the
+            // logical turn. Its home wrapper and claim remain authoritative.
+            probesByLane.set(thief * PAD, 0);
         }
 
         @Override public void run() {
@@ -514,6 +536,19 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
             }
             return true;
         }
+        /** The physical original is already removed. Only a winning entry on
+         * another lane proves that this wrapper represents redundant work. A
+         * previously rejected claim is still a never-entered logical turn. */
+        private boolean settleRemovedAsWithdrawal() {
+            synchronized (this) {
+                if (claim == 1) return true;
+                if (claim == 2) return false;
+                claim = 2;
+            }
+            releaseSlot();
+            return false;
+        }
+
         @Override public void run() {
             try {
                 runOn(assignedLane, false);
@@ -578,28 +613,41 @@ final class ActorAffinityDispatcher extends AbstractExecutorService {
         synchronized (growLock) {
             closed.set(true);
             var abandoned = new ArrayList<Runnable>();
+            boolean unexpected = false;
             for (var lane : lanes) {
-                // A lane may request dispatcher shutdown from its own active
-                // carrier. NativeCarrierExecutor.shutdownNow() deliberately
-                // rejects a self-interrupt; use its cooperative shutdown path
-                // and still account for every queued turn and queue permit.
-                List<Runnable> pendingTurns = lane instanceof NativeCarrierExecutor nativeLane
-                        && nativeLane.isCurrentCarrierThread()
-                        ? nativeLane.requestShutdownFromCarrier()
-                        : lane.shutdownNow();
+                // The owner of a physical queue removes entries under its own
+                // shutdown fence. Classify each removed wrapper once, at the
+                // affinity claim that determines whether any logical command
+                // was actually lost.
+                List<Runnable> pendingTurns;
+                if (lane instanceof NativeCarrierExecutor nativeLane) {
+                    pendingTurns = nativeLane.shutdownAffinityLane(this::withdrawObsolete);
+                } else if (lane instanceof ActorRuntime.ReceiptActorExecutor jvmLane) {
+                    pendingTurns = jvmLane.shutdownAffinityLane(this::withdrawObsolete);
+                } else {
+                    pendingTurns = JavaPoolReceipt.settleDiscarded(lane.shutdownNow(), null, this::withdrawObsolete);
+                }
                 for (var pending : pendingTurns) {
-                    // A queued steal probe owns no turn and no queue slot.
-                    if (!(pending instanceof QueuedTurn task)) continue;
-                    // A turn whose probe already ran it is not abandoned.
-                    if (!task.rejectAdmission()) continue;
+                    if (!(pending instanceof QueuedTurn task)) {
+                        unexpected = true;
+                        continue;
+                    }
                     // Lane-aware callbacks must never escape for execution on a
                     // foreign shutdown caller. The already rejected QueuedTurn
                     // is inert on replay; legacy Runnable return remains intact.
                     abandoned.add(task.legacyCommand != null ? task.legacyCommand : task);
                 }
             }
+            if (unexpected) throw new IllegalStateException("unclassified actor lane command removed during shutdown");
             return List.copyOf(abandoned);
         }
+    }
+    private boolean withdrawObsolete(Runnable removed) {
+        if (removed instanceof StealProbe probe) {
+            probe.withdrawAfterSeal();
+            return true;
+        }
+        return removed instanceof QueuedTurn task && task.settleRemovedAsWithdrawal();
     }
     @Override public boolean isShutdown() { return closed.get(); }
     @Override public boolean isTerminated() { return lanes.stream().allMatch(ExecutorService::isTerminated); }

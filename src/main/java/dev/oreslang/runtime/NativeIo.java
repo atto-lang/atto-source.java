@@ -623,6 +623,21 @@ public final class NativeIo {
         return realPath(lexical);
     }
 
+    /** Authorize a regular read-only file before opening a host database. */
+    static Path authorizeRegularReadFile(OresContext context, String rawPath, String operation) {
+        Path lexical = lexicalPath(rawPath);
+        context.requireLexicalFilesystemPermission(RuntimePermissions.Permission.READ,
+                lexical.toString(), operation);
+        rejectSymlinkComponents(context, RuntimePermissions.Permission.READ, lexical, operation);
+        context.requirePermission(RuntimePermissions.Permission.READ, lexical.toString(), operation);
+        Path path = canonicalExistingPath(rawPath);
+        context.requirePermission(RuntimePermissions.Permission.READ, path.toString(), operation);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalArgumentException(operation + " requires a regular file");
+        }
+        return path;
+    }
+
     private static Path canonicalExistingPath(String rawPath) {
         Path lexical = lexicalPath(rawPath);
         return realPath(lexical);

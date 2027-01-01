@@ -221,7 +221,8 @@ final class MinimalNominalEnumGuestTest {
                 () -> TypeChecker.check(Parser.parse(identity)));
     }
 
-    @Test void actorCannotUseAmbientSameFileNominalEnum() {
+    /** atto-spec S-73: plain data is only a type. Anything else of the file stays isolated. */
+    @Test void actorUsesOnlyPlainDataEnumsOfItsFile() {
         String program = """
                 define enum TrainingError as
                     STALE = 1
@@ -236,10 +237,17 @@ final class MinimalNominalEnumGuestTest {
                 end
                 """;
 
-        assertDoesNotThrow(() -> Parser.parse(program));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse(program)));
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(program)));
+        for (String isolated : new String[]{
+                program.replace("STALE = 1", "STALE = 1\n    SEEN: List<int> = 2"),
+                "define class Box as\nend\n" + program.replace("STALE = 1", "STALE = 1\n    SEEN: Box = 2"),
+                program.replace("define actor", "define untrusted actor")}) {
+            var parsed = Parser.parse(isolated);
+            IllegalArgumentException refused = assertThrows(
+                    IllegalArgumentException.class, () -> TypeChecker.check(parsed), isolated);
+            assertTrue(refused.getMessage().contains("cannot use same-file nominal enum 'TrainingError'"),
+                    refused::getMessage);
+        }
     }
 
     @Test void recursiveNominalEnumPayloadCyclesAreRejected() {

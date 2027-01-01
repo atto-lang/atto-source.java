@@ -1,0 +1,207 @@
+package dev.oreslang.runtime;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class SourceTypedActorRequestGuestTest {
+    @TempDir Path temporary;
+
+    private static final String SOURCE = """
+            define class Ping implements UnaryRequest<int> as
+              pub val int n;
+            end
+            define class Probe implements UnaryRequest<bool> as
+              pub val bool enabled;
+            end
+            define serial actor Reader receives Ping | Probe sends int | bool as
+              state { let int count = 0; }
+              init() using state.write {}
+              receive(ActorMail<Ping | Probe> mail): void using state.read {
+                val prior = self.handle_state(critical-read |s| -> s.count);
+                do match mail.value over
+                  on is Ping as val request -> { mail.respond_with(request.n).unwrap(); }
+                  on is Probe as val request -> { mail.respond_with(request.enabled).unwrap(); }
+                end
+              }
+            end
+            pub susp fnc main() -> int {
+              val reader = await spawn Reader();
+              val first_pending = reader.request(new Ping(42));
+              val second_pending = reader.request(new Probe(true));
+              val second = await second_pending;
+              val first = await first_pending;
+              reader.stop();
+              await reader.get_done();
+              if !second.unwrap() do return 1; fi
+              return first.unwrap();
+            }
+            """;
+
+    private Path write(String source) throws Exception {
+        return Files.writeString(temporary.resolve("main.atto"), source);
+    }
+
+    private int run(String source) throws Exception {
+        return LinkedProgramRunner.runWithInput(write(source), IsolatePolicy.developer(), RuntimePermissions.denyAll(),
+                PermissionCheckMode.RUNTIME, ExecutionProfile.serverJit(), Set.of(), Map.of(),
+                new ByteArrayInputStream(new byte[0]), new ByteArrayOutputStream(), new ByteArrayOutputStream()).exitStatus();
+    }
+
+    @Test @Timeout(15)
+    void matchedNominalRequestsReturnIndependentExactTypedReplies() throws Exception {
+        assertEquals(42, run(SOURCE));
+    }
+
+    @Test @Timeout(15)
+    void missingResponseSettlesReplyErrorAndNextRequestStillSucceeds() throws Exception {
+        String source = SOURCE.replace("mail.respond_with(request.enabled).unwrap();", "return;")
+                .replace("if !second.unwrap() do return 1; fi", "if !second.is_err() do return 1; fi");
+        assertEquals(42, run(source));
+    }
+
+    @Test @Timeout(15)
+    void failedTurnDiscardsAlreadyStagedReply() throws Exception {
+        String source = SOURCE.replace("mail.respond_with(request.n).unwrap();",
+                        "mail.respond_with(request.n).unwrap(); throw! new Error(\"fail after staging\");")
+                .replace("val second_pending = reader.request(new Probe(true));", "")
+                .replace("val second = await second_pending;", "")
+                .replace("reader.stop();", "").replace("await reader.get_done();", "")
+                .replace("if !second.unwrap() do return 1; fi", "if first.is_err() do return 42; fi")
+                .replace("return first.unwrap();", "return 1;");
+        assertEquals(42, run(source));
+    }
+
+    @Test @Timeout(15)
+    void stoppedTargetSettlesSendError() throws Exception {
+        String source = SOURCE.replace("val first_pending = reader.request(new Ping(42));",
+                        "reader.stop(); await reader.get_done(); val first_pending = reader.request(new Ping(42));")
+                .replace("reader.stop();\n              await reader.get_done();", "")
+                .replace("if !second.unwrap() do return 1; fi", "if !second.is_err() do return 1; fi")
+                .replace("return first.unwrap();", "if !first.is_err() do return 2; fi return 42;");
+        assertEquals(42, run(source));
+    }
+
+    @Test void checkerRejectsBorrowEscapeWrongCorrelationAndDuplicateStage() throws Exception {
+        for (String invalid : new String[]{
+                SOURCE.replace("mail.respond_with(request.n).unwrap();", "val escaped = take! request; mail.respond_with(escaped.n).unwrap();"),
+                SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(true).unwrap();"),
+                SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(request.n).unwrap(); mail.respond_with(42).unwrap();"),
+                SOURCE.replace("mail.respond_with(request.n).unwrap();", "val staged = mail.respond_with(request.n); staged.unwrap();"),
+                SOURCE.replace("reader.request(new Ping(42))", "reader.request(42)"),
+                SOURCE.replace("reader.request(new Ping(42))", "reader.send_async(new Ping(42))"),
+                SOURCE.replace("pub val int n;", "pub let int n;")
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(invalid), Map.of()), invalid);
+        }
+    }
+    private static final String DATA = """
+            define pub module data as
+              pub define class Row as
+                pub val int n;
+                pub val String name;
+              end
+              pub fnc rows(int count): Result<Option<Array<Row>>, String> {
+                val mut Array<Row> values = new Array<Row>();
+                for (let int i = 0; i < count; set i <- i + 1) {
+                  values.add(new Row(i + 40, "row"));
+                }
+                return Ok(Some(take! values));
+              }
+            end
+            """;
+
+    private static final String GRAPH = """
+            import module data from "./data.atto";
+            define class Query implements UnaryRequest<Result<Option<Array<data.Row>>, String>> as
+              pub val Array<int> ids;
+            end
+            define class Probe implements UnaryRequest<bool> as
+              pub val bool enabled;
+            end
+            define serial actor Reader receives Query | Probe sends Result<Option<Array<data.Row>>, String> | bool as
+              receive(ActorMail<Query | Probe> mail): void {
+                do match mail.value over
+                  on is Query as val request -> {
+                    val response = data.rows(request.ids.get(0));
+                    mail.respond_with(take! response).unwrap();
+                  }
+                  on is Probe as val request -> { mail.respond_with(request.enabled).unwrap(); }
+                end
+              }
+            end
+            pub susp fnc main(): int {
+              val reader = await spawn Reader();
+              val ids = new Array<int>();
+              ids.add(3);
+              val first_pending = reader.request(new Query(take! ids));
+              val second = await reader.request(new Probe(true));
+              val first = await first_pending;
+              reader.stop();
+              await reader.get_done();
+              if !second.unwrap() || first.is_err() do return 1; fi
+              val inner = (take! first).unwrap();
+              if inner.is_err() do return 2; fi
+              val optional = (take! inner).unwrap();
+              if optional.is_none() do return 3; fi
+              val rows = (take! optional).unwrap();
+              if rows.size neq 3 do return 4; fi
+              if rows.get(2).name neq "row" do return 5; fi
+              return rows.get(2).n;
+            }
+            """;
+
+    @Test @Timeout(20)
+    void recursivePayloadsCrossSerialReceiveThroughImportedSourceLoop() throws Exception {
+        Files.writeString(temporary.resolve("data.atto"), DATA);
+        assertEquals(42, run(GRAPH));
+    }
+
+    @Test @Timeout(20)
+    void applicationErrorRemainsInsideSuccessfulTransportResult() throws Exception {
+        Files.writeString(temporary.resolve("data.atto"), DATA.replace("return Ok(Some(take! values));", "return Err(\"application error\");"));
+        String code = GRAPH.replace("if inner.is_err() do return 2; fi", "if inner.is_err() do return 42; fi");
+        assertEquals(42, run(code));
+    }
+
+    @Test void linkedEffectProofRechecksChangedHelperBodyEvenWithIdenticalApi() {
+        String source = DATA.replace("for (let int i = 0; i < count; set i <- i + 1) {\n      values.add(new Row(i + 40, \"row\"));\n    }", "values.add(new Row(42, \"row\"));")
+                .replace("define pub module data as", """
+                define pub module data as
+                  define actor Destination as
+                    receive(ActorMail<int> mail): void { return; }
+                  end
+                """);
+        var compiler = new dev.oreslang.compiler.IncrementalCompiler();
+        String actorDeclarations = GRAPH.substring(0, GRAPH.indexOf("pub susp fnc main"))
+                + "pub fnc main(): int { return 42; }";
+        compiler.compileStrictAtto(Map.of("main.atto", actorDeclarations, "data.atto", source));
+        String sending = source.replace("val mut Array<Row> values = new Array<Row>();", """
+                val destination = spawn Destination();
+                destination.send(1);
+                val mut Array<Row> values = new Array<Row>();
+                """);
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> compiler.compileStrictAtto(Map.of("main.atto", actorDeclarations, "data.atto", sending)));
+        assertTrue(failure.getMessage().contains("E_TYPED_REQUEST_EFFECT"), failure::getMessage);
+        assertEquals(1L, compiler.observeCache().revision(), "failed transitive effect build must not publish");
+    }
+
+    @Test void pendingReplyCannotBeAliasedOrAwaitedTwice() throws Exception {
+        Files.writeString(temporary.resolve("data.atto"), DATA);
+        for (String code : new String[]{
+                GRAPH.replace("val second = await reader.request", "val alias = first_pending; val second = await reader.request"),
+                GRAPH.replace("val first = await first_pending;", "val first = await first_pending; val duplicate = await first_pending;"),
+                GRAPH.replace("val response = data.rows(request.ids.get(0));", "val stolen = take! request.ids; val response = data.rows(stolen.get(0));")
+        }) assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(code), Map.of()), code);
+    }
+}

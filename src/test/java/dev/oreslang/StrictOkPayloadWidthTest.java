@@ -58,6 +58,13 @@ final class StrictOkPayloadWidthTest {
         throw new AssertionError(source);
     }
 
+    /** Refused for a known different width, which has its own message. */
+    static void refuseMatch(String source) {
+        var refusal = org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalArgumentException.class, () -> checkMatch(source));
+        if (!refusal.getMessage().startsWith("ATTO_STRICT_")) throw refusal;
+    }
+
     @org.junit.jupiter.api.Test
     void directTrappedMatchIntPayload() {
         for (String op : new String[]{"trap", "trap!"}) {
@@ -67,7 +74,12 @@ final class StrictOkPayloadWidthTest {
                         + " item.unwrap() |> match<int> over on Ok(x):int -> x, on Err():int -> 7 end; }";
                 checkMatch(source);
                 rejectMatch(source.replace("val ", "let "));
-                rejectMatch(source.replace("-> x,", "-> n,"));
+                // n is declared int, so returning it proves the match's width.
+                String outer = "pub fnc main(int n, int m):int { val " + init + "; return " + op
+                        + " item.unwrap() |> match<int> over on Ok(x):int -> m, on Err():int -> 7 end; }";
+                checkMatch(outer);
+                refuseMatch(outer.replace("int m", "i32 m"));
+                refuseMatch(outer.replace("int m", "i64 m"));
                 if (init.contains("Some(") || init.contains("Ok(")) {
                     rejectMatch(source.replace("int n", "i32 n"));
                     rejectMatch(source.replace("int n", "i64 n"));

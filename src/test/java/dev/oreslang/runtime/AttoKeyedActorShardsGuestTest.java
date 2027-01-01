@@ -181,6 +181,21 @@ final class AttoKeyedActorShardsGuestTest {
     }
 
     /** The runtime refuses an upgrade that changes how an actor admits receives, the last one before a move included. */
+    /** The move is refused before the source stops, so the actor and its logger keep counting. */
+    @Test
+    void anActorThatHoldsAReferenceStaysWhereItIs() throws Exception {
+        try (Cluster c = new Cluster(AttoActorMigrationBlockTest.LOGS_TO + "\npub routine main(): void { return; }\n", 64, Duration.ofSeconds(60))) {
+            int shard = c.table.shardOf("k");
+            assertEquals(Status.OK, c.table.tell("k", 2L));
+            await("first", () -> c.out("k").size() == 1);
+            Move refused = c.move(shard, c.other(shard));
+            assertEquals(Status.ROLLED_BACK, refused.status(), refused::toString);
+            assertEquals(Status.OK, c.table.tell("k", 3L));
+            await("second", () -> c.out("k").size() == 2);
+            assertEquals(List.of(2L, 5L), c.out("k"));
+        }
+    }
+
     @Test
     void guardedAndStatelessActorsMoveToo() throws Exception {
         String main = "\npub routine main(): void { return; }\n";
@@ -300,7 +315,8 @@ final class AttoKeyedActorShardsGuestTest {
             assertFalse(others.isEmpty());
             for (String key : others) c.table.tell(key, 1L);
             for (String key : others) await(key, () -> c.out(key).size() == 1);
-            c.table.tell(busy, -5_000_000L);
+            // Long enough to outlast the 100 ms limit on a fast, warmed-up machine.
+            c.table.tell(busy, -50_000_000L);
             await("turn started", () -> c.out(busy).size() == 1);
             String owner = c.table.placement(shard).owner();
             var move = c.table.move(shard, c.other(shard), 1);

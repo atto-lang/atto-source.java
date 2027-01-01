@@ -1,0 +1,3 @@
+pub fnc main(): int {
+  let mut b = [40, 2]; let mut a <- b; let n = 0; for x in a { set n <- n + x; } return n;
+}

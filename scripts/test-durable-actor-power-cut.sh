@@ -43,35 +43,36 @@ trap '' PIPE # Writing to an owner that has stopped is an ordinary error here.
 
 fail() { echo "FAIL cut $cut: $*"; tail -5 "$work/owner.err"; exit 1; }
 start_owner() {
-  epoch=$((epoch + 1))
   [ -p "$work/in" ] || mkfifo "$work/in" "$work/out"
   java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -cp "$classpath" \
-    dev.oreslang.runtime.persistence.DurableBankOwnerMain "$database" "$epoch" "$actor" \
+    dev.oreslang.runtime.persistence.DurableBankOwnerMain "$database" "$actor" \
     <"$work/in" >"$work/out" 2>"$work/owner.err" &
   owner_pid=$!
   exec 3>"$work/in" 4<"$work/out"
 }
 hear() { line=; read -r -t 60 line <&4 || true; }
 amount() { echo $((1 + $1 % 7)); }
+# The event type takes the first version, so the version is one more than the number of commands.
+version() { [ "$1" = 0 ] && echo 0 || echo $(($1 + 1)); }
 
 dmsetup create "$name" --table "0 $sectors linear $loop 0"
 mkfs.ext4 -q "/dev/mapper/$name"
 mount "/dev/mapper/$name" "$mount"
 
-total=0 unanswered=0 epoch=0
+total=0 unanswered=0
 for ((cut = 1; cut <= cuts; cut++)); do
   # Every second cut uses a new database, so creating the files is tested too.
-  if ((cut % 2)); then database=$mount/bank-$cut.sqlite replied=0 balance=0 epoch=0; fi
+  if ((cut % 2)); then database=$mount/bank-$cut.sqlite replied=0 balance=0; fi
   start_owner
   hear
-  [ "$line" = "READY version=$replied balance=$balance" ] || fail "after a clean start: '$line'"
+  [ "$line" = "READY version=$(version $replied) balance=$balance" ] || fail "after a clean start: '$line'"
   ( sleep "0.$(printf %03d $((RANDOM % 700)))"; disk off ) &
   cutter=$!
   while true; do
     next=$((replied + 1)) change=$(amount $((replied + 1)))
     echo "apply op-$next $change" >&3 2>/dev/null || break
     hear
-    [ "$line" = "REPLY op-$next version=$next balance=$((balance + change)) duplicate=false" ] || break
+    [ "$line" = "REPLY op-$next version=$(version $next) balance=$((balance + change))" ] || break
     replied=$next balance=$((balance + change)) total=$((total + 1))
   done
   case $line in REPLY*) fail "wrong reply '$line'" ;; esac
@@ -86,14 +87,16 @@ for ((cut = 1; cut <= cuts; cut++)); do
   start_owner
   hear
   stored=false
-  if [ "$line" = "READY version=$next balance=$((balance + change))" ]; then stored=true unanswered=$((unanswered + 1))
-  elif [ "$line" != "READY version=$replied balance=$balance" ]; then
+  if [ "$line" = "READY version=$(version $next) balance=$((balance + change))" ]; then stored=true unanswered=$((unanswered + 1))
+  elif [ "$line" != "READY version=$(version $replied) balance=$balance" ]; then
     fail "$replied commands had a reply, balance $balance, but the new owner says '$line'"
   fi
   echo "apply op-$next $change" >&3
   hear
   balance=$((balance + change)) replied=$next total=$((total + 1))
-  [ "$line" = "REPLY op-$next version=$next balance=$balance duplicate=$stored" ] || fail "wrong retry '$line'"
+  expected="REPLY op-$next version=$(version $next) balance=$balance"
+  [ $stored = false ] || expected="DUPLICATE op-$next version=$(version $next)"
+  [ "$line" = "$expected" ] || fail "wrong retry '$line'"
   exec 3>&- 4<&-
   wait "$owner_pid"
   owner_pid=

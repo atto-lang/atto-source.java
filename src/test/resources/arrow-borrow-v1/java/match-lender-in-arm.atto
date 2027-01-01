@@ -1,0 +1,7 @@
+define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let mut a = new Parcel(); match 1 over on 1 -> { let mut b = new Parcel(); set a <- b; } on _ -> { } end return a.value;
+}

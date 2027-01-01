@@ -138,6 +138,27 @@ final class ActorInstanceMailTest {
         }
     }
 
+    /**
+     * Mail that waits for a reply is never carried to a successor. A supervised
+     * host child cannot receive any: a request needs an actor written in Atto.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRequestToASupervisedHostChildIsRefused() throws Exception {
+        Children children = new Children();
+        try (ActorRuntime runtime = new ActorRuntime(POLICY, THREADS)) {
+            supervise(runtime, Mode.ONE_FOR_ONE, 5, children,
+                    spec("a", ActorRuntime.ActorKind.SHARED, Restart.PERMANENT));
+            var a = instance(children, "a");
+            ActorRuntime.ActorRef<?> running = a.current().orElseThrow();
+            assertFalse(runtime.sourceRequest((ActorRuntime.ActorRef<Object>) running, "ask")
+                    .get(5, TimeUnit.SECONDS).ok());
+            a.send("m0");
+            await(() -> STARTED.size() == 1, "ordinary mail");
+            assertEquals(0, a.abandonedMail());
+        }
+    }
+
     @Test
     void mailOfAChildThatIsNotReplacedIsCountedAndItsMemoryReturned() throws Exception {
         Children children = new Children();

@@ -49,10 +49,50 @@ final class BareArrayForwardingTest {
                 """));
     }
 
+    /** sum() walks its array with for-of; main uses the array after the call. */
+    private static final String ITERATE = """
+            fnc sum(Array<int> xs): int { let int s = 0; for (const x of xs) { set s <- s + x; } return s; }
+            pub fnc main(): int { val Array<int> b = Array.of(30, 10); val int a = sum(b); return a + b.size; }
+            """;
+
+    @Test void iteratingAnArrayOnlyReadsIt() throws Exception {
+        assertEquals(42, run(ITERATE));
+        assertEquals(42, run(ITERATE.replace("sum(Array", "sum(borrow Array")));
+        Map<String, String> units = new LinkedHashMap<>();
+        units.put("lib.atto", "pub " + ITERATE.lines().findFirst().orElseThrow());
+        units.put("main.atto", "import fnc sum from \"./lib.atto\";\n" + ITERATE.lines().skip(1).findFirst().orElseThrow());
+        link(units);
+    }
+
+    /** The loop lends each element for reading; no element leaves the array. */
+    @Test void aBorrowedArrayOfOwnersLendsItsElements() throws Exception {
+        String boxes = """
+                define class Box as pub let int n = 1; end
+                fnc eat(rebind Box b): int { return b.n; }
+                fnc sum(borrow Array<Box> xs): int { let int s = 0; for (const x of xs) { set s <- s + x.n; } return s; }
+                """;
+        OresCompiler.parseAndTypeCheck(boxes);
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(boxes.replace("s + x.n", "s + eat(take! x)")));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(boxes.replace("set s <- s + x.n;", "set x.n <- 2;")));
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(boxes.replace("const x of", "let x of")));
+    }
+
+    @Test void iteratingDoesNotHideAMoveOrAWrite() {
+        rejectsMove(ITERATE.replace("return s;", "val Array<int> kept = xs; return s + kept.size;"));
+        rejectsMove(ITERATE.replace("set s <- s + x;", "val Array<int> kept = xs; set s <- kept.size;"));
+        String message = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                ITERATE.replace("set s <- s + x;", "xs.add(x);"))).getMessage();
+        assertTrue(message.contains("E_MUTABILITY"), message);
+    }
+
     @Test void forwardingToAnOwnerStillMoves() {
-        rejectsMove(FORWARD.replace("borrow Array", "take! Array"));
+        rejectsMove(FORWARD.replace("borrow Array", "rebind Array").replace("return size_of(input)", "return size_of(take! input)")
+                .replace("check(b)", "check(take! b)"));
         // size_of has no marker, but it gives the array away, so check() owns it as well.
-        rejectsMove("fnc eat(take! Array<int> xs): int { return xs.size; }\n" + FORWARD
+        rejectsMove("fnc eat(rebind Array<int> xs): int { return xs.size; }\n" + FORWARD
                 .replace("borrow Array", "Array").replace("return xs.size", "return eat(take! xs)"));
         rejectsMove(FORWARD.replace("borrow Array", "Array")
                 .replace("return xs.size", "val Array<int> kept = xs; return kept.size"));

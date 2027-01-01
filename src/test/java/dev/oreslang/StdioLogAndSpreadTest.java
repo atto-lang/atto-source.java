@@ -125,7 +125,7 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B"];
                   stdio.stdout.log_async(...parts);
-                  stdio.stdout.logList_async(parts);
+                  stdio.stdout.log_list_async(parts);
                   return;
                 }
                 """));
@@ -150,8 +150,8 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B", true];
                   stdio.stdout.log(...parts);
-                  stdio.stdout.logList(parts);
-                  stdio.stdout.logList(("X", 2, "Y"));
+                  stdio.stdout.log_list(parts);
+                  stdio.stdout.log_list(("X", 2, "Y"));
                   return;
                 }
                 """);
@@ -251,7 +251,7 @@ final class StdioLogAndSpreadTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         pub routine main(): void {
-                          stdio.stdout.logList(42);
+                          stdio.stdout.log_list(42);
                           return;
                         }
                         """)));
@@ -307,7 +307,7 @@ final class StdioLogAndSpreadTest {
                         end
 
                         define class Sink as
-                          pub log(take! Payload value): void {
+                          pub log(rebind Payload value): void {
                             return;
                           }
                         end
@@ -316,9 +316,9 @@ final class StdioLogAndSpreadTest {
                           pub val Sink stdout;
                         end
 
-                        fnc use(LocalStdio stdio, take! Payload payload): void {
-                          stdio.stdout.log(payload);
-                          stdio.stdout.log(payload);
+                        fnc use(LocalStdio stdio, rebind Payload payload): void {
+                          stdio.stdout.log(take! payload);
+                          stdio.stdout.log(take! payload);
                           return;
                         }
                         """)));

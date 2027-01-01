@@ -93,6 +93,49 @@ final class SourceActorCodeExecutorTest {
         }
     }
 
+    /** The sender may exit as soon as it is told; the crashed actor must not look alive then. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"throws", "throws checked", "throws after a suspension"})
+    void senderOfACrashedRequestIsToldOnlyAfterTheActorStopped(String how) throws Exception {
+        Ast.Program program = Parser.parse("pub routine main(): void { return; }");
+        var listening = new java.util.concurrent.CountDownLatch(1);
+        OresFuture<Void> suspension = new OresFuture<>();
+        try (SharedCodeImageStore store = new SharedCodeImageStore();
+             ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            SharedCodeImageStore.CodeImage image = store.publish("app/crash.ores", program);
+            ActorRuntime.ActorCodeExecutor executor = new ActorRuntime.ActorCodeExecutor() {
+                @Override public SharedCodeImageStore.CodeImage codeImage() { return image; }
+
+                @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                        String type, ActorRuntime.ActorContext<Object> context) {
+                    return new State(context.self().id());
+                }
+
+                @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> context)
+                        throws Exception {
+                    if (how.endsWith("suspension")) {
+                        context.runtime().suspendCurrentUserMailboxUntil(suspension);
+                        return;
+                    }
+                    assertTrue(listening.await(5, TimeUnit.SECONDS));
+                    if (how.endsWith("checked")) throw new java.io.IOException("crash");
+                    throw new IllegalStateException("crash");
+                }
+            };
+            var ref = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), executor, "Crash");
+            ref.ready().get(5, TimeUnit.SECONDS);
+            var aliveWhenTold = new java.util.concurrent.CompletableFuture<Boolean>();
+            var reply = runtime.sourceRequest(ref, "ask");
+            reply.whenCompleteRuntime((outcome, failure) -> aliveWhenTold.complete(ref.isAlive()));
+            listening.countDown();
+            suspension.failFromRuntime(new IllegalStateException("crash"));
+            assertFalse(reply.get(5, TimeUnit.SECONDS).ok());
+            assertFalse(aliveWhenTold.get(5, TimeUnit.SECONDS), "the actor still looked alive");
+            assertTrue(ref.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test
     void suspendedSourceReceiveRetainsLogicalMailAdmissionWithoutParkingCarrier()
             throws Exception {

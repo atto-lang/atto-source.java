@@ -43,7 +43,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc change(Bar b): void {
+                fnc change(mut Bar b): void {
                   b.foo = "foobar";
                   return;
                 }
@@ -61,12 +61,12 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+    void declaredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
         String declarations = """
                 define class ParityCell as
                   pub let int value = 0;
                 end
-                fnc change(ParityCell cell): void {
+                fnc change(mut ParityCell cell): void {
                   cell.value = 42;
                   return;
                 }
@@ -86,7 +86,7 @@ final class OwnershipAndClosureTest {
                 () -> TypeChecker.check(Parser.parse(bare)));
         assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
                 denied::getMessage);
-        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        assertEquals("42", run(bare.replace("change(cell);", "change(borrow! cell);")));
         String readOnly = declarations + """
                 pub routine main(): void {
                   let ParityCell cell = new ParityCell();
@@ -220,13 +220,13 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void {
+                        fnc consume(rebind Bar b): void {
                           return;
                         }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          consume(b);
+                          consume(take! b);
                           stdio.println(b.foo);
                           return;
                         }
@@ -310,12 +310,12 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
                           val borrow Bar read = rt borrow b;
-                          consume(b);
+                          consume(take! b);
                           stdio.println(read.foo);
                           return;
                         }
@@ -355,14 +355,14 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc consume(take! Bar b): void { return; }
+                fnc consume(rebind Bar b): void { return; }
 
                 fnc ok(bool flag): void {
                   let Bar b = new Bar();
                   if flag; do
-                    consume(b);
+                    consume(take! b);
                   else
-                    consume(b);
+                    consume(take! b);
                   fi
                   return;
                 }
@@ -374,14 +374,14 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(bool flag): void {
                           let Bar b = new Bar();
                           if flag; do
-                            consume(b);
+                            consume(take! b);
                           else
-                            consume(b);
+                            consume(take! b);
                           fi
                           stdio.println(b.foo);
                           return;
@@ -509,7 +509,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(Bar b): borrow Bar {
+                        fnc bad(rebind Bar b): borrow Bar {
                           return rt borrow b;
                         }
                         """)));

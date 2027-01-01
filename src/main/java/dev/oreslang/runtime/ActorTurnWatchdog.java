@@ -63,6 +63,11 @@ final class ActorTurnWatchdog {
     }
 
     /** True once the monitor thread exists (diagnostics and tests). */
+    static long monitorThreadId() {
+        Thread thread = monitor;
+        return thread == null ? 0 : thread.threadId();
+    }
+
     static boolean monitorStarted() {
         return monitor != null;
     }

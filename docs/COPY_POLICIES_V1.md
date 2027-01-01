@@ -8,7 +8,7 @@ No new syntax below may be treated as implemented until an exact-head compiler c
 
 * `OwnershipChecker` already treats ordinary class values as move-only by default,
   and rejects `rt copy` of move-only values pending a real copy contract.
-* `rt take`, `rt borrow`, `rt mut borrow`, and `rt share` are distinct
+* `rt take`, `rt borrow`, `rt mut borrow`, and `share!` are distinct
   operations. **Never** rewrite a forbidden copy into a share or an implicit move.
 * Field annotations are represented by `Ast.FieldDecl.annotations`, but class
   annotations are currently rejected/discarded by the parser and `ClassDecl`
@@ -84,7 +84,7 @@ A separate assignment `val a: NoCopy<T> = t` does **not** silently seal.
 * `rt borrow sealed` returns a scoped, noncopyable view. Ordinary
   borrowing APIs can access the underlying `T` for the borrow lifetime
   without exposing a copy-capable owned `T`.
-* `rt share` may create aliases to the **same** object only with existing
+* `share!` may create aliases to the **same** object only with existing
   Share/Send/Sync, isolation-domain, lifetime, and mutability proofs.
   Sharing never duplicates the protected value. The noncopyable seal
   remains part of the shared payload's type/provenance.
@@ -140,7 +140,7 @@ implicitly process-global across tenants.
   and generic `T: Copy` admission must be compile-time errors.
 * Borrows are permitted; mutable access follows actor isolation and
   exclusive-loan rules. A singleton is **not** automatically Send/Sync/Share.
-* `rt share` of singleton state requires explicit safe sharing-domain
+* `share!` of singleton state requires explicit safe sharing-domain
   admission; it shares identity, never creates a second singleton.
 * Module initialization is once per scope, with deterministic ordering
   and incarnation fencing; hot reload and tenant reincarnation cannot
@@ -170,7 +170,7 @@ implicitly process-global across tenants.
 
 Diagnostics must identify the **originating field/type/provenance** and
 the copy-expression location, be deterministic across backends, and offer
-`rt borrow`, `rt take`, or `rt share` fixes **only** when legal.
+`rt borrow`, `rt take`, or `share!` fixes **only** when legal.
 Default compiler behavior: required errors, `W_COPY_DISCOURAGED` enabled;
 other warnings opt-in. `-Werror=copy` promotes all copy warnings to
 errors. Lint suppressions cannot suppress hard errors. Warnings are emitted

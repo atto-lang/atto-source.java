@@ -30,11 +30,11 @@ final class DestructureSourceTupleOwnershipTest {
     void moveOnlyElementIsStillMovedOnce() {
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                        pub fnc keep(Bytes b): int { return b.size(); }
+                        pub fnc keep(rebind Bytes b): int { val kept = take! b; return kept.size(); }
                         pub fnc f(Tuple[int, Bytes] t): int {
                           [const n, const b] = t;
-                          val int first = keep(b);
-                          return first + keep(b) + n;
+                          val int first = keep(take! b);
+                          return first + keep(take! b) + n;
                         }
                         pub fnc main(): void { stdio.println(f((1, Bytes.empty()))); return; }
                         """));

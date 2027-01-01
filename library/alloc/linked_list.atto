@@ -2,8 +2,11 @@
 // Links are indices into owned arrays, not unsafe pointers. Recycled slots
 // remain private so there are no external stale handles or escaping borrows.
 // Allocation is on append; remove/pop reuse nodes without allocating.
+import module collection from "atto.core/collection";
+
 define module linked_list as
-  pub define class IntLinkedList as
+  pub define class IntLinkedList implements collection.Clearable,
+      collection.Front<int>, collection.Back<int> as
     let mut Array<int> values = new Array<int>();
     let mut Array<int> next = new Array<int>();
     let mut Array<int> prev = new Array<int>();
@@ -122,14 +125,16 @@ define module linked_list as
       if self.head == -1 do
         return None;
       fi
-      return Some(self.unlink(self.head));
+      val int index = self.head;
+      return Some(self.unlink(index));
     }
 
     pub pop_back(mut self)(): Option<int> {
       if self.tail == -1 do
         return None;
       fi
-      return Some(self.unlink(self.tail));
+      val int index = self.tail;
+      return Some(self.unlink(index));
     }
 
     // Deletes first matching node; stable for all other list entries.
@@ -172,7 +177,7 @@ define module linked_list as
         result.add(self.values.get(index));
         set index <- self.next.get(index);
       }
-      return result;
+      return take! result;
     }
   end
 

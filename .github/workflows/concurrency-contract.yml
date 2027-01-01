@@ -10,8 +10,8 @@ permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
-  group: concurrency-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: concurrency-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   concurrency-contract:
@@ -40,5 +40,5 @@ jobs:
       - name: Runtime and language proof suite
         run: >
           mvn -B -Dores.runtime.carriers=java
-          -Dtest=OresVMTest,OresSchedulerTest,ChannelRuntimeTest,ActorEventBusTest,ChannelSelectSyntaxTest,CriticalTryLoanRuntimeTest,CriticalSuspendsDeclarationBoundaryTest
+          -Dtest=OresVMTest,OresSchedulerTest,ChannelRuntimeTest,ActorEventBusTest,ChannelSelectSyntaxTest,CriticalTryLoanRuntimeTest,CriticalSuspendsDeclarationBoundaryTest,ActorTransportBoundaryCompatibilityTest,ActorTransportSendSyncParityTest,UntrustedActorTest,AsyncChannelBoundaryTest,ActorMailTypeContractTest,ActorCallableKeywordTest,ActorTransportHardeningTest,ChannelCallableTransportTest,EcsAccessPlannerTest,EcsAccessPlannerAdversarialTest
           test

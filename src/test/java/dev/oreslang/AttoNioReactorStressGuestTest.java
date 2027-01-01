@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import dev.oreslang.compiler.OresCompiler;
 import java.io.ByteArrayOutputStream;
@@ -40,17 +41,16 @@ import org.junit.jupiter.params.provider.ValueSource;
  * The test proves:</p>
  * <ul>
  *   <li>every byte is echoed exactly once, in order, per connection;</li>
- *   <li>guest code never executes on an NIO reactor or completion thread: a
- *       sampler inspects their stacks throughout the run and fails on any
- *       guest (Truffle node or call target) frame;</li>
- *   <li>after the guest finishes and its context closes, no NIO reactor or
- *       completion thread is left alive (VM close quiescence).</li>
+ *   <li>VM control carriers poll readiness without guest frames on that stack.
+ *       Those carriers can run guest work outside the poll lease.</li>
+ *   <li>No dedicated reactor or completion worker is admitted. Observed poll
+ *       carriers terminate when the owning guest context closes.</li>
  * </ul>
  */
 final class AttoNioReactorStressGuestTest {
 
     private static final String SERVER = """
-            pub async fnc echo_session(NioConnection socket): void {
+            pub async fnc echo_session(mut NioConnection socket): void {
               loop {
                 val bytes = await socket.read_bytes_async(512);
                 if bytes.size == 0 then
@@ -69,7 +69,7 @@ final class AttoNioReactorStressGuestTest {
                   if accepted == %d then break; fi
                   val socket = await listener.accept_async();
                   let Future<void> session = task {
-                    await echo_session(socket);
+                    await echo_session(take! socket);
                     return;
                   };
                   accepted = accepted + 1;
@@ -82,7 +82,7 @@ final class AttoNioReactorStressGuestTest {
 
     private static boolean isNioThread(Thread thread) {
         String name = thread.getName();
-        return name.startsWith("ores-nio-reactor-") || name.startsWith("ores-nio-completion-");
+        return name.startsWith("ores-nio-");
     }
 
     /** A frame that belongs to guest execution rather than host NIO plumbing. */
@@ -93,12 +93,12 @@ final class AttoNioReactorStressGuestTest {
                 || type.startsWith("com.oracle.truffle.api.impl.DefaultCallTarget");
     }
 
-    private static Set<String> liveNioThreads() {
-        Set<String> names = ConcurrentHashMap.newKeySet();
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            if (thread.isAlive() && isNioThread(thread)) names.add(thread.getName());
+    private static boolean polling(StackTraceElement[] frames) {
+        for (StackTraceElement frame : frames) {
+            if (frame.getClassName().equals("dev.oreslang.runtime.NioReadinessGroup")
+                    && frame.getMethodName().equals("pollOnCarrier")) return true;
         }
-        return names;
+        return false;
     }
 
     private static int freePort() throws Exception {
@@ -162,17 +162,20 @@ final class AttoNioReactorStressGuestTest {
         int connections = 24;
         String source = SERVER.formatted(port, connections);
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
-        Set<String> before = liveNioThreads();
+        Set<Thread> before = Thread.getAllStackTraces().keySet();
 
         List<String> violations = new CopyOnWriteArrayList<>();
-        Set<String> sampledNioThreads = ConcurrentHashMap.newKeySet();
+        Set<Thread> pollers = ConcurrentHashMap.newKeySet();
+        Set<Thread> dedicated = ConcurrentHashMap.newKeySet();
         AtomicBoolean sampling = new AtomicBoolean(true);
         Thread sampler = new Thread(() -> {
             while (sampling.get()) {
                 for (Map.Entry<Thread, StackTraceElement[]> entry : Thread.getAllStackTraces().entrySet()) {
                     Thread thread = entry.getKey();
-                    if (!isNioThread(thread) || before.contains(thread.getName())) continue;
-                    sampledNioThreads.add(thread.getName());
+                    if (before.contains(thread)) continue;
+                    if (isNioThread(thread)) dedicated.add(thread);
+                    if (!polling(entry.getValue())) continue;
+                    pollers.add(thread);
                     for (StackTraceElement frame : entry.getValue()) {
                         if (isGuestFrame(frame)) {
                             violations.add(thread.getName() + " ran guest frame " + frame);
@@ -199,6 +202,10 @@ final class AttoNioReactorStressGuestTest {
                     throw new RuntimeException(failure);
                 }
             });
+            // Until a client connects, the server can only wait in a poll, so the
+            // sampler is sure to see one here. Under traffic it may miss them all.
+            long seen = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            while (pollers.isEmpty() && !execution.isDone() && System.nanoTime() < seen) Thread.sleep(5);
             List<Future<byte[][]>> results = new ArrayList<>();
             for (int i = 0; i < connections; i++) {
                 long clientSeed = seed * 1_000 + i;
@@ -216,17 +223,14 @@ final class AttoNioReactorStressGuestTest {
             sampler.join(5_000);
         }
 
-        assertEquals(List.of(), violations, "guest code must never run on NIO threads");
-        assertTrue(sampledNioThreads.stream().anyMatch(n -> n.startsWith("ores-nio-completion-")),
-                "the sampler must have observed the VM's completion carriers: " + sampledNioThreads);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        Set<String> leaked;
-        do {
-            leaked = liveNioThreads();
-            leaked.removeAll(before);
-            if (leaked.isEmpty()) break;
-            Thread.sleep(20);
-        } while (System.nanoTime() < deadline);
-        assertEquals(Set.of(), leaked, "closing the guest context retires every NIO thread it started");
+        assertFalse(sampler.isAlive(), "sampler must stop");
+        assertEquals(List.of(), violations, "no guest frames in a readiness poll");
+        assertEquals(Set.of(), dedicated, "the VM must not spawn a separate reactor or completion worker");
+        assertFalse(pollers.isEmpty(), "the sampler must witness physical readiness polling");
+        for (Thread thread : pollers) {
+            assertTrue(thread.getName().startsWith("ores-control-plane-"), thread::getName);
+            thread.join(5_000);
+            assertFalse(thread.isAlive(), "guest context leaked poll carrier " + thread);
+        }
     }
 }

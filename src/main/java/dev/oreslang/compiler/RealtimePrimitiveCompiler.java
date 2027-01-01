@@ -511,6 +511,9 @@ public final class RealtimePrimitiveCompiler {
         }
     }
     private static void validateFunction(Ast.FunctionDecl fn) {
+        if (dev.oreslang.ast.ExtensionMethods.isExtension(fn.name())) {
+            throw invalid("E_UNSUPPORTED: extension methods have no primitive lowering");
+        }
         validateIdentifier(fn.name());
         if (fn.async() || fn.suspends() || fn.generator() || fn.structural()
                 || fn.nonLexical() || fn.trapped() || fn.actorKind() != Ast.ActorKind.NONE

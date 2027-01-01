@@ -89,7 +89,12 @@ closes the transport and cancels the actor. Partial responses are never retried.
 
 `server.shutdown(grace_ms)` stops admission, gives the transport a bounded drain
 period (rounded up to seconds by the backend), cancels remaining actors, and
-settles after exchange/actor cleanup. Actor cancellation uses the existing
+settles after exchange/actor cleanup. Requests already accepted may still be
+dispatched during that period. The listener's pooled workers then finish their
+mail and stop. The Future fails if a request or worker has not finished within
+the grace period plus one second and the request deadline (1 to 30 seconds).
+`server.close()` does not wait: it aborts the requests, cancels the workers and
+fails a pending shutdown. Actor cancellation uses the existing
 cooperative runtime semantics. `accepted`, `rejected`, `completed`, and `active`
 are supervisor-only server counters. OresContext closes its HTTP servers before
 tearing down actor/async runtimes.
@@ -201,6 +206,7 @@ requests do not accumulate actor-termination subscriptions.
 
 `handler.created` counts worker creations and `handler.reused` counts selections
 of existing workers; they are supervisor-only diagnostics, not successful-request
-counters. Pools live until their HTTP runtime/context closes; server shutdown
-still drains request exchanges, and context shutdown cancels idle pool workers.
+counters. Each listener gets its own workers, up to `size`, also when several
+listeners share one handler. Stopping a listener stops only its workers, and
+their actor fields end with them. Context shutdown cancels all pool workers.
 The existing unpooled API keeps its actor-per-request/self.end lifecycle.

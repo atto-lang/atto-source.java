@@ -82,10 +82,20 @@ public interface DurableActorStore {
      * A turn is already computed under an actor-wide execution lease.
      * The store must reject old epochs, incompatible expected version,
      * and previously consumed delivery IDs.
+     *
+     * @param convertedFrom the code generation of the stored snapshot if this
+     *     turn replaces it with one of another, else null. A store that does not
+     *     support that must refuse the turn.
      */
     record Turn(Address address, long epoch, long expectedStateVersion,
                 String consumedDeliveryId, Snapshot nextSnapshot,
-                List<Outbound> outgoing) {
+                List<Outbound> outgoing, String convertedFrom) {
+        /** A turn that keeps the stored snapshot's code generation. */
+        public Turn(Address address, long epoch, long expectedStateVersion, String consumedDeliveryId,
+                    Snapshot nextSnapshot, List<Outbound> outgoing) {
+            this(address, epoch, expectedStateVersion, consumedDeliveryId, nextSnapshot, outgoing, null);
+        }
+
         public Turn {
             Objects.requireNonNull(address, "address");
             if (epoch <= 0 || expectedStateVersion < 0 || expectedStateVersion == Long.MAX_VALUE) {
@@ -106,6 +116,15 @@ public interface DurableActorStore {
             }
         }
     }
+
+    /** How many actors were saved by one code generation, and the state of one of them. */
+    record SavedStates(String codeGeneration, long actors, byte[] sample) { }
+
+    /**
+     * How many messages that wait to run start with the same payload byte, and
+     * the greatest of their payloads, compared as unsigned bytes.
+     */
+    record WaitingMessages(long messages, byte[] greatest) { }
 
     /**
      * A leased, revision-specific request to wake an actor placement.
@@ -158,6 +177,32 @@ public interface DurableActorStore {
     /** Whether the actor was ever provisioned here. A read or decode failure throws; it is not "no". */
     default boolean exists(Address address) {
         throw new UnsupportedOperationException("durable actor lookup is not supported");
+    }
+
+    /** The stored actors with this address prefix, by code generation. Only reads. */
+    default List<SavedStates> savedStates(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** The unconsumed messages of the actors with this address prefix, by first payload byte. Only reads. */
+    default List<WaitingMessages> waitingMessages(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** Up to {@code limit} node IDs after {@code after}, in order, that another code generation saved. Only reads. */
+    default List<String> savedByOthers(String tenantId, String workflowId, String runId, String codeGeneration,
+                                       String after, int limit) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /**
+     * Replace the state by the same state in another code generation, without
+     * consuming a message. Like commitTurn, it requires the epoch, and that the
+     * stored state has the version before {@code next} and the generation
+     * {@code convertedFrom}.
+     */
+    default void convert(Address address, long epoch, Snapshot next, String convertedFrom) {
+        throw new UnsupportedOperationException("durable state conversion is not supported");
     }
 
     /** Provision an actor with its initial state. False, and no change, if it already exists. */

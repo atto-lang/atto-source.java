@@ -21,12 +21,13 @@ final class CoreSliceErrorGuestTest {
 
     @Test
     void bothFreestandingModulesArePackagedAndChecked() throws Exception {
-        for (String module : new String[] {"slice", "error"}) {
-            String source = CoreLibrarySources.oresCoreSource("atto.core/" + module);
-            assertEquals(module + ".atto",
-                    CoreLibrarySources.oresCoreFileName("atto.core/" + module));
-            assertTrue(CoreLibrarySources.packagedCorePaths().contains(module + ".atto"));
-            assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(source)), module);
+        var slice = CoreLibrarySources.libraryUnit("atto.core/slice");
+        assertEquals("slice.atto", slice.fileName());
+        String error = CoreLibrarySources.oresCoreSource("atto.core/error");
+        assertEquals("error.atto", CoreLibrarySources.oresCoreFileName("atto.core/error"));
+        assertTrue(CoreLibrarySources.packagedCorePaths().contains("error.atto"));
+        for (String source : new String[] {CoreLibrarySources.librarySource(slice), error}) {
+            assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(source)));
         }
     }
 
@@ -90,16 +91,18 @@ final class CoreSliceErrorGuestTest {
 
     @Test
     void allThreeCoreImportNamesShareOneSealedSourceUnit() throws Exception {
+        var slice = CoreLibrarySources.libraryUnit("atto.core/slice");
+        for (String path : new String[] {"atto.core/slice.atto", "core/slice", "ores.core/slice"}) {
+            assertEquals(slice, CoreLibrarySources.libraryUnit(path));
+        }
+        String canonical = CoreLibrarySources.oresCoreSource("atto.core/error");
+        String unit = CoreLibrarySources.oresCoreUnitId("atto.core/error");
+        for (String path : new String[] {"atto.core/error", "atto.core/error.atto"}) {
+            assertTrue(CoreLibrarySources.isOresCoreImport(path));
+            assertEquals(canonical, CoreLibrarySources.oresCoreSource(path));
+            assertEquals(unit, CoreLibrarySources.oresCoreUnitId(path));
+        }
         for (String module : new String[] {"slice", "error"}) {
-            String canonical = CoreLibrarySources.oresCoreSource("atto.core/" + module);
-            String unit = CoreLibrarySources.oresCoreUnitId("atto.core/" + module);
-            for (String path : new String[] {
-                    "atto.core/" + module, "atto.core/" + module + ".atto"
-            }) {
-                assertTrue(CoreLibrarySources.isOresCoreImport(path));
-                assertEquals(canonical, CoreLibrarySources.oresCoreSource(path));
-                assertEquals(unit, CoreLibrarySources.oresCoreUnitId(path));
-            }
             assertThrows(IllegalArgumentException.class, () ->
                     CoreLibrarySources.oresCoreSource("core/../" + module));
             assertThrows(IllegalArgumentException.class, () ->

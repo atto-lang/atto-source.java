@@ -52,6 +52,7 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
     private final AtomicInteger corePoolSize;
     private final AtomicInteger largestPoolSize;
     private final AtomicInteger activeCount = new AtomicInteger();
+    JavaPoolReceipt.Pool receipt;
     private final AtomicLong completedTaskCount = new AtomicLong();
     private final AtomicReferenceArray<Thread> carrierThreads;
     /** A JNI attach is not yet a Java carrier-loop entry. */
@@ -240,6 +241,7 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
         CURRENT_SLOT.set(slot);
         CURRENT_NATIVE_THREAD_ID.set(nativeCurrentThreadId());
         carrierThreads.set(slot, Thread.currentThread());
+        if (receipt != null) receipt.register();
         // Publish the Java callback registration before bootstrap can return.
         carrierLoopsEntered.countDown();
         try {
@@ -263,20 +265,24 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
                 if (task == null) continue;
 
                 activeCount.incrementAndGet();
+                if (receipt != null) receipt.enter();
                 try {
                     task.run();
                 } catch (Throwable failure) {
                     // ActorRuntime catches ordinary turn failures itself. This
                     // is the executor's final containment boundary, equivalent
                     // to a ThreadPoolExecutor worker's uncaught-exception path.
+                    if (receipt != null) receipt.fault();
                     dispatchUncaught(failure);
                 } finally {
+                    if (receipt != null) receipt.leave();
                     activeCount.decrementAndGet();
                     completedTaskCount.incrementAndGet();
                     Thread.interrupted();
                 }
             }
         } finally {
+            if (receipt != null) receipt.retire();
             carrierThreads.set(slot, null);
             CURRENT_NATIVE_THREAD_ID.remove();
             CURRENT_SLOT.remove();
@@ -287,6 +293,7 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
     /** Invoked by liboresthread's reaper after joining all native carriers. */
     @SuppressWarnings("unused") // invoked through registered JNI reachability metadata
     private void nativeCarriersJoined() {
+        if (receipt != null) receipt.observeReaper();
         physicalRetirement.countDown();
     }
 
@@ -311,8 +318,10 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
         // Hold the lifecycle lock across first start, admission and shutdown's
         // drain so a partly started pool can never accept work.
         synchronized (nativeLifecycleLock) {
-            if (shutdown.get()) throw new RejectedExecutionException(
-                    "native carrier executor is shut down");
+            if (shutdown.get()) {
+                if (receipt != null) receipt.reject();
+                throw new RejectedExecutionException("native carrier executor is shut down");
+            }
             if (!startedSuccessfully) {
                 try {
                     ensureStarted();
@@ -320,19 +329,24 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
                     RejectedExecutionException rejected = new RejectedExecutionException(
                             "native carrier executor could not start its carriers");
                     rejected.initCause(startFailure);
+                    if (receipt != null) receipt.reject();
                     throw rejected;
                 }
             }
             if (shutdown.get() || !queue.offer(task)) {
+                if (receipt != null) receipt.reject();
                 throw new RejectedExecutionException(
                         shutdown.get() ? "native carrier executor is shut down"
                                 : "native carrier ready queue is full");
             }
+            if (receipt != null) receipt.admit();
         }
     }
 
     public boolean remove(Runnable task) {
-        return queue.remove(task);
+        boolean removed = queue.remove(task);
+        if (removed && receipt != null) receipt.withdraw();
+        return removed;
     }
 
     @Override
@@ -341,7 +355,7 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
             throw new IllegalStateException(
                     "native carrier executor cannot synchronously interrupt itself; use requestShutdownFromCarrier()");
         }
-        return beginShutdown(true);
+        return beginShutdown(true, null);
     }
 
     /**
@@ -357,14 +371,22 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
         }
         // Return never-started turns so a parent lane dispatcher can release
         // their admission permits and account for every abandoned command.
-        return beginShutdown(false);
+        return beginShutdown(false, null);
     }
 
     boolean isCurrentCarrierThread() {
         return CURRENT_EXECUTOR.get() == this;
     }
 
-    private List<Runnable> beginShutdown(boolean interruptActiveCarriers) {
+    /** Affinity owns the claim that distinguishes a redundant physical wrapper
+     * from a never-entered logical turn. The queue still closes and removes its
+     * entries exactly once in this executor. */
+    List<Runnable> shutdownAffinityLane(java.util.function.Predicate<Runnable> provenWithdrawal) {
+        return beginShutdown(!isCurrentCarrierThread(), Objects.requireNonNull(provenWithdrawal));
+    }
+
+    private List<Runnable> beginShutdown(boolean interruptActiveCarriers,
+            java.util.function.Predicate<Runnable> provenWithdrawal) {
         if (!shutdown.compareAndSet(false, true)) return List.of();
         ArrayList<Runnable> abandoned = new ArrayList<>();
 
@@ -389,7 +411,7 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
             long handle = nativeHandle;
             if (handle != 0L) nativeShutdown(handle);
         }
-        return List.copyOf(abandoned);
+        return JavaPoolReceipt.settleDiscarded(abandoned, receipt, provenWithdrawal);
     }
 
     /**
@@ -520,6 +542,17 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
     private static native void nativeSetDesired(long handle, int desiredThreads);
     private static native void nativeAwaitEnabled(long handle, int slot);
     private static native void nativeShutdown(long handle);
+    /** Optional receipt-only kernel thread identity, unlike pthread_self. */
+    static long optionalOsThreadId() {
+        try { ensureNativeLibraryLoaded(); return nativeCurrentOsThreadId(); }
+        catch (UnsatisfiedLinkError | SecurityException unavailable) { return 0; }
+    }
+    static int optionalOsThreadAlive(long id) {
+        try { return nativeOsThreadAlive(id); }
+        catch (UnsatisfiedLinkError | SecurityException unavailable) { return -1; }
+    }
+    private static native long nativeCurrentOsThreadId();
+    private static native int nativeOsThreadAlive(long id);
     private static native long nativeCurrentThreadId();
     private static native long nativeCurrentThreadCpuNanos();
     private static native long nativeCarrierCpuTimeNanos(long handle, int slot);

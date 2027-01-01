@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/parser/Token.java)" = e0594e5dbc662f2119c3efaa3b1007c175e6795a
+          test "$(git hash-object src/main/java/dev/oreslang/parser/Token.java)" = cc47e27bfa06cac56609643f7c08f0a6a8cd7315
           test "$(git hash-object src/main/java/dev/oreslang/parser/LocalConstantPair.java)" = eab7c171c08c3f4f31557af32a5790be00ff4613
           test "$(git hash-object tests/PairTokenKindProbe.java)" = 894b5bcbe7d8d7e4772d44222d3d619d691f31ea
           java -version

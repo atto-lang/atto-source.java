@@ -11,7 +11,7 @@ on byte-identical source files in another compiler repository.
   1..MAX=shared count; saturation rejects additional shared borrows.
   Not a generic Cell<T> or RefCell<T>; not authorization to access memory.
 - core/contracts: requires, ensures and invariant are always-on runtime checks
-  which fail by rt fail. They may not disappear in JIT, release or AOT.
+  which fail by `throw! new Error(message)`. They may not disappear in JIT, release or AOT.
 - core/num: checked int64 add/sub/mul/div/rem/neg/abs; saturating
   add/sub/mul/neg/abs; wrapping add/sub/mul/neg. Signed overflow and division
   failure must not depend on host-language overflow behavior.

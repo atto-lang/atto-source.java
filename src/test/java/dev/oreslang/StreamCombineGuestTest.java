@@ -184,7 +184,7 @@ final class StreamCombineGuestTest {
     /** One failing source fails the merge. */
     @Test
     void mergeFailure() throws Exception {
-        assertEquals("[Err(Error{message=two})]", run("""
+        assertEquals("Err(Error{message=two})", run("""
                 fnc bad(int x): int {
                   if x == 2; do throw! Error("two"); fi
                   return x;
@@ -200,7 +200,7 @@ final class StreamCombineGuestTest {
                   writech b, 20;
                   writech b, 30;
                   b.close();
-                  stdio.stdout.write(await Future.all_settled([Stream.merge([Stream.from_ch(a).map(bad), Stream.from_ch(b)]).fold(0, |int s, int x| -> s + x)]));
+                  stdio.stdout.write(await Future.settle(Stream.merge([Stream.from_ch(a).map(bad), Stream.from_ch(b)]).fold(0, |int s, int x| -> s + x)));
                 }
                 """));
     }

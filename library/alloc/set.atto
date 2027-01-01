@@ -2,7 +2,6 @@
 // Explicit dense key domain [0, domain_size); no hashing, host collections,
 // fabricated generic Hash/Eq capabilities or uncontrolled resizing.
 // Owner-local Array<int> storage; no implicit Send/Sync or actor transfer.
-use namespace atto_alloc_set;
 
 define pub class BoundedIntSet as
   let int domain;
@@ -68,7 +67,7 @@ define pub class BoundedIntSet as
 
   // Membership predicates ignore unused domain capacity. Keep the existing
   // same-domain contract of the in-place operations below unchanged.
-  pub same_members(borrow! BoundedIntSet other): bool {
+  pub same_members(BoundedIntSet other): bool {
     if self.members neq other.len() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if self.flags.get(i) eq 1 && !other.contains(i) do return false; fi
@@ -76,7 +75,7 @@ define pub class BoundedIntSet as
     return true;
   }
 
-  pub has_overlap(borrow! BoundedIntSet other): bool {
+  pub has_overlap(BoundedIntSet other): bool {
     if self.members eq 0 || other.is_empty() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if self.flags.get(i) eq 1 && other.contains(i) do return true; fi
@@ -87,7 +86,7 @@ define pub class BoundedIntSet as
   // Nonmutating set algebra. The result has fresh owned slots, uses the
   // maximum input domain, and cannot alias either input backing array.
   // 0 union, 1 intersection, 2 difference, 3 symmetric difference.
-  combine(borrow! BoundedIntSet other, int operation): BoundedIntSet {
+  combine(BoundedIntSet other, int operation): BoundedIntSet {
     let mut int domain_size = self.domain;
     if other.capacity() > domain_size do set domain_size <- other.capacity(); fi
     let mut BoundedIntSet result = new BoundedIntSet(domain_size);
@@ -102,32 +101,32 @@ define pub class BoundedIntSet as
         if !result.insert(i) do throw! new Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
-    return result;
+    return take! result;
   }
 
-  pub union(borrow! BoundedIntSet other): BoundedIntSet {
+  pub union(BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 0);
-    return result;
+    return take! result;
   }
 
-  pub intersection(borrow! BoundedIntSet other): BoundedIntSet {
+  pub intersection(BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 1);
-    return result;
+    return take! result;
   }
 
-  pub difference(borrow! BoundedIntSet other): BoundedIntSet {
+  pub difference(BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 2);
-    return result;
+    return take! result;
   }
 
-  pub symmetric_difference_across_domains(borrow! BoundedIntSet other): BoundedIntSet {
+  pub symmetric_difference_across_domains(BoundedIntSet other): BoundedIntSet {
     let BoundedIntSet result = self.combine(borrow! other, 3);
-    return result;
+    return take! result;
   }
 
   // All binary operations require identical domains; a mismatch causes no
   // mutation. Callers must not create overlapping mutable/immutable loans.
-  pub union_from(mut self)(borrow! BoundedIntSet other): bool {
+  pub union_from(mut self)(BoundedIntSet other): bool {
     if self.domain != other.capacity() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if other.contains(i) && self.flags.get(i) == 0 do
@@ -138,7 +137,7 @@ define pub class BoundedIntSet as
     return true;
   }
 
-  pub intersect_from(mut self)(borrow! BoundedIntSet other): bool {
+  pub intersect_from(mut self)(BoundedIntSet other): bool {
     if self.domain != other.capacity() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if self.flags.get(i) == 1 && !other.contains(i) do
@@ -149,7 +148,7 @@ define pub class BoundedIntSet as
     return true;
   }
 
-  pub subtract_from(mut self)(borrow! BoundedIntSet other): bool {
+  pub subtract_from(mut self)(BoundedIntSet other): bool {
     if self.domain != other.capacity() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if self.flags.get(i) == 1 && other.contains(i) do
@@ -162,7 +161,7 @@ define pub class BoundedIntSet as
 
   // Explicit in-place set XOR. Incompatible domains leave receiver intact.
   // Logical size is maintained on each transition; no temporary allocation.
-  pub symmetric_difference_from(mut self)(borrow! BoundedIntSet other): bool {
+  pub symmetric_difference_from(mut self)(BoundedIntSet other): bool {
     if self.domain neq other.capacity() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if other.contains(i) do
@@ -181,7 +180,7 @@ define pub class BoundedIntSet as
   // Non-mutating XOR: a new bounded owner, never a view into either input.
   // The domain mismatch is rejected before allocation. Physical allocation
   // failure follows the existing alloc provider contract; no partial result.
-  pub symmetric_difference(borrow! BoundedIntSet other): BoundedIntSet {
+  pub symmetric_difference(BoundedIntSet other): BoundedIntSet {
     if self.domain neq other.capacity() do
       throw! new Error("alloc/set: symmetric difference domain mismatch");
     fi
@@ -191,10 +190,10 @@ define pub class BoundedIntSet as
         if !result.insert(i) do throw! new Error("alloc/set: inconsistent fresh set"); fi
       fi
     done
-    return result;
+    return take! result;
   }
 
-  pub is_subset_of(borrow! BoundedIntSet other): bool {
+  pub is_subset_of(BoundedIntSet other): bool {
     if self.domain != other.capacity() do return false; fi
     for (let int i = 0; i < self.domain; set i <- i + 1) do
       if self.flags.get(i) == 1 && !other.contains(i) do
@@ -251,7 +250,7 @@ define pub class IntHashSet as
   }
 
   // Read-only membership comparisons, independent of capacity and probe order.
-  pub same_members(borrow! IntHashSet other): bool {
+  pub same_members(IntHashSet other): bool {
     if self.count neq other.len() do return false; fi
     for (let int i = 0; i < self.limit; set i <- i + 1) do
       if self.states.get(i) eq 1 && !other.contains(self.keys.get(i)) do
@@ -261,7 +260,7 @@ define pub class IntHashSet as
     return true;
   }
 
-  pub has_overlap(borrow! IntHashSet other): bool {
+  pub has_overlap(IntHashSet other): bool {
     if self.count eq 0 || other.is_empty() do return false; fi
     for (let int i = 0; i < self.limit; set i <- i + 1) do
       if self.states.get(i) eq 1 && other.contains(self.keys.get(i)) do return true; fi
@@ -269,7 +268,7 @@ define pub class IntHashSet as
     return false;
   }
 
-  pub is_subset_of(borrow! IntHashSet other): bool {
+  pub is_subset_of(IntHashSet other): bool {
     if self.count > other.len() do return false; fi
     for (let int i = 0; i < self.limit; set i <- i + 1) do
       if self.states.get(i) eq 1 && !other.contains(self.keys.get(i)) do return false; fi
@@ -280,7 +279,7 @@ define pub class IntHashSet as
   // Count membership XOR without materializing either set. Scan the receiver's
   // bounded capacity; public API never reveals slot layout.
   // Both capacities are <= 65536, so the scalar sum cannot overflow.
-  pub intersection_size(borrow! IntHashSet other): int {
+  pub intersection_size(IntHashSet other): int {
     let mut int matched = 0;
     for (let int i = 0; i < self.limit; set i <- i + 1) do
       if self.states.get(i) eq 1 && other.contains(self.keys.get(i)) do
@@ -290,7 +289,7 @@ define pub class IntHashSet as
     return matched;
   }
 
-  pub symmetric_difference_size(borrow! IntHashSet other): int {
+  pub symmetric_difference_size(IntHashSet other): int {
     let int shared = self.intersection_size(borrow! other);
     return self.count + other.len() - 2 * shared;
   }
@@ -298,7 +297,7 @@ define pub class IntHashSet as
   // A caller may choose a result capacity within the existing bounded
   // allocation profile. Reject impossible cardinality before creating
   // any result storage. Inputs are borrowed, never modified.
-  pub symmetric_difference_with_capacity(borrow! IntHashSet other, int capacity): IntHashSet {
+  pub symmetric_difference_with_capacity(IntHashSet other, int capacity): IntHashSet {
     // Reject nonsensical bounds before even scanning the operands.
     if capacity < 1 || capacity > 65536 do
       throw! new Error("alloc/set: symmetric difference capacity exceeded");
@@ -309,7 +308,7 @@ define pub class IntHashSet as
 
   // Private helper accepts only the cardinality computed by the checked
   // public entry points. Do not repeat the potentially costly intersection.
-  materialize_xor(borrow! IntHashSet other, int capacity, int required): IntHashSet {
+  materialize_xor(IntHashSet other, int capacity, int required): IntHashSet {
     if capacity < 1 || capacity > 65536 || required < 0 || required > capacity do
       throw! new Error("alloc/set: symmetric difference capacity exceeded");
     fi
@@ -331,12 +330,12 @@ define pub class IntHashSet as
       fi
     done
     if result.len() neq required do throw! new Error("alloc/set: inconsistent hash set cardinality"); fi
-    return result;
+    return take! result;
   }
 
   // Retain at least the greater input capacity when possible, but never
   // shrink the requested capacity below the actual XOR cardinality.
-  pub symmetric_difference(borrow! IntHashSet other): IntHashSet {
+  pub symmetric_difference(IntHashSet other): IntHashSet {
     let mut int capacity = self.limit;
     if other.capacity() > capacity do set capacity <- other.capacity(); fi
     let int required = self.symmetric_difference_size(borrow! other);

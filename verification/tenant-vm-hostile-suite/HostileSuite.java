@@ -1,6 +1,12 @@
+import dev.atto.tenancy.BesideGuests;
+import dev.atto.tenancy.CoreScheduling;
+import dev.atto.tenancy.PredictorFlush;
+import dev.atto.tenancy.Predictors;
 import dev.atto.tenancy.GuestTrust;
 import dev.atto.tenancy.TenantActor;
 import dev.atto.tenancy.TenantGuest;
+import dev.atto.tenancy.TenantLimits;
+import dev.atto.tenancy.TenantUsage;
 import dev.atto.tenancy.TenantVm;
 import dev.atto.tenancy.TenantVmEnd;
 import dev.atto.tenancy.TenantVmException;
@@ -14,6 +20,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** The shared hostile tenant suite, run from a JVM through this repository's host library. */
@@ -112,6 +120,58 @@ public final class HostileSuite {
         }
     }
 
+    /** As for core scheduling. */
+    private void checkPredictorFlush(Path core) {
+        if (host.predictors() != Predictors.NOT_ASKED) fail("the host flushed predictors without being asked");
+        Predictors predictors;
+        try (TenantVmHost possible = new TenantVmHost(core, 1, 1, CoreScheduling.OFF, PredictorFlush.IF_POSSIBLE)) {
+            predictors = possible.predictors();
+            System.out.println("  branch predictors: " + predictors);
+            try (TenantVm vm = possible.open("forgotten", guest, Duration.ofSeconds(5)); TenantActor actor = vm.spawn(0)) {
+                Reply reply = turn(actor, 0, 5, 0);
+                if (reply.status != TenantVmStatus.OK || reply.value != 5) fail("no turn on a host that may flush predictors");
+            }
+        }
+        if (predictors == Predictors.NOT_ASKED) fail("the host did not see the question");
+        // If it is required there is no host, or one that flushes. Other isolates use processor cores too, and the one of the
+        // host above is free again only some time later.
+        for (int i = 0; ; i++) {
+            try (TenantVmHost required = new TenantVmHost(core, 1, 1, CoreScheduling.OFF, PredictorFlush.REQUIRED)) {
+                if (required.predictors() != Predictors.FLUSHED) fail("predictor flush: " + required.predictors() + " if required");
+                return;
+            } catch (IllegalStateException busy) {
+                if (predictors == Predictors.UNAVAILABLE) return;
+                if (i == 50) throw busy;
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException stop) {
+                    throw new IllegalStateException(stop);
+                }
+            }
+        }
+    }
+
+    /** The core's own test shows that it works. Here, that the question and the answer get through. */
+    private void checkCoreScheduling(Path core) {
+        if (host.besideGuests() != BesideGuests.NOT_ASKED) fail("the host scheduled cores without being asked");
+        try (TenantVmHost possible = new TenantVmHost(core, 2, 1, CoreScheduling.IF_POSSIBLE)) {
+            BesideGuests beside = possible.besideGuests();
+            System.out.println("  beside a guest: " + beside);
+            if (beside == BesideGuests.UNAVAILABLE) {
+                expect("required core scheduling", IllegalStateException.class, () -> new TenantVmHost(core, 1, 1, CoreScheduling.REQUIRED));
+            } else {
+                try (TenantVmHost required = new TenantVmHost(core, 1, 1, CoreScheduling.REQUIRED)) {
+                    if (beside == BesideGuests.NOT_ASKED || required.besideGuests() != beside)
+                        fail("core scheduling: " + beside + " if possible, " + required.besideGuests() + " if required");
+                }
+            }
+            try (TenantVm vm = possible.open("alone", guest, Duration.ofSeconds(5)); TenantActor actor = vm.spawn(0)) {
+                Reply reply = turn(actor, 0, 5, 0);
+                if (reply.status != TenantVmStatus.OK || reply.value != 5) fail("no turn on a host that schedules cores");
+            }
+        }
+    }
+
     /** What the host library itself promises. */
     private void checkHost(Path core, Path guestFile, String digest) throws InterruptedException {
         Duration second = Duration.ofSeconds(1);
@@ -122,6 +182,9 @@ public final class HostileSuite {
         refused(TenantVmStatus.INVALID_ARGUMENT, () -> host.open("a b", guest, second));
         expect("no deadline", IllegalArgumentException.class, () -> host.open("a", guest, Duration.ZERO));
         expect("a second core", IllegalStateException.class, () -> new TenantVmHost(Path.of(core + "2"), 1, 1));
+
+        checkCoreScheduling(core);
+        checkPredictorFlush(core);
 
         // Closing a tenant ends it, also while an actor is still held.
         TenantVm vm = host.open("closed", guest, Duration.ofSeconds(30));
@@ -169,6 +232,87 @@ public final class HostileSuite {
         neighbourUnharmed("host checks");
     }
 
+    /** That each limit and each number lands in the component with its name. What the limits do is tested in the core. */
+    private void checkLimits() {
+        TenantLimits defaults = host.defaultLimits();
+        TenantLimits want = new TenantLimits(64 << 20, 16 << 20, 0, 4096, 64, 65536, 4, 65536, 65536, 1000, 3, 10000, 10);
+        if (!defaults.equals(want)) fail("the default limits are " + defaults);
+        TenantLimits changed = defaults.withHeapBytes(1).withMaxQueuedBytes(2).withCpuBudgetMs(3).withMaxActors(4).withMailboxCapacity(5)
+                .withMaxInflight(6).withMaxParallelTurns(7).withMaxPayloadBytes(8).withMaxReplyBytes(9).withTurnDeadlineMs(10)
+                .withRestartBudget(11).withRestartWindowMs(12).withRestartBackoffMs(13);
+        if (!changed.equals(new TenantLimits(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))) fail("changing each limit gave " + changed);
+        expect("a negative limit", IllegalArgumentException.class, () -> defaults.withMaxActors(-1));
+        refused(TenantVmStatus.INVALID_ARGUMENT, () -> host.open("a", guest, defaults.withMaxActors(0)));
+        try (TenantVm vm = host.open("limited", guest, defaults.withMaxActors(1).withMaxPayloadBytes(24)); TenantActor actor = vm.spawn(0)) {
+            refused(TenantVmStatus.ACTOR_QUOTA, () -> vm.spawn(0));
+            for (int i = 0; i < 3; ++i) turn(actor, 0, 1, 0);
+            TenantVmStatus large = actor.call(new byte[25], 0).status();
+            if (large != TenantVmStatus.PAYLOAD_TOO_LARGE) fail("a message over the limit: " + large);
+            TenantUsage now = vm.usage();
+            if (now.turns() != 3 || now.turnNanos() <= 0 || now.liveActors() != 1 || now.waitingMessages() != 0 || now.usedBytes() <= 0
+                    || now.usedBytes() > now.committedBytes())
+                fail("the usage of a live tenant is " + now);
+            vm.kill();
+            vm.waitClosed();
+            if (!vm.usage().equals(new TenantUsage(3, now.turnNanos(), 0, 0, 0, 0, 0, 0, 0, 0))) fail("after the end the usage is " + vm.usage());
+        }
+    }
+
+    private static byte[] input(long op, long a) {
+        return ByteBuffer.allocate(24).order(ByteOrder.nativeOrder()).putLong(op).putLong(a).putLong(0).array();
+    }
+
+    /** Turns that do not hold a thread. */
+    private void checkAsync(Path core) throws Exception {
+        final int actorCount = 100, turnCount = 20;
+        try (TenantVm vm = host.open("async", guest, Duration.ofSeconds(30))) {
+            List<TenantActor> actors = new ArrayList<>();
+            for (int i = 0; i < actorCount; ++i) actors.add(vm.spawn(0));
+            TenantActor spinner = vm.spawn(0);
+            CompletableFuture<TenantActor.Turn> spinning = spinner.callAsync(input(6, 0));
+            // All of them are under way at once. Each actor adds up its own turns.
+            List<CompletableFuture<TenantActor.Turn>> turns = new ArrayList<>();
+            for (int i = 0; i < actorCount * turnCount; ++i) turns.add(actors.get(i / turnCount).callAsync(input(0, 1)));
+            for (int i = 0; i < turns.size(); ++i) {
+                TenantActor.Turn got = turns.get(i).get(60, TimeUnit.SECONDS);
+                if (got.status() != TenantVmStatus.OK || ByteBuffer.wrap(got.reply()).order(ByteOrder.nativeOrder()).getLong() != i % turnCount + 1)
+                    fail("async turn " + i + " ended with " + got.status());
+            }
+            CompletableFuture<TenantActor.Turn> large = actors.get(0).callAsync(new byte[1 << 20]);
+            if (!large.isDone() || large.join().status() != TenantVmStatus.PAYLOAD_TOO_LARGE) fail("async large payload");
+
+            // What depends on a turn may block, and even wait for another turn.
+            CompletableFuture<TenantVmStatus> nested = spinning.thenApply(ended -> neighbour.callAsync(input(0, 0)).join().status());
+            if (spinning.isDone()) fail("the spinning turn ended by itself");
+            vm.close();
+            TenantVmStatus killed = spinning.get(15, TimeUnit.SECONDS).status();
+            if (killed != TenantVmStatus.TENANT_FAILED) fail("the killed async turn returned " + killed);
+            TenantVmStatus inner = nested.get(15, TimeUnit.SECONDS);
+            if (inner != TenantVmStatus.OK) fail("a turn inside a continuation returned " + inner);
+            if (actors.get(0).callAsync(input(0, 1)).get(15, TimeUnit.SECONDS).status() == TenantVmStatus.OK) fail("an async turn ran in a closed tenant");
+            actors.get(1).close();
+            expect("a closed actor, async", IllegalStateException.class, () -> actors.get(1).callAsync(input(0, 1)));
+            actors.forEach(TenantActor::close);
+            spinner.close();
+        }
+
+        // A turn keeps its tenant from being collected, and its host's queue works after the host is closed.
+        CompletableFuture<TenantActor.Turn> orphan = startAndForget(core);
+        for (int i = 0; i < 20; ++i) {
+            System.gc();
+            Thread.sleep(10);
+        }
+        if (orphan.isDone()) fail("collecting garbage ended a tenant in the middle of a turn");
+        TenantVmStatus last = orphan.get(60, TimeUnit.SECONDS).status();
+        if (last != TenantVmStatus.TENANT_FAILED) fail("the turn past its deadline returned " + last);
+        neighbourUnharmed("async checks");
+    }
+    private CompletableFuture<TenantActor.Turn> startAndForget(Path core) {
+        try (TenantVmHost other = new TenantVmHost(core, 1, 1)) {
+            return other.open("forgotten", guest, Duration.ofSeconds(5)).spawn(0).callAsync(input(6, 0));
+        }
+    }
+
     private static List<Case> readCases(String path) throws Exception {
         List<Case> cases = new ArrayList<>();
         for (String line : Files.readAllLines(Path.of(path))) {
@@ -214,6 +358,7 @@ public final class HostileSuite {
 
         List<Case> cases = readCases(casesPath);
         List<Thread> noise = List.of(new Thread(this::collectGarbage), new Thread(this::takeNullChecks));
+        noise.forEach(t -> t.setDaemon(true)); // or a check that throws would leave the process running
         noise.forEach(Thread::start);
         for (Case c : cases) {
             boolean ok = runCase(c, "attacker");
@@ -242,6 +387,8 @@ public final class HostileSuite {
         refused(TenantVmStatus.BAD_KIND, () -> vm.spawn(1));
         refused(TenantVmStatus.DUPLICATE_TENANT, () -> host.open("neighbour", guest, Duration.ofSeconds(2)));
         checkHost(core, guestFile, digest);
+        checkLimits();
+        checkAsync(core);
 
         stop = true;
         for (Thread t : noise) t.join();

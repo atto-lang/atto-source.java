@@ -206,4 +206,134 @@ public class GeneratorCancellationInterruptionTest {
             runtime.close();
         }
     }
+
+    /**
+     * A caller that has seen the physical exit of its cancelled pull may pull
+     * again at once, even if the generator's own exit callback has yet to run.
+     */
+    @Test
+    void nextAfterACancelledPullsPhysicalExitDoesNotWaitForTheExitCallback() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch cancelReturned = new CountDownLatch(1);
+        CountDownLatch exitSettled = new CountDownLatch(1);
+        CountDownLatch releaseCallbacks = new CountDownLatch(1);
+        var pullTurn = new java.util.concurrent.atomic.AtomicBoolean(true);
+        AsyncRuntime runtime = new AsyncRuntime(turn -> {
+            boolean first = pullTurn.getAndSet(false);
+            try {
+                turn.run();
+            } finally {
+                // The generator must have registered its exit callback by now.
+                if (first) awaitUninterruptibly(cancelReturned);
+            }
+        });
+        var generator = GeneratorRuntime.<Integer>asyncGenerator(runtime, emitter -> {
+            entered.countDown();
+            new CountDownLatch(1).await();
+        });
+        try {
+            OresFuture<GeneratorRuntime.Step<Integer>> pull = generator.nextStep();
+            assertTrue(entered.await(3, TimeUnit.SECONDS));
+            // Registered before the generator's own callback, so it holds that one back.
+            OresFuture<Void> exit = runtime.taskExitReceipt(pull);
+            exit.whenCompleteRuntime((value, failure) -> {
+                exitSettled.countDown();
+                awaitUninterruptibly(releaseCallbacks);
+            });
+            assertTrue(pull.cancel(true));
+            assertFalse(exit.isDone());
+            cancelReturned.countDown();
+            assertTrue(exitSettled.await(3, TimeUnit.SECONDS));
+
+            assertTrue(generator.nextStep().get(3, TimeUnit.SECONDS).done());
+        } finally {
+            cancelReturned.countDown();
+            releaseCallbacks.countDown();
+            generator.close();
+            runtime.close();
+        }
+    }
+
+    /** A value taken by a cancelled pull is never skipped over: iteration ends instead. */
+    @Test
+    void nextRacingCancellationNeverSkipsAnUnobservedValue() throws Exception {
+        try (AsyncRuntime runtime = new AsyncRuntime()) {
+            for (int round = 0; round < 2_000; round++) {
+                try (var generator = GeneratorRuntime.<Integer>asyncGenerator(runtime, emitter -> {
+                    emitter.emit(1);
+                    emitter.emit(2);
+                })) {
+                    var pull = generator.nextStep();
+                    Thread canceller = Thread.ofVirtual().start(() -> pull.cancel(true));
+                    var step = firstAdmittedStep(generator);
+                    canceller.join();
+                    if (pull.isCancelled()) {
+                        assertTrue(step.done() || step.value() == 1, "round " + round + " skipped a value");
+                    } else {
+                        assertEquals(2, step.value());
+                    }
+                }
+            }
+        }
+    }
+
+    /** A pull cancelled before it enters the generator leaves it usable, whoever notices first. */
+    @Test
+    void nextRacingCancellationBeforeEntryKeepsTheGeneratorUsable() throws Exception {
+        for (int round = 0; round < 500; round++) {
+            CountDownLatch firstTurnHeld = new CountDownLatch(1);
+            CountDownLatch releaseFirstTurn = new CountDownLatch(1);
+            var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+            AsyncRuntime runtime = new AsyncRuntime(turn -> {
+                if (first.getAndSet(false)) {
+                    firstTurnHeld.countDown();
+                    awaitUninterruptibly(releaseFirstTurn);
+                }
+                turn.run();
+            });
+            var generator = GeneratorRuntime.<Integer>asyncGenerator(runtime, emitter -> emitter.emit(1));
+            try {
+                var pull = generator.nextStep();
+                assertTrue(firstTurnHeld.await(3, TimeUnit.SECONDS));
+                Thread canceller = Thread.ofVirtual().start(() -> pull.cancel(true));
+                var step = firstAdmittedStep(generator);
+                canceller.join();
+                assertTrue(pull.isCancelled());
+                assertFalse(step.done(), "round " + round + " closed an unused generator");
+                assertEquals(1, step.value());
+            } finally {
+                releaseFirstTurn.countDown();
+                generator.close();
+                runtime.close();
+            }
+        }
+    }
+
+    /** Pulls until one is admitted, as a caller racing another pull's settlement would. */
+    private static <T> GeneratorRuntime.Step<T> firstAdmittedStep(
+            GeneratorRuntime.AsyncGenerator<T> generator) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        for (;;) {
+            try {
+                return generator.nextStep().get(3, TimeUnit.SECONDS);
+            } catch (ExecutionException refused) {
+                if (!(refused.getCause() instanceof IllegalStateException)
+                        || System.nanoTime() > deadline) throw refused;
+                Thread.onSpinWait();
+            }
+        }
+    }
+
+    private static void awaitUninterruptibly(CountDownLatch latch) {
+        boolean interrupted = false;
+        for (;;) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
 }

@@ -208,7 +208,7 @@ final class OptionResultTrapModularConformanceTest {
                 end
                 define class Cat extends Animal as
                 end
-                trap fnc as_dog(Animal animal): Dog { return animal as Dog; }
+                trap fnc as_dog(rebind Animal animal): Dog { return animal as Dog; }
                 fnc emit(bool yes): void {
                   if yes; then
                     stdio.stdout.write("1");

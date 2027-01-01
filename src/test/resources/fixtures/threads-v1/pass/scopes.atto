@@ -1,0 +1,53 @@
+// flags: --threads 4
+// order: late | both 30 | own pool stopped
+// never: too far
+// A task scope waits for threads through its tasks, and a failed task also ends a
+// wait for a thread. The thread itself goes on, and the program ends after it.
+import fnc spin from "../lib/work.atto";
+fnc twice(int n): int { return n * 2; }
+susp fnc fails(): int {
+  task scope {
+    do task { await process.sleep_async(50); throw! new Error("late"); };
+    let handle = thread.create(spin, 5000000).run();
+    val value = await handle.join();
+    stdio.println("too far " + to_string(value));
+  }
+  return 0;
+}
+susp fnc both(): int {
+  let int sum = 0;
+  task scope {
+    val a = task<int> { return await thread.create(twice, 5).run().join(); };
+    val b = task<int> { return await thread.create(twice, 10).run().join(); };
+    set sum <- await a;
+    set sum <- sum + await b;
+  }
+  return sum;
+}
+define isolated actor Own as
+  susp receive(ActorMail<int> mail): void {
+    try {
+      task scope {
+        do task { await process.sleep_async(50); throw! new Error("late"); };
+        let handle = thread.create(spin, 5000000).run();
+        val value = await handle.join();
+        stdio.println("too far " + to_string(value));
+      }
+    } catch (e) {
+      stdio.println("own pool stopped");
+    }
+  }
+end
+pub susp fnc main(): int {
+  try {
+    val never = await fails();
+  } catch (e) {
+    stdio.println(e.message);
+  }
+  stdio.println("both " + to_string(await both()));
+  val own = await spawn Own();
+  own.send(1);
+  stop! own;
+  await own.get_done();
+  return 42;
+}

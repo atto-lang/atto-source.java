@@ -8,11 +8,11 @@ define module alloc_string as
     return byte >= 128 && byte <= 191;
   }
 
-  fnc byte_at(borrow! Array<int> bytes, int index) -> int {
+  fnc byte_at(Array<int> bytes, int index) -> int {
     return bytes.get_copy(index).unwrap_or(-1);
   }
 
-  fnc copy_at(borrow! Array<int> bytes, int index) -> Option<int> {
+  fnc copy_at(Array<int> bytes, int index) -> Option<int> {
     return bytes.get_copy(index);
   }
 
@@ -23,7 +23,7 @@ define module alloc_string as
     return scalar < 55296 || scalar > 57343;
   }
 
-  pub fnc valid_utf8(borrow! Array<int> bytes) -> bool {
+  pub fnc valid_utf8(Array<int> bytes) -> bool {
     let int i = 0;
     let int n = bytes.size;
     while i < n do
@@ -86,7 +86,7 @@ define module alloc_string as
     return true;
   }
 
-  pub fnc char_count(borrow! Array<int> bytes) -> Option<int> {
+  pub fnc char_count(Array<int> bytes) -> Option<int> {
     if !valid_utf8(borrow! bytes) do
       return None;
     fi
@@ -108,7 +108,7 @@ define module alloc_string as
     return Some(count);
   }
 
-  pub fnc is_char_boundary(borrow! Array<int> bytes, int index) -> bool {
+  pub fnc is_char_boundary(Array<int> bytes, int index) -> bool {
     if index < 0 || index > bytes.size || !valid_utf8(borrow! bytes) do
       return false;
     fi
@@ -118,7 +118,7 @@ define module alloc_string as
     return !continuation(byte_at(borrow! bytes, index));
   }
 
-  fnc append_encoded_scalar_unchecked(borrow! mut Array<int> bytes, int scalar) -> bool {
+  fnc append_encoded_scalar_unchecked(mut Array<int> bytes, int scalar) -> bool {
     if !valid_scalar(scalar) do
       return false;
     fi

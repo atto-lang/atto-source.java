@@ -32,7 +32,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/TimerDrainPublicationReference.mjs)" = 859caca568fa46ddd67418b5c871245de7192fc9
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresTimers.java)" = a0694ed282968b6abb9c91f9b2cd44353c412038
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresTimers.java)" = 98441c5672b3f3f978ad085f5cb4c5abe804e4cd
           node --version
           timeout 60s node formal/TimerDrainPublicationReference.mjs | tee "$RUNNER_TEMP/timer-drain-reference.txt"
           grep -Fx 'TIMER_DRAIN_REFERENCE_PASS states=38320 transitions=210134 violations=0 mutants=2' "$RUNNER_TEMP/timer-drain-reference.txt"

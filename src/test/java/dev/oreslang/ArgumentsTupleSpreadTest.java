@@ -132,14 +132,14 @@ final class ArgumentsTupleSpreadTest {
                         define class Box as
                         end
 
-                        fnc consume(take! Box box): int {
+                        fnc consume(rebind Box box): int {
                           return 1;
                         }
 
-                        fnc bad(Box box): int {
+                        fnc bad(rebind Box box): int {
                           const args = arguments;
                           const first = consume(...args);
-                          return consume(box);
+                          return consume(take! box);
                         }
                         """)));
 

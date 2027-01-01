@@ -70,7 +70,15 @@ final class ActorSupervisorControlLane {
         this.capacity = capacity;
     }
 
-    synchronized void reserve(ActorRuntime.ActorId child, long generation) {
+    void reserve(ActorRuntime.ActorId child, long generation) {
+        if (!tryReserve(child, generation))
+            throw new RejectedExecutionException(
+                    "actor supervisor CONTROL slots exhausted; drain terminal events");
+    }
+
+    /** A full registry is an ordinary admission result. Invalid identities,
+     * duplicate registration and scheduler faults remain terminal. */
+    synchronized boolean tryReserve(ActorRuntime.ActorId child, long generation) {
         Objects.requireNonNull(child, "child");
         if (generation <= 0) {
             throw new IllegalArgumentException("CONTROL generation must be positive");
@@ -80,10 +88,10 @@ final class ActorSupervisorControlLane {
         }
         if (slots.size() == capacity) {
             reservationRejected = saturatingIncrement(reservationRejected);
-            throw new RejectedExecutionException(
-                    "actor supervisor CONTROL slots exhausted; drain terminal events");
+            return false;
         }
         slots.put(child, new Slot(child, generation));
+        return true;
     }
 
     synchronized boolean publish(ActorRuntime.ActorFailureNotice notice) {

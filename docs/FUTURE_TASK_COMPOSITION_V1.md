@@ -171,7 +171,7 @@ must never retain all sibling closures after completion.
 
 ## 8. Memory and authority restrictions
 
-- Ownership rules: rt take, rt share, rt borrow, rt mut borrow are canonical.
+- Ownership rules: rt take, share!, rt borrow, rt mut borrow are canonical.
 - Task cross-worker captures require proven Send; sharing needs the correct
   Sync/immutable-domain proof. Borrowed scoped tasks require scoped lifetime
   and generation checks, and are not legal detached.

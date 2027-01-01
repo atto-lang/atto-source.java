@@ -291,37 +291,37 @@ final class TaskBorrowBoundaryV2Test {
     @Test
     void rcAndUnconstrainedGenericCapturesFailSendProof() {
         rejectsRawWith("""
-                pub fnc moveRc(Rc<int> owner): Future<void> {
+                pub susp fnc moveRc(Rc<int> owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
 
         rejectsRawWith("""
-                pub fnc moveGeneric<T>(T owner): Future<void> {
+                pub susp fnc moveGeneric<T>(T owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
 
         rejectsRawWith("""
                 define class Envelope<T> as
                   pub let T value;
                 end
-                pub fnc moveEnvelope(Envelope<Rc<int>> owner): Future<void> {
+                pub susp fnc moveEnvelope(Envelope<Rc<int>> owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
     }
 
     @Test
@@ -736,14 +736,14 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void canonicalRtCopyAndRtShareScalarsRemainSafeInTasks() {
+    void explicitScalarCopiesRemainSafeInTasks() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
                 pub async fnc main(): void {
                   const int original = 40;
                   val int copied = rt copy original;
-                  val int shared = rt share original;
+                  val int second = copy! original;
                   let Future<int> child = task {
-                    return copied + shared - original + 2;
+                    return copied + second - original + 2;
                   };
                   stdio.stdout.write(await child);
                   stdio.stdout.write(original);

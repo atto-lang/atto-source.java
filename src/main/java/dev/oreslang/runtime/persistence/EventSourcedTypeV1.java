@@ -130,8 +130,9 @@ public final class EventSourcedTypeV1 {
 
     public byte[] digest() { return sha256(text); }
 
-    public static byte[] sha256(String text) {
-        try { return MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)); }
+    public static byte[] sha256(String text) { return sha256(text.getBytes(StandardCharsets.UTF_8)); }
+    static byte[] sha256(byte[] bytes) {
+        try { return MessageDigest.getInstance("SHA-256").digest(bytes); }
         catch (NoSuchAlgorithmException error) { throw new IllegalStateException(error); }
     }
 

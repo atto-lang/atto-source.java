@@ -2,7 +2,15 @@ name: Actor frame arena issued authority
 on:
   pull_request:
     paths:
+      - 'src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java'
       - 'src/main/java/dev/oreslang/runtime/ActorFrameArena.java'
+      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
+      - 'experiments/frame-arena/ActorFrameBudgetHostCheck.java'
+      - 'experiments/frame-arena/ActorChargeLedgerRetirementCheck.java'
+      - 'experiments/frame-arena/ActorChargeLedgerConcurrentRetirementCheck.java'
+      - 'experiments/frame-arena/ActorChargeLedgerPreflightCheck.java'
+      - 'experiments/frame-arena/ActorFrameConcurrentBudgetCheck.java'
+      - 'experiments/frame-arena/ActorFramePendingBudgetCheck.java'
       - 'src/main/java/dev/oreslang/runtime/ExecutionContext.java'
       - 'experiments/frame-arena/ActorFrameArenaHostCheck.java'
       - '.github/workflows/actor-frame-arena-issued-authority.yml'
@@ -29,10 +37,65 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 3f4da1cb5bf013588e3c9871618219011686af55
-          test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = e68811d4b41ecb38a2def88dd9bcd85c4a1815c5
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java)" = aa1d2a4c2c52ed0552b0caaecc95de2a7bd38cd8
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorFrameArena.java)" = 9d771a2d471d5f05fe1d98dfab88e5fb5782a95f
+          test "$(git hash-object experiments/frame-arena/ActorFrameArenaHostCheck.java)" = 947ac116e4334b850c577d8cabf75153f57e121a
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
-          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java experiments/frame-arena/ActorFrameArenaHostCheck.java
+          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/frame-arena" src/main/java/dev/oreslang/runtime/ExecutionContext.java src/main/java/dev/oreslang/runtime/LogicalStackOverflowException.java src/main/java/dev/oreslang/runtime/ActorFrameArena.java src/main/java/dev/oreslang/runtime/ActorChargeLedger.java experiments/frame-arena/ActorFrameArenaHostCheck.java experiments/frame-arena/ActorFrameBudgetHostCheck.java experiments/frame-arena/ActorFrameConcurrentBudgetCheck.java experiments/frame-arena/ActorFramePendingBudgetCheck.java
           timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
           timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameArenaHostCheck
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorChargeLedger.java)" = 0b447f99468ff4be30c6a8e9620e97b43cf20e55
+          test "$(git hash-object experiments/frame-arena/ActorFrameBudgetHostCheck.java)" = d0068cea553e78770332defbdd41eed4775dbd79
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameBudgetHostCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameBudgetHostCheck
+          test "$(git hash-object experiments/frame-arena/ActorFrameConcurrentBudgetCheck.java)" = 0abb19e20f7175855432fab92504c4875d4aab17
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameConcurrentBudgetCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFrameConcurrentBudgetCheck
+          test "$(git hash-object experiments/frame-arena/ActorFramePendingBudgetCheck.java)" = 8ba9d14beea12d2263070dbb22f2a0221dd311dc
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFramePendingBudgetCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorFramePendingBudgetCheck
+
+          test "$(git hash-object experiments/frame-arena/ActorChargeLedgerRetirementCheck.java)" = a045f83a72b023505b1221866b1dc6fe03b0846b
+          "$jdk/bin/javac" -Xlint:all -Werror -cp "$RUNNER_TEMP/frame-arena" -d "$RUNNER_TEMP/frame-arena" experiments/frame-arena/ActorChargeLedgerRetirementCheck.java
+          timeout 40 "$jdk/bin/java" -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorChargeLedgerRetirementCheck
+          timeout 40 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/frame-arena" dev.oreslang.runtime.ActorChargeLedgerRetirementCheck
+
+  charge-concurrent-retirement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head concurrent charge retirement component
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorChargeLedger.java)" = 0b447f99468ff4be30c6a8e9620e97b43cf20e55
+          test "$(git hash-object experiments/frame-arena/ActorChargeLedgerConcurrentRetirementCheck.java)" = 6949c05654b8e70974c2f797b7ee0eecfa8668a4
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          "$jdk/bin/javac" -Xlint:all -Werror -d "$RUNNER_TEMP/charge-concurrent" src/main/java/dev/oreslang/runtime/ActorChargeLedger.java experiments/frame-arena/ActorChargeLedgerConcurrentRetirementCheck.java
+          printf '%s\n' 'JAVA_CHARGE_CONCURRENT_PASS races=392 admitted=196 denied=196 failed_refunds=196' > "$RUNNER_TEMP/charge-concurrent-expected.log"
+          timeout 45 "$jdk/bin/java" -cp "$RUNNER_TEMP/charge-concurrent" dev.oreslang.runtime.ActorChargeLedgerConcurrentRetirementCheck > "$RUNNER_TEMP/charge-concurrent-normal.log"
+          timeout 45 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/charge-concurrent" dev.oreslang.runtime.ActorChargeLedgerConcurrentRetirementCheck > "$RUNNER_TEMP/charge-concurrent-interpreted.log"
+          diff -u "$RUNNER_TEMP/charge-concurrent-expected.log" "$RUNNER_TEMP/charge-concurrent-normal.log"
+          diff -u "$RUNNER_TEMP/charge-concurrent-expected.log" "$RUNNER_TEMP/charge-concurrent-interpreted.log"
+          cat "$RUNNER_TEMP/charge-concurrent-normal.log" "$RUNNER_TEMP/charge-concurrent-interpreted.log"
+
+      - name: Verify charge arguments before external budget effects
+        run: |
+          set -euo pipefail
+          test "$(git hash-object experiments/frame-arena/ActorChargeLedgerPreflightCheck.java)" = 8c0638469da8f7702c098064e47df4c94f08244c
+          jdk="${JAVA_HOME_21_X64:?JDK 21 required}"
+          "$jdk/bin/javac" -Xlint:all -Werror -cp "$RUNNER_TEMP/charge-concurrent" -d "$RUNNER_TEMP/charge-concurrent" experiments/frame-arena/ActorChargeLedgerPreflightCheck.java
+          printf '%s\n' 'JAVA_CHARGE_PREFLIGHT_PASS cases=70 denials=560' > "$RUNNER_TEMP/charge-preflight-expected.log"
+          timeout 45 "$jdk/bin/java" -cp "$RUNNER_TEMP/charge-concurrent" dev.oreslang.runtime.ActorChargeLedgerPreflightCheck > "$RUNNER_TEMP/charge-preflight-normal.log"
+          timeout 45 "$jdk/bin/java" -Xint -cp "$RUNNER_TEMP/charge-concurrent" dev.oreslang.runtime.ActorChargeLedgerPreflightCheck > "$RUNNER_TEMP/charge-preflight-interpreted.log"
+          diff -u "$RUNNER_TEMP/charge-preflight-expected.log" "$RUNNER_TEMP/charge-preflight-normal.log"
+          diff -u "$RUNNER_TEMP/charge-preflight-expected.log" "$RUNNER_TEMP/charge-preflight-interpreted.log"
+          cat "$RUNNER_TEMP/charge-preflight-normal.log" "$RUNNER_TEMP/charge-preflight-interpreted.log"

@@ -40,14 +40,12 @@ final class StrictEvaluationOrderTest {
                   stdio.stdout.write("BAD");
                   return true;
                 }
-                fnc observe(int x): int {
-                  stdio.stdout.write(x);
-                  return x;
-                }
                 pub fnc main(): void {
                   val bool a = false && mark();
                   val bool b = true || mark();
-                  val int selected = true ? observe(4) : observe(5);
+                  val int zero = 0;
+                  val int selected = true ? 4 : Integer.rem(5, zero);
+                  stdio.stdout.write(selected);
                   return;
                 }
                 """;

@@ -102,7 +102,7 @@ verify_inputs_unchanged "SoA snapshot"
 
 # Contains GraalVM guest execution, not only AST and host-only smoke tests.
 mvn -B -ntp \
-  -Dtest=RecordTypeValueContextTest,InferredRecordBoundaryTest,InferredStructBoundaryTest,DynamicPropertyAccessBoundaryTest,DynamicPropertyAccessRuntimeTest,DynamicPropertyAccessRuntimeFailureTest,CheckedClassViewMetadataTest,PrecheckedProgramLeaseTest,TreeShakerTest,LinkedPublicClassFieldTypesTest,FileRootPublicClassImportTest,InferredRecordRuntimeTest,NamedInferredTypeTest,SoaSnapshotTest \
+  -Dtest=RecordTypeValueContextTest,InferredRecordBoundaryTest,InferredStructBoundaryTest,DynamicPropertyAccessBoundaryTest,DynamicPropertyAccessRuntimeTest,DynamicPropertyAccessRuntimeFailureTest,CheckedClassViewMetadataTest,PrecheckedProgramLeaseTest,TreeShakerTest,LinkedPublicClassFieldTypesTest,FileRootPublicClassImportTest,InferredRecordRuntimeTest,NamedInferredTypeTest,SoaSnapshotTest,ComputedAggregateIndexBoundaryTest \
   test
 verify_inputs_unchanged "targeted record JUnit"
 mvn -B -ntp -Dores.runtime.carriers=native verify

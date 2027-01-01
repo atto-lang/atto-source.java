@@ -300,7 +300,7 @@ final class ActorMailTypeContractTest {
     }
 
     @Test
-    void sameFileNominalEnumMailboxDoesNotBypassActorLexicalIsolation() {
+    void sameFilePlainDataEnumMayBeMailButAnEnumWithAListMayNot() {
         String source = """
                 define enum Work as
                     Ready = 1
@@ -309,15 +309,18 @@ final class ActorMailTypeContractTest {
                     receive(ActorMail<Work> mail): void { return; }
                 end
                 """;
-        var parsed = Parser.parse(source);
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
+        var list = Parser.parse(source.replace("Ready = 1\n", "Ready = 1\n    Run: List<int> = 2\n"));
         IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+                IllegalArgumentException.class, () -> TypeChecker.check(list));
         assertTrue(failure.getMessage().contains("same-file nominal enum"),
                 failure::getMessage);
+        var untrusted = Parser.parse(source.replace("define actor", "define untrusted actor"));
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(untrusted));
     }
 
     @Test
-    void explicitScalarReceivesIsAProtocolDependencyButDoesNotGrantOtherEnums() {
+    void explicitScalarReceivesKeepsItsMailTypeAndDoesNotGrantClasses() {
         String declarations = """
                 define enum Work as
                     Ready = 1
@@ -346,10 +349,13 @@ final class ActorMailTypeContractTest {
                 () -> TypeChecker.check(Parser.parse(declarations + actor.replace("EXTRA", "")
                         + root.replace("MESSAGE", "ForeignWork.Ready()"))));
         assertTrue(mismatch.getMessage().contains("ActorRef.send mailbox value"), mismatch::getMessage);
+        // Another plain-data enum of the file is a type like any other (atto-spec S-73).
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(declarations
+                + actor.replace("EXTRA", "private unrelated(): ForeignWork { return ForeignWork.Ready(); }"))));
         IllegalArgumentException ambient = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse(declarations
-                        + actor.replace("EXTRA", "private unrelated(): ForeignWork { return ForeignWork.Ready(); }"))));
-        assertTrue(ambient.getMessage().contains("same-file nominal enum"), ambient::getMessage);
+                () -> TypeChecker.check(Parser.parse(declarations + "define class Other as\nend\n"
+                        + actor.replace("EXTRA", "private unrelated(): Other { return new Other(); }"))));
+        assertTrue(ambient.getMessage().contains("same-file type 'Other'"), ambient::getMessage);
     }
 
 }

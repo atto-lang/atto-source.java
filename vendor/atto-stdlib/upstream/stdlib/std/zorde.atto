@@ -11,7 +11,7 @@ define module zorde as
     let Array<int> payload;
 
     // Factory-only construction after full byte and version admission.
-    constructor(int schema_id, int schema_version, take! Array<int> payload) {
+    constructor(int schema_id, int schema_version, rebind Array<int> payload) {
       self.schema_id = schema_id;
       self.schema_version = schema_version;
       self.payload = take! payload;

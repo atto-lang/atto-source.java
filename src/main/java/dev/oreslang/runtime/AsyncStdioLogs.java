@@ -16,7 +16,10 @@ import java.util.concurrent.Semaphore;
  * that call; it does not flush records admitted afterward.
  */
 public final class AsyncStdioLogs implements AutoCloseable {
-    private static final int MAX_RECORD_BYTES = 65_536;
+    private static final int MAX_LOG_BYTES = 65_536;
+    // A buffered standard stream can carry one MiB of application data
+    // plus a terminal LF. The whole frame owns one FIFO admission.
+    private static final int MAX_PAYLOAD_BYTES = 1_048_576;
     // Includes the active sink record, even for zero-byte writes.
     private static final int QUEUE_CAPACITY = 1_024;
     private static final int MAX_PENDING_BARRIERS = 1_024;
@@ -112,9 +115,18 @@ public final class AsyncStdioLogs implements AutoCloseable {
 
     // Exact UTF-8 byte length without allocating an encoded temporary buffer.
     static int checkedBytes(String text) {
+        return checkedBytes(text, MAX_LOG_BYTES);
+    }
+
+    private int bufferedBytes(String text) {
+        if (!standardOutput) return checkedBytes(text);
+        return checkedBytes(text, MAX_PAYLOAD_BYTES + (text.endsWith("\n") ? 1 : 0));
+    }
+
+    private static int checkedBytes(String text, int limit) {
         java.util.Objects.requireNonNull(text, "text");
-        if (text.length() > MAX_RECORD_BYTES) {
-            throw new IllegalArgumentException("async stdio record exceeds 65536 UTF-8 bytes");
+        if (text.length() > limit) {
+            throw new IllegalArgumentException("async stdio record exceeds " + limit + " UTF-8 bytes");
         }
         int bytes = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -129,15 +141,15 @@ public final class AsyncStdioLogs implements AutoCloseable {
             } else {
                 bytes += c <= 0x7f ? 1 : c <= 0x7ff ? 2 : 3;
             }
-            if (bytes > MAX_RECORD_BYTES) {
-                throw new IllegalArgumentException("async stdio record exceeds 65536 UTF-8 bytes");
+            if (bytes > limit) {
+                throw new IllegalArgumentException("async stdio record exceeds " + limit + " UTF-8 bytes");
             }
         }
         return bytes;
     }
 
     /**
-     * Runtime-internal admission primitive, NOT yet wired to guest .write().
+     * Runtime admission for a buffered standard stream under backpressure.
      * A pending future represents a full channel; the scheduler must park
      * the logical producer, not join/get on a carrier. Success means the
      * record was enqueued, not physically delivered. Cancellation may win
@@ -145,7 +157,7 @@ public final class AsyncStdioLogs implements AutoCloseable {
      * resource limit; callers must charge their retained actor state as well.
      */
     OresFuture<Void> admitBuffered(String text) {
-        int bytes = checkedBytes(text);
+        int bytes = bufferedBytes(text);
         synchronized (lock) {
             if (failure != null) return OresFuture.failed(failure);
             if (!accepting) return OresFuture.failed(
@@ -155,7 +167,7 @@ public final class AsyncStdioLogs implements AutoCloseable {
                 return OresFuture.completed(null);
             }
             if (waiting.size() >= MAX_PENDING_ADMISSIONS
-                    || bytes > MAX_PENDING_BYTES - waitingBytes) {
+                    || bytes > MAX_PENDING_BYTES + (standardOutput ? 1 : 0) - waitingBytes) {
                 return OresFuture.failed(new IllegalStateException(
                         "async stdio pending admission quota exhausted"));
             }
@@ -173,7 +185,7 @@ public final class AsyncStdioLogs implements AutoCloseable {
      * The caller must use owned admission when false, never spin or block.
      */
     boolean tryAdmitImmediate(String text) {
-        int bytes = checkedBytes(text);
+        int bytes = bufferedBytes(text);
         synchronized (lock) {
             if (failure != null) throw new IllegalStateException("async stdio writer failed", failure);
             if (!accepting) throw new IllegalStateException("async stdio writer is closed");
@@ -196,6 +208,7 @@ public final class AsyncStdioLogs implements AutoCloseable {
     }
     private final Semaphore wake = new Semaphore(0);
     private final PrintWriter writer;
+    private final boolean standardOutput;
     private Thread drain;
     private long submitted;
     private long completed;
@@ -207,6 +220,17 @@ public final class AsyncStdioLogs implements AutoCloseable {
     private Throwable failure;
 
     public AsyncStdioLogs(PrintWriter writer) {
+        this(writer, false);
+    }
+
+    // Only canonical buffered stdout has the larger application frame budget.
+    // logAsync retains its diagnostic limit even on the same physical queue.
+    static AsyncStdioLogs standardOutput(PrintWriter writer) {
+        return new AsyncStdioLogs(writer, true);
+    }
+
+    private AsyncStdioLogs(PrintWriter writer, boolean standardOutput) {
+        this.standardOutput = standardOutput;
         this.writer = java.util.Objects.requireNonNull(writer, "writer");
         // Lazily start only for contexts that actually emit async logs.
     }

@@ -1,8 +1,11 @@
 // AttoLang alloc/deque: bounded, double-ended integer ring buffer.
 // No sentinel values: all signed int payloads are valid, including zero.
 // reserve() is explicit; push operations never allocate or suspend.
+import module collection from "atto.core/collection";
+
 define module deque as
-  pub define class Deque as
+  pub define class Deque implements collection.Bounded, collection.Clearable,
+      collection.Indexed<int>, collection.Front<int>, collection.Back<int> as
     let mut Array<int> data = new Array<int>();
     let mut int head = 0;
     let mut int count = 0;
@@ -19,6 +22,7 @@ define module deque as
     }
 
     pub size(): int { return self.count; }
+    pub len(): int { return self.count; }
     pub capacity(): int { return self.limit; }
     pub is_empty(): bool { return self.count == 0; }
     pub is_full(): bool { return self.count == self.limit; }
@@ -94,7 +98,7 @@ define module deque as
           next.add(0);
         fi
       }
-      self.data = next;
+      self.data = take! next;
       self.head = 0;
       self.limit = new_capacity;
       return true;

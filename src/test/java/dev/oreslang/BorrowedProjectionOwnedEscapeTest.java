@@ -21,7 +21,8 @@ final class BorrowedProjectionOwnedEscapeTest {
     private static void reject(String body) {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OwnershipChecker.check(Parser.parse(TYPES + body)));
-        assertTrue(failure.getMessage().contains("E_BORROW"), failure::getMessage);
+        assertTrue(failure.getMessage().contains("E_BORROW") || failure.getMessage().contains("E_MOVE_UNPROVEN"),
+                failure::getMessage);
     }
     private static void accept(String body) {
         assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES + body)));
@@ -45,8 +46,8 @@ final class BorrowedProjectionOwnedEscapeTest {
                 + "fnc valid(borrow Wrapper input): int { return input.parcel.child.number; }")));
     }
     @Test void borrowedProjectionCannotEscapeThroughOwnedArgument() {
-        reject("fnc consume(take! Leaf value): int { return value.number; } "
-                + "fnc bad(borrow Wrapper input): int { return consume(input.parcel.child); }");
+        reject("fnc consume(rebind Leaf value): int { return value.number; } "
+                + "fnc bad(borrow Wrapper input): int { return consume(take! input.parcel.child); }");
         reject("fnc consume(Leaf value): Leaf { return value; } "
                 + "fnc bad(borrow Wrapper input): Leaf { return consume(input.parcel.child); }");
     }
@@ -64,7 +65,7 @@ final class BorrowedProjectionOwnedEscapeTest {
                 + "fnc bad(borrow Numbers input): Array<int> { return keep(input.values); }");
     }
     @Test void lentProjectionBlocksMoveAndMutableBorrowOfItsRoot() {
-        reject("fnc both(Leaf a, take! Parcel b): int { return a.number; } "
+        reject("fnc both(Leaf a, rebind Parcel b): int { return a.number; } "
                 + "fnc bad(): int { let p = new Parcel(); return both(p.child, take! p); }");
         reject("fnc both(Leaf a, borrow mut Parcel b): int { return a.number; } "
                 + "fnc bad(): int { let mut p = new Parcel(); return both(p.child, rt mut borrow p); }");

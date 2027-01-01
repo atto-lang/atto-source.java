@@ -32,7 +32,8 @@ final class NestedExceptionRouteGuestTest {
                   val Option<int> absent = None;
                   val int value = absent.expect("nested route panic");
                 """ : """
-                  val Dog dog = animal as Dog;
+                  val Animal other = new Cat();
+                  val Dog dog = other as Dog;
                 """);
         p.append("  stdio.stdout.write(\"unreachable|\"); return;\n}\n");
         for (int i = 1; i <= depth; i++) {

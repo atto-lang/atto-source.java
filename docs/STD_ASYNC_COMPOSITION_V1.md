@@ -1,129 +1,43 @@
 # std.async composition v1 (Java reference runtime)
 
-Status: **Implemented (source), tested** in this backend
-(`StdAsyncCompositionTest`). Cross-backend parity has NOT_EXECUTED status.
-Design references: atto-spec#905, atto-spec#907 (`proposals/std-async-composability-v1.md`),
-atto-platform-conformance#2327/#2328, `FUTURE_TASK_COMPOSITION_V1.md`.
-
-The guest `Future` namespace already had `all`, `race` and `first`. This adds the
-missing settle/any operations and the first **owned, bounded** orchestration
-(caolan/async `mapLimit`/`parallelLimit`, Vert.x `Future.join`, Akka
-`mapAsync(parallelism)`).
-
-## Two kinds of operation
-
-| Kind | Operations | Owns the work? | Cancels inputs? |
-| --- | --- | --- | --- |
-| Observe started Futures | `all`, `race`, `all_settled`, `any` | No | Never |
-| Start lazy work | `first`*, `map_limit`, `parallel_limit` | Yes | Its own children |
-
-\* `first` cancels losing `task { }` handles only.
-
-Passing a started Future where lazy work is required is rejected:
-`Future.parallel_limit([one()], 1)` fails because `one()` is already running.
-
-## Observation
+The operations that combine Futures are library code, written once in Atto and
+shared by every backend: [`stdlib/std/future.atto`](https://github.com/atto-lang/atto-common-source/blob/main/stdlib/std/future.atto)
+in atto-common-source. This repository carries a pinned copy and no second
+implementation. Change the shared file, never a backend.
 
 ```atto
-val outcomes = await Future.all_settled([fetch(a), fetch(b), job]);
-// [Ok(v), Err(Error{message=...}), Err(#cancelled)]
-val fastest_ok = await Future.any([mirror1(), mirror2()]);
+import module future from "atto.std/future";
+
+val outcomes = await future.all_settled([fetch(a), fetch(b)]);
+val fastest = await future.any([mirror1(), mirror2()]);
+val pages = await future.map_limit(urls, 4, fetch);
+val done = await future.parallel_limit([step_a, step_b], 2);
+val stage = future.map_limit(input, 4, work, output);   // channel to channel
 ```
 
-- `all_settled(fs)`: each input becomes the `Result` that `trap await f` would
-  produce, in input order. Use it to observe async failures as values;
-  `trap await` itself is not yet admitted.
-  - `Err(#cancelled)` only when the runtime authenticated the cancellation. A
-    thrown error that happens to be named cancellation stays an ordinary `Err`.
-  - A panic or other failure that `trap` would not convert (authority,
-    timeout, host fault) is never settled. It fails the aggregate immediately.
-  - Empty input gives `[]`.
-- `any(fs)`: first success wins. The aggregate skips ordinary failures and
-  cancellations, but a panic fails it at once. If every input is cancelled, the
-  aggregate is cancelled. Otherwise, when every input fails, it fails with an
-  ordinary, settleable error ("none of N futures succeeded (F failed, C
-  cancelled)"). Empty input is rejected.
+The contract is atto-spec `language/std-async-composition-v1.md`, and the header
+of the shared file says what each operation owns.
 
-## Bounded orchestration
+## What this backend supplies
 
-```atto
-val pages = await Future.map_limit(urls, 4, fetch);        // fetch: susp fnc or fnc
-val done  = await Future.parallel_limit([step_a, step_b], 2); // zero-arg callables
-```
+- `Future.all`, `Future.race`, `Future.first` and `Future.settle`. `settle` reports
+  how one Future ended: `Ok(value)`, `Err(error)` or `Err(#cancelled)`. A panic is
+  never settled.
+- `task`, `task scope`, channels, `defer`, and `Sendable<fnc(...) -> U>` slots.
+- Typed calls to generic functions of an imported module.
 
-- `limit` must be an `int` of at least 1. A larger limit than the input size is
-  allowed.
-- At most `limit` children are active at once, and results keep input order.
-  `void` results are `null` slots.
-- The runtime calls each worker on its own child task's first turn, never on
-  the coordinator or a producer thread.
-- The first failure stops admission. The operation cancels admitted siblings
-  and reports the earliest-index genuine failure.
-- `await` returns only after every admitted child has physically retired: its
-  defers have run and its guards are released. Code after `await` never
-  overlaps leftover work it started.
-- Cancelling the tracked task that called `map_limit`, or the returned Future,
-  cancels the whole operation.
-- The operation is not yet admitted inside actor turns. It fails closed with a
-  diagnostic there.
+Calling `Future.all_settled`, `Future.any`, `Future.map_limit` or
+`Future.parallel_limit` is a compile error that names the module to import.
 
-### Workers compose without virtual function members
+## Moving from the old built-in operations
 
-A worker is any ordinary callable. `::partial`, `::curry` and `::ref` are not
-needed, and this backend does not implement them.
-
-```atto
-Future.map_limit(urls, 4, fetch);                                  // function
-Future.map_limit(urls, 4, ops.fetch);                              // module function
-Future.map_limit(urls, 4, susp |string u| : Page -> fetch(u, key)); // extra context
-Future.map_limit(ids, 4, |int id| -> table.lookup(id));            // method
-Future.parallel_limit([load_a, susp || : int -> load(b)], 2);      // steps
-```
-
-- A suspending worker lambda is lowered to `|x| -> task { ... }`. Its child owns
-  that task, so cancellation and retirement follow the rules above.
-- Write the parameter type of a suspending worker lambda. An untyped one is
-  rejected with `E_TASK_CAPTURE`.
-- Workers may not share a mutable local (`E_MOVED`).
-- The checker verifies arity, item type, result type and both channel element
-  types before guest code runs. `map_limit` and `parallel_limit` yield
-  `Future<List<U>>`.
-- A suspending lambda in any slot that excludes suspension, such as `Stream.map`,
-  `Future.map`, `Option.map`, a list `map` or a local binding, fails with `E_EFFECT`.
-
-Not supported yet: a local alias of a `susp fnc`, a `susp fnc(T) => U` type, and
-a callable parameter on a `susp fnc`. Without the last two, a guest library cannot
-define its own asynchronous combinator.
-
-### Owned suspending callees
-
-A directly invoked suspending worker runs under its owning child. Cancellation
-must reach that callee and finish its cleanup before retirement. The parent
-cancellation and suspending callee fixtures check this path. Stored external
-Futures still need independent ownership proof before cancellation.
-
-## Channel stage
-
-`Future.map_limit(input: Channel<T>, limit, worker, output: Channel<U>): Future<int>`
-is a streaming pipeline stage, like Pekko `mapAsync(parallelism)`:
-
-- It reads `input` lazily and keeps at most `limit` worker children in flight.
-- It writes results to `output` in input order and awaits each write. A slow
-  consumer backpressures the stage, and a full stage stops reading, so the
-  producer is backpressured too: at most `limit` items plus `output`'s capacity
-  are ever taken.
-- When `input` is closed and drained and every child has retired, it closes
-  `output` and resolves with the item count. Stages chain:
-  `a -> map_limit -> b -> map_limit -> c`.
-- The first worker failure, or cancellation, stops reading, cancels in-flight
-  children, waits for them to retire, closes `output`, then fails or cancels.
-  An item already read is dropped (at-most-once).
-- `await Future.map_limit(input, ...)` owns the stage: cancelling the
-  awaiting task retires the stage and closes `output` before `get_done`. A
-  stage stored and awaited later is only cancellation-linked; see the open
-  question on atto-spec#935.
-- To read a stage's output until it ends, use a Stream (below). `readch` and
-  `try readch` still raise on a closed, drained channel.
+- A worker returns its value. Write `susp |string u| : Page -> await fetch(u)` for a
+  function that returns a `Future`.
+- A worker may capture copyable values only. Pass a channel rather than a
+  `SharedMutex`, and pass a declared function or write the lambda in the call.
+- A worker must return a value: return 0 from one that has no result.
+- An empty list literal needs its type: `future.any<int>([])`.
+- Using one channel as both ends is refused when the call runs, not by the compiler.
 
 ## Streams
 
@@ -166,7 +80,7 @@ val total = await Stream.from_ch(ch)
 
 - Adapters are lazy: nothing is read and no callback runs before the first pull.
 - All stages run in one cancellable task per pull, with at most one item in transit.
-- Callbacks must be synchronous. For asynchronous work use the `map_limit` stage.
+- Callbacks must be synchronous. For asynchronous work use a `future.map_limit` stage.
 - A callback failure is sticky until the iterator is closed. `fold` and `collect`
   close the source before they settle, and fail if a callback fails.
 - Derived Streams share the source's single read lease.
@@ -193,16 +107,6 @@ val rows = Stream.zip(Stream.from_ch(ids), Stream.from_ch(names));   // Stream<(
 - When `zip` ends or closes partway through a row, the items already taken for that
   row are dropped.
 - Cancelling the consumer revokes the open pulls. The channels stay open.
-
-## Mapping to the conformance plan (atto-platform-conformance#2328)
-
-| ID | Covered by |
-| --- | --- |
-| A02 all_settled with failure | `allSettledReportsEveryInputInInputOrder` |
-| A03 parallel_limit peak active <= limit | `mapLimitPreservesInputOrderAndNeverExceedsTheLimit` (peak == 2) |
-| A04 map_limit ordered output | same test, out-of-order completion |
-| A05 invalid limit | `mapLimitRejectsANonPositiveLimit` |
-| A08/A18 cancellation and cleanup | `mapLimitFailFast...`, `cancellingTheParentTaskUnwindsEveryAdmittedChild` |
 
 ### Runtime-only qualification
 

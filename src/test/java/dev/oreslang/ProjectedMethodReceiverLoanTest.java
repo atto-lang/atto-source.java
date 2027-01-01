@@ -138,11 +138,21 @@ final class ProjectedMethodReceiverLoanTest {
     @Test void unknownReturnedLoanCannotMoveAnOwnedField() {
         var parsed = Parser.parse(TYPES + """
             fnc identity(borrow Holder holder):borrow Holder { return holder; }
+            fnc consumeItem(rebind Item item):int { return item.value; }
+            fnc bad(borrow Holder holder):int { return consumeItem(take! identity(holder).item); }
+            """);
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(parsed));
+    }
+    @Test void unresolvedProjectedReadRequiresAStableOwner() {
+        var parsed = Parser.parse(TYPES + """
+            fnc identity(borrow Holder holder):borrow Holder { return holder; }
             fnc consumeItem(Item item):int { return item.value; }
             fnc bad(borrow Holder holder):int { return consumeItem(identity(holder).item); }
             """);
         var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("unknown lifetime provenance"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("E_BORROW_AMBIGUOUS"), failure.getMessage());
         assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(parsed));
     }
     @Test void unknownReturnedLoanCannotBeIndexed() {

@@ -51,7 +51,11 @@ final class BorrowReportCache {
     int misses() { return misses; }
 
     String report(byte[] source, String path, String gitSha, Supplier<String> compute) {
-        String key = key(source, path, gitSha);
+        return report(source, path, gitSha, false, compute);
+    }
+
+    String report(byte[] source, String path, String gitSha, boolean strict, Supplier<String> compute) {
+        String key = key(source, path, gitSha, strict);
         Path entry = dir.resolve(key.substring(0, 2)).resolve(key + ".jsonl");
         String cached = read(entry, key);
         if (cached != null) {
@@ -68,12 +72,15 @@ final class BorrowReportCache {
         return report;
     }
 
-    String key(byte[] source, String path, String gitSha) {
+    String key(byte[] source, String path, String gitSha) { return key(source, path, gitSha, false); }
+
+    private String key(byte[] source, String path, String gitSha, boolean strict) {
         MessageDigest digest = sha256();
         field(digest, DOMAIN.getBytes(StandardCharsets.UTF_8));
         field(digest, identity);
         field(digest, gitSha.getBytes(StandardCharsets.UTF_8));
         field(digest, path.getBytes(StandardCharsets.UTF_8));
+        if (strict) field(digest, "strict-atto-standalone".getBytes(StandardCharsets.UTF_8));
         field(digest, source);
         return HexFormat.of().formatHex(digest.digest());
     }

@@ -159,6 +159,41 @@ public final class TaskHandle<T> {
         throw new CancelledAtResume(context.token(), context.taskDomain());
     }
 
+    /**
+     * Which task started this one, and when. A caller uses it to tell a task
+     * that its call started from one that the call only passed on.
+     */
+    private record Start(Object task, long order) { }
+
+    private static final java.util.concurrent.atomic.AtomicLong STARTS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private volatile Start start;
+
+    /** A point in time to compare later starts with. */
+    public static long startMark() {
+        return STARTS.get();
+    }
+
+    /** Called by the task that starts this one. */
+    public void recordStart() {
+        start = new Start(OresScheduler.currentTaskDomain(), STARTS.incrementAndGet());
+    }
+
+    /** The current task, or a call that it has waited for, started this task after {@code mark}. */
+    public boolean startedHereSince(long mark) {
+        Start known = start;
+        return known != null && known.task() != null && known.order() > mark
+                && known.task() == OresScheduler.currentTaskDomain();
+    }
+
+    /** A call has returned this task: what the callee started now counts as started by its caller. */
+    public void handStartToCurrentTask(Object callee) {
+        Start known = start;
+        if (known != null && callee != null && known.task() == callee) {
+            start = new Start(OresScheduler.currentTaskDomain(), known.order());
+        }
+    }
+
     private final TaskCancellation cancellation;
     private final TaskOwnedLeases.Registry ownedLeases = new TaskOwnedLeases.Registry();
     // Only host release tokens can be retired here; no guest defer callback

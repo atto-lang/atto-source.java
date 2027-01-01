@@ -75,9 +75,7 @@ final class CallbackResultTest {
             "return await sleep(1).map(|void x| : int -> 42);",
             "return await sleep(1).flat_map(|void x| : Future<int> -> task { return 42; });",
             "return await pause().map(|void x| : int -> 42);",
-            "const r = await Future.all_settled([sleep(1), sleep(2)]); return r.length + 40;",
             "await Future.all([sleep(1), sleep(2)]); return 42;",
-            "await Future.any([sleep(1), sleep(2)]); return 42;",
             "await Future.race([sleep(1), sleep(2)]); return 42;",
             "const Future<void> f = sleep(1); await f; await sleep(1); return 42;",
     })
@@ -90,5 +88,18 @@ final class CallbackResultTest {
     void sleepAsAStatementWaits(String statement) throws Exception {
         assertEquals(1, run("const int start = process.monotonic_ns(); " + statement
                 + " return process.monotonic_ns() - start >= 40000000 ? 1 : 0;"));
+    }
+
+    @Test
+    void onSuccessWaitsForItsCallbackAndKeepsTheValue() throws Exception {
+        assertEquals(42, run("val Channel<int> seen = Channel.new<int>(1); "
+                + "const int v = await eight().on_success(|int x| -> { writech seen, sum(x); return; }); "
+                + "return v + readch seen - 2;"));
+    }
+
+    @Test
+    void theCamelCaseSpellingIsNotAMember() {
+        assertThrows(PolyglotException.class,
+                () -> run("return await eight().onSuccess(|int x| -> { return; });"));
     }
 }

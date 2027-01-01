@@ -7,11 +7,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
- * {@code --emit-borrow-report <source.atto>... --out <report.jsonl> [--compiler-git-sha SHA] [--cache-dir DIR]}.
+ * {@code --emit-borrow-report <source.atto>... --out <report.jsonl> [--compiler-git-sha SHA] [--cache-dir DIR]
+ * [--strict-atto-standalone]}.
  *
  * <p>{@code --cache-dir} makes re-exports incremental per source file. A file's
- * report depends only on its bytes, its path, the stated git SHA and the
- * compiler itself, so the key is SHA-256 over exactly those, where the compiler
+ * report depends only on its bytes, its path, the stated git SHA, the strict
+ * switch and the compiler itself, so the key is SHA-256 over exactly those, where the compiler
  * is identified by the hash of the class files or jar it was loaded from. An
  * unchanged file is a hit with byte-identical output; any compiler change
  * invalidates every entry. Undecodable entries are misses and are rewritten.
@@ -28,7 +29,9 @@ public final class BorrowReportCli {
     public static int run(String[] args, PrintStream out, PrintStream err) {
         if (args.length == 1 && args[0].equals("--help")) {
             out.println("Usage: BorrowReportCli --emit-borrow-report <source.atto>... --out <report.jsonl>"
-                    + " [--compiler-git-sha SHA] [--cache-dir DIR]");
+                    + " [--compiler-git-sha SHA] [--cache-dir DIR]"
+                    + " [--strict-atto-standalone]");
+            out.println("Each source must be standalone. This command does not link imports.");
             return 0;
         }
         if (args.length < 4 || !args[0].equals("--emit-borrow-report")) {
@@ -37,11 +40,13 @@ public final class BorrowReportCli {
         }
         String output = null;
         String sha = "unknown";
+        boolean strictStandalone = false;
         Path cacheDir = null;
         java.util.List<String> sources = new java.util.ArrayList<>();
         for (int i = 1; i < args.length; i++) {
             if (args[i].equals("--out") && i + 1 < args.length) output = args[++i];
             else if (args[i].equals("--compiler-git-sha") && i + 1 < args.length) sha = args[++i];
+            else if (args[i].equals("--strict-atto-standalone")) strictStandalone = true;
             else if (args[i].equals("--cache-dir") && i + 1 < args.length) cacheDir = Path.of(args[++i]);
             else sources.add(args[i]);
         }
@@ -68,8 +73,13 @@ public final class BorrowReportCli {
                     return 2;
                 }
                 String text = new String(bytes, StandardCharsets.UTF_8);
-                report.append(cache == null ? BorrowReportV1.report(text, source, gitSha)
-                        : cache.report(bytes, source, gitSha, () -> BorrowReportV1.report(text, source, gitSha)));
+                boolean strict = strictStandalone;
+                report.append(cache == null ? BorrowReportV1.report(text, source, gitSha, strict)
+                        : cache.report(bytes, source, gitSha, strict,
+                                () -> BorrowReportV1.report(text, source, gitSha, strict)));
+            } catch (BorrowReportV1.UnlinkedSource e) {
+                err.println(source + ": " + e.getMessage());
+                return 2;
             } catch (IOException e) {
                 err.println("Cannot read " + source + ": " + e.getMessage());
                 return 2;

@@ -1,14 +1,24 @@
 // Strict JSON objects whose keys and values are strings. This typed subset
 // preserves decoded Unicode scalars and rejects duplicates, extra grammar,
 // invalid escapes and unpaired surrogates before exposing any field.
+//
+// Fixed limits:
+//   document       65536 UTF-8 bytes, including whitespace
+//   fields         128
+//   decoded key    256 Unicode scalars, so at most 1024 UTF-8 bytes
+// Only a quoted-string encoder is provided, not an object encoder.
+//
+// This unit has no imports: Cranelift links a compiler-owned nominal module
+// without resolving imports inside it. utf8_width therefore repeats
+// core/unicode utf8_scalar_width; tests/json-text-object.test.mjs compares them.
 define pub module json_text_object as
-  pub define class Entry as
+  pub define class TextField as
     pub val String key;
     pub val String value;
   end
 
   pub define class TextObject as
-    val Array<Entry> entries;
+    val Array<TextField> entries;
 
     pub size() -> int { return self.entries.size; }
 
@@ -116,7 +126,7 @@ define pub module json_text_object as
       self.skip_space();
       if self.advance() != 123 do return Err("expected JSON object"); fi
       self.skip_space();
-      val mut Array<Entry> entries = new Array<Entry>();
+      val mut Array<TextField> entries = new Array<TextField>();
       if self.peek() == 125 do
         self.advance();
       else
@@ -126,6 +136,7 @@ define pub module json_text_object as
           val key_result = self.read_string();
           if key_result.is_err() do return Err("invalid JSON object key"); fi
           val String key = key_result.unwrap();
+          // String.length counts Unicode scalars.
           if key.length > 256 do return Err("oversized JSON key"); fi
           for (const existing of entries) {
             if existing.key eq key do return Err("duplicate JSON key"); fi
@@ -135,7 +146,7 @@ define pub module json_text_object as
           self.skip_space();
           val value_result = self.read_string();
           if value_result.is_err() do return Err("invalid JSON field value"); fi
-          entries.add(new Entry(key, value_result.unwrap()));
+          entries.add(new TextField(key, value_result.unwrap()));
           self.skip_space();
           val int next = self.advance();
           if next == 125 do break; fi
@@ -149,6 +160,9 @@ define pub module json_text_object as
   end
 
   pub fnc decode(String text) -> Result<TextObject, String> {
+    // A string never has more scalars than UTF-8 bytes. Reject by length first,
+    // so that oversized input is not copied into a scalar array.
+    if text.length > 65536 do return Err("invalid or oversized JSON object"); fi
     val points = text.codepoints();
     let int bytes = 0;
     for (const scalar of points) {
@@ -167,7 +181,7 @@ define pub module json_text_object as
 
   // Append one RFC 8259 string value to a scalar buffer. The caller owns
   // the buffer and the aggregate-output budget. No machine-specific encoding.
-  pub fnc append_quoted(borrow! mut Array<int> output, String text) -> void {
+  pub fnc append_quoted(mut Array<int> output, String text) -> void {
     output.add(34);
     val points = text.codepoints();
     for (const scalar of points) {
@@ -180,7 +194,7 @@ define pub module json_text_object as
         output.add(48);
         output.add(48);
         output.add(hex_char(Integer.div_trunc(scalar, 16)));
-        output.add(hex_char(scalar - Integer.div_trunc(scalar, 16) * 16));
+        output.add(hex_char(Integer.rem(scalar, 16)));
       else
         output.add(scalar);
       fi

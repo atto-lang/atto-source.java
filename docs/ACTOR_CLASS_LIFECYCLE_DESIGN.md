@@ -1,6 +1,6 @@
 # Actor class lifecycle and parent-facing output streams (design + implementation status)
 
-**Status (2026-10-07): actor declarations, source `spawn Actor()` execution, `ActorRef<Actor>`, actor-local `on_start()`, typed mailbox dispatch, bounded parent-facing outputs, `self.send`, `self.end`/`self.endWithCleanup`, ready/done lifecycle barriers, actor-only lexical dependency boundaries, and same-OresVM immutable shared-code images are implemented and regression-tested. Stream merge/`for await` integration remains a separate acceptance gate.**
+**Status (2026-10-07): actor declarations, source `spawn Actor()` execution, `ActorRef<Actor>`, actor-local `on_start()`, typed mailbox dispatch, bounded parent-facing outputs, `self.send`, `self.end`/`self.end_with_cleanup`, ready/done lifecycle barriers, actor-only lexical dependency boundaries, and same-OresVM immutable shared-code images are implemented and regression-tested. Stream merge/`for await` integration remains a separate acceptance gate.**
 
 The existing `ActorRuntime` already has `ActorRef.send/stop/cancel/forceCancel`,
 bounded channel-backed mailboxes, actor identity, child supervision, and
@@ -77,7 +77,7 @@ of output strings.
 | `w.kill()` | `bool` | Force-isolated cancellation only if revoker is configured; never thread interruption masquerading as isolation |
 | `self.send(value)` | `Future<void>` or nonblocking admission acknowledgement | **Outbound** from actor to its output stream; NOT recursive delivery to own inbox |
 | `self.end()` | `void` | Non-blocking graceful stop request; seals/drains the inbox immediately so no later `receive()` starts; current turn may finish, then finalization closes outputs after admitted values drain |
-| `self.endWithCleanup(|| -> { ... })` | `void` | Same immediate inbox fence as `self.end()`, plus one synchronous zero-arg final cleanup action after the current turn unwinds and before outputs close / `done` settles |
+| `self.end_with_cleanup(|| -> { ... })` | `void` | Same immediate inbox fence as `self.end()`, plus one synchronous zero-arg final cleanup action after the current turn unwinds and before outputs close / `done` settles |
 | `receive(ActorMail<T>)` | `void` | Lifecycle handler invoked once per incoming envelope, serialized and actor-local |
 | `rt cooperate` | `void` scheduling effect | Suspension/safepoint; no implicit publication or message delivery |
 
@@ -90,15 +90,15 @@ same typed effect) once executable checked-effect propagation is enabled.
 Parser retention of that type does not by itself claim executable throw
 lowering.
 
-`self.send(value)`, `self.end()`, and `self.endWithCleanup(...)` are **non-overridable runtime actor operations**. Actor classes may not declare instance methods named `send`, `end`, or `endWithCleanup`, and source code does not use `super.send(...)` to reach transport.
+`self.send(value)`, `self.end()`, and `self.end_with_cleanup(...)` are **non-overridable runtime actor operations**. Actor classes may not declare instance methods named `send`, `end`, or `end_with_cleanup`, and source code does not use `super.send(...)` to reach transport.
 This keeps quota checks, serialization, termination fences, and output-stream
 ordering outside user-overridable dispatch.
 
 `self.end()` is intentionally **not overloaded**. Cleanup uses the separate
-`self.endWithCleanup(...)` name:
+`self.end_with_cleanup(...)` name:
 
 ```ores
-self.endWithCleanup(|| -> {
+self.end_with_cleanup(|| -> {
   // final synchronous actor-local cleanup
 });
 ```
@@ -106,7 +106,7 @@ self.endWithCleanup(|| -> {
 The end request itself does not block. As soon as either end API is called, the
 actor mailbox is sealed and queued-but-not-started mail is discarded; no later
 `receive()` invocation may begin. Code already executing in the current
-`receive()` may continue until that turn returns. For `endWithCleanup`, the
+`receive()` may continue until that turn returns. For `end_with_cleanup`, the
 cleanup then runs exactly once as the final guest action while actor-local state
 is still available. Cleanup cannot be async/suspending; if it throws, `done`
 rejects with the cleanup failure.
@@ -154,7 +154,10 @@ signatures, methods, lifecycle hooks, and lambdas may resolve only:
 - parameters and locals introduced inside the actor.
 
 An actor cannot reach a sibling file-level helper, module, class, actor, interface,
-or type alias merely because it appears in the same source file. Move reusable
+or type alias merely because it appears in the same source file. An enum is the one
+exception: a trusted actor may use an enum of its file whose payloads are only int,
+bool, String, other such enums, or records of these (atto-spec S-73), because such a
+type gives it no function, state or authority. Move other reusable
 actor dependencies to an importable source unit and import them explicitly.
 Same-file import escape hatches such as @self, ., or normalized aliases that
 resolve back to the current physical file are rejected.
@@ -175,7 +178,7 @@ private or untrusted actor authority that its execution policy forbids.
    Constructors and constructor-style spawn arguments remain rejected.
 3. **Implemented lifecycle/transport:** `ready`/`done`, typed mailbox
    `ActorMail<T>`, `ActorRef.send`, bounded read-only `outputs`,
-   `self.send`, `self.end`, and synchronous `self.endWithCleanup`.
+   `self.send`, `self.end`, and synchronous `self.end_with_cleanup`.
    Mail/output graphs are copied/frozen under actor-boundary rules and live
    domain-local capabilities remain rejected.
 4. **Implemented state/code separation:** linked source units publish immutable
@@ -225,7 +228,7 @@ reference actor-local runtime state, but must not become a writable state bag
 shared by isolated actors.
 
 Source-level `spawn Worker()`, actor startup, mailbox receive, bounded worker
-output, `self.send`, `self.end`, `self.endWithCleanup`, and `ready`/`done`
+output, `self.send`, `self.end`, `self.end_with_cleanup`, and `ready`/`done`
 are evaluator-lowered into `ActorRuntime` and covered by executable regression
 tests. Do not extend that claim to generalized stream merge/`for await` or
 cross-process/native machine-code sharing.

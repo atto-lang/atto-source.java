@@ -51,7 +51,8 @@ final class AwaitNeedsSuspTest {
             "pub susp fnc main(): int { return await answer(); }",
             "pub susp fnc main(): int { return answer() |> std.await; }",
             "pub susp fnc main(): int { val t = answer(); return await select { when await t: int v -> v; }; }",
-            "pub fnc main(): int { val t = task { return await 42; }; return 0; }",
+            // A plain function may start a task only when it returns it (E_EFFECT otherwise).
+            "fnc start(): Future<int> { return task { return await 42; }; }\npub fnc main(): int { return 0; }",
             "define class Box as\n  static susp fnc get(): int { return await 42; }\nend\npub fnc main(): int { return 42; }",
             "define actor Worker as\n  susp receive(ActorMail<int> mail): void { val n = await 42; return; }\nend\n"
                     + "pub fnc main(): int { return 42; }",

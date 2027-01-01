@@ -32,6 +32,9 @@ public enum OwnershipDiagnosticCode {
     E_ACTOR_LOAN_ESCAPE(true),
     /** A Task/continuation capture lacks Copy/Send/lifetime proof. */
     E_TASK_CAPTURE(true),
+    E_TASK_RESULT_CONSUMED(false),
+    E_TASK_CONTROL_TARGET(false),
+    E_CONST(false),
     /** Copy of a move-only value without a checked copy contract. */
     E_COPY_SHALLOW_ALIAS(true),
     /** Deep copy requires an independently provable copied value or graph. */
@@ -43,6 +46,10 @@ public enum OwnershipDiagnosticCode {
     E_SHARED_MUTATION(false),
     /** A caller must explicitly loan an owned place to a writable parameter. */
     E_BORROW_MUT_REQUIRED(false),
+    /** A callable keeps its parameter, so the caller must give the value up with `take!`. */
+    E_OWNERSHIP(false),
+    /** No checked owner for a projected call argument. */
+    E_BORROW_AMBIGUOUS(false),
 
     // ---- Java-local (not canonical ownership families) --------------------
     /** MutexGuard linearity: must be bound once, released, never discarded or formatted. */

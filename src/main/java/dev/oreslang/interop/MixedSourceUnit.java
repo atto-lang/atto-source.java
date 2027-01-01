@@ -600,7 +600,7 @@ public final class MixedSourceUnit {
             }
             if (c == quote) return i;
         }
-        throw new IllegalArgumentException("unterminated quoted literal in mixed source");
+        throw new IllegalArgumentException("E_SYNTAX: unterminated quoted literal in mixed source");
     }
 
     private static String maskBlocks(String source, List<Island> islands) {

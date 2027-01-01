@@ -100,7 +100,7 @@ concurrent API is an escape point. The ownership checker should verify
 exclusive/reentrant access and required **active registration leases**
 across that escape point, as well as release, cancellation, and hot-reload
 paths. Capture of a unique mutable emitter across a concurrent callback must
-respect actor ownership and `rt share` rules. This typestate/barrier check
+respect actor ownership and `share!` rules. This typestate/barrier check
 is a **future compiler feature**, not implemented by the current lexical pass.
 
 Canonical cross-backend design:

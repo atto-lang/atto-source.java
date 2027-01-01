@@ -3,7 +3,6 @@
 // an authenticated control-block identity and increment a nonzero strong count
 // atomically, with generation/domain checks before publishing the strong owner.
 // No GC weak references or unchecked host-pointer fallback is authorized.
-use namespace atto_alloc_weak;
 
 define pub class WeakKey as
   pub val int domain;
@@ -29,7 +28,7 @@ end
 
 // Admission check only; not an upgrade and does not create a strong owner.
 // Runtime must synchronize identity validation with its increment-if-nonzero.
-pub fnc may_upgrade(borrow! WeakKey key, int actual_domain,
+pub fnc may_upgrade(WeakKey key, int actual_domain,
                     int actual_slot, int actual_generation,
                     int strong, bool drop_pending): bool {
   return key.matches_key(actual_domain, actual_slot, actual_generation) &&

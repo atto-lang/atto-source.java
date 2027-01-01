@@ -1,0 +1,13 @@
+define class Tag as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+define class Parcel as
+  pub let int value = 42;
+  pub let Tag tag = new Tag();
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc read(Parcel p): int { return p.value; }
+pub fnc main(): int {
+  let mut a = new Parcel(); let mut b = new Parcel(); let f = || -> { return a.value; }; return f();
+}

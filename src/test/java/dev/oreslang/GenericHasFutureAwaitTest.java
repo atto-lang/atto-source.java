@@ -458,7 +458,7 @@ final class GenericHasFutureAwaitTest {
                 define class Diamond implements Left<int>, Right<int> as
                     pub get_future(): Future<int> { return ready(); }
                 end
-                susp fnc read(Diamond value): int { return await value; }
+                susp fnc read(rebind Diamond value): int { return await value; }
                 """));
     }
 

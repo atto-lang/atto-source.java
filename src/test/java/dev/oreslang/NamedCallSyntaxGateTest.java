@@ -2,14 +2,34 @@ package dev.oreslang;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.types.DirectNamedCallV1;
 import dev.oreslang.types.TypeChecker;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class NamedCallSyntaxGateTest {
+    @Test
+    void detectsOnlyTopLevelLabelsIncludingTrailingPunsAfterRewrites() {
+        var callee = new Ast.NameExpr("f");
+        var value = new Ast.NameExpr("x");
+        var pun = new Ast.NamedArgExpr("x", value, true);
+        var inner = new Ast.CallExpr(callee, List.of(new Ast.NamedArgExpr("label", value)));
+        var outer = new Ast.CallExpr(callee, List.of(value, inner));
+
+        assertFalse(DirectNamedCallV1.hasNamed(new Ast.CallExpr(callee, List.of())));
+        assertTrue(DirectNamedCallV1.hasNamed(inner));
+        assertFalse(DirectNamedCallV1.hasNamed(outer));
+        assertTrue(DirectNamedCallV1.hasNamed(
+                outer.rewrite(callee, List.of(), false, List.of(value, inner, pun))));
+        assertFalse(DirectNamedCallV1.hasNamed(
+                inner.rewrite(callee, List.of(), false, List.of(value))));
+    }
+
     @Test
     void parserPreservesNamedValuesInTheirLexicalOrder() {
         Ast.Program program = Parser.parse("""
@@ -128,12 +148,13 @@ final class NamedCallSyntaxGateTest {
     }
 
     @Test
-    void parsedNamedCallsRemainFailClosedUntilTypeOwnershipAndRuntimeConsumePlan() {
+    void namedCallsToUnsupportedCalleesFailClosed() {
+        // Type, ownership and run time now all use the plan, so a plain function
+        // is accepted (NamedArgumentGuestTest), as is a module function
+        // (NamedMemberArgumentGuestTest). A function value has no parameter names.
         Ast.Program program = Parser.parse("""
-                fnc combine(int left, int right): int {
-                    return left + right;
-                }
                 pub fnc main(): int {
+                    val combine = |int left, int right| -> left + right;
                     return combine(right: 2, left: 1);
                 }
                 """);

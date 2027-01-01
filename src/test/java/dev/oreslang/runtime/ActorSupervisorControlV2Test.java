@@ -84,6 +84,14 @@ final class ActorSupervisorControlV2Test {
             assertEquals(1, before.pending());
             assertEquals(1, before.published());
 
+            // done() completes before the failed actor gives its slot back. With
+            // one slot, a spawn before that hits the actor limit, not CONTROL.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.freeActorSlots() == 0 && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertEquals(1, runtime.freeActorSlots(), "the failed actor must give its slot back");
+
             assertThrows(java.util.concurrent.RejectedExecutionException.class,
                     () -> runtime.spawnShared(
                             () -> (String message, ActorRuntime.ActorContext<String> context) -> { }),
@@ -165,6 +173,8 @@ final class ActorSupervisorControlV2Test {
             });
             failed.send("fail");
             assertThrows(ExecutionException.class, () -> failed.done().get(5, TimeUnit.SECONDS));
+            // done() settles just before the actor gives its slot back.
+            assertTrue(failed.awaitTermination(5, TimeUnit.SECONDS));
             var first = runtime.pollRootSupervisionControlStrict().orElseThrow();
             var attempt = first.beginEffect(ActorRuntime.RootControlEffectKind.STOP);
             first.close();

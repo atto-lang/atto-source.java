@@ -37,7 +37,7 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
  *
  * <p>It joins three existing parts and adds no upgrade mechanism of its own:
  * {@link AttoCohortRoutingV1} decides which image a key runs,
- * {@link ActorUpgrade#sourceCheckpoint} moves a live actor to that image, and
+ * {@link ActorUpgrade#source_checkpoint} moves a live actor to that image, and
  * {@link AttoCodeImageLedgerV1} keeps an image until nothing runs it.</p>
  *
  * <p><b>Routed versus installed.</b> {@link #setTraffic} publishes a routing
@@ -106,10 +106,16 @@ public final class AttoActorCohortV1 {
      * @param healthy     asked about members that have finished a turn on the candidate; false, or an
      *                    exception, is a failure. Runs on the caller of tickCanary or send, without
      *                    locks. Null to judge by crashes and refused upgrades only.
+     * @param held        after each step, wait for {@link #continueCanary}. The wait counts as part of the step
      */
     public record CanaryPolicy(List<Integer> stepsBps, long minSamples, long maxTicks, long maxFailures,
-                               Predicate<Member> healthy) {
+                               Predicate<Member> healthy, boolean held) {
         public CanaryPolicy { stepsBps = List.copyOf(stepsBps); }
+
+        public CanaryPolicy(List<Integer> stepsBps, long minSamples, long maxTicks, long maxFailures,
+                            Predicate<Member> healthy) {
+            this(stepsBps, minSamples, maxTicks, maxFailures, healthy, false);
+        }
 
         boolean valid() {
             if (stepsBps.isEmpty() || stepsBps.size() > MAX_CANARY_STEPS || minSamples < 1 || maxTicks < 1
@@ -139,9 +145,10 @@ public final class AttoActorCohortV1 {
      * @param samples     turns the candidate finished in this step, as of the latest tick
      * @param failures    candidate failures over the whole rollout
      * @param fenced      new messages through {@link #send} are refused for candidate members
+     * @param waiting     held, and its step has passed, as of the latest tick
      */
     public record CanaryReport(int status, CanaryPhase phase, int step, long candidateBps, int onCandidate,
-                               long samples, long failures, boolean fenced, long routingEpoch) { }
+                               long samples, long failures, boolean fenced, boolean waiting, long routingEpoch) { }
 
     public static final int MAX_CANARY_STEPS = 16;
 
@@ -217,6 +224,8 @@ public final class AttoActorCohortV1 {
         long failures;
         boolean fenced;
         boolean ticking;
+        /** Held: the step has passed; the operator lets it go on. */
+        boolean waiting, released;
 
         Canary(CanaryPolicy policy, long image, long now) {
             this.policy = policy;
@@ -242,10 +251,10 @@ public final class AttoActorCohortV1 {
             return first < 0 ? 0 : Math.max(0, lastProcessedSequence - first + 1);
         }
 
-        @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
-                String type, ActorRuntime.ActorContext<Object> context, Map<String, Long> startup) throws Exception {
+        @Override ActorRuntime.ActorOwnedGuestState begin(
+                String type, ActorRuntime.ActorContext<Object> context, Start start) throws Exception {
             adopted = true; // a failing start is this image's failure
-            return super.initializeActor(type, context, startup);
+            return super.begin(type, context, start);
         }
 
         @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
@@ -439,6 +448,7 @@ public final class AttoActorCohortV1 {
             return INCOMPATIBLE; // e.g. the unit no longer declares this actor type
         }
         if (from.incompatibilityWith(to) != null) return INCOMPATIBLE;
+        actors.expectSourceVersions(); // a new member may start on a version its senders do not have
         // An image still leased from an earlier rollout keeps its one ledger.
         Image image = images.values().stream()
                 .filter(known -> known.executor == executor).findFirst().orElseGet(() -> register(executor));
@@ -529,7 +539,7 @@ public final class AttoActorCohortV1 {
         }
         // Off the monitor: the runtime takes the actor's own lifecycle lock.
         try {
-            slot.ref.upgrade(ActorUpgrade.sourceCheckpoint(code).drainDeadline(drainDeadline))
+            slot.ref.upgrade(ActorUpgrade.source_checkpoint(code).drain_deadline(drainDeadline))
                     .whenCompleteRuntime((result, failure) -> settled(slot, target,
                             failure != null ? null : result.outcome(),
                             failure != null ? failure.toString() : result.outcome() + " " + result.failureType()));
@@ -621,15 +631,19 @@ public final class AttoActorCohortV1 {
     /** Holds the monitor. */
     private CanaryReport report(int status) {
         if (canary == null)
-            return new CanaryReport(status, CanaryPhase.IDLE, 0, routing.trafficBps(), 0, 0, 0, false,
+            return new CanaryReport(status, CanaryPhase.IDLE, 0, routing.trafficBps(), 0, 0, 0, false, false,
                     routing.routingEpoch());
         int on = 0;
         for (Slot slot : members.values())
             if (slot != null && routing.candidate() == canary.image
                     && routing.memberImage(slot.bucket) == canary.image) on++;
         return new CanaryReport(status, canary.phase, canary.step, routing.trafficBps(), on, canary.samples,
-                canary.failures, canary.fenced, routing.routingEpoch());
+                canary.failures, canary.fenced, canary.phase == CanaryPhase.RUNNING && canary.waiting,
+                routing.routingEpoch());
     }
+
+    /** The latest automatic rollout of the current candidate, without a decision. */
+    public synchronized CanaryReport canaryReport() { return report(OK); }
 
     /**
      * Roll the staged candidate out automatically, beginning with the first
@@ -753,8 +767,14 @@ public final class AttoActorCohortV1 {
         // A schema change is final once promoted, so every live member must have migrated first.
         long samples = routing.candidateMigrates() && unadopted ? 0 : canary.samples;
         CanaryPolicy policy = canary.policy;
-        switch (AttoCanaryControlV1.decide(routed, canary.failures, policy.maxFailures(), samples,
-                policy.minSamples(), now - canary.stepStart, policy.maxTicks())) {
+        long elapsed = now - canary.stepStart;
+        int action = AttoCanaryControlV1.decide(routed, canary.failures, policy.maxFailures(), samples,
+                policy.minSamples(), elapsed, policy.maxTicks());
+        if (policy.held()) {
+            canary.waiting = action == AttoCanaryControlV1.ADVANCE;
+            action = AttoCanaryControlV1.heldDecide(action, canary.released, elapsed, policy.maxTicks());
+        }
+        switch (action) {
             case AttoCanaryControlV1.HOLD: return OK;
             case AttoCanaryControlV1.ADVANCE: break;
             default: return rollBack();
@@ -771,6 +791,7 @@ public final class AttoActorCohortV1 {
             canary.step++;
             canary.stepStart = now;
             canary.samples = 0;
+            canary.waiting = canary.released = false;
         }
         return status;
     }
@@ -806,6 +827,18 @@ public final class AttoActorCohortV1 {
         int status = abortLocked(routing.routingEpoch());
         if (status == OK) canary.phase = CanaryPhase.ROLLED_BACK;
         return status;
+    }
+
+    /**
+     * Let a held rollout go on once its step has passed. The next tick acts on
+     * it. BUSY if the step has not passed yet, NO_CANDIDATE if no rollout runs.
+     */
+    public synchronized int continueCanary(long expectedEpoch) {
+        if (!canaryOwnsRouting()) return NO_CANDIDATE;
+        if (expectedEpoch != routing.routingEpoch()) return STALE_EPOCH;
+        if (canary.phase != CanaryPhase.RUNNING || !canary.waiting) return BUSY;
+        canary.released = true;
+        return OK;
     }
 
     /** Roll back now. NO_CANDIDATE if no rollout is running. Keep ticking until the phase is ROLLED_BACK. */
@@ -915,7 +948,8 @@ public final class AttoActorCohortV1 {
      * Send to the key's actor if its image may take new work. NO_ELIGIBLE_ROUTE
      * when the actor is gone, or is on a candidate that is fenced or has failed
      * in this actor; the message is then not sent anywhere. BUSY when the
-     * mailbox is full. A message accepted before a fence is not recalled.
+     * mailbox is full, INCOMPATIBLE when the version it runs or is moving to
+     * does not read this message. A message accepted before a fence is not recalled.
      */
     public int send(long key, Object message) {
         Slot slot;
@@ -937,6 +971,8 @@ public final class AttoActorCohortV1 {
             return OK;
         } catch (ActorRuntime.ActorMailboxFullException full) {
             return BUSY;
+        } catch (ActorRuntime.ActorMessageClosedException closed) {
+            return INCOMPATIBLE;
         } catch (ActorRuntime.ActorTerminatedException gone) {
             return NO_ELIGIBLE_ROUTE;
         }
@@ -958,6 +994,19 @@ public final class AttoActorCohortV1 {
     public synchronized long leases(long imageId) {
         Image image = images.get(imageId);
         return image == null ? 0 : image.ledger.leaseCount();
+    }
+
+    /** The id of an image that this cohort knows, or 0. */
+    synchronized long imageOf(ActorRuntime.ActorCodeExecutor code) {
+        for (Image image : images.values()) if (image.executor == code) return image.id;
+        return 0;
+    }
+
+    /** All members. */
+    public synchronized List<Member> members() {
+        List<Member> all = new ArrayList<>();
+        for (Slot slot : members.values()) if (slot != null) all.add(view(slot));
+        return all;
     }
 
     public synchronized Member member(long key) {

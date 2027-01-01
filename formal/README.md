@@ -47,7 +47,7 @@ The checked invariants are:
 7. **Exactly-one select commit.** One select consumes at most one ready case and records the same case as its winner.
 8. **Atomic loser detachment.** Once a case wins, every losing select registration is detached.
 9. **Cancellation is non-consuming.** Cancelling an uncommitted select detaches every registration without consuming any case.
-10. **Ownership provenance is explicit.** `rt take`, `rt borrow`, and `rt share` preserve allocation domain; storage-bearing `rt copy` creates fresh same-domain storage; primitive copy is allocation-elided.
+10. **Ownership provenance is explicit.** `rt take`, `rt borrow`, and `share!` preserve allocation domain; storage-bearing `rt copy` creates fresh same-domain storage; primitive copy is allocation-elided.
 11. **Proxy is promotion, not copying.** A shared-actor class proxy consumes the raw unique owner and promotes one authoritative target into the proxy domain; PRIVATE/UNTRUSTED/root contexts cannot acquire that authority.
 12. **GC cleanup succeeds at most once.** Failed cleanup stays retryable while the registry is open, including after a queue notification was consumed; actor-domain retirement remains reclaimable even with a reachable stale owner.
 13. **Context-close cleanup is best effort.** The formal contract explicitly does not mislabel a failed final host cleanup hook as success.

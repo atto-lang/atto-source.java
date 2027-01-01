@@ -2,6 +2,7 @@ package dev.atto.tenancy;
 
 import java.lang.ref.Cleaner;
 import java.lang.ref.Reference;
+import java.util.concurrent.CompletableFuture;
 
 /** An actor of one tenant. */
 public final class TenantActor implements AutoCloseable {
@@ -26,6 +27,10 @@ public final class TenantActor implements AutoCloseable {
         cleanable = TenantVmHost.CLEANER.register(this, handle::release);
     }
 
+    TenantVmCore.Handle handle() {
+        return handle;
+    }
+
     public TenantVm tenant() {
         return tenant;
     }
@@ -38,6 +43,15 @@ public final class TenantActor implements AutoCloseable {
         } finally {
             Reference.reachabilityFence(this);
         }
+    }
+
+    /**
+     * Runs one turn without holding a thread. The input is copied before this returns. The future always completes with a
+     * turn, also if the tenant ends, and a refused turn completes at once. Cancelling the future does not stop the turn.
+     * The turn keeps its tenant from being collected, but closing the tenant still ends it.
+     */
+    public CompletableFuture<Turn> callAsync(byte[] input) {
+        return core.callAsync(this, handle, input);
     }
 
     /** Lets the mail that is already queued run, then ends the actor. Does not wait. */

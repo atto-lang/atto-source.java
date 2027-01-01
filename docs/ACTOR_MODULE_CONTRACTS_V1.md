@@ -338,9 +338,8 @@ borrowed and closed-structural `ActorMail<T>` payload shapes at the static
 hook layer; full sendability checks remain required in executable lowering.
 New negative `.atto` fixtures cover each case.
 
-A targeted source-local exact-head workflow,
-`.github/workflows/atto-actor-receiver-binder-exact-head.yml`, requests
-real JUnit suites and verifies nonempty Surefire reports. A `runner_id=0`
+`.github/workflows/fast-ci.yml` runs these JUnit suites as part of the full
+test suite. A `runner_id=0`
 or zero-step failure is an admission failure, **not** a Java test outcome.
 
 Cross-organization testing must not sidestep source protection or approved

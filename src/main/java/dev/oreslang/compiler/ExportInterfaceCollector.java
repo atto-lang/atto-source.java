@@ -52,7 +52,9 @@ public final class ExportInterfaceCollector {
                     field(sig, fn.actorKind().name());
                     flags(sig, fn.async(), fn.suspends(), fn.generator(), fn.structural(),
                             fn.nonLexical(), fn.trapped());
-                    strings(sig, fn.genericParameters());
+                    // A bound is part of the contract: adding one can refuse a caller.
+                    strings(sig, fn.genericSpecs().stream().map(spec -> spec.bound() == null
+                            ? spec.name() : spec.name() + ":" + spec.bound()).toList());
                     params(sig, fn.parameters());
                     requiredType(sig, fn.returnType());
                     annotations(sig, fn.annotations());

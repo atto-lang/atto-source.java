@@ -352,7 +352,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
 
     /** Spawns; does not run guest code on this thread. */
     private Activation start(Activation activation) {
-        activation.ref = activation.node.actors().spawnCodeActor(
+        activation.ref = activation.node.actors().spawnKeyedCodeActor(
                 kind, policy, activation.node.executor(), actorType);
         outputs.execute(() -> pump(activation));
         return activation;
@@ -479,10 +479,9 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
         CompletableFuture<Void> done = new CompletableFuture<>();
         try {
             handoff.source.ref.upgrade(ActorUpgrade
-                            .sourceCheckpoint(new HandedOffExecutor(handoff))
-                            .drainDeadline(drainDeadline)
-                            .admitsQueued(mail -> false)
-                            .onRejected(mail -> handoff.unread.add(mail.value())))
+                            .source_checkpoint(new HandedOffExecutor(handoff))
+                            .drain_deadline(drainDeadline)
+                            .handOffQueued(mail -> handoff.unread.add(mail.value())))
                     .whenCompleteRuntime((result, failure) -> control(() -> {
                         if (failure == null && result.outcome() == ActorUpgrade.Outcome.COMMITTED) {
                             handoff.refusal = null;
@@ -559,7 +558,7 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
             Activation activation = new Activation(s, h.source.key, node, epoch);
             activation.restored = new RestoredExecutor(node.executor(), h.checkpoint);
             try {
-                activation.ref = node.actors().spawnCodeActor(kind, policy, activation.restored, actorType);
+                activation.ref = node.actors().spawnKeyedCodeActor(kind, policy, activation.restored, actorType);
             } catch (RuntimeException refused) {
                 ready.add(CompletableFuture.failedFuture(refused));
                 continue;
@@ -678,8 +677,8 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
             this.checkpoint = checkpoint.clone();
         }
 
-        @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
-                String type, ActorRuntime.ActorContext<Object> context, Map<String, Long> startup) throws Exception {
+        @Override ActorRuntime.ActorOwnedGuestState begin(
+                String type, ActorRuntime.ActorContext<Object> context, Start start) throws Exception {
             byte[] once = checkpoint;
             checkpoint = null;
             return delegate.restoreActorState(type, Objects.requireNonNull(once, "checkpoint already used"), context);
@@ -709,6 +708,9 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
 
         @Override public ActorRuntime.ActorOwnedGuestState restoreActorState(
                 String type, byte[] snapshot, ActorRuntime.ActorContext<Object> context) throws Exception {
+            // The target could not read them, and the source must not stop for nothing.
+            if (context.upgradeReferences().map(references -> !references.isEmpty()).orElse(false))
+                throw new IllegalArgumentException("an actor that holds an ActorRef cannot move to another shard owner");
             var state = super.restoreActorState(type, snapshot.clone(), context);
             Moved moved;
             try {
@@ -719,8 +721,8 @@ public final class AttoKeyedActorShardsV1 implements AutoCloseable {
             handoff.checkpoint = snapshot;
             return moved;
         }
-        @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
-                String type, ActorRuntime.ActorContext<Object> context, Map<String, Long> startup) {
+        @Override ActorRuntime.ActorOwnedGuestState begin(
+                String type, ActorRuntime.ActorContext<Object> context, Start start) {
             throw new IllegalStateException("a handed-off actor is never started");
         }
         @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,

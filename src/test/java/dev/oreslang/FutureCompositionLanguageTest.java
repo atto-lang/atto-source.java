@@ -33,7 +33,7 @@ final class FutureCompositionLanguageTest {
                     return twice(value);
                   });
 
-                  val Future<int> observed_future = composed.onSuccess(|int value| -> {
+                  val Future<int> observed_future = composed.on_success(|int value| -> {
                     stdio.stdout.write("seen:");
                     stdio.stdout.write(value);
                     stdio.stdout.write(":");
@@ -44,7 +44,7 @@ final class FutureCompositionLanguageTest {
                   stdio.stdout.write(answer);
                   stdio.stdout.write(":");
 
-                  val Future<int> flat = base().flatMap(|int value| -> {
+                  val Future<int> flat = base().flat_map(|int value| -> {
                     return twice(value);
                   });
                   stdio.stdout.write(await flat);
@@ -64,7 +64,7 @@ final class FutureCompositionLanguageTest {
                 }; }
 
                 pub suspends fnc main(): void {
-                  val Future<void> observed = noValue().onSuccess(|void ignored| -> {
+                  val Future<void> observed = noValue().on_success(|void ignored| -> {
                     stdio.stdout.write("seen");
                     return;
                   });

@@ -30,15 +30,13 @@ public final class AttoCorePackagedSourceAdmission {
         for (String stem : List.of("slice", "iter")) {
             String canonical = "atto.core/" + stem;
             String legacy = "ores.core/" + stem;
-            String owned = CoreLibrarySources.oresCoreSource(canonical);
-            expect(CoreLibrarySources.isOresCoreImport(canonical), stem + ": compiler-owned prefix");
-            expect(CoreLibrarySources.oresCoreUnitId(canonical).equals(
-                CoreLibrarySources.oresCoreUnitId(legacy)), stem + ": canonical+legacy identity");
-            expect(owned.equals(CoreLibrarySources.oresCoreSource(legacy)),
-                stem + ": canonical+legacy exact bytes");
-            expect(owned.equals(CoreLibrarySources.oresCoreSource(canonical + ".atto")),
+            var unit = CoreLibrarySources.libraryUnit(canonical);
+            String owned = CoreLibrarySources.librarySource(unit);
+            expect(CoreLibrarySources.isLayeredLibraryImport(canonical), stem + ": compiler-owned prefix");
+            expect(unit.equals(CoreLibrarySources.libraryUnit(legacy)), stem + ": canonical+legacy identity");
+            expect(unit.equals(CoreLibrarySources.libraryUnit(canonical + ".atto")),
                 stem + ": explicit extension same source");
-            byte[] source = Files.readAllBytes(Path.of("src/main/resources/dev/oreslang/core", stem + ".atto"));
+            byte[] source = Files.readAllBytes(Path.of("library/core", stem + ".atto"));
             expect(java.util.Arrays.equals(source, owned.getBytes(StandardCharsets.UTF_8)),
                 stem + ": packaged source matches backend-owned source file");
         }

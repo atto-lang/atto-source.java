@@ -375,7 +375,7 @@ final class DynamicPropertyAccessBoundaryTest {
                     pub val Payload payload = new Payload();
                 end
 
-                fnc read(Holder holder): int {
+                fnc read(rebind Holder holder): int {
                     const {id} = holder;
                     const key = "id";
                     val int indexed = holder[key];
@@ -724,14 +724,14 @@ final class DynamicPropertyAccessBoundaryTest {
                     pub let int x = 1;
                 end
 
-                fnc consume(take! Point point): int {
+                fnc consume(rebind Point point): int {
                     return 9;
                 }
 
                 fnc bad(): void {
                     val Point point = new Point();
                     const key = "x";
-                    point[key] = consume(point);
+                    point[key] = consume(take! point);
                     return;
                 }
                 """);
@@ -741,13 +741,13 @@ final class DynamicPropertyAccessBoundaryTest {
                     pub let int x = 1;
                 end
 
-                fnc consume(take! Point point): int {
+                fnc consume(rebind Point point): int {
                     return 9;
                 }
 
                 fnc bad(): void {
                     val Point point = new Point();
-                    point.x = consume(point);
+                    point.x = consume(take! point);
                     return;
                 }
                 """);

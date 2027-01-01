@@ -11,6 +11,8 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
@@ -18,20 +20,24 @@ import java.util.function.Function;
 public final class NativeHttp implements AutoCloseable {
     private final OresContext context;
     private final ActorRuntime actorRuntime;
+    private final RuntimePermissions compiledPermissions;
+    private final OresScheduler compiledRoot;
+    private final OresVM compiledVm;
     private final Object hostOwner;
     private final Set<Server> servers = ConcurrentHashMap.newKeySet();
     private final Map<String, Exchange> transfers = new ConcurrentHashMap<>();
     private final ExecutorService io = Executors.newVirtualThreadPerTaskExecutor();
-    private final ScheduledThreadPoolExecutor timers = new ScheduledThreadPoolExecutor(1, r -> {
-        Thread t = new Thread(r, "ores-http-deadlines"); t.setDaemon(true); return t;
-    });
+    // Source-compiled guests borrow the VM carrier timer wheel; only the
+    // standalone loopback host fixture has no VM.
+    private final OresTimers localTimers;
     private volatile boolean closed;
+    private static final long CARRIER_POLL_MILLIS = 2;
     private final Set<Handler> pools = ConcurrentHashMap.newKeySet();
 
     public NativeHttp(OresContext context) {
         // OresContext constructs NativeHttp as a field initializer, before its
         // ActorRuntime is assigned. Resolve that runtime lazily on use.
-        this(Objects.requireNonNull(context), null);
+        this(Objects.requireNonNull(context), null, null, null);
     }
 
     /**
@@ -39,21 +45,121 @@ public final class NativeHttp implements AutoCloseable {
      * to Oreslang guest code or general network binding.
      */
     NativeHttp(ActorRuntime testRuntime) {
-        this(null, Objects.requireNonNull(testRuntime));
+        this(null, Objects.requireNonNull(testRuntime), null, null);
     }
 
-    private NativeHttp(OresContext context, ActorRuntime actorRuntime) {
+    /** Trusted source-compiled process root, with immutable directional
+     * listener grants supplied by its launcher. No Truffle context needed. */
+    NativeHttp(ActorRuntime actors, RuntimePermissions permissions, OresVM vm) {
+        this(null, Objects.requireNonNull(actors), Objects.requireNonNull(permissions),
+                Objects.requireNonNull(vm));
+    }
+
+    private NativeHttp(OresContext context, ActorRuntime actorRuntime,
+                       RuntimePermissions compiledPermissions, OresVM compiledVm) {
         this.context = context;
+        this.compiledPermissions = compiledPermissions;
+        this.compiledVm = compiledVm;
+        this.compiledRoot = compiledVm == null ? null : compiledVm.rootScheduler();
         this.actorRuntime = context == null ? Objects.requireNonNull(actorRuntime) : null;
         this.hostOwner = context == null ? new Object() : context;
-        timers.setRemoveOnCancelPolicy(true);
-        timers.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        localTimers = context != null ? null : compiledVm != null
+                ? new OresTimers(compiledVm.nioReadiness()) : new OresTimers();
+    }
+
+    /** A draining listener still serves the requests it has accepted; a closed one does not. */
+    static boolean mayBeginDispatch(boolean runtimeClosed, boolean listenerForceClosed) {
+        return !runtimeClosed && !listenerForceClosed;
+    }
+
+    /** A request keeps its admission permit until its socket, hand-off and own actor are all finished. */
+    static boolean canRetireRequest(boolean transportClosed, boolean dispatchInProgress,
+                                    boolean ownedActorExited) {
+        return transportClosed && !dispatchInProgress && ownedActorExited;
+    }
+
+    /** Workers are inspected only after the last request has finished publishing its completion. */
+    static boolean readyForCarrierBarrier(boolean transportStopped, boolean noActiveRequest,
+                                          int releasesInProgress) {
+        return transportStopped && noActiveRequest && releasesInProgress == 0;
+    }
+
+    static boolean claimForcedClose(AtomicBoolean claimed) {
+        return claimed.compareAndSet(false, true);
+    }
+
+    /** Future listeners run synchronously and may call back into the listener. */
+    static void publishOutsideMonitor(Object lock, OresFuture<Object> future, Object value) {
+        requireOutsideMonitor(lock);
+        if (future != null) future.completeFromRuntime(value);
+    }
+
+    static void failOutsideMonitor(Object lock, OresFuture<Object> future, Throwable failure) {
+        requireOutsideMonitor(lock);
+        if (future != null) future.failFromRuntime(failure);
+    }
+
+    private static void requireOutsideMonitor(Object lock) {
+        if (Thread.holdsLock(lock))
+            throw new IllegalStateException("HTTP callback under listener monitor");
     }
 
     /** Lazily resolve production ActorRuntime after OresContext initialization. */
     private ActorRuntime actors() {
         return Objects.requireNonNull(context == null ? actorRuntime : context.actors(),
                 "NativeHttp actor runtime not initialized");
+    }
+
+    /** Called with every new worker pool, by the thread that makes it. Must not block. */
+    volatile java.util.function.Consumer<Handler> poolOpened;
+
+    private OresVM vm() { return context == null ? compiledVm : context.vm(); }
+
+    /**
+     * Run host bookkeeping off the thread that reported an event. That thread
+     * may hold actor locks. Uses a VM transport turn; the I/O executor is only
+     * for host fixtures without a VM and for a VM that is already closing.
+     */
+    private void hostTurn(Runnable task) {
+        OresVM vm = vm();
+        if (vm == null) { HttpResponseCleanupDispatcher.dispatch(io, task); return; }
+        var turn = new LocalityCarrierPool.DiscardableTurn() {
+            @Override public void run() { task.run(); }
+            @Override public void discard() { HttpResponseCleanupDispatcher.dispatch(io, task); }
+        };
+        try { vm.executeTransport(turn); }
+        catch (RejectedExecutionException closing) { turn.discard(); }
+    }
+
+    private OresFuture<Void> afterMillis(long millis) {
+        long delay = TimeUnit.MILLISECONDS.toNanos(millis);
+        try {
+            OresVM vm = vm();
+            return vm == null ? localTimers.afterNanos(delay) : vm.nioReadiness().afterNanos(delay);
+        } catch (RuntimeException closing) { return OresFuture.failed(closing); }
+    }
+
+    /** Look again shortly, or report that the runtime can no longer wait. */
+    private void pollAgain(Runnable check, java.util.function.Consumer<Throwable> closing) {
+        afterMillis(CARRIER_POLL_MILLIS).whenCompleteRuntime((ignored, failure) -> {
+            if (failure == null) hostTurn(check);
+            else closing.accept(OresFuture.unwrap(failure));
+        });
+    }
+
+    /** The actor has finished, its teardown has returned, and no carrier still runs its code. */
+    boolean physicallyRetired(ActorRuntime.ActorRef<?> actor) {
+        return actor.done().isDone() && actors().httpCarrierQuiescent(actor) && actor.retired();
+    }
+
+    /** Compiler-only sleep step, revoked by the originating task runner on cancellation/STOP. */
+    public <T> OresScheduler.Step<T> actorSleep(long millis) {
+        if (compiledRoot == null || ActorRuntime.currentActorRuntime() != actors()
+                || !ActorRuntime.inActorExecution() || OresScheduler.currentExecutionContext() == null)
+            throw new SecurityException("compiled sleep requires its authenticated actor scheduler");
+        if (millis < 0 || millis > 86_400_000L)
+            throw new IllegalArgumentException("sleep milliseconds must be 0..86400000");
+        return OresScheduler.sleepNanos(localTimers, TimeUnit.MILLISECONDS.toNanos(millis));
     }
 
     public synchronized Server listen(String host, int port, int capacity, int bodyLimit, int deadlineMillis) {
@@ -63,22 +169,28 @@ public final class NativeHttp implements AutoCloseable {
         if (host == null || host.isBlank() || port < 0 || port > 65535
                 || capacity < 1 || capacity > 65536 || bodyLimit < 1 || bodyLimit > 64 * 1024 * 1024
                 || deadlineMillis < 1) throw new IllegalArgumentException("invalid HTTP listener limits");
-        if (context == null) {
+        if (compiledRoot != null) {
+            if (OresScheduler.current() != compiledRoot)
+                throw new SecurityException("compiled HTTP listener requires its authenticated root scheduler");
+            if (!host.equals("127.0.0.1") && !host.equals("::1"))
+                throw new SecurityException("compiled listener supports numeric loopback addresses");
+            String resource = host.contains(":") ? "[" + host + "]:" + port : host + ":" + port;
+            compiledPermissions.require(RuntimePermissions.Permission.NET, resource, "compiled http.listen");
+        } else if (context == null) {
             if (!host.equals("127.0.0.1") && !host.equals("::1"))
                 throw new SecurityException("test-only NativeHttp must bind loopback literal");
         } else {
             context.requirePermission(RuntimePermissions.Permission.NET,
                     host.toLowerCase(Locale.ROOT) + ":" + port, "http.listen");
         }
-        configureTransportDefaults();
         try {
-            Server server = new Server(HttpServer.create(new InetSocketAddress(host, port), capacity),
-                    capacity, bodyLimit, deadlineMillis);
+            Server server = new Server(new InetSocketAddress(host, port), capacity, bodyLimit, deadlineMillis);
             servers.add(server);
-            server.transport.start();
+            if (server.carrier != null) server.carrier.start();
+            else server.transport.start();
             CorePerf.end(CorePerf.HTTP_LISTEN, perf);
             if (CoreDebug.enabled()) {
-                CoreDebug.event(CoreDebug.HTTP_LISTENER_READY, server.transport.getAddress().getPort());
+                CoreDebug.event(CoreDebug.HTTP_LISTENER_READY, server.port());
             }
             return server;
         } catch (IOException e) { throw new IllegalStateException("HTTP listen failed", e); }
@@ -322,9 +434,12 @@ public final class NativeHttp implements AutoCloseable {
         }
     }
 
+    /** Result of {@link Handler#upgrade}. {@code failure} is null when every live worker switched. */
+    public record PoolUpgrade(int upgraded, ActorUpgrade.Result failure) { }
+
     /** Supervisor-owned code registration and optional bounded reusable worker pool. */
     public final class Handler {
-        private final ActorRuntime.ActorCodeExecutor code;
+        private volatile ActorRuntime.ActorCodeExecutor code;
         private final String type;
         private final ActorRuntime.ActorKind kind;
         private final boolean unary;
@@ -343,11 +458,21 @@ public final class NativeHttp implements AutoCloseable {
                 throw new IllegalArgumentException("HTTP dispatch receipt scope generation cannot be negative");
             this.scopeGeneration = scopeGeneration;
         }
-        private Worker[] workers;
+        // Each listener has its own worker slots, so stopping one listener never
+        // stops a worker that serves another. Workers warmed before any request
+        // sit under this handler itself until the first listener adopts them.
+        private HttpPooledWorkerListenerSlots<Object, Worker> listenerSlots;
+        // Every worker generation, also one that left its slot, until its carrier exits.
+        private final HttpPooledWorkerGenerationRegistry<Worker> generations =
+                new HttpPooledWorkerGenerationRegistry<>();
+        private boolean upgrading;
+        private Worker draining;
+        /** A deploy target owns the code of this pool. */
+        private boolean operated;
+        private volatile java.util.function.BiConsumer<SharedCodeImageStore.CodeImage, Boolean> outcomes;
         private volatile boolean poolDiscarded;
         private boolean poolDrainRequested;
         NativeHttp ownerHttp() { return NativeHttp.this; }
-        private int cursor;
         private long created, reused, dispatchSequence;
         public boolean isolated() { return kind == ActorRuntime.ActorKind.PRIVATE; }
         private void supervisor() {
@@ -361,7 +486,7 @@ public final class NativeHttp implements AutoCloseable {
          */
         public Handler scoped(String binding, String authorityClass, long scopeGeneration) {
             supervisor();
-            if (workers != null) throw new IllegalStateException("scope must be configured before pooled");
+            if (listenerSlots != null) throw new IllegalStateException("scope must be configured before pooled");
             if (scopeGeneration <= 0)
                 throw new IllegalArgumentException("scoped HTTP dispatch requires a positive generation");
             return new Handler(code, type, kind, unary, binding, authorityClass, scopeGeneration);
@@ -369,25 +494,28 @@ public final class NativeHttp implements AutoCloseable {
         public Handler pooled(int size) {
             supervisor();
             if (size < 1 || size > 4096) throw new IllegalArgumentException("HTTP pool size must be 1..4096");
+            Handler pool = new Handler(code, type, kind, unary, binding, authorityClass, scopeGeneration);
+            pool.listenerSlots = new HttpPooledWorkerListenerSlots<>(size);
             synchronized (NativeHttp.this) {
                 if (closed) throw new IllegalStateException("HTTP runtime closed");
-                Handler pool = new Handler(code, type, kind, unary, binding, authorityClass, scopeGeneration);
-                pool.workers = new Worker[size];
                 pools.add(pool);
-                return pool;
             }
+            if (poolOpened != null) poolOpened.accept(pool); // it has no workers yet
+            return pool;
         }
         public synchronized long created() { supervisor(); return created; }
         public synchronized long reused() { supervisor(); return reused; }
         /** True only for worker pools which can be warmed before routing publication. */
-        public boolean pooled() { return workers != null; }
+        public boolean pooled() { return listenerSlots != null; }
 
         /** Nonblocking health snapshot for the supervisor publication boundary. */
         boolean readyNow() {
             supervisor();
             synchronized (this) {
-                if (workers == null || poolDiscarded || NativeHttp.this.closed) return false;
-                for (Worker instance : workers) {
+                if (listenerSlots == null || poolDiscarded || NativeHttp.this.closed) return false;
+                List<Worker> warmed = listenerSlots.workers(this);
+                if (warmed.isEmpty()) return false;
+                for (Worker instance : warmed) {
                     if (instance == null || !instance.requests.isEmpty()
                             || !instance.actor.ready().isDone()
                             || instance.actor.ready().isCompletedExceptionally()
@@ -404,12 +532,14 @@ public final class NativeHttp implements AutoCloseable {
          */
         public OresFuture<Void> warmup() {
             supervisor();
-            if (workers == null) throw new IllegalStateException("rolling handler must be pooled");
+            if (listenerSlots == null) throw new IllegalStateException("rolling handler must be pooled");
             final java.util.List<Worker> prepared = new java.util.ArrayList<>();
             synchronized (this) {
-                for (int index = 0; index < workers.length; index++) {
+                for (int index = 0; index < listenerSlots.size(); index++) {
                     // worker() round-robins through each slot, reusing healthy ones.
-                    prepared.add(worker(null));
+                    Worker instance = worker(null);
+                    instance.admission.release();
+                    prepared.add(instance);
                 }
             }
             OresFuture<Void> receipt = new OresFuture<>();
@@ -429,10 +559,255 @@ public final class NativeHttp implements AutoCloseable {
             return receipt;
         }
 
+        /**
+         * Move a running pool to {@code next}, one worker at a time. Workers
+         * keep their state, requests in progress finish on the old code, and
+         * new requests go to the other workers meanwhile. A worker that
+         * restarts after the first switch starts on the new code.
+         *
+         * <p>Stops at the first worker that rolls back. Workers already
+         * switched stay switched; calling this again continues with the rest.
+         * Incompatible code is refused before any worker changes.</p>
+         *
+         * @param drainDeadline how long one worker may take to finish its requests
+         */
+        public OresFuture<PoolUpgrade> upgrade(ActorRuntime.ActorCodeExecutor next, java.time.Duration drainDeadline) {
+            supervisor();
+            ActorUpgrade<Object> plan = ActorUpgrade.source_checkpoint(next).drain_deadline(drainDeadline);
+            synchronized (this) {
+                if (listenerSlots == null) throw new IllegalStateException("only a pooled HTTP handler can be upgraded");
+                if (poolDiscarded || NativeHttp.this.closed)
+                    throw new RejectedExecutionException("HTTP worker pool discarded or transport closed");
+                if (operated) throw new IllegalStateException("HTTP worker pool is upgraded through its deploy target");
+                if (upgrading) throw new IllegalStateException("HTTP worker pool already has an upgrade in progress");
+                String mismatch = code.upgradeIdentity(type).incompatibilityWith(next.upgradeIdentity(type));
+                if (mismatch != null)
+                    throw new IllegalArgumentException("HTTP pool upgrade of " + type + " changes its " + mismatch);
+                upgrading = true;
+            }
+            OresFuture<PoolUpgrade> receipt = new OresFuture<>();
+            upgradeNext(next, plan, Collections.newSetFromMap(new java.util.IdentityHashMap<>()), 0, receipt);
+            return receipt;
+        }
+
+        /** One step. {@code seen} holds the workers already handled, so a dying one is not retried forever. */
+        private void upgradeNext(ActorRuntime.ActorCodeExecutor next, ActorUpgrade<Object> plan,
+                Set<Worker> seen, int upgraded, OresFuture<PoolUpgrade> receipt) {
+            Worker worker = null;
+            synchronized (this) {
+                // Every live worker of every listener; one that is stopping keeps its code.
+                for (Worker candidate : generations.snapshot()) {
+                    if (candidate.code != next && !candidate.actor.done().isDone()
+                            && !candidate.admission.sealed() && seen.add(candidate)) {
+                        worker = candidate;
+                        break;
+                    }
+                }
+                draining = worker;
+                if (worker == null) { code = next; upgrading = false; }
+            }
+            if (worker == null) {
+                receipt.completeFromRuntime(new PoolUpgrade(upgraded, null));
+                return;
+            }
+            Worker current = worker;
+            OresFuture<ActorUpgrade.Result> switched;
+            try {
+                switched = actors().upgrade(current.actor, plan);
+            } catch (RuntimeException | Error failure) {
+                settleWorker(next, plan, seen, upgraded, receipt, current, null, failure);
+                return;
+            }
+            switched.whenCompleteRuntime((result, failure) ->
+                    settleWorker(next, plan, seen, upgraded, receipt, current, result, failure));
+        }
+
+        private void settleWorker(ActorRuntime.ActorCodeExecutor next, ActorUpgrade<Object> plan, Set<Worker> seen,
+                int upgraded, OresFuture<PoolUpgrade> receipt, Worker worker, ActorUpgrade.Result result, Throwable failure) {
+            boolean committed = result != null && result.outcome() == ActorUpgrade.Outcome.COMMITTED;
+            // A worker that ended, or whose listener is stopping it, is not a failed upgrade.
+            boolean ended = worker.admission.sealed() || (result != null
+                    ? result.outcome() == ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED
+                    : !actors().isAlive(worker.actor));
+            synchronized (this) {
+                draining = null;
+                if (committed) { worker.code = next; code = next; }
+                else if (!ended) upgrading = false;
+            }
+            if (committed || ended) {
+                // This may be the worker's own turn, where a supervisor action is
+                // refused. The hop also keeps a large pool from recursing.
+                ActorUpgrade.TIMERS.execute(() ->
+                        upgradeNext(next, plan, seen, committed ? upgraded + 1 : upgraded, receipt));
+            } else if (failure != null) receipt.failFromRuntime(OresFuture.unwrap(failure));
+            else receipt.completeFromRuntime(new PoolUpgrade(upgraded, result));
+        }
+
+        String actorType() { return type; }
+
+        /**
+         * Hand the pool's code to one deploy target, for good. The returned
+         * view is the only way to change it from then on.
+         *
+         * @param outcomes called with the code that ran a request and whether it
+         *                 went well: false for a 5xx answer or a crash. Must not block
+         */
+        PoolCode operate(java.util.function.BiConsumer<SharedCodeImageStore.CodeImage, Boolean> outcomes) {
+            supervisor();
+            synchronized (this) {
+                if (listenerSlots == null) throw new IllegalStateException("only a pooled HTTP handler can be upgraded");
+                if (operated || upgrading) throw new IllegalStateException("HTTP worker pool already has an upgrade in progress");
+                operated = true;
+                this.outcomes = Objects.requireNonNull(outcomes, "outcomes");
+            }
+            return new PoolCode();
+        }
+
+        /**
+         * @param workers     live workers of every listener
+         * @param wanted      how many of them should run the candidate
+         * @param onCandidate how many do
+         * @param onStable    how many run the stable code
+         * @param next        the next one to switch, or null
+         * @param to          the code it should run
+         */
+        record PoolPlan(int workers, int wanted, int onCandidate, int onStable,
+                        Object next, ActorRuntime.ActorCodeExecutor to) { }
+
+        /** Which code the workers of an operated pool run. */
+        final class PoolCode {
+            private PoolCode() { }
+
+            String actorType() { return type; }
+            boolean unary() { return unary; }
+            ActorRuntime.ActorCodeExecutor startsOn() { synchronized (Handler.this) { return code; } }
+
+            /** New workers start on this. Those that run already are not changed. */
+            void startOn(ActorRuntime.ActorCodeExecutor next) { synchronized (Handler.this) { code = next; } }
+
+            boolean runs(ActorRuntime.ActorCodeExecutor image) {
+                for (Worker worker : generations.snapshot()) {
+                    if (!worker.actor.done().isDone() && (worker.code == image || worker.switchingTo == image)) return true;
+                }
+                return false;
+            }
+
+            /**
+             * Each listener gives the candidate the same share of its workers:
+             * none at 0, all at 10,000, and at least one in between.
+             *
+             * @param candidate null if there is none
+             * @param later     workers not to choose now
+             */
+            PoolPlan plan(ActorRuntime.ActorCodeExecutor candidate, int bps, Set<Object> later) {
+                synchronized (Handler.this) {
+                    Map<Object, List<Worker>> byListener = new IdentityHashMap<>();
+                    for (Worker worker : generations.snapshot()) {
+                        if (worker.actor.done().isDone() || worker.admission.sealed()) continue;
+                        byListener.computeIfAbsent(worker.owner == null ? this : worker.owner, key -> new ArrayList<>()).add(worker);
+                    }
+                    int all = 0, wanted = 0, onCandidate = 0, onStable = 0;
+                    Worker next = null;
+                    ActorRuntime.ActorCodeExecutor to = null;
+                    for (List<Worker> workers : byListener.values()) {
+                        int share = candidate == null ? 0 : (int) ((workers.size() * (long) bps + 9_999) / 10_000), has = 0;
+                        for (Worker worker : workers) {
+                            if (worker.code == candidate) has++;
+                            else if (worker.code == code) onStable++;
+                        }
+                        all += workers.size();
+                        wanted += share;
+                        onCandidate += has;
+                        for (Worker worker : workers) {
+                            if (next != null) break;
+                            boolean candidates = candidate != null && worker.code == candidate;
+                            ActorRuntime.ActorCodeExecutor right = candidates ? has > share ? code : candidate
+                                    : has < share ? candidate : code;
+                            if (worker.code == right || later.contains(worker)) continue;
+                            next = worker;
+                            to = right;
+                        }
+                    }
+                    return new PoolPlan(all, wanted, onCandidate, onStable, next, to);
+                }
+            }
+
+            /** Switch the worker of a plan. Requests go to other workers meanwhile. */
+            OresFuture<ActorUpgrade.Result> switchOver(PoolPlan plan, ActorUpgrade<Object> how) {
+                Worker worker = (Worker) plan.next();
+                synchronized (Handler.this) {
+                    draining = worker;
+                    worker.switchingTo = plan.to();
+                }
+                OresFuture<ActorUpgrade.Result> receipt = new OresFuture<>();
+                OresFuture<ActorUpgrade.Result> switched;
+                try {
+                    switched = actors().upgrade(worker.actor, how);
+                } catch (RuntimeException | Error failure) {
+                    switched = OresFuture.failed(failure);
+                }
+                switched.whenCompleteRuntime((result, failure) -> {
+                    synchronized (Handler.this) {
+                        draining = null;
+                        worker.switchingTo = null;
+                        if (result != null && result.outcome() == ActorUpgrade.Outcome.COMMITTED) worker.code = plan.to();
+                    }
+                    if (failure != null) receipt.failFromRuntime(OresFuture.unwrap(failure));
+                    else receipt.completeFromRuntime(result);
+                });
+                return receipt;
+            }
+
+            /** The worker ended, or its listener is stopping it. */
+            boolean ended(PoolPlan plan) {
+                Worker worker = (Worker) plan.next();
+                return worker.admission.sealed() || !actors().isAlive(worker.actor);
+            }
+        }
+
+        /** One claimed request of a worker, for {@link #operate}'s outcomes. */
+        private static final class Turn {
+            final SharedCodeImageStore.CodeImage image;
+            Boolean good;
+            Turn(SharedCodeImageStore.CodeImage image) { this.image = image; }
+        }
+
+        private void claimed(State state) {
+            if (outcomes == null) return;
+            Turn turn = new Turn(actors().currentCodeImage());
+            synchronized (state.poolWorker) { state.turn = state.poolWorker.lastTurn = turn; }
+        }
+
+        private void answered(State state, int status) {
+            Turn turn = state.turn;
+            // Without an answer the client left, which says nothing about the code.
+            if (turn == null || status == 0) return;
+            boolean good = status < 500;
+            synchronized (state.poolWorker) {
+                if (turn.good != null) return;
+                turn.good = good;
+            }
+            outcomes.accept(turn.image, good);
+        }
+
+        private void crashed(Worker worker, Throwable failure) {
+            if (outcomes == null || failure == null
+                    || OresFuture.unwrap(failure) instanceof ActorRuntime.ActorCancelledException) return;
+            SharedCodeImageStore.CodeImage image;
+            synchronized (worker) {
+                Turn turn = worker.lastTurn;
+                // The request that crashed it is the same failure.
+                if (turn != null && Boolean.FALSE.equals(turn.good)) return;
+                if (turn != null && turn.good == null) turn.good = false;
+                image = turn == null ? worker.code.codeImage() : turn.image;
+            }
+            outcomes.accept(image, false);
+        }
+
         /** Stop an unpublished failed/stale pool; never use for active retirement. */
         void stopUnpublishedPool() {
             supervisor();
-            if (workers == null) return;
+            if (listenerSlots == null) return;
             synchronized (this) { poolDiscarded = true; }
             try { stopPool(); }
             finally { pools.remove(this); }
@@ -447,17 +822,16 @@ public final class NativeHttp implements AutoCloseable {
             supervisor();
             final java.util.List<Worker> existing;
             synchronized (this) {
-                if (workers == null) throw new IllegalStateException("handler is not pooled");
+                if (listenerSlots == null) throw new IllegalStateException("handler is not pooled");
                 // Graceful stop is idempotent in ActorRuntime. Retry every
                 // actor on subsequent calls if one earlier stop signal failed.
                 poolDrainRequested = true;
                 poolDiscarded = true;
-                existing = java.util.Arrays.stream(workers)
-                        .filter(Objects::nonNull).toList();
+                existing = generations.snapshot();
             }
             Throwable firstFailure = null;
             for (Worker worker : existing) {
-                try { worker.actor.gracefulStop(); }
+                try { worker.admission.seal(); worker.actor.gracefulStop(); }
                 catch (RuntimeException | Error failure) {
                     firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure);
                 }
@@ -470,90 +844,211 @@ public final class NativeHttp implements AutoCloseable {
                 throw new IllegalStateException("HTTP handler dispatch sequence exhausted");
             return ++dispatchSequence;
         }
+        /**
+         * Select a worker and reserve its admission fence. The caller releases
+         * the reservation once the exchange is handed over, so a worker cannot
+         * be certified idle between selection and delivery.
+         */
         private synchronized Worker worker(Server listener) {
             if (poolDiscarded || NativeHttp.this.closed)
                 throw new RejectedExecutionException("HTTP worker pool discarded or transport closed");
-            int slot = cursor;
-            cursor = (cursor + 1) % workers.length;
-            Worker worker = workers[slot];
-            if (worker != null && !worker.actor.done().isDone()) {
-                if (!actors().isAlive(worker.actor)) throw new RejectedExecutionException("HTTP worker is stopping");
-                reused++;
-                if (listener != null) listener.pooledReused.incrementAndGet();
-                return worker;
+            if (listener != null) {
+                if (listener.forcedClose.get())
+                    throw new RejectedExecutionException("HTTP listener closed");
+                for (Worker warmed : listenerSlots.adopt(this, listener)) warmed.attach(listener);
             }
-            worker = new Worker(actors().spawnHttpCodeActor(kind, code, type));
-            workers[slot] = worker;
+            var selected = listenerSlots.next(listener == null ? this : listener);
+            // Mail sent to a worker that is switching waits, so use another one.
+            if (listener != null && draining != null && listenerSlots.size() > 1
+                    && selected.previous() == draining)
+                selected = listenerSlots.next(listener);
+            Worker worker = selected.previous();
+            if (worker != null && !worker.actor.done().isDone() && worker.admission.tryReserve()) {
+                if (actors().isAlive(worker.actor)) {
+                    reused++;
+                    if (listener != null) listener.pooledReused.incrementAndGet();
+                    return worker;
+                }
+                // A stopping worker takes no more requests. Its slot gets a new one.
+                worker.admission.seal();
+                worker.admission.release();
+            }
+            worker = new Worker(actors().spawnHttpCodeActor(kind, code, type), code);
+            worker.admission.tryReserve();
+            if (!generations.register(worker)) {
+                worker.admission.seal();
+                worker.admission.release();
+                worker.actor.cancel();
+                throw new RejectedExecutionException("HTTP worker pool stopping");
+            }
+            if (listener != null) worker.attach(listener);
+            listenerSlots.replace(listener == null ? this : listener, selected, worker);
             created++;
             if (listener != null) listener.pooledCreated.incrementAndGet();
             Worker attached = worker;
             worker.actor.done().whenCompleteRuntime((ignored, failure) -> {
-                for (State state : List.copyOf(attached.requests)) state.abort(500);
+                attached.admission.seal();
+                crashed(attached, failure);
+                // This callback may hold actor locks. Aborts and retirement run elsewhere.
+                hostTurn(() -> {
+                    for (State state : List.copyOf(attached.requests)) state.abort(500);
+                    retireAfterExit(attached);
+                });
             });
             return worker;
         }
+        /** Forget a finished worker only after its carrier has returned. */
+        private void retireAfterExit(Worker worker) {
+            Server owner = worker.owner;
+            try {
+                if (!worker.exited()) {
+                    // When the runtime closes, the registry still holds the worker.
+                    pollAgain(() -> retireAfterExit(worker), closing -> { });
+                    return;
+                }
+            } catch (RuntimeException failure) {
+                if (owner != null) owner.failDrain(failure);
+                return;
+            }
+            if (owner != null) owner.pooledWorkers.remove(worker);
+            worker.requests.clear();
+            generations.retire(worker);
+        }
+        private synchronized void forgetListener(Server listener) {
+            if (listenerSlots != null) listenerSlots.forget(listener);
+        }
         private void stopPool() {
-            Worker[] snapshot;
-            synchronized (this) { snapshot = workers.clone(); }
-            for (Worker worker : snapshot) if (worker != null) worker.actor.cancel();
+            List<Worker> snapshot;
+            synchronized (this) {
+                snapshot = generations.stopAndSnapshot();
+                listenerSlots.clear();
+            }
+            cancelAll(snapshot);
+        }
+        private static void cancelAll(Collection<Worker> workers) {
+            Throwable firstFailure = null;
+            for (Worker worker : workers) {
+                try { worker.admission.seal(); worker.actor.cancel(); }
+                catch (RuntimeException | Error failure) {
+                    firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure);
+                }
+            }
+            if (firstFailure != null) CleanupFailurePrecedence.throwUnchecked(firstFailure);
         }
         private final class Worker {
             final ActorRuntime.ActorRef<Object> actor;
             final Set<State> requests = ConcurrentHashMap.newKeySet();
-            Worker(ActorRuntime.ActorRef<Object> actor) { this.actor = actor; }
+            final HttpPooledWorkerAdmissionFence admission = new HttpPooledWorkerAdmissionFence();
+            final AtomicBoolean stopRequested = new AtomicBoolean();
+            /** The only listener this worker serves; null while it is warmed but unused. */
+            volatile Server owner;
+            /** The code this worker runs; guarded by the handler. */
+            volatile ActorRuntime.ActorCodeExecutor code;
+            volatile ActorRuntime.ActorCodeExecutor switchingTo;
+            /** Guarded by this worker. */
+            Turn lastTurn;
+            Worker(ActorRuntime.ActorRef<Object> actor, ActorRuntime.ActorCodeExecutor code) {
+                this.actor = actor;
+                this.code = code;
+            }
+            Handler pool() { return Handler.this; }
+            void attach(Server listener) {
+                owner = listener;
+                listener.pooledWorkers.add(this);
+            }
+            boolean exited() {
+                return admission.quiescent() && physicallyRetired(actor);
+            }
         }
         public void dispatch(Exchange exchange) {
             if (poolDiscarded)
                 throw new RejectedExecutionException("discarded HTTP worker pool");
-            long perf = CorePerf.start();
             if (ActorRuntime.inActorExecution()) throw new SecurityException("HTTP dispatch belongs to supervisor");
-            synchronized (exchange.state) { exchange.checkOwner(); exchange.state.spawnNanos = System.nanoTime(); }
-            if (workers != null) {
-                try {
-                    Worker worker = worker(exchange.state.server);
-                    synchronized (exchange.state) {
-                        exchange.state.poolWorker = worker;
-                        worker.requests.add(exchange.state);
-                        // Reused workers have no per-request startup. Do not retain
-                        // one actor.done callback per completed request.
-                        exchange.state.readyNanos = exchange.state.spawnNanos;
-                    }
-                    sendWithRequestTraceContext(exchange, () -> worker.actor.send(
-                            exchange.moveTo(worker.actor, type, binding,
-                                    authorityClass, scopeGeneration, nextDispatchSequence(),
-                                    scopeGeneration > 0, false, unary)));
-                } catch (RuntimeException failure) {
-                    exchange.state.abort(500, false);
-                } finally {
-                    CorePerf.end(CorePerf.HTTP_DISPATCH, perf);
+            State state = exchange.state;
+            boolean denied;
+            synchronized (state) {
+                exchange.checkOwner();
+                if (state.dispatchInProgress) throw new IllegalStateException("HTTP exchange already dispatching");
+                denied = state.server.refusesDispatch();
+                if (!denied) {
+                    // A timeout during actor startup must not release this request's permit.
+                    state.dispatchInProgress = true;
+                    state.spawnNanos = System.nanoTime();
                 }
-                return;
             }
+            if (denied) { state.abort(503, false); return; }
+            long perf = CorePerf.start();
+            try {
+                if (listenerSlots != null) dispatchPooled(exchange);
+                else dispatchFresh(exchange);
+            } finally {
+                synchronized (state) { state.dispatchInProgress = false; }
+                try { state.release(); }
+                finally { CorePerf.end(CorePerf.HTTP_DISPATCH, perf); }
+            }
+        }
+
+        private void dispatchPooled(Exchange exchange) {
+            State state = exchange.state;
+            Worker selected = null;
+            try {
+                Worker worker = selected = worker(state.server);
+                synchronized (state) {
+                    state.poolWorker = worker;
+                    worker.requests.add(state);
+                    // Reused workers have no per-request startup. Do not retain
+                    // one actor.done callback per completed request.
+                    state.readyNanos = state.spawnNanos;
+                }
+                sendWithRequestTraceContext(exchange, () -> worker.actor.send(
+                        exchange.moveTo(worker.actor, type, binding,
+                                authorityClass, scopeGeneration, nextDispatchSequence(),
+                                scopeGeneration > 0, false, unary)));
+            } catch (RuntimeException failure) {
+                state.abort(state.server.refusesDispatch() ? 503 : 500, false);
+            } finally {
+                if (selected != null) selected.admission.release();
+            }
+        }
+
+        private void dispatchFresh(Exchange exchange) {
+            State state = exchange.state;
             ActorRuntime.ActorRef<Object> actor = null;
             try {
                 long spawnPerf = CorePerf.start();
                 actor = actors().spawnHttpCodeActor(kind, code, type);
                 CorePerf.end(CorePerf.ACTOR_SPAWN, spawnPerf);
-                actor.ready().whenCompleteRuntime((ignored, failure) -> {
+                final ActorRuntime.ActorRef<Object> target = actor;
+                // The request owns this actor from here on, also when a timeout
+                // has already closed the socket and the exchange never moves.
+                boolean expired;
+                synchronized (state) {
+                    state.actor = target;
+                    state.ownsActorLifetime = true;
+                    state.actorDoneWaiter = target.done().whenCompleteRuntimeCancellable(
+                            (ignored, failure) -> hostTurn(() -> state.abort(500, false)));
+                    expired = state.terminal;
+                }
+                target.done().whenCompleteRuntime((ignored, failure) ->
+                        hostTurn(() -> state.observeOwnedActorExit(target)));
+                if (expired) { target.cancel(); return; }
+                target.ready().whenCompleteRuntime((ignored, failure) -> {
                     long spawn;
                     long ready;
-                    synchronized (exchange.state) {
-                        exchange.state.readyNanos = System.nanoTime();
-                        spawn = exchange.state.spawnNanos;
-                        ready = exchange.state.readyNanos;
+                    synchronized (state) {
+                        state.readyNanos = System.nanoTime();
+                        spawn = state.spawnNanos;
+                        ready = state.readyNanos;
                     }
                     CorePerf.elapsed(CorePerf.ACTOR_READY, spawn, ready);
                 });
-                final ActorRuntime.ActorRef<Object> target = actor;
                 sendWithRequestTraceContext(exchange, () -> target.send(
                         exchange.moveTo(target, type, binding,
                                 authorityClass, scopeGeneration, nextDispatchSequence(),
                                 scopeGeneration > 0, true, unary)));
             } catch (RuntimeException failure) {
                 if (actor != null) actor.cancel();
-                exchange.state.abort(500);
-            } finally {
-                CorePerf.end(CorePerf.HTTP_DISPATCH, perf);
+                state.abort(state.server.refusesDispatch() ? 503 : 500);
             }
         }
     }
@@ -561,6 +1056,9 @@ public final class NativeHttp implements AutoCloseable {
     public Exchange claim(String token) {
         return claimDispatch(token, null);
     }
+
+    /** Host-only observation: requests handed to an actor that has not claimed them yet. */
+    int unclaimedTransfers() { return transfers.size(); }
 
     /** Compiler-only bridge: typed unary mail contains no transferable write ticket. */
     public UnaryExchange claimUnary(String token, String handlerType) {
@@ -599,6 +1097,7 @@ public final class NativeHttp implements AutoCloseable {
             if (!transfers.remove(token, exchange)) throw new IllegalStateException("HTTP transfer already claimed");
             exchange.state.ticket = null;
             exchange.state.claimedNanos = System.nanoTime();
+            if (exchange.state.poolWorker != null) exchange.state.poolWorker.pool().claimed(exchange.state);
             CorePerf.elapsed(CorePerf.HTTP_CLAIM, exchange.state.spawnNanos, exchange.state.claimedNanos);
             return exchange;
         }
@@ -691,6 +1190,8 @@ public final class NativeHttp implements AutoCloseable {
             if (ActorRuntime.currentActorRuntime() != actors()) throw new SecurityException("foreign actor runtime");
             return ActorRuntime.currentActorId().orElseThrow();
         }
+        if (compiledRoot != null && OresScheduler.current() != compiledRoot)
+            throw new SecurityException("compiled HTTP exchange belongs to its authenticated root scheduler");
         return hostOwner;
     }
 
@@ -699,16 +1200,25 @@ public final class NativeHttp implements AutoCloseable {
         public boolean ownedBy(NativeHttp http) { return http == NativeHttp.this; }
         public boolean ownsHandler(Handler handler) { return handler.ownerHttp() == NativeHttp.this; }
         private static final int MAX_DISPATCH_LANES = 16;
+        private static final long MIN_EXIT_WAIT_MILLIS = 1_000, MAX_EXIT_WAIT_MILLIS = 30_000;
         private final HttpServer transport;
+        private final CarrierHttpServer carrier;
+        private final OresVM vm;
         private final Semaphore admission;
         private final HttpResponseBodyOpenGate bodyOpenGate;
+        private final Semaphore externalStreamSlots;
         private final int bodyLimit, deadlineMillis;
         private final ArrayDeque<Exchange> pending = new ArrayDeque<>();
         private final Set<State> active = ConcurrentHashMap.newKeySet();
         private final ArrayDeque<OresFuture<Object>> acceptWaiters = new ArrayDeque<>();
         private NativeHttpRollingDispatcher rollingOwner;
         private boolean dispatchOwned;
-        private boolean stopped, transportStopped;
+        private volatile boolean stopped;
+        private boolean transportStopped, carrierBarrierStarted, drainSettled;
+        private final AtomicBoolean forcedClose = new AtomicBoolean();
+        // A request leaves `active` before its completion callbacks have returned.
+        private final AtomicInteger releasesInProgress = new AtomicInteger();
+        private final Set<Handler.Worker> pooledWorkers = ConcurrentHashMap.newKeySet();
         private OresFuture<Object> drained;
         private int peakActive;
         private final AtomicLong accepted = new AtomicLong(), rejected = new AtomicLong(), completed = new AtomicLong();
@@ -716,13 +1226,24 @@ public final class NativeHttp implements AutoCloseable {
         // the exchange. Pool warmup has no listener and stays handler-local.
         private final AtomicLong pooledCreated = new AtomicLong(), pooledReused = new AtomicLong();
 
-        private Server(HttpServer transport, int capacity, int bodyLimit, int deadlineMillis) {
-            this.transport = transport; this.admission = new Semaphore(capacity);
+        private Server(InetSocketAddress address, int capacity, int bodyLimit, int deadlineMillis) throws IOException {
+            this.admission = new Semaphore(capacity);
             this.bodyLimit = bodyLimit; this.deadlineMillis = deadlineMillis;
             // A timed-out host Supplier can ignore interrupts. Retain its
             // opener slot until it *actually returns*, even after HTTP admission
             // is released, so hostile suppliers cannot create unbounded tasks.
             this.bodyOpenGate = new HttpResponseBodyOpenGate(Math.min(32, capacity), io);
+            this.externalStreamSlots = new Semaphore(Math.min(32, capacity));
+            vm = context == null ? compiledVm : context.vm();
+            if (vm != null) {
+                carrier = new CarrierHttpServer(vm, address, capacity, bodyLimit, deadlineMillis, this::receive);
+                transport = null;
+                return;
+            }
+            // Trusted standalone host fixtures have no VM.
+            carrier = null;
+            configureTransportDefaults();
+            transport = HttpServer.create(address, capacity);
             // Preserve the original executor when diagnostics are off. In
             // diagnostic mode, measure the JDK-to-virtual-thread handoff.
             if (CorePerf.enabled() || CoreDebug.enabled()) {
@@ -744,7 +1265,8 @@ public final class NativeHttp implements AutoCloseable {
         private void supervisor() {
             if (ActorRuntime.inActorExecution()) throw new SecurityException("HTTP server is supervisor-owned");
         }
-        public int port() { supervisor(); return transport.getAddress().getPort(); }
+        private boolean refusesDispatch() { return !mayBeginDispatch(closed, forcedClose.get()); }
+        public int port() { supervisor(); return carrier != null ? carrier.port() : transport.getAddress().getPort(); }
         public long accepted() { supervisor(); return accepted.get(); }
         public long rejected() { supervisor(); return rejected.get(); }
         public long completed() { supervisor(); return completed.get(); }
@@ -799,6 +1321,11 @@ public final class NativeHttp implements AutoCloseable {
         /** A trusted supervisor owns all dispatch lanes until listener shutdown. */
         public OresFuture<Object> serve(int lanes, Function<Exchange, OresFuture<Object>> dispatch) {
             supervisor();
+            if (compiledRoot != null) {
+                if (OresScheduler.current() != compiledRoot)
+                    throw new SecurityException("compiled HTTP dispatch requires its authenticated root scheduler");
+                return serveOn(compiledRoot, lanes, dispatch);
+            }
             if (context == null || context.isolatePolicy().adversarial())
                 throw new SecurityException("HTTP dispatch requires a trusted server context");
             return serveOn(context.vm().rootScheduler(), lanes, dispatch);
@@ -881,31 +1408,38 @@ public final class NativeHttp implements AutoCloseable {
             try {
             if (!admission.tryAcquire()) { rejected.incrementAndGet(); reject(raw, 503); return; }
             State state = null;
+            // Once registered, the request owns the permit until State.release.
+            boolean registered = false;
             try {
                 validateRequest(raw);
                 state = new State(this, raw);
+                OresFuture<Object> next = null;
+                Exchange exchange = null;
+                boolean denied;
                 synchronized (this) {
-                    if (stopped) { admission.release(); reject(raw, 503); return; }
-                    active.add(state); accepted.incrementAndGet();
-                    peakActive = Math.max(peakActive, active.size());
-                    State timed = state;
-                    long schedulePerf = CorePerf.start();
-                    state.deadline = timers.schedule(() -> timed.abort(504), deadlineMillis, TimeUnit.MILLISECONDS);
-                    CorePerf.end(CorePerf.HTTP_TIMER_SCHEDULE, schedulePerf);
-                    Exchange exchange = new Exchange(state, hostOwner, 0);
-                    state.queuedNanos = System.nanoTime();
-                    OresFuture<Object> next = acceptWaiters.pollFirst();
-                    if (next == null) pending.add(exchange);
-                    else {
-                        state.acceptReadyNanos = state.queuedNanos;
-                        CorePerf.elapsed(CorePerf.HTTP_ACCEPT_QUEUE, state.queuedNanos, state.acceptReadyNanos);
-                        next.completeFromRuntime(exchange);
+                    denied = stopped;
+                    if (!denied) {
+                        active.add(state); registered = true; accepted.incrementAndGet();
+                        peakActive = Math.max(peakActive, active.size());
+                        state.armDeadline(deadlineMillis);
+                        exchange = new Exchange(state, hostOwner, 0);
+                        state.queuedNanos = System.nanoTime();
+                        next = acceptWaiters.pollFirst();
+                        if (next == null) pending.add(exchange);
+                        else {
+                            state.acceptReadyNanos = state.queuedNanos;
+                            CorePerf.elapsed(CorePerf.HTTP_ACCEPT_QUEUE, state.queuedNanos, state.acceptReadyNanos);
+                        }
                     }
                 }
+                if (denied) { admission.release(); reject(raw, 503); return; }
+                publishOutsideMonitor(this, next, exchange);
             } catch (IllegalArgumentException invalid) {
-                admission.release(); reject(raw, invalid instanceof RequestBodyTooLargeException ? 413 : 400);
+                int status = invalid instanceof RequestBodyTooLargeException ? 413 : 400;
+                if (registered) state.abort(status);
+                else { admission.release(); reject(raw, status); }
             } catch (RuntimeException failure) {
-                if (state != null && active.contains(state)) state.abort(500);
+                if (registered) state.abort(500);
                 else { admission.release(); raw.close(); }
             }
             } finally {
@@ -920,39 +1454,134 @@ public final class NativeHttp implements AutoCloseable {
             segments(raw.getRequestURI().getRawPath());
             validateHeadersForAdmission(raw.getRequestHeaders(), raw.getProtocol(), bodyLimit);
         }
-        public synchronized OresFuture<Object> shutdown(int graceMillis) {
+        public OresFuture<Object> shutdown(int graceMillis) {
             supervisor();
             if (graceMillis < 0) throw new IllegalArgumentException("negative drain deadline");
-            if (drained != null) return drained;
-            drained = new OresFuture<>(() -> false, () -> { });
-            stopAccepting();
+            OresFuture<Object> result;
+            List<OresFuture<Object>> waiters;
+            synchronized (this) {
+                if (drained != null) return drained;
+                if (stopped) return OresFuture.failed(new ListenerClosed());
+                result = drained = new OresFuture<>(() -> false, () -> { });
+                waiters = stopAcceptingLocked();
+            }
+            failAccepts(waiters);
+            // A worker that never returns must fail the drain, not hang it. The
+            // requests keep their whole grace period first.
+            long limitMillis = graceMillis + MIN_EXIT_WAIT_MILLIS
+                    + Math.clamp(deadlineMillis, MIN_EXIT_WAIT_MILLIS, MAX_EXIT_WAIT_MILLIS);
+            OresFuture<Void> limit = afterMillis(limitMillis);
+            limit.whenCompleteRuntime((ignored, failure) -> {
+                if (!limit.isCancelled()) failDrain(failure != null ? OresFuture.unwrap(failure)
+                        : new TimeoutException("HTTP shutdown timed out waiting for requests and their actors"));
+            });
+            result.whenCompleteRuntime((ignored, failure) -> limit.cancel(false));
+            if (carrier != null) {
+                stopCarrier(graceMillis);
+                return result;
+            }
             // Drain must still be driven if the I/O pool was concurrently shut
             // down. A rejected task must not strand the drained Future.
             HttpResponseCleanupDispatcher.dispatch(io, () -> {
                 try { transport.stop((int) (((long) graceMillis + 999) / 1000)); }
-                finally {
-                    synchronized (this) { transportStopped = true; }
-                    for (State state : active) state.abort(503);
-                    servers.remove(this);
-                    completeDrain();
-                }
+                catch (RuntimeException failure) { failDrain(failure); }
+                finally { finishTransportStop(); }
             });
-            return drained;
+            return result;
         }
-        private synchronized void completeDrain() {
-            if (transportStopped && active.isEmpty() && drained != null) drained.completeFromRuntime(null);
+
+        private void stopCarrier(int graceMillis) {
+            carrier.stop(graceMillis).whenCompleteRuntime((ignored, failure) -> {
+                if (failure != null) failDrain(OresFuture.unwrap(failure));
+                finishTransportStop();
+            });
         }
-        private synchronized void stopAccepting() {
-            stopped = true;
-            OresFuture<Object> waiter;
-            while ((waiter = acceptWaiters.pollFirst()) != null) waiter.failFromRuntime(new ListenerClosed());
-            pending.clear();
-        }
-        @Override public void close() {
-            stopAccepting(); transport.stop(0);
+
+        /** Abort what is left, then allow the drain to settle. */
+        private void finishTransportStop() {
+            Throwable firstFailure = null;
+            for (State state : List.copyOf(active)) {
+                try { state.abort(503); }
+                catch (RuntimeException | Error failure) {
+                    firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure);
+                }
+            }
+            if (firstFailure != null) failDrain(firstFailure);
             synchronized (this) { transportStopped = true; }
-            for (State state : active) state.abort(503);
-            servers.remove(this); completeDrain();
+            servers.remove(this);
+            completeDrain();
+        }
+
+        private void completeDrain() {
+            List<Handler.Worker> workers;
+            synchronized (this) {
+                if (drained == null || drainSettled || carrierBarrierStarted
+                        || !readyForCarrierBarrier(transportStopped, active.isEmpty(), releasesInProgress.get()))
+                    return;
+                carrierBarrierStarted = true;
+                workers = List.copyOf(pooledWorkers);
+            }
+            for (Handler.Worker worker : workers) worker.admission.seal();
+            awaitWorkerExit(workers);
+        }
+
+        /** Stop this listener's workers after their accepted mail, and wait for their carriers. */
+        private void awaitWorkerExit(List<Handler.Worker> workers) {
+            synchronized (this) { if (drainSettled) return; }
+            try {
+                boolean exited = true;
+                for (Handler.Worker worker : workers) {
+                    if (worker.admission.quiescent() && worker.stopRequested.compareAndSet(false, true))
+                        worker.actor.gracefulStop();
+                    exited &= worker.exited();
+                }
+                if (exited) settleDrain(null);
+                else pollAgain(() -> awaitWorkerExit(workers), this::failDrain);
+            } catch (RuntimeException | Error failure) {
+                failDrain(failure);
+            }
+        }
+
+        private void failDrain(Throwable failure) { settleDrain(Objects.requireNonNull(failure)); }
+
+        private void settleDrain(Throwable failure) {
+            synchronized (this) {
+                if (drained == null || drainSettled) return;
+                drainSettled = true;
+            }
+            for (Handler pool : List.copyOf(pools)) pool.forgetListener(this);
+            if (failure == null) publishOutsideMonitor(this, drained, null);
+            else failOutsideMonitor(this, drained, failure);
+        }
+
+        /** Caller holds the listener monitor and fails the returned waiters after leaving it. */
+        private List<OresFuture<Object>> stopAcceptingLocked() {
+            stopped = true;
+            List<OresFuture<Object>> waiters = List.copyOf(acceptWaiters);
+            acceptWaiters.clear();
+            pending.clear();
+            return waiters;
+        }
+        private void failAccepts(List<OresFuture<Object>> waiters) {
+            for (OresFuture<Object> waiter : waiters) failOutsideMonitor(this, waiter, new ListenerClosed());
+        }
+
+        /** Forced close: abort every request and cancel this listener's workers. */
+        @Override public void close() {
+            if (!claimForcedClose(forcedClose)) return;
+            List<OresFuture<Object>> waiters;
+            synchronized (this) { waiters = stopAcceptingLocked(); }
+            failDrain(new IllegalStateException("HTTP listener closed before its drain finished"));
+            failAccepts(waiters);
+            try { if (carrier != null) stopCarrier(0); else transport.stop(0); }
+            finally {
+                // The carrier server reports its own stop once its turns have returned.
+                try { if (carrier == null) finishTransportStop(); }
+                finally {
+                    for (Handler pool : List.copyOf(pools)) pool.forgetListener(this);
+                    Handler.cancelAll(List.copyOf(pooledWorkers));
+                }
+            }
         }
     }
 
@@ -985,6 +1614,29 @@ public final class NativeHttp implements AutoCloseable {
         return value;
     }
 
+    /** A potentially blocking trusted host stream owns a physical permit
+     * until both its reader and any separately started close have returned. */
+    private static final class ExternalStreamLease {
+        private final Semaphore slots;
+        private boolean producerDone, cleanupPending, cleanupStarted;
+        ExternalStreamLease(Semaphore slots) { this.slots = slots; }
+        synchronized boolean pinCleanup() {
+            if (producerDone || cleanupStarted) return false;
+            cleanupStarted = true;
+            cleanupPending = true;
+            return true;
+        }
+        synchronized void producerRetired() {
+            if (producerDone) return;
+            producerDone = true;
+            if (!cleanupPending) slots.release();
+        }
+        synchronized void cleanupRetired() {
+            cleanupPending = false;
+            if (producerDone) slots.release();
+        }
+    }
+
     private final class State {
         final Server server;
         final HttpExchange raw;
@@ -1002,6 +1654,7 @@ public final class NativeHttp implements AutoCloseable {
         int bodyBytes;
         volatile boolean terminal;
         volatile InputStream activeResponseInput;
+        volatile ExternalStreamLease externalStreamLease;
         boolean transportClosed;
         String ticket;
         DispatchReceipt dispatchReceipt;
@@ -1013,12 +1666,17 @@ public final class NativeHttp implements AutoCloseable {
         String operationId = "";
         int pipelineId = -1, contractId = -1;
         final Map<String, List<String>> params = new LinkedHashMap<>();
-        ScheduledFuture<?> deadline;
+        OresFuture<Void> deadline;
         ActorRuntime.ActorRef<?> actor;
         Handler.Worker poolWorker;
+        volatile Handler.Turn turn;
         // Only a fresh handler spawned for this exchange is request-owned.
         // Manual and pooled destinations may handle unrelated requests.
         boolean ownsActorLifetime;
+        // Set once that actor is done and its carrier has returned.
+        boolean ownedActorExited;
+        // The permit outlives a timeout that races the hand-off to an actor.
+        boolean dispatchInProgress;
         boolean unaryDispatch;
         Runnable cancelUnaryHandler;
         OresFuture.RuntimeWaiterRegistration<?> actorDoneWaiter;
@@ -1049,16 +1707,59 @@ public final class NativeHttp implements AutoCloseable {
         void noteHeadersSent() {
             synchronized (this) { wirePhase.markSent(); }
         }
+        synchronized void armDeadline(int millis) {
+            long perf = CorePerf.start();
+            long delay = TimeUnit.MILLISECONDS.toNanos(millis);
+            OresFuture<Void> timer = localTimers != null ? localTimers.afterNanos(delay)
+                    : context.vm().nioReadiness().afterNanos(delay);
+            deadline = timer;
+            timer.whenCompleteRuntime((ignored, failure) -> {
+                if (timer.isCancelled()) return;
+                if (raw instanceof CarrierHttpServer.Exchange exchange) {
+                    exchange.submit(() -> abort(failure == null ? 504 : 503, true, timer),
+                            () -> abort(503, true, timer));
+                    return;
+                }
+                // A carrier timer only publishes host transport work. Legacy
+                // HttpExchange cleanup can block until the transport is replaced.
+                HttpResponseCleanupDispatcher.dispatch(io, () ->
+                        abort(failure == null ? 504 : 503, true, timer));
+            });
+            CorePerf.end(CorePerf.HTTP_TIMER_SCHEDULE, perf);
+        }
+        private void cancelDeadlineLocked() {
+            OresFuture<Void> timer = deadline;
+            deadline = null;
+            if (timer != null) timer.cancel(false);
+        }
+        // Keep admission until final bytes have physically drained.
+        volatile boolean awaitingFinalFlush;
+        boolean finalFlushAborted;
+        void carrierRetired() {
+            synchronized (this) { transportClosed = true; awaitingFinalFlush = false; }
+            release();
+        }
+
         void abort(int status) { abort(status, true); }
-        void abort(int status, boolean cancelOwner) {
-            boolean send, alreadyClosed;
+        void abort(int status, boolean cancelOwner) { abort(status, cancelOwner, null); }
+        private void abort(int status, boolean cancelOwner, OresFuture<Void> expectedDeadline) {
+            boolean send, alreadyClosed, cancelFlush;
             Runnable cancelHandler;
             synchronized (this) {
+                if (expectedDeadline != null && deadline != expectedDeadline) return;
+                if (cancelOwner) cancelDeadlineLocked();
                 alreadyClosed = terminal;
+                cancelFlush = alreadyClosed && cancelOwner && awaitingFinalFlush;
+                if (cancelFlush) {
+                    finalFlushAborted = true;
+                    responseStatus = 0;
+                }
                 // A reserved response that never reached the wire may still
                 // fail precommit. Once an emission attempt starts, never
                 // synthesize a second HTTP status.
-                send = wirePhase.maySendError(terminal, busy);
+                send = raw instanceof CarrierHttpServer.Exchange exchange
+                        ? !terminal && !busy && !exchange.wireSubmitted()
+                        : wirePhase.maySendError(terminal, busy);
                 if (!terminal) responseStatus = send ? status : 0;
                 terminal = true;
                 cancelHandler = alreadyClosed ? null : cancelUnaryHandler;
@@ -1066,17 +1767,33 @@ public final class NativeHttp implements AutoCloseable {
             }
             // Never perform socket I/O or actor cancellation while holding the ownership monitor.
             if (actor != null && ownsActorLifetime && cancelOwner) actor.cancel();
-            if (alreadyClosed) { release(); return; }
+            if (alreadyClosed) {
+                if (cancelFlush && raw instanceof CarrierHttpServer.Exchange exchange) {
+                    exchange.closeAsync().whenCompleteRuntime((ignored, failure) -> carrierRetired());
+                } else release();
+                return;
+            }
             InputStream responseInput = activeResponseInput;
             // A hostile InputStream.close() can block. Never wait for producer
             // cleanup before closing the network exchange or releasing admission.
-            if (responseInput != null) {
+            ExternalStreamLease streamLease = externalStreamLease;
+            if (responseInput != null && (streamLease == null || streamLease.pinCleanup())) {
                 HttpResponseCleanupDispatcher.dispatch(io, () -> {
                     try { responseInput.close(); }
                     catch (IOException ignored) { }
+                    finally { if (streamLease != null) streamLease.cleanupRetired(); }
                 });
             }
-            HttpResponseCleanupDispatcher.dispatch(io, () -> {
+            if (raw instanceof CarrierHttpServer.Exchange exchange) {
+                if (send) {
+                    rejectOnCarrier(exchange, status).whenCompleteRuntime((ignored, failed) -> {
+                        if (failed != null) synchronized (this) { responseStatus = 0; }
+                        carrierRetired();
+                    });
+                } else {
+                    exchange.closeAsync().whenCompleteRuntime((ignored, failure) -> carrierRetired());
+                }
+            } else HttpResponseCleanupDispatcher.dispatch(io, () -> {
                 try {
                     if (send) reject(raw, status); else raw.close();
                 } finally {
@@ -1093,29 +1810,59 @@ public final class NativeHttp implements AutoCloseable {
                 // successful when the request has already been terminated.
                 HttpResponseWirePhase.requireLiveFinish(terminal);
                 terminal = true;
+                if (raw instanceof CarrierHttpServer.Exchange) {
+                    awaitingFinalFlush = true;
+                    return;
+                }
+                // Fresh request actors still owe their physical retirement.
+                // Release revokes the deadline only after that debt is gone.
             }
             try { raw.close(); } finally { synchronized (this) { transportClosed = true; } release(); }
+        }
+        void observeOwnedActorExit(ActorRuntime.ActorRef<?> owned) {
+            try {
+                if (!physicallyRetired(owned)) {
+                    pollAgain(() -> observeOwnedActorExit(owned), server::failDrain);
+                    return;
+                }
+            } catch (RuntimeException failure) {
+                // An unknown exit is never reported as a clean one.
+                server.failDrain(failure);
+                return;
+            }
+            synchronized (this) { ownedActorExited = true; }
+            release();
         }
         void release() {
             // Fresh handlers hold admission through actor finalization. Explicit
             // pools bound worker count separately and release closed exchanges;
             // subsequent mail still waits for the current receive to finish.
             synchronized (this) {
-                if (!transportClosed || (ownsActorLifetime && actor != null && !actor.done().isDone())) return;
+                if (!canRetireRequest(transportClosed, dispatchInProgress,
+                        !ownsActorLifetime || ownedActorExited)) return;
                 if (actorDoneWaiter != null) {
                     actorDoneWaiter.detach();
                     actorDoneWaiter = null;
                 }
                 if (ticket != null) { transfers.remove(ticket); ticket = null; }
                 dispatchReceipt = null;
-                if (deadline != null) deadline.cancel(false);
+                cancelDeadlineLocked();
             }
+            // Counted before leaving `active`, so a drain cannot finish in between.
+            server.releasesInProgress.incrementAndGet();
+            try { retire(); }
+            catch (RuntimeException | Error failure) { server.failDrain(failure); throw failure; }
+            finally {
+                server.releasesInProgress.decrementAndGet();
+                server.completeDrain();
+            }
+        }
+        private void retire() {
             boolean retired;
             synchronized (server) {
                 retired = server.active.remove(this);
                 if (retired) {
                     server.pending.removeIf(exchange -> exchange.state == this);
-                    server.completed.incrementAndGet();
                 }
             }
             if (retired) {
@@ -1127,13 +1874,16 @@ public final class NativeHttp implements AutoCloseable {
                 synchronized (this) { completedStatus = responseStatus; }
                 SemanticTraceBuffer.finish(serverSpan, completedStatus,
                         completedStatus == 0 || completedStatus >= 500);
-                if (poolWorker != null) poolWorker.requests.remove(this);
+                if (poolWorker != null) {
+                    poolWorker.requests.remove(this);
+                    poolWorker.pool().answered(this, completedStatus);
+                }
                 if (CorePerf.enabled()) {
                     CorePerf.elapsed(CorePerf.HTTP_LIFETIME, admittedNanos, System.nanoTime());
                 }
                 server.admission.release();
-                server.completeDrain();
-                completion.completeFromRuntime((long) responseStatus);
+                server.completed.incrementAndGet();
+                completion.completeFromRuntime((long) completedStatus);
             }
         }
     }
@@ -1158,7 +1908,7 @@ public final class NativeHttp implements AutoCloseable {
             return moveTo(destination, "manual", "manual", "unscoped", 0, 0, false, false, false);
         }
 
-        private String moveTo(ActorRuntime.ActorRef<?> destination, String handlerType,
+        String moveTo(ActorRuntime.ActorRef<?> destination, String handlerType,
                               String binding, String authorityClass, long scopeGeneration,
                               long sequence, boolean attested, boolean ownsActorLifetime, boolean unary) {
             synchronized (state) {
@@ -1190,9 +1940,9 @@ public final class NativeHttp implements AutoCloseable {
                 String token = UUID.randomUUID().toString(); state.ticket = token;
                 Exchange moved = new Exchange(state, destination.id(), state.generation);
                 transfers.put(token, moved);
-                if (state.poolWorker == null) {
+                if (state.poolWorker == null && state.actorDoneWaiter == null) {
                     state.actorDoneWaiter = destination.done().whenCompleteRuntimeCancellable(
-                            (ignored, failure) -> state.abort(500, false));
+                            (ignored, failure) -> hostTurn(() -> state.abort(500, false)));
                 }
                 return token;
             }
@@ -1310,26 +2060,37 @@ public final class NativeHttp implements AutoCloseable {
             synchronized (state) {
                 checkOwner();
                 if (state.committed || state.busy) throw new IllegalStateException("response already started");
-                if (name == null || value == null
-                        || !name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+                if (name == null || value == null)
+                    throw responseHeaderError("invalid HTTP header");
+                long bytes = (long) name.length() + value.length() + 4;
+                if (bytes > 32768) throw responseHeaderError("response headers exceed configured bounds");
+                if (!name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
                         || value.chars().anyMatch(c -> c < 32 || c == 127 || c > 255))
-                    throw new IllegalArgumentException("invalid HTTP header");
+                    throw responseHeaderError("invalid HTTP header");
                 if (Set.of("content-length", "transfer-encoding", "connection", "trailer", "upgrade",
                         "te", "host", "keep-alive", "proxy-connection", "http2-settings",
                         "proxy-authenticate", "proxy-authorization").contains(name.toLowerCase(Locale.ROOT)))
-                    throw new IllegalArgumentException("transport-owned response header");
-                int fields = 1, bytes = name.length() + value.length() + 4;
+                    throw responseHeaderError("transport-owned response header");
+                int fields = 1;
                 for (Map.Entry<String, List<String>> existing : state.raw.getResponseHeaders().entrySet()) {
                     if (existing.getKey().equalsIgnoreCase(name)) continue;
                     for (String item : existing.getValue()) {
                         fields++;
-                        bytes += existing.getKey().length() + item.length() + 4;
+                        bytes += (long) existing.getKey().length() + item.length() + 4;
                     }
                 }
                 if (fields > 100 || bytes > 32768)
-                    throw new IllegalArgumentException("response headers exceed configured bounds");
+                    throw responseHeaderError("response headers exceed configured bounds");
                 state.raw.getResponseHeaders().set(name, value);
             }
+        }
+        private RuntimeException responseHeaderError(String message) {
+            // A checked caller-input rejection is an ordinary source Error.
+            // Both the interpreted and compiled guest boundaries see the same
+            // bounded payload. The trusted Java embedding API remains unchanged.
+            if (context != null || compiledRoot != null)
+                return GuestOrdinaryThrow.signal(GuestErrorValue.baseError(message));
+            return new IllegalArgumentException(message);
         }
         public OresFuture<Object> bodyText() {
             synchronized (state) {
@@ -1382,6 +2143,8 @@ public final class NativeHttp implements AutoCloseable {
                     state.committed = true;
                     state.responseStatus = draft.status();
                 }
+                if (draft.streaming() && state.raw instanceof CarrierHttpServer.Exchange transport)
+                    transport.enableProgressiveHostStream();
                 draft.writeClaimedTo(state.raw, () -> state.terminal,
                         input -> state.activeResponseInput = input,
                         () -> draft.streaming()
@@ -1392,7 +2155,7 @@ public final class NativeHttp implements AutoCloseable {
                         state::beginHeaders, state::noteHeadersSent);
                 state.finish();
                 return null;
-            });
+            }, false, draft.streaming());
         }
 
         public OresFuture<Object> respond(int status, String contentType, String body) {
@@ -1471,19 +2234,81 @@ public final class NativeHttp implements AutoCloseable {
             return operation(operation, false);
         }
         private OresFuture<Object> operation(Callable<Object> operation, boolean requestBodyRead) {
+            return operation(operation, requestBodyRead, false);
+        }
+
+        private OresFuture<Object> operation(Callable<Object> operation, boolean requestBodyRead, boolean externalStream) {
+            ExternalStreamLease streamLease = null;
+            boolean deniedStream = false;
             synchronized (state) {
                 checkOwner();
                 if (state.busy) throw new IllegalStateException("await the pending HTTP operation first");
-                state.busy = true;
+                if (externalStream && state.server.vm != null) {
+                    if (state.server.externalStreamSlots.tryAcquire()) {
+                        streamLease = new ExternalStreamLease(state.server.externalStreamSlots);
+                        state.externalStreamLease = streamLease;
+                    } else deniedStream = true;
+                }
+                state.busy = !deniedStream;
             }
+            if (deniedStream) {
+                state.abort(503);
+                return OresFuture.failed(new RejectedExecutionException("HTTP host stream capacity exhausted"));
+            }
+            final ExternalStreamLease lease = streamLease;
             OresFuture<Object> result = new OresFuture<>(() -> false, () -> { });
             long queued = CorePerf.start();
             try {
-                io.execute(() -> {
+                // Only an external host InputStream supplier may block.
+                Runnable denied = () -> {
+                    synchronized (state) { state.busy = false; }
+                    state.abort(503);
+                    result.failFromRuntime(new RejectedExecutionException("HTTP operation transport denied"));
+                };
+                Executor executor = state.raw instanceof CarrierHttpServer.Exchange transport && !externalStream
+                        ? task -> transport.submit(task, denied) : io;
+                executor.execute(() -> {
                     CorePerf.end(CorePerf.HTTP_IO_QUEUE, queued);
                     long workPerf = CorePerf.start();
                     try {
+                        synchronized (state) {
+                            if (state.terminal) throw new IOException("HTTP operation cancelled before execution");
+                        }
                         Object value = operation.call();
+                        if (state.raw instanceof CarrierHttpServer.Exchange transport) {
+                            boolean last = state.awaitingFinalFlush;
+                            Runnable flush = () -> transport.flush(last).whenCompleteRuntime((ignored, error) -> {
+                                Throwable terminalFailure = error;
+                                synchronized (state) {
+                                    state.busy = false;
+                                    if (!last && state.terminal && terminalFailure == null)
+                                        terminalFailure = new IOException("HTTP operation cancelled before settlement");
+                                    if (last) {
+                                        if (state.finalFlushAborted && terminalFailure == null)
+                                            terminalFailure = new IOException("HTTP final response cancelled before flush");
+                                        if (terminalFailure != null) state.responseStatus = 0;
+                                        else state.awaitingFinalFlush = false;
+                                    }
+                                }
+                                if (last && terminalFailure != null) {
+                                    Throwable failed = terminalFailure;
+                                    transport.closeAsync().whenCompleteRuntime((closed, closeError) -> {
+                                        state.carrierRetired();
+                                        result.failFromRuntime(failed);
+                                    });
+                                } else if (last) {
+                                    transport.retire(true);
+                                    state.carrierRetired();
+                                    result.completeFromRuntime(value);
+                                } else if (terminalFailure != null) {
+                                    state.abort(500);
+                                    result.failFromRuntime(terminalFailure);
+                                } else result.completeFromRuntime(value);
+                            });
+                            if (externalStream) transport.submit(flush, denied);
+                            else flush.run();
+                            return;
+                        }
                         synchronized (state) { state.busy = false; }
                         result.completeFromRuntime(value);
                     } catch (Throwable failure) {
@@ -1495,10 +2320,16 @@ public final class NativeHttp implements AutoCloseable {
                         if (failure instanceof ThreadDeath fatal) throw fatal;
                         if (failure instanceof LinkageError fatal) throw fatal;
                     } finally {
+                        if (lease != null) lease.producerRetired();
                         CorePerf.end(CorePerf.HTTP_IO_WORK, workPerf);
                     }
                 });
-            } catch (RuntimeException failure) { state.abort(500); result.failFromRuntime(failure); }
+            } catch (RuntimeException failure) {
+                if (lease != null) lease.producerRetired();
+                synchronized (state) { state.busy = false; }
+                state.abort(500);
+                result.failFromRuntime(failure);
+            }
             return result;
         }
     }
@@ -1558,14 +2389,34 @@ public final class NativeHttp implements AutoCloseable {
         try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString(); }
         catch (CharacterCodingException invalid) { throw new IllegalArgumentException("invalid UTF-8", invalid); }
     }
+    private static OresFuture<Void> rejectOnCarrier(CarrierHttpServer.Exchange exchange, int status) {
+        return exchange.reject(status);
+    }
+
     private static void reject(HttpExchange raw, int status) {
+        if (raw instanceof CarrierHttpServer.Exchange exchange) {
+            rejectOnCarrier(exchange, status);
+            return;
+        }
         try { raw.sendResponseHeaders(status, -1); } catch (IOException ignored) { } finally { raw.close(); }
     }
-    @Override public synchronized void close() {
-        closed = true;
-        for (Server server : List.copyOf(servers)) server.close();
-        for (Handler pool : pools) pool.stopPool();
-        pools.clear();
-        timers.shutdownNow(); io.shutdownNow(); transfers.clear();
+    @Override public void close() {
+        List<AutoCloseable> owned = new ArrayList<>();
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            owned.addAll(servers);
+            for (Handler pool : pools) owned.add(pool::stopPool);
+            pools.clear();
+        }
+        // One failing listener must not leave the others, or the executors, running.
+        Throwable firstFailure = null;
+        for (AutoCloseable resource : owned) {
+            try { resource.close(); }
+            catch (Throwable failure) { firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure); }
+        }
+        if (localTimers != null) localTimers.close();
+        io.shutdownNow(); transfers.clear();
+        if (firstFailure != null) CleanupFailurePrecedence.throwUnchecked(firstFailure);
     }
 }

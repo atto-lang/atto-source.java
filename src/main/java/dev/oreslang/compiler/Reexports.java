@@ -134,6 +134,6 @@ final class Reexports {
     private static Ast.FunctionDecl renamed(Ast.FunctionDecl fn, String name) {
         return new Ast.FunctionDecl(name, fn.kind(), fn.visibility(), fn.async(), fn.suspends(), fn.generator(),
                 fn.structural(), fn.nonLexical(), fn.trapped(), fn.actorKind(), fn.genericParameters(),
-                fn.parameters(), fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(), fn.effects());
+                fn.parameters(), fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(), fn.effects(), fn.namedLifetimes());
     }
 }

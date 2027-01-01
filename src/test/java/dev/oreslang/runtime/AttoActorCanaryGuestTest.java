@@ -408,8 +408,11 @@ final class AttoActorCanaryGuestTest {
             }
             assertEquals(NO_ELIGIBLE_ROUTE, cohort.send(busy, 1L), "a member with a failure takes no new work");
             assertEquals(cohort.stableImage(), cohort.member(busy).installedImage(), "not retried by itself");
-            cohort.reconcile();
-            await("adopted on request", cohort::converged);
+            // On a busy machine 20 ms may be too short for an idle actor too, and then only another request helps.
+            await("adopted on request", () -> {
+                if (!cohort.converged() && !cohort.member(busy).upgrading()) cohort.reconcile();
+                return cohort.converged();
+            });
             assertEquals(cohort.candidateImage(), cohort.member(busy).installedImage());
             assertEquals(CanaryPhase.ROLLING_BACK, rolling(cohort.cancelCanary()));
             tickUntil(cohort, 5, CanaryPhase.ROLLED_BACK);

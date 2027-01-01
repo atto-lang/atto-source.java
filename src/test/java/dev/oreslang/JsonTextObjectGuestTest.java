@@ -4,6 +4,7 @@ import dev.oreslang.compiler.OresCompiler;
 import dev.oreslang.runtime.ExecutionProfile;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.LinkedProgramRunner;
+import dev.oreslang.runtime.OresMutex;
 import dev.oreslang.stdlib.CoreLibrarySources;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -31,9 +32,9 @@ final class JsonTextObjectGuestTest {
             assertThrows(IllegalArgumentException.class,
                     () -> CoreLibrarySources.libraryUnit(layer + "/json_text_object"));
         }
-        // atto-common-source ee3acfd1, stdlib/std/json_text_object.atto
+        // atto-common-source b47883a4, stdlib/std/json_text_object.atto
         byte[] source = CoreLibrarySources.librarySource(unit).getBytes(StandardCharsets.UTF_8);
-        assertEquals("62fe555cdf2e0fcf016bd38c05ebfe6f909ff99447caa542f7cda61a77afb0ab",
+        assertEquals("516179782750b1966d66ec48f2fb07441a6537eb859a6c86dc24a3d060b3a731",
                 HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source)));
     }
 
@@ -89,6 +90,16 @@ final class JsonTextObjectGuestTest {
                 + "if !json_text.decode(\"" + prefix + "x\\\"}\").is_err() do return 2; fi\n"
                 + "return 42; }";
         assertGuest(Files.writeString(dir.resolve("budget.atto"), source));
+    }
+
+    /** A guard left behind by MutexRuntimeTest made the test above time out in CI. */
+    @Test void decodingStaysLinearWhileAnotherProgramHoldsAGuard(@TempDir Path dir) throws Exception {
+        var foreign = OresMutex.local(new Object()).lock();
+        try {
+            byteLimitCountsUtf8RatherThanHostStringUnits(dir);
+        } finally {
+            foreign.release();
+        }
     }
 
     private static void assertGuest(Path path) throws Exception {

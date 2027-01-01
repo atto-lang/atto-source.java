@@ -87,6 +87,21 @@ public final class OresMain {
 
     private static int runForExitStatus(String[] args) throws Exception {
         if (args.length > 0 && "--machine-v1".equals(args[0])) return MachineV1.run(args);
+        // Delegated build/test commands keep their own argument contracts.
+        boolean delegated = args.length > 0 && Set.of("build", "test").contains(args[0]);
+        int separator = delegated ? -1 : java.util.Arrays.asList(args).indexOf("--");
+        List<String> guestArguments = separator < 0 ? List.of()
+                : List.of(java.util.Arrays.copyOfRange(args, separator + 1, args.length));
+        if (separator >= 0) {
+            args = java.util.Arrays.copyOf(args, separator);
+            if (!guestArguments.isEmpty() && (args.length > 0 && Set.of(
+                    "--index-dependency-evidence-v1", "--index-cfg-v1", "--instrument-capabilities",
+                    "--index-facts-v1", "--index-facts", "--durable-counter-actor-v1",
+                    "--durable-scalar-codec-v1", "--verify=strict", "--build-info").contains(args[0])
+                    || java.util.Arrays.asList(args).contains("--venv-compiler-facts-v1")
+                    || java.util.Arrays.asList(args).contains("--static-safety")))
+                throw new UsageException("guest arguments require ordinary source execution");
+        }
         if (java.util.Arrays.asList(args).contains("--venv-compiler-facts-v1")) {
             if (args.length != 1) throw new UsageException("--venv-compiler-facts-v1 must be used alone");
             // JVM properties are diagnostic hints, not authenticated hardware facts.
@@ -268,6 +283,8 @@ public final class OresMain {
         boolean coreDebug = "true".equalsIgnoreCase(debugEnv) || "1".equals(debugEnv);
         String controlWorkers = System.getenv("ORES_CONTROL_WORKERS");
         String actorCarriersMax = System.getenv("ORES_ACTOR_CARRIERS_MAX");
+        String isolatedActors = null;
+        String threads = null;
         boolean strict = false;
         boolean strictStandaloneAtto = false;
         boolean qualifyClosedBufferedStdio = false;
@@ -292,9 +309,19 @@ public final class OresMain {
         Set<String> allowedHostClasses = new LinkedHashSet<>();
         String filename = null;
 
-        for (String arg : args) {
+        for (int argIndex = 0; argIndex < args.length; argIndex++) {
+            String arg = args[argIndex];
             try {
-                if (arg.equals("--strict-isolate")) strict = true;
+                // The native CLI probe supplies scoped paths as two tokens.
+                // Preserve the legacy bare --allow-read grant when no scope
+                // follows (including a source file that still needs selecting).
+                if (separator >= 0 && arg.equals("--allow-read") && argIndex + 1 < args.length
+                        && !args[argIndex + 1].startsWith("-")
+                        && (filename != null || !isGuestSourceFile(args[argIndex + 1])
+                            && !args[argIndex + 1].endsWith(".java"))) {
+                    permissionBuilder.allow(RuntimePermissions.Permission.READ, args[++argIndex]);
+                    touchedPermissions.add(RuntimePermissions.Permission.READ);
+                } else if (arg.equals("--strict-isolate")) strict = true;
                 else if (arg.equals("--strict-atto-standalone")) strictStandaloneAtto = true;
                 else if (arg.equals("--qualify-closed-buffered-stdio-v1")) qualifyClosedBufferedStdio = true;
                 else if (arg.equals("--check")) checkOnly = true;
@@ -310,6 +337,10 @@ public final class OresMain {
                     controlWorkers = arg.substring("--control-workers=".length());
                 else if (arg.startsWith("--actor-carriers-max="))
                     actorCarriersMax = arg.substring("--actor-carriers-max=".length());
+                else if (arg.startsWith("--isolated-actors="))
+                    isolatedActors = arg.substring("--isolated-actors=".length());
+                else if (arg.startsWith("--threads="))
+                    threads = arg.substring("--threads=".length());
                 else if (arg.equals("--build-analysis")) buildAnalysis = true;
                 else if (arg.equals("--require-full-guest-aot")) requireFullGuestAot = true;
                 else if (arg.equals("--require-zero-guest-tracing-gc")) requireZeroGuestTracingGc = true;
@@ -401,6 +432,8 @@ public final class OresMain {
             }
         }
 
+        if (!guestArguments.isEmpty() && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio))
+            throw new UsageException("guest arguments require ordinary source execution");
         if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
                 || buildAnalysis || filename == null || !filename.endsWith(".atto")
                 || !allowedHostClasses.isEmpty())) {
@@ -433,6 +466,8 @@ public final class OresMain {
         CorePerf.configure(corePerf);
         CoreDebug.configure(coreDebug);
         applyThreadBudget(controlWorkers, actorCarriersMax);
+        applyIsolatedActors(isolatedActors);
+        applyThreads(threads);
         try {
             NativeBuildMode.requireCompatible(ExecutionProfile.parse(mode, platform));
         } catch (IllegalArgumentException invalidOption) {
@@ -481,7 +516,9 @@ public final class OresMain {
             formatSelectReturnWarnings(path, directOresSource).forEach(System.err::println);
         }
 
-        IsolatePolicy policy = strict ? IsolatePolicy.strictFaas() : IsolatePolicy.developer();
+        // How many threads a program may run is the limit of --threads, which is 0 by default.
+        IsolatePolicy policy = strict ? IsolatePolicy.strictFaas()
+                : IsolatePolicy.developer().withCapabilities(IsolatePolicy.Capability.THREAD_CREATE);
         if (!additionalCapabilities.isEmpty()) {
             policy = policy.withCapabilities(additionalCapabilities.toArray(IsolatePolicy.Capability[]::new));
         }
@@ -596,10 +633,10 @@ public final class OresMain {
                     permissions, permissionCheckMode, profile, System.out, System.err);
         }
         if (strictStandaloneAtto) {
-            return LinkedProgramRunner.runStrictStandaloneAtto(
+            return LinkedProgramRunner.runWithGuestArguments(
                     path, policy, permissions, permissionCheckMode, profile, allowedHostClasses,
                     System.getenv(), policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
-                            ? System.in : null, System.out, System.err).exitStatus();
+                            ? System.in : null, System.out, System.err, true, guestArguments).exitStatus();
         }
         boolean coverage = coverageMap != null || coverageRun != null || coverageUnit != null || coverageTest != null;
         if (coverage) {
@@ -609,8 +646,9 @@ public final class OresMain {
             try (var session = dev.oreslang.compiler.AttoCoverageV1.open(coverageUnit)) {
                 boolean passed = false;
                 try {
-                    int status = LinkedProgramRunner.runWithExitStatus(path, policy, permissions, permissionCheckMode,
-                            profile, allowedHostClasses, System.getenv(), System.out, System.err).exitStatus();
+                    int status = LinkedProgramRunner.runWithGuestArguments(path, policy, permissions, permissionCheckMode,
+                            profile, allowedHostClasses, System.getenv(), null, System.out, System.err,
+                            false, guestArguments).exitStatus();
                     passed = true;
                     return status;
                 } finally {
@@ -622,21 +660,10 @@ public final class OresMain {
                 }
             }
         }
-        int exitStatus = (policy.capabilities().contains(IsolatePolicy.Capability.STDIN)
-                ? LinkedProgramRunner.runWithInput(
-                        path, policy, permissions, permissionCheckMode, profile,
-                        allowedHostClasses, System.getenv(), System.in, System.out, System.err)
-                : LinkedProgramRunner.runWithExitStatus(
-                path,
-                policy,
-                permissions,
-                permissionCheckMode,
-                profile,
-                allowedHostClasses,
-                System.getenv(),
-                System.out,
-                System.err)).exitStatus();
-        return exitStatus;
+        return LinkedProgramRunner.runWithGuestArguments(path, policy, permissions, permissionCheckMode, profile,
+                allowedHostClasses, System.getenv(),
+                policy.capabilities().contains(IsolatePolicy.Capability.STDIN) ? System.in : null,
+                System.out, System.err, false, guestArguments).exitStatus();
     }
 
     // Preserve legacy .ores while admitting new AttoLang .atto with the same
@@ -789,6 +816,22 @@ public final class OresMain {
         }
     }
 
+    /** Without the flag the runtime reads ATTO_ISOLATED_ACTORS, or allows 64. */
+    static void applyIsolatedActors(String limit) {
+        if (limit == null) return;
+        String value = limit.trim();
+        if (!value.equals("0")) value = Integer.toString(boundedCount("--isolated-actors", value, 1024));
+        System.setProperty("ores.runtime.actor.isolated-actors", value);
+    }
+
+    /** Without the flag the runtime reads ATTO_THREADS, or allows none. */
+    static void applyThreads(String limit) {
+        if (limit == null) return;
+        String value = limit.trim();
+        if (!value.equals("0")) value = Integer.toString(boundedCount("--threads", value, 1024));
+        System.setProperty("ores.runtime.threads", value);
+    }
+
     private static int boundedCount(String flag, String raw, int max) {
         try {
             int value = Integer.parseInt(raw.trim());
@@ -802,7 +845,7 @@ public final class OresMain {
     private static void printUsage() {
         System.err.println(
                 "usage: oreslang-compiler [--check|--analyze|--build-analysis] "
-                        + "[--control-workers=N] [--actor-carriers-max=N|auto] "
+                        + "[--control-workers=N] [--actor-carriers-max=N|auto] [--isolated-actors=N] [--threads=N] "
                         + "[--permission-check=runtime|compile] [--allow-all] "
                         + "[--allow-read[=PATH,...]] [--deny-read[=PATH,...]] "
                         + "[--allow-write[=PATH,...]] [--deny-write[=PATH,...]] "
@@ -818,7 +861,7 @@ public final class OresMain {
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
                         + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
-                        + "[file.atto|file.ores|file.java]");
+                        + "[file.atto|file.ores|file.java] [-- GUEST_ARG...]");
         System.err.println(
                 "       oreslang-compiler --static-safety [--fail-on=never|warning] file.ores "
                 + "(advisory JSON, not a security or termination certificate)");

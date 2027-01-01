@@ -69,7 +69,7 @@ Keep this PR draft; execute pinned JDBC and real ActorRuntime tests on an approv
 
 ## Event-sourced actors written in Atto (2026-12-31)
 
-A durable actor can now be declared in Atto and compiled to a class file:
+A durable actor can be declared in Atto and compiled to a class file:
 
 ```sh
 java -cp ... dev.oreslang.launcher.OresMain --event-sourced-actor-v1 bank_account.atto -o DIRECTORY
@@ -78,86 +78,132 @@ java -cp ... dev.oreslang.launcher.OresMain --event-sourced-actor-v1 bank_accoun
 The complete example is `src/test/resources/durable-actor/bank_account.atto`. It
 defines a record for the state, enums for the commands and events, and two pure
 functions: `decide` turns a command into events or refuses it, and `apply_event`
-folds one event into the state.
+applies one event to the state.
 
-`EventSourcedActorSourceV1` compiles it. `EventSourcedActorV1` runs it and fixes
-the order of steps:
+The files follow atto-spec, `architecture/event-sourced-storage-v2.md`. They are journals
+of atto-eventlog.rs. That program, atto-source.llvm and this one can all continue
+each other's files. Files that older versions of this code wrote are refused with
+`NOT_A_JOURNAL`, and there is no converter.
 
-1. Fence older owners, then recover the state (see below).
-2. Look the operation ID up. If it is stored, return the original result.
-3. Call `decide`.
-4. Call `apply_event` on the new events, in memory. If that overflows, refuse the
-   command. Otherwise the event would be stored and every later replay would fail.
-5. Store the events and the resulting state in one transaction.
-6. Publish the new state and reply.
+### Use
+
+```java
+EventSourcedProgramV1 bank = EventSourcedActorSourceV1.load(folder);
+var journal = new EventSourcedJournalV2(Path.of("/data/bank.db"), "tenant-a");
+var account = EventSourcedActorV1.open(runtime, journal, "account-42", bank);
+Object deposit = bank.commandType().value("Deposit", Map.of("amount", 100L));
+account.submit("operation-1", deposit).thenAccept(reply -> ...);
+```
+
+- Opening an actor makes you its only owner. The owner before you gets `STALE`. The host
+  must authenticate the tenant and the key.
+- To retry, send the same operation ID with the same command. The reply then has
+  `duplicate` set, and nothing is stored twice. It has no state.
+- `REFUSED` is stored and final. Use a new operation ID to ask again.
+- `FAULT` means that the command is invalid, or that the program failed on it, for example
+  with an overflow. Nothing is stored, and the ID can be used again.
+- After `OUTCOME_UNKNOWN` the actor is stopped. Open it again and retry.
+- Read a state with `bank.stateType().field(state, name)`.
+
+The file must start with a namespace, such as `use namespace demo.bank;`. The namespace,
+the actor's name and its field name are part of the stored ID. If you change one of them,
+the actor no longer finds its data.
+
+### Sending messages
+
+```text
+define durable actor BankAccount implements EventSourced<Account, Command, Event>, Publishes<Account, Event, Receipt> as
+  ...
+  pure effects(Account after, Event event): Array<Receipt> { ... }
+end
+```
+
+`effects` runs once for each new event, and never on replay. Its results are stored in the
+same transaction as the event. After that the actor gives them to a receiver:
+
+```java
+EventSourcedActorV1.open(runtime, journal, "account-42", bank, effect -> send(effect));
+...
+account.confirm(effect); // Once the receiver has stored it.
+```
+
+An effect that is not confirmed goes to the next owner again. So a receiver can see it
+twice, but always with the same `id()`. A receiver that is an actor uses that as its
+operation ID, and then changes its state once. The receiver function runs on the actor's
+turn, so it must not block. `publishing_account.atto`, next to the first example, is a
+complete actor.
+
+### What happens to a command
+
+1. Call `decide`.
+2. Call `apply_event`, and then `effects`, for each new event, in memory. If that
+   overflows, nothing is stored. Otherwise every later replay would fail.
+3. Store the events, the answer and the effects in one transaction. If the operation ID is
+   stored already, return its first answer instead. A commit that fails is tried again,
+   because it can still appear in the file after a crash.
+4. Change the state, reply, and give the effects to the receiver.
 
 One command is in flight at a time. At most 256 more can wait.
 
-How the state is recovered:
+### How the state is recovered
 
-- Every command stores the state after it, in the same transaction as its events.
-  A new owner reads the last one, so there is no separate snapshot to write.
-- A stored state carries a SHA-256 of the state type, the initial state and the
-  compiled `apply_event`. If that differs from the running program, the owner ignores the
-  stored state and replays every event with the new rules. Renaming a parameter of
-  `apply_event` also counts as a change; that costs a replay but is safe.
-- Replay reads pages of at most 65,536 events, so a stream can be any length.
-- The last command and its events are checked at every start. Older events are
-  checked only when they are replayed.
+- A new owner takes the saved state and applies every event after it. The actor saves its
+  state every 100 events, or when `save()` is called.
+- A saved state carries a SHA-256 of the event type, the state type, the initial state and
+  the compiled `apply_event`. If that differs from the running program, the owner ignores
+  it and replays every event with the new rules. Renaming a parameter of `apply_event`
+  also counts as a change; that costs a replay but is safe.
+- The digests of the events form a chain, and a start checks the part that it reads.
+- A state above 64 KiB is not saved, so such an actor always replays everything.
 
-What the compiler accepts:
+### What the compiler accepts
 
-- State, command and event can each be `int`, `bool`, `string`, or a record or enum
+- State, command, event and effect can each be `int`, `bool`, `string`, or a record or enum
   defined in the same file. Fields are `int`, `bool` or `string`. The error is a
   `string`. The signatures must match exactly.
 - Bodies can use `const`, `if`, `match` on an enum, `return`, record and enum
   values, field reads, `+ - *` on `int`, comparisons and boolean operators. They
   cannot call anything, so they cannot have effects. A `match` must cover every case.
 - Other members, such as `receive`, and other declarations in the file are rejected.
-- Constant overflow is rejected with `E_CONST_OVERFLOW`. Overflow at run time
-  refuses the command with `ArithmeticOverflowError`.
+- Constant overflow is rejected with `E_CONST_OVERFLOW`.
+- `return match ...` cannot give an `int` from an expression such as `total + amount`. Use
+  `do match` with a `return` in each case. atto-source.llvm accepts both.
 
-What can change between versions of an actor:
+### What can change between versions of an actor
 
 | Change | Result |
 |---|---|
-| `decide`, or the command type | No replay. A retry of an old command must still have the same case and fields |
+| `decide`, `effects` or the command type | No replay. A retry of an old command must still have the same case and fields |
 | `apply_event`, the state type or the initial value | The next start replays every event |
-| A new event case at the end | Allowed. It is recorded with the first command that stores an event |
+| A new event case at the end | Allowed, and the next start replays every event |
 | Any other change to the event type | The actor does not start: `EVENT_TYPE_CHANGED` |
-| The actor or state field is renamed | The actor starts with an empty stream |
+| The namespace, the actor or the state field is renamed | The actor starts with an empty stream |
 
 An older version can take over again, until the newer one stores an event that the
 older one does not know. Fields are stored in order of name, so their order in the
 source does not matter.
 
-What callers need to know:
+### Limits
 
-- `OUTCOME_UNKNOWN` means the command may be stored. The actor stops. Ask the next
-  owner with the same operation ID and the same command.
-- Build commands with `commandType().value(case, fields)`, and read a state with
-  `stateType().field(state, name)`. A command of another type is refused.
-- A command, its events and the state after it can take 1 MiB together.
-- Refusals and empty decisions are not stored, so a retry decides again and can
-  get a different answer.
-- The host must authenticate the tenant and the entity, and give each owner a
-  higher epoch than the one before. Two owners with the same epoch are not fenced
-  from each other.
-- Starting is fast at any stream length, except after a change to `apply_event`.
-  Then the first start replays the whole stream.
+- One command can store 256 events and 256 effects. The first command of an actor also
+  stores the event type, which takes one place. One event, effect or reply can have
+  64 KiB, and all of it together 1 MiB.
+- Nothing is ever removed from the file.
 - Building an actor needs a full JDK, because the compiler uses `javac`.
 
-`EventSourcedActorV1Test` covers the compiler and the runtime.
-`DurableActorCrashTest` runs the example in its own process, kills it with SIGKILL
-between the steps and at random moments, and recovers in a new process. To repeat
-a random run, pass `-Ddurable.crash.seed=N -Ddurable.crash.kills=N`.
+### Tests
+
+`EventSourcedActorV1Test` covers the compiler and the runtime. `EventSourcedJournalV2Test`
+compares stored files with the rows that the Rust journal wrote, and covers damaged files
+and failed commits. `DurableActorCrashTest` runs the example in its own process, kills it
+with SIGKILL between the steps and at random moments, and recovers in a new process. To
+repeat a random run, pass `-Ddurable.crash.seed=N -Ddurable.crash.kills=N`.
 
 `scripts/test-durable-actor-power-cut.sh` tests power loss on Linux, and needs root.
 The database is on a virtual disk that starts to fail every request at a random
 moment. The disk comes back only after the file system is unmounted, so everything
 that was only buffered is lost. Half of the cuts use a new database, so creating
-the files is tested too. With `synchronous=OFF` the same test finds lost
-commands at the first cut.
+the files is tested too. With `synchronous=OFF` the same test must find lost commands.
 
 Not covered: a disk that reports a flush but has not done it, other file systems
 than ext4, power loss on macOS, Native Image, and owners on different machines.

@@ -41,6 +41,12 @@ import java.util.concurrent.locks.LockSupport;
  * re-queueing work for itself cannot starve shared submissions.</p>
  */
 final class LocalityCarrierPool extends AbstractExecutorService {
+    /** Bounded host polling performed by an ordinary carrier between turns. */
+    interface CarrierPoller {
+        boolean hasWork();
+        void poll(boolean mayWait);
+        void wake();
+    }
     /** Runtime-owned wrapper with a non-guest retirement path on queue discard. */
     interface DiscardableTurn extends Runnable {
         void discard();
@@ -101,6 +107,9 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final AtomicInteger parkedCount = new AtomicInteger();
     private final AtomicInteger wakeCursor = new AtomicInteger();
     private final AtomicInteger liveWorkers = new AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicBoolean polling = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile CarrierPoller poller;
+    JavaPoolReceipt.Pool receipt;
     private final CountDownLatch terminated;
     // The carrier latch alone does not fence shutdownNow's host retirement callbacks.
     private final CountDownLatch fullyTerminated = new CountDownLatch(1);
@@ -194,6 +203,45 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         return workers.length;
     }
 
+    void installPoller(CarrierPoller newPoller) {
+        Objects.requireNonNull(newPoller, "poller");
+        synchronized (startLock) {
+            if (startClosed || poller != null) throw new IllegalStateException("carrier poller already started or installed");
+            poller = newPoller;
+        }
+    }
+
+    /** Notify a carrier after publishing a readiness command. */
+    void signalPoller() {
+        wakePoller();
+        wakeIdle(null);
+    }
+
+    private void wakePoller() {
+        CarrierPoller current = poller;
+        if (current != null && polling.get()) current.wake();
+    }
+
+    private boolean pollReady(boolean mayWait) {
+        CarrierPoller current = poller;
+        if (current == null || !current.hasWork() || !polling.compareAndSet(false, true)) return false;
+        try {
+            // Work may have been published between acquiring the polling
+            // lease and entering the selector. Never block past a queued turn.
+            if (receipt != null) JavaPoolReceipt.poll();
+            current.poll(mayWait && !hasQueued());
+            return true;
+        } finally {
+            polling.set(false);
+        }
+    }
+
+    private boolean hasQueued() {
+        if (!shared.isEmpty()) return true;
+        for (Worker worker : workers) if (!worker.local.isEmpty()) return true;
+        return false;
+    }
+
     /** Carriers started and not yet exited. */
     int liveCarriers() {
         return liveWorkers.get();
@@ -226,14 +274,27 @@ final class LocalityCarrierPool extends AbstractExecutorService {
      */
     void executeNear(Runnable task, int preferred) {
         Objects.requireNonNull(task, "task");
-        if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
+        if (runState.get() != RUNNING) {
+            if (receipt != null) receipt.reject();
+            throw new RejectedExecutionException("carrier pool is shut down");
+        }
         Worker placed = null;
         synchronized (admissionLock) {
             // A successful admission must be published before either shutdown
             // transition can make workers exit or the stop caller drain queues.
-            if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
-            if (!admissionReady) throw new RejectedExecutionException("carrier pool not started");
-            if (!queueSlots.tryAcquire()) throw new RejectedExecutionException("carrier pool queue is full");
+            if (runState.get() != RUNNING) {
+                if (receipt != null) receipt.reject();
+                throw new RejectedExecutionException("carrier pool is shut down");
+            }
+            if (!admissionReady) {
+                if (receipt != null) receipt.reject();
+                throw new RejectedExecutionException("carrier pool not started");
+            }
+            if (!queueSlots.tryAcquire()) {
+                if (receipt != null) receipt.reject();
+                throw new RejectedExecutionException("carrier pool queue is full");
+            }
+            if (receipt != null) receipt.admit();
             Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
             if (home != null && graceNanos > 0 && home.thread != null && !home.exited) {
                 if (home.localSize.incrementAndGet() <= localSlack) {
@@ -252,6 +313,36 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         // Wakes are intentionally outside the admission critical section.
         if (placed != null && placed.parked) LockSupport.unpark(placed.thread);
         wakeIdle(placed);
+        wakePoller();
+    }
+
+    // One coalesced retry deadline for line sources without selectable fds.
+    // The carrier that reaches it resumes waiters via the scheduler. No clock
+    // worker, per-line timer task, or producer-side guest continuation.
+    private record InputTick(long due, OresFuture<Void> signal) {}
+    private volatile InputTick inputTick;
+
+    OresFuture<Void> nextInputTick() {
+        InputTick tick;
+        synchronized (admissionLock) {
+            if (runState.get() != RUNNING) throw new RejectedExecutionException("carrier pool is shut down");
+            if (inputTick != null) return inputTick.signal();
+            tick = new InputTick(System.nanoTime() + 2_000_000L, new OresFuture<>(() -> false, () -> {}));
+            inputTick = tick;
+        }
+        wakeIdle(null);
+        return tick.signal();
+    }
+
+    private void fireInputTick(boolean stop) {
+        InputTick tick = inputTick;
+        if (tick == null || !stop && tick.due() - System.nanoTime() > 0) return;
+        synchronized (admissionLock) {
+            if (inputTick != tick) return;
+            inputTick = null;
+        }
+        if (stop) tick.signal().failFromRuntime(new RejectedExecutionException("input poll stopped"));
+        else tick.signal().completeFromRuntime(null);
     }
 
     private void wakeIdle(Worker skip) {
@@ -269,6 +360,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     }
 
     private void wakeAll(boolean interrupt) {
+        wakePoller();
         for (Worker worker : workers) {
             Thread thread = worker.thread;
             if (thread == null) continue;
@@ -282,6 +374,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         synchronized (admissionLock) {
             runState.compareAndSet(RUNNING, SHUTDOWN);
         }
+        fireInputTick(true);
         closeStartWithoutCarriers();
         tryCompleteTermination();
         wakeAll(false);
@@ -296,6 +389,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         }
         boolean completed = false;
         try {
+            fireInputTick(true);
             // No producer can publish or exiting worker transfer after STOP.
             // Each stop caller exclusively owns its physically removed entries.
             closeStartWithoutCarriers();
@@ -312,6 +406,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 }
             }
             wakeAll(true);
+            if (receipt != null) receipt.abandon(drained.size());
             // Never hold admissionLock while invoking a host retirement callback.
             for (Runnable task : drained) retireDiscarded(task);
             completed = true;
@@ -400,21 +495,27 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         @Override
         public void run() {
             CURRENT.set(this);
+            if (receipt != null) receipt.register();
             try {
                 while (true) {
                     if (runState.get() == STOP) break;
+                    if (inputTick != null) fireInputTick(false);
                     Runnable task = next();
                     if (task == null) {
                         if (runState.get() != RUNNING && !hasAnyQueued()) break;
+                        if (pollReady(!hasAnyQueued())) continue;
                         idle();
                         continue;
                     }
                     if (runState.get() != STOP) Thread.interrupted();
+                    if (receipt != null) receipt.enter();
                     try {
                         task.run();
                     } catch (Throwable failure) {
+                        if (receipt != null) receipt.fault();
                         report(failure);
-                    }
+                    } finally { if (receipt != null) receipt.leave(); }
+                    if (tick == 0 && runState.get() == RUNNING) pollReady(false);
                 }
             } finally {
                 synchronized (admissionLock) {
@@ -429,6 +530,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                         }
                     }
                 }
+                if (receipt != null) receipt.retire();
                 CURRENT.remove();
                 liveWorkers.decrementAndGet();
                 terminated.countDown();
@@ -523,9 +625,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         }
 
         private boolean hasAnyQueued() {
-            if (!shared.isEmpty()) return true;
-            for (Worker worker : workers) if (!worker.local.isEmpty()) return true;
-            return false;
+            return hasQueued();
         }
 
         private void idle() {
@@ -534,7 +634,15 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             try {
                 long wait = readyIn();
                 if (wait < 0) return;
+                InputTick tick = inputTick;
+                if (tick != null) {
+                    long remaining = tick.due() - System.nanoTime();
+                    if (remaining <= 0) return;
+                    if (wait == 0 || remaining < wait) wait = remaining;
+                }
                 if (runState.get() != RUNNING) return;
+                CarrierPoller current = poller;
+                if (current != null && current.hasWork() && !polling.get()) return;
                 // A pending interrupt makes park return at once; while the
                 // pool runs, an interrupt left by a task must not cause a spin.
                 Thread.interrupted();

@@ -36,6 +36,9 @@ final class ActorProtocolOptimizerContractTest {
         Ast.ClassDecl inbound = new Ast.ClassDecl(
                 "Payload", Ast.Visibility.PRIVATE, false, Ast.ActorKind.NONE,
                 List.of(), List.of(), List.of(), List.of(), null, List.of());
+        Ast.ClassDecl emitted = new Ast.ClassDecl(
+                "Emitted", Ast.Visibility.PRIVATE, false, Ast.ActorKind.NONE,
+                List.of(), List.of(), List.of(), List.of(), null, List.of());
         Ast.ClassDecl outbound = new Ast.ClassDecl(
                 "Outbound", Ast.Visibility.PRIVATE, false, Ast.ActorKind.NONE,
                 List.of(), List.of(), List.of(), List.of(), null, List.of());
@@ -46,7 +49,7 @@ final class ActorProtocolOptimizerContractTest {
                 "Marker", Ast.Visibility.PRIVATE, false, Ast.ActorKind.NONE,
                 List.of(), List.of(), List.of(), List.of(), null, List.of());
         Ast.ActorMessageContract contract = new Ast.ActorMessageContract(
-                Ast.TypeRef.simple("Payload"), Ast.TypeRef.simple("Outbound"));
+                Ast.TypeRef.simple("Payload"), Ast.TypeRef.simple("Emitted"), Ast.TypeRef.simple("Outbound"));
         Ast.ClassDecl actor = new Ast.ClassDecl(
                 "Worker", Ast.Visibility.PUBLIC, false, Ast.ActorKind.SHARED,
                 List.of(), List.of(), List.of(), List.of(), null, List.of(),
@@ -58,9 +61,9 @@ final class ActorProtocolOptimizerContractTest {
                 contract);
         TreeShaker.Result shaken = TreeShaker.shake(
                 new Ast.Program(List.of(new Ast.ModuleDecl(
-                        "service", List.of(inbound, outbound, stateType, annotationType, actor)))),
+                        "service", List.of(inbound, emitted, outbound, stateType, annotationType, actor)))),
                 BuildOptions.library(Map.of()));
-        for (String type : List.of("Worker", "Payload", "Outbound", "Stored", "Marker")) {
+        for (String type : List.of("Worker", "Payload", "Emitted", "Outbound", "Stored", "Marker")) {
             assertTrue(shaken.retained("service." + type),
                     "actor authority/dependency was lost during pruning: " + type);
         }

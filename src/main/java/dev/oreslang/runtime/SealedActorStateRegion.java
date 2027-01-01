@@ -72,6 +72,38 @@ final class SealedActorStateRegion
     private static SealedActorStateRegion allocate(
             Ast.ClassDecl declaration, SharedCodeImageStore.CodeImage admitted, String admittedType,
             Map<String, Object> restored) {
+        requireAdmittedDeclaration(declaration, admitted, admittedType);
+        Map<String, Object> initialized = new LinkedHashMap<>();
+        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
+        for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
+            if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
+                throw new IllegalArgumentException("sealed initializer must be literal");
+            }
+            Object value = restored == null ? literal.value() : restored.get(field.name());
+            boolean typed = (field.type().name().equals("int") && value instanceof Long)
+                    || (field.type().name().equals("bool") && value instanceof Boolean)
+                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s
+                        && (restored != null || s.length() <= 65536)); // the bound is on source literals
+            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
+                throw new IllegalArgumentException("sealed schema initializer type mismatch");
+            }
+            if (initialized.putIfAbsent(field.name(), value) != null) {
+                throw new IllegalArgumentException("duplicate compiler-sealed state field");
+            }
+            if (!field.rebindable()) immutableFields.add(field.name());
+        }
+        if (restored != null && restored.size() != initialized.size()) {
+            throw new IllegalArgumentException("restored sealed state has undeclared fields");
+        }
+        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
+    }
+
+    static void requireAdmittedDeclaration(Ast.ClassDecl declaration) {
+        requireAdmittedDeclaration(declaration, ActorRuntime.currentActorCodeImage(), ActorRuntime.currentSourceActorType());
+    }
+
+    private static void requireAdmittedDeclaration(
+            Ast.ClassDecl declaration, SharedCodeImageStore.CodeImage admitted, String admittedType) {
         Objects.requireNonNull(declaration, "sealed actor declaration");
         if (admitted == null || admittedType == null) {
             throw new SecurityException(
@@ -101,29 +133,14 @@ final class SealedActorStateRegion
                 || declaration.sealedStateFields().size() > 64) {
             throw new IllegalArgumentException("not a valid compiler-sealed actor schema");
         }
-        Map<String, Object> initialized = new LinkedHashMap<>();
-        java.util.Set<String> immutableFields = new java.util.LinkedHashSet<>();
-        for (Ast.ProtectedStateField field : declaration.sealedStateFields()) {
-            if (!(field.initializer() instanceof Ast.LiteralExpr literal)) {
-                throw new IllegalArgumentException("sealed initializer must be literal");
-            }
-            Object value = restored == null ? literal.value() : restored.get(field.name());
-            boolean typed = (field.type().name().equals("int") && value instanceof Long)
-                    || (field.type().name().equals("bool") && value instanceof Boolean)
-                    || (java.util.Set.of("String", "string").contains(field.type().name()) && value instanceof String s
-                        && (restored != null || s.length() <= 65536)); // the bound is on source literals
-            if (!typed || field.type().inferArguments() || !field.type().arguments().isEmpty()) {
-                throw new IllegalArgumentException("sealed schema initializer type mismatch");
-            }
-            if (initialized.putIfAbsent(field.name(), value) != null) {
-                throw new IllegalArgumentException("duplicate compiler-sealed state field");
-            }
-            if (!field.rebindable()) immutableFields.add(field.name());
-        }
-        if (restored != null && restored.size() != initialized.size()) {
-            throw new IllegalArgumentException("restored sealed state has undeclared fields");
-        }
-        return allocate(initialized, declaration.actorConcurrency().serialReceive(), immutableFields);
+    }
+
+    static SealedActorStateRegion allocateCompiled(SharedCodeImageStore.CodeImage image,
+            String actorType, Map<String, ?> initializers, java.util.Set<String> immutableFields, boolean serial) {
+        if (image == null || !image.compiled() || ActorRuntime.currentActorCodeImage() != image
+                || !Objects.equals(actorType, ActorRuntime.currentSourceActorType()))
+            throw new SecurityException("compiled sealed schema requires the admitted actor image");
+        return allocate(initializers, serial, immutableFields);
     }
 
     static SealedActorStateRegion allocate(Map<String, ?> literalInitializers) {

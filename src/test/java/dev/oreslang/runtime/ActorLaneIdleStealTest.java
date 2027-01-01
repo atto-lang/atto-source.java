@@ -449,4 +449,62 @@ final class ActorLaneIdleStealTest {
         assertEquals(0, ran.get());
         assertNotSame(null, threads.get(0));
     }
+
+    /** An actor with more work stays on the lane that its ending turn is about to free. */
+    @Test
+    void endingTurnContinuesOnItsOwnLane() throws Exception {
+        List<Thread> threads = new ArrayList<>();
+        ActorAffinityDispatcher lanes = lanes(4, 0L, threads);
+        try {
+            int turns = 2_000;
+            AtomicInteger moved = new AtomicInteger();
+            CountDownLatch finished = new CountDownLatch(1);
+            AtomicInteger left = new AtomicInteger(turns);
+            java.util.function.IntConsumer[] turn = new java.util.function.IntConsumer[1];
+            turn[0] = lane -> {
+                if (lane != 2) moved.incrementAndGet();
+                if (left.decrementAndGet() == 0) finished.countDown();
+                else if (lanes.continueOnLane(lane, turn[0]) != lane) moved.incrementAndGet();
+            };
+            lanes.executeOnLane(2, turn[0]);
+            assertTrue(finished.await(30, TimeUnit.SECONDS));
+            assertEquals(0, moved.get());
+            assertEquals(0, lanes.steals());
+        } finally {
+            close(lanes);
+        }
+    }
+
+    /** Work already queued on the lane still goes first, so another lane may take the turn. */
+    @Test
+    void endingTurnBehindQueuedWorkMayMove() throws Exception {
+        List<Thread> threads = new ArrayList<>();
+        ActorAffinityDispatcher lanes = lanes(2, 0L, threads);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            CountDownLatch queued = new CountDownLatch(1);
+            CountDownLatch ran = new CountDownLatch(1);
+            AtomicInteger ranOn = new AtomicInteger(-1);
+            lanes.executeOnLane(0, lane -> {
+                try {
+                    assertTrue(queued.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                lanes.continueOnLane(lane, next -> {
+                    ranOn.set(next);
+                    ran.countDown();
+                });
+            });
+            lanes.executeOnLane(0, lane -> blocker(entered, release).run());
+            queued.countDown();
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertTrue(ran.await(10, TimeUnit.SECONDS), "the other lane must take the turn");
+            assertTrue(ranOn.get() == 0 || ranOn.get() == 1);
+        } finally {
+            release.countDown();
+            close(lanes);
+        }
+    }
 }

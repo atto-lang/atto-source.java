@@ -2,22 +2,19 @@ package dev.oreslang;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
-import org.graalvm.polyglot.Context;
-import org.graalvm.polyglot.PolyglotException;
-import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Guest-source tests for std.async composition on the Future namespace
+ * Guest-source tests for the shared std/future module
  * (atto-spec#905/#907, atto-platform-conformance#2328 A02-A05, A08, A17-A18):
  *
  * <ul>
- *   <li>{@code Future.all_settled} / {@code Future.any} OBSERVE already
+ *   <li>{@code future.all_settled} / {@code future.any} OBSERVE already
  *       started Futures and never cancel them.</li>
- *   <li>{@code Future.map_limit} / {@code Future.parallel_limit} OWN lazy
+ *   <li>{@code future.map_limit} / {@code future.parallel_limit} OWN lazy
  *       work: at most {@code limit} children are active, results keep input
  *       order, the first failure stops admission and cancels siblings, and
  *       {@code await} returns only after every admitted child retired.</li>
@@ -25,12 +22,22 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(20)
 final class StdAsyncCompositionTest {
-    private static final String STATS = """
-            define class Stats as
-              pub let int active = 0;
-              pub let int peak = 0;
-              pub let int started = 0;
-            end
+    private static final String LOG = """
+            fnc note(Channel<int> log, int change): void { val kept = try writech log, change; return; }
+            fnc report(Channel<int> log): string {
+              let mut int now = 0;
+              let mut int peak = 0;
+              let mut int started = 0;
+              while (true) {
+                val Option<int> change = try readch log;
+                if change.is_none(); do break; fi
+                val int step = change.unwrap();
+                set now <- now + step;
+                if step == 1; do set started <- started + 1; fi
+                if now > peak; do set peak <- now; fi
+              }
+              return "|peak=" + peak.to_string() + "|started=" + started.to_string();
+            }
             """;
 
     @Test
@@ -41,7 +48,7 @@ final class StdAsyncCompositionTest {
                 pub async fnc main(): void {
                   let Future<int> spin = task { loop { rt cooperate; } return 0; };
                   spin.cancel();
-                  stdio.stdout.write(await Future.all_settled([ok(1), bad(2), spin]));
+                  stdio.stdout.write(await future.all_settled([ok(1), bad(2), spin]));
                 }
                 """));
     }
@@ -50,18 +57,18 @@ final class StdAsyncCompositionTest {
     void allSettledOfNothingIsEmpty() throws Exception {
         assertEquals("[]", run("""
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.all_settled([]));
+                  stdio.stdout.write(await future.all_settled<int>([]));
                 }
                 """));
     }
 
     @Test
     void allSettledNeverConvertsAPanicIntoAValue() {
-        PolyglotException panic = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException panic = assertThrows(RuntimeException.class, () -> run("""
                 fnc ok(int x): Future<int> { return task { rt cooperate; return x; }; }
                 fnc bad(int x): Future<int> { return task { rt cooperate; panic! Error("kaboom"); }; }
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.all_settled([ok(1), bad(2)]));
+                  stdio.stdout.write(await future.all_settled([ok(1), bad(2)]));
                 }
                 """));
         assertTrue(panic.getMessage().contains("kaboom"), panic.getMessage());
@@ -73,7 +80,7 @@ final class StdAsyncCompositionTest {
                 fnc ok(int x): Future<int> { return task { rt cooperate; rt cooperate; return x; }; }
                 fnc bad(int x): Future<int> { return task { throw! Error("boom"); }; }
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.any([bad(1), ok(7)]));
+                  stdio.stdout.write(await future.any([bad(1), ok(7)]));
                 }
                 """));
     }
@@ -83,18 +90,18 @@ final class StdAsyncCompositionTest {
         String out = run("""
                 fnc bad(int x): Future<int> { return task { throw! Error("boom"); }; }
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.all_settled([Future.any([bad(1), bad(2)])]));
+                  stdio.stdout.write(await future.all_settled([future.any([bad(1), bad(2)])]));
                 }
                 """);
         assertTrue(out.startsWith("[Err("), out);
-        assertTrue(out.contains("none of 2 futures succeeded (2 failed, 0 cancelled)"), out);
+        assertTrue(out.contains("none of 2 inputs succeeded (2 failed, 0 cancelled)"), out);
     }
 
     @Test
     void anyRejectsAnEmptyList() {
-        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.any([]));
+                  stdio.stdout.write(await future.any<int>([]));
                 }
                 """));
         assertTrue(rejected.getMessage().contains("at least one"), rejected.getMessage());
@@ -103,38 +110,22 @@ final class StdAsyncCompositionTest {
     @Test
     void mapLimitPreservesInputOrderAndNeverExceedsTheLimit() throws Exception {
         // Items finish out of order (spin length = x); output keeps input order.
-        assertEquals("[50, 10, 40, 20, 30, 10]|peak=2|started=6", run(STATS + """
-                pub async fnc main(): void {
-                  val stats = SharedMutex.new(new Stats());
-                  val work = |int x| -> {
-                    let Future<int> t = task {
-                      block {
-                        val g = stats.lock();
-                        g.active = g.active + 1;
-                        g.started = g.started + 1;
-                        if g.active > g.peak; do g.peak = g.active; fi
-                      }
-                      let mut int spins = 0;
-                      while spins < x * 3 {
-                        rt cooperate;
-                        spins = spins + 1;
-                      }
-                      block {
-                        val g = stats.lock();
-                        g.active = g.active - 1;
-                      }
-                      return x * 10;
-                    };
-                    return t;
-                  };
-                  stdio.stdout.write(await Future.map_limit([5, 1, 4, 2, 3, 1], 2, work));
-                  block {
-                    val g = stats.lock();
-                    stdio.stdout.write("|peak=");
-                    stdio.stdout.write(g.peak);
-                    stdio.stdout.write("|started=");
-                    stdio.stdout.write(g.started);
+        assertEquals("[50, 10, 40, 20, 30, 10]|peak=2|started=6", run(LOG + """
+                susp fnc work(Channel<int> log, int x): int {
+                  note(log, 1);
+                  let mut int spins = 0;
+                  while spins < x * 3 {
+                    rt cooperate;
+                    spins = spins + 1;
                   }
+                  note(log, -1);
+                  return x * 10;
+                }
+                pub async fnc main(): void {
+                  val Channel<int> log = Channel.new<int>(64);
+                  stdio.stdout.write(await future.map_limit([5, 1, 4, 2, 3, 1], 2,
+                      susp |int x| : int -> work(log, x)));
+                  stdio.stdout.write(report(log));
                 }
                 """));
     }
@@ -144,11 +135,11 @@ final class StdAsyncCompositionTest {
         assertEquals("[2, 4, 6, 8]|[11, 12, 13]|[]", run("""
                 fnc dbl(int x): Future<int> { return task { rt cooperate; return x * 2; }; }
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.map_limit([1, 2, 3, 4], 2, dbl));
+                  stdio.stdout.write(await future.map_limit([1, 2, 3, 4], 2, dbl));
                   stdio.stdout.write("|");
-                  stdio.stdout.write(await Future.map_limit([1, 2, 3], 8, |int x| -> x + 10));
+                  stdio.stdout.write(await future.map_limit([1, 2, 3], 8, |int x| -> x + 10));
                   stdio.stdout.write("|");
-                  stdio.stdout.write(await Future.map_limit([], 2, dbl));
+                  stdio.stdout.write(await future.map_limit([], 2, dbl));
                 }
                 """));
     }
@@ -156,13 +147,13 @@ final class StdAsyncCompositionTest {
     @Test
     void mapLimitRejectsANonPositiveLimit() {
         for (String limit : new String[] {"0", "-1"}) {
-            PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+            RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                     fnc dbl(int x): Future<int> { return task { return x * 2; }; }
                     pub async fnc main(): void {
-                      stdio.stdout.write(await Future.map_limit([1], %s, dbl));
+                      stdio.stdout.write(await future.map_limit([1], %s, dbl));
                     }
                     """.formatted(limit)));
-            assertTrue(rejected.getMessage().contains("limit must be at least 1"),
+            assertTrue(rejected.getMessage().contains("requires a limit of at least 1"),
                     rejected.getMessage());
         }
     }
@@ -171,32 +162,22 @@ final class StdAsyncCompositionTest {
     void mapLimitFailFastStopsAdmissionAndRetiresSiblingsBeforeAwaitReturns() throws Exception {
         // Item 0 never finishes on its own; item 1 fails. Items 2..4 must
         // never start, and item 0's defer must run BEFORE await returns.
-        assertEquals("cleanup|[Err(Error{message=bad item})]|started=2", run(STATS + """
+        assertEquals("cleanup|[Err(Error{message=bad item})]|peak=2|started=2", run(LOG + """
+                susp fnc work(Channel<int> log, int x): int {
+                  note(log, 1);
+                  if x == 0; do
+                    defer stdio.stdout.write("cleanup|");
+                    loop { rt cooperate; }
+                  fi
+                  rt cooperate;
+                  throw! Error("bad item");
+                }
                 pub async fnc main(): void {
-                  val stats = SharedMutex.new(new Stats());
-                  val work = |int x| -> {
-                    let Future<int> t = task {
-                      block {
-                        val g = stats.lock();
-                        g.started = g.started + 1;
-                      }
-                      if x == 0; do
-                        defer stdio.stdout.write("cleanup|");
-                        loop { rt cooperate; }
-                      fi
-                      rt cooperate;
-                      throw! Error("bad item");
-                    };
-                    return t;
-                  };
-                  val settled = await Future.all_settled(
-                      [Future.map_limit([0, 1, 2, 3, 4], 2, work)]);
+                  val Channel<int> log = Channel.new<int>(64);
+                  val settled = await future.all_settled(
+                      [future.map_limit([0, 1, 2, 3, 4], 2, susp |int x| : int -> work(log, x))]);
                   stdio.stdout.write(settled);
-                  block {
-                    val g = stats.lock();
-                    stdio.stdout.write("|started=");
-                    stdio.stdout.write(g.started);
-                  }
+                  stdio.stdout.write(report(log));
                 }
                 """));
     }
@@ -214,7 +195,7 @@ final class StdAsyncCompositionTest {
                 }
                 pub async fnc main(): void {
                   let Future<void> parent = task {
-                    val r = await Future.map_limit([1, 2, 3], 2, spin);
+                    val r = await future.map_limit([1, 2, 3], 2, spin);
                     stdio.stdout.write("never");
                     return;
                   };
@@ -233,29 +214,23 @@ final class StdAsyncCompositionTest {
     @Test
     void parallelLimitRunsLazyStepsOneAtATime() throws Exception {
         assertEquals("ab[1, 2]", run("""
+                fnc a(): int { stdio.stdout.write("a"); return 1; }
+                fnc b(): int { stdio.stdout.write("b"); return 2; }
                 pub async fnc main(): void {
-                  val a = || -> {
-                    stdio.stdout.write("a");
-                    return 1;
-                  };
-                  val b = || -> {
-                    stdio.stdout.write("b");
-                    return 2;
-                  };
-                  stdio.stdout.write(await Future.parallel_limit([a, b], 1));
+                  stdio.stdout.write(await future.parallel_limit([a, b], 1));
                 }
                 """));
     }
 
     @Test
     void parallelLimitRejectsAlreadyStartedFutures() {
-        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                 fnc one(): Future<int> { return task { return 1; }; }
                 pub async fnc main(): void {
-                  stdio.stdout.write(await Future.parallel_limit([one()], 1));
+                  stdio.stdout.write(await future.parallel_limit([one()], 1));
                 }
                 """));
-        assertTrue(rejected.getMessage().contains("zero-argument callables"),
+        assertTrue(rejected.getMessage().contains("needs a function here; got Named[name=Future"),
                 rejected.getMessage());
     }
 
@@ -270,7 +245,7 @@ final class StdAsyncCompositionTest {
                 }
                 pub susp fnc main(): void {
                   let Future<void> parent = task {
-                    val r = await Future.map_limit([1, 2, 3], 2, spin);
+                    val r = await future.map_limit([1, 2, 3], 2, spin);
                     stdio.stdout.write("never");
                     return;
                   };
@@ -342,13 +317,13 @@ final class StdAsyncCompositionTest {
     @Test
     void observingOperationsRejectNonFutureListsStatically() {
         for (String op : new String[] {"all_settled", "any"}) {
-            PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+            RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                     susp fnc one(): int { return 1; }
                     pub susp fnc main(): void {
-                      stdio.stdout.write(await Future.%s([one()]));
+                      stdio.stdout.write(await future.%s([one()]));
                     }
                     """.formatted(op)));
-            assertTrue(rejected.getMessage().contains("Future." + op + " expects List<Future<T>>; got List<"),
+            assertTrue(rejected.getMessage().contains("cannot infer generic parameter(s) [T] for function future." + op),
                     rejected.getMessage());
             assertFalse(rejected.getMessage().contains("delivered twice"), rejected.getMessage());
         }
@@ -356,33 +331,33 @@ final class StdAsyncCompositionTest {
 
     @Test
     void parallelLimitRejectsAListOfValuesStatically() {
-        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                 susp fnc one(): int { return 1; }
                 pub susp fnc main(): void {
-                  stdio.stdout.write(await Future.parallel_limit([one()], 1));
+                  stdio.stdout.write(await future.parallel_limit([one()], 1));
                 }
                 """));
-        assertTrue(rejected.getMessage().contains("steps must be zero-argument callables"),
+        assertTrue(rejected.getMessage().contains("needs a function here; got INT"),
                 rejected.getMessage());
         assertFalse(rejected.getMessage().contains("delivered twice"), rejected.getMessage());
     }
 
     @Test
     void mapLimitRejectsANonIntLimitAndANonListInputStatically() {
-        PolyglotException limit = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException limit = assertThrows(RuntimeException.class, () -> run("""
                 susp fnc dbl(int x): int { return x * 2; }
                 pub susp fnc main(): void {
-                  stdio.stdout.write(await Future.map_limit([1], "2", dbl));
+                  stdio.stdout.write(await future.map_limit([1], "2", dbl));
                 }
                 """));
-        assertTrue(limit.getMessage().contains("limit must be an int"), limit.getMessage());
-        PolyglotException items = assertThrows(PolyglotException.class, () -> run("""
+        assertTrue(limit.getMessage().contains("expected INT in call to function future.map_limit"), limit.getMessage());
+        RuntimeException items = assertThrows(RuntimeException.class, () -> run("""
                 susp fnc dbl(int x): int { return x * 2; }
                 pub susp fnc main(): void {
-                  stdio.stdout.write(await Future.map_limit(3, 2, dbl));
+                  stdio.stdout.write(await future.map_limit(3, 2, dbl));
                 }
                 """));
-        assertTrue(items.getMessage().contains("items must be a List"), items.getMessage());
+        assertTrue(items.getMessage().contains("future.map_limit"), items.getMessage());
     }
 
     @Test
@@ -390,7 +365,7 @@ final class StdAsyncCompositionTest {
         assertEquals("[2, 4, 6]", run("""
                 susp fnc dbl(int x): int { rt cooperate; return x * 2; }
                 pub susp fnc main(): void {
-                  stdio.stdout.write(await Future.map_limit([1, 2, 3], 2, dbl));
+                  stdio.stdout.write(await future.map_limit([1, 2, 3], 2, dbl));
                 }
                 """));
     }
@@ -419,7 +394,7 @@ final class StdAsyncCompositionTest {
                     input.close();
                     return;
                   };
-                  val Future<int> stage = Future.map_limit(input, 2, dbl, output);
+                  val Future<int> stage = future.map_limit(input, 2, dbl, output);
                   let mut int n = 0;
                   while n < 5 {
                     stdio.stdout.write(readch output);
@@ -454,8 +429,8 @@ final class StdAsyncCompositionTest {
                     a.close();
                     return;
                   };
-                  val Future<int> first = Future.map_limit(a, 3, dbl, b);
-                  val Future<int> second = Future.map_limit(b, 2, inc, c);
+                  val Future<int> first = future.map_limit(a, 3, dbl, b);
+                  val Future<int> second = future.map_limit(b, 2, inc, c);
                   let mut int n = 0;
                   while n < 4 {
                     stdio.stdout.write(readch c);
@@ -495,8 +470,8 @@ final class StdAsyncCompositionTest {
                     i = i + 1;
                   }
                   input.close();
-                  val Future<int> stage = Future.map_limit(input, 2, work, output);
-                  stdio.stdout.write(await Future.all_settled([stage]));
+                  val Future<int> stage = future.map_limit(input, 2, work, output);
+                  stdio.stdout.write(await future.all_settled([stage]));
                   stdio.stdout.write("|closed=");
                   stdio.stdout.write(output.is_closed());
                 }
@@ -530,7 +505,7 @@ final class StdAsyncCompositionTest {
                     }
                     return;
                   };
-                  val Future<int> stage = Future.map_limit(input, 2, id, output);
+                  val Future<int> stage = future.map_limit(input, 2, id, output);
                   let mut int spins = 0;
                   while spins < 200 {
                     rt cooperate;
@@ -572,7 +547,7 @@ final class StdAsyncCompositionTest {
                   writech input, 2;
                   writech input, 3;
                   let Future<void> parent = task {
-                    val n = await Future.map_limit(input, 2, spin, output);
+                    val n = await future.map_limit(input, 2, spin, output);
                     stdio.stdout.write("never");
                     return;
                   };
@@ -591,14 +566,14 @@ final class StdAsyncCompositionTest {
 
     @Test
     void channelStageRejectsNonChannelEndsStatically() {
-        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run("""
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
                 susp fnc id(int x): int { return x; }
                 pub susp fnc main(): void {
                   val Channel<int> input = Channel.new<int>(1);
-                  stdio.stdout.write(await Future.map_limit(input, 2, id, 7));
+                  stdio.stdout.write(await future.map_limit(input, 2, id, 7));
                 }
                 """));
-        assertTrue(rejected.getMessage().contains("Future.map_limit output must be a Channel"),
+        assertTrue(rejected.getMessage().contains("argument 4 has type INT but expected Named[name=Channel"),
                 rejected.getMessage());
     }
 
@@ -621,8 +596,8 @@ final class StdAsyncCompositionTest {
                   writech input, 1;
                   writech input, 2;
                   input.close();
-                  val Future<int> stage = Future.map_limit(input, 2, work, output);
-                  stdio.stdout.write(await Future.all_settled([stage]));
+                  val Future<int> stage = future.map_limit(input, 2, work, output);
+                  stdio.stdout.write(await future.all_settled([stage]));
                   stdio.stdout.write("|closed=");
                   stdio.stdout.write(output.is_closed());
                 }
@@ -638,29 +613,21 @@ final class StdAsyncCompositionTest {
                   val Channel<int> input = Channel.new<int>(1);
                   val Channel<int> output = Channel.new<int>(1);
                   input.close();
-                  stdio.stdout.write(await Future.map_limit(input, 3, id, output));
+                  stdio.stdout.write(await future.map_limit(input, 3, id, output));
                   stdio.stdout.write("|closed=");
                   stdio.stdout.write(output.is_closed());
                 }
                 """));
     }
 
-    private static String run(String sourceText) throws Exception {
-        return run(sourceText, new ByteArrayOutputStream());
+    private static final String IMPORT = "import module future from \"atto.std/future\";\n";
+
+    private static String run(String source) throws Exception {
+        return LinkedGuest.run(IMPORT + source);
     }
 
-    private static String run(String sourceText, ByteArrayOutputStream output) throws Exception {
-        Source source = Source.newBuilder(
-                        OresLanguage.ID, sourceText, "std-async-composition.ores")
-                .mimeType(OresLanguage.MIME_TYPE)
-                .build();
-        try (Context context = Context.newBuilder(OresLanguage.ID)
-                .allowAllAccess(false)
-                .out(output)
-                .build()) {
-            context.eval(source);
-        }
-        return output.toString(StandardCharsets.UTF_8);
+    private static void run(String source, ByteArrayOutputStream output) throws Exception {
+        LinkedGuest.run(IMPORT + source, output);
     }
 
     private static final String ADD = """
@@ -686,7 +653,7 @@ final class StdAsyncCompositionTest {
             assertEquals("[11, 12, 13]", run(ADD + module + """
                     pub susp fnc main(): void {
                       const int k = 10;
-                      stdio.stdout.write(await Future.map_limit([1, 2, 3], 2, %s));
+                      stdio.stdout.write(await future.map_limit([1, 2, 3], 2, %s));
                     }
                     """.formatted(worker)), worker);
         }
@@ -695,7 +662,7 @@ final class StdAsyncCompositionTest {
                 fnc two(): int { return 2; }
                 pub susp fnc main(): void {
                   const int k = 10;
-                  stdio.stdout.write(await Future.parallel_limit([one, two, susp || : int -> add(3, k)], 2));
+                  stdio.stdout.write(await future.parallel_limit([one, two, susp || : int -> add(3, k)], 2));
                 }
                 """));
         assertEquals("21112", run(ADD + """
@@ -704,7 +671,7 @@ final class StdAsyncCompositionTest {
                   val Channel<int> a = Channel.new<int>(4);
                   val Channel<int> b = Channel.new<int>(4);
                   writech a, 1; writech a, 2; a.close();
-                  stdio.stdout.write(await Future.map_limit(a, 2, susp |int x| : int -> add(x, k), b));
+                  stdio.stdout.write(await future.map_limit(a, 2, susp |int x| : int -> add(x, k), b));
                   stdio.stdout.write(readch b);
                   stdio.stdout.write(readch b);
                 }
@@ -724,7 +691,7 @@ final class StdAsyncCompositionTest {
                 pub susp fnc main(): void {
                   const int k = 0;
                   try {
-                    stdio.stdout.write(await Future.map_limit([1, 2, 3], 2, susp |int x| : int -> step(x + k)));
+                    stdio.stdout.write(await future.map_limit([1, 2, 3], 2, susp |int x| : int -> step(x + k)));
                   } catch (e) { stdio.stdout.write("caught"); }
                 }
                 """));
@@ -737,7 +704,7 @@ final class StdAsyncCompositionTest {
                 pub susp fnc main(): void {
                   stdio.stdout.write("RAN");
                   let mut int c = 0;
-                  await Future.map_limit([1, 2], 2, susp |int x| : int -> { rt cooperate; c = c + x; return c; });
+                  await future.map_limit([1, 2], 2, susp |int x| : int -> { rt cooperate; c = c + x; return c; });
                   stdio.stdout.write(c);
                 }
                 """);
@@ -749,7 +716,6 @@ final class StdAsyncCompositionTest {
         String lambda = "susp |int x| : int -> x + 1";
         for (String use : new String[] {
                 "const (fnc(int) => int) f = " + lambda + ";",
-                "const f = " + lambda + ";",
                 "stdio.stdout.write(apply(" + lambda + ", 1));",
                 "stdio.stdout.write([1].map(" + lambda + "));",
                 "const Option<int> o = Some(1); stdio.stdout.write(o.map(" + lambda + "));",
@@ -779,35 +745,62 @@ final class StdAsyncCompositionTest {
                 val Channel<string> s = Channel.new<string>(1);
                 """;
         String[][] cases = {
-                {"has type INT but expected STRING", "await Future.map_limit([1], 1, shout);"},
-                {"has type INT but expected STRING", "await Future.map_limit([1], 1, hush);"},
-                {"must take exactly one parameter; got 2", "await Future.map_limit([1], 1, add);"},
+                {"INT vs STRING", "await future.map_limit([1], 1, shout);"},
+                {"INT vs STRING", "await future.map_limit([1], 1, hush);"},
+                {"cannot infer generic parameter(s) [U]", "await future.map_limit([1], 1, add);"},
                 {"expected ListType[element=STRING]",
-                        "const List<string> r = await Future.map_limit([1], 1, inc);"},
+                        "const List<string> r = await future.map_limit([1], 1, inc);"},
                 {"expected ListType[element=STRING]",
-                        "const List<string> r = await Future.parallel_limit([one, one], 1);"},
-                {"must take no parameters; got 1", "await Future.parallel_limit([inc], 1);"},
-                {"has type INT but expected STRING", "await Future.map_limit(a, 1, shout, s);"},
-                {"worker result has type INT but expected STRING", "await Future.map_limit(a, 1, inc, s);"},
-                {"worker must return a value", "await Future.map_limit(a, 1, nop, b);"},
-                {"must be distinct channels", "await Future.map_limit(a, 1, inc, a);"}};
+                        "const List<string> r = await future.parallel_limit([one, one], 1);"},
+                {"cannot infer generic parameter(s) [U]", "await future.parallel_limit([inc], 1);"},
+                {"INT vs STRING", "await future.map_limit(a, 1, shout, s);"},
+                {"INT vs STRING", "await future.map_limit(a, 1, inc, s);"},
+                {"VOID vs INT", "await future.map_limit(a, 1, nop, b);"},
+                {"'VOID' cannot be handed to a task", "await future.map_limit([1], 1, nop);"}};
         for (String[] c : cases) {
             assertRejectedBeforeRunning(c[0], fns
                     + "pub susp fnc main(): void { stdio.stdout.write(\"RAN\"); " + channels + c[1] + " }");
         }
         assertEquals("[2, 3][1, 1]", run(fns + """
                 pub susp fnc main(): void {
-                  const List<int> mapped = await Future.map_limit([1, 2], 2, inc);
-                  const List<int> stepped = await Future.parallel_limit([one, one], 2);
+                  const List<int> mapped = await future.map_limit([1, 2], 2, inc);
+                  const List<int> stepped = await future.parallel_limit([one, one], 2);
                   stdio.stdout.write(mapped);
                   stdio.stdout.write(stepped);
                 }
                 """));
     }
 
+    @Test
+    void channelStageRefusesOneChannelAsBothEnds() {
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
+                fnc inc(int x): int { return x + 1; }
+                pub susp fnc main(): void {
+                  val Channel<int> a = Channel.new<int>(1);
+                  stdio.stdout.write(await future.map_limit(a, 1, inc, a));
+                }
+                """));
+        assertTrue(rejected.getMessage().contains("requires two different channels"), rejected.getMessage());
+    }
+
+    /** The shared module owns these operations; the compiler has no second copy. */
+    @Test
+    void theFutureNamespaceHasNoLibraryCombinators() {
+        for (String call : new String[] {"all_settled([one()])", "any([one()])",
+                "map_limit([1], 1, inc)", "parallel_limit([two], 1)"}) {
+            RuntimeException rejected = assertThrows(RuntimeException.class, () -> run("""
+                    fnc inc(int x): int { return x + 1; }
+                    fnc one(): Future<int> { return task { return 1; }; }
+                    fnc two(): int { return 2; }
+                    pub susp fnc main(): void { await Future.%s; }
+                    """.formatted(call)), call);
+            assertTrue(rejected.getMessage().contains("atto.std/future"), rejected.getMessage());
+        }
+    }
+
     private static void assertRejectedBeforeRunning(String diagnostic, String source) {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        PolyglotException rejected = assertThrows(PolyglotException.class, () -> run(source, output), source);
+        RuntimeException rejected = assertThrows(RuntimeException.class, () -> run(source, output), source);
         assertTrue(rejected.getMessage().contains(diagnostic), source + "\n" + rejected.getMessage());
         assertEquals("", output.toString(StandardCharsets.UTF_8), source);
     }

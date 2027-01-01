@@ -1,0 +1,9 @@
+define class Parcel as
+  pub let int value = 42;
+end
+define class Box<T> as
+  pub let T item;
+  constructor(T item) { self.item = item; }
+  pub fnc put(mut self)(T next): void { set self.item <- take! next; }
+end
+pub fnc main(): int { let mut b = new Box<Parcel>(new Parcel()); b.put(new Parcel()); return b.item.value; }

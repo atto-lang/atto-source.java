@@ -18,8 +18,8 @@ class BorrowReportV1Test {
     @Test
     void acceptedStraightLineFunctionsExportCanonicalMir() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc g(take! C c): int { return 1; }\n"
-                + "pub fnc main(): int { val c = new C(); val d = take! c; return g(d); }\n", "s.atto", SHA);
+                + "fnc g(rebind C c): int { return 1; }\n"
+                + "pub fnc main(): int { val c = new C(); val d = take! c; return g(take! d); }\n", "s.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("\"schema\":\"atto-borrow-backend-report-v1\""), main);
         assertTrue(main.contains("\"backend\":\"java\""), main);
@@ -35,7 +35,7 @@ class BorrowReportV1Test {
     @Test
     void theCheckerVerdictIsAttributedToTheFailingFunction() {
         String report = BorrowReportV1.report(CLASS
-                + "fnc g(take! C c): int { return 1; }\n"
+                + "fnc g(rebind C c): int { return 1; }\n"
                 + "pub fnc main(): int { val c = new C(); val n = g(take! c); return g(take! c); }\n", "m.atto", SHA);
         assertTrue(line(report, "g").contains("\"verdict\":\"accept\""), report);
         String main = line(report, "main");
@@ -58,6 +58,44 @@ class BorrowReportV1Test {
         // Implicit borrow! of the argument for the call only.
         assertTrue(main.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), main);
         assertTrue(main.contains("{\"op\":\"EndBorrow\",\"loan\":1}"), main);
+    }
+
+    @Test
+    void declaredConsumingFormalReportsTheSameConsumptionAsTheChecker() {
+        String report = BorrowReportV1.report(CLASS
+                + "fnc consume(rebind C x): int { return x.x; }\n"
+                + "fnc forward(rebind C x): int { return consume(take! x); }\n"
+                + "fnc forwardAgain(rebind C x): int { return forward(take! x); }\n"
+                + "pub fnc main(): int { val x = new C(); return forwardAgain(take! x) + x.x; }\n",
+                "declared-owned.atto", SHA);
+        for (String function : new String[] {"forward", "forwardAgain"}) {
+            String forwarding = line(report, function);
+            assertTrue(forwarding.contains("\"local\":{\"verdict\":\"accept\",\"code\":null}"), forwarding);
+            assertTrue(forwarding.contains("{\"op\":\"Init\",\"owner\":1,\"copy\":false,\"send\":false}"), forwarding);
+            assertTrue(forwarding.contains("{\"op\":\"Drop\",\"owner\":1}"), forwarding);
+            assertFalse(forwarding.contains("mirUnavailable"), forwarding);
+        }
+        String main = line(report, "main");
+        assertTrue(main.contains("\"local\":{\"verdict\":\"reject\",\"code\":\"E_MOVED\""), main);
+        assertTrue(main.contains("{\"op\":\"Drop\",\"owner\":1}"), main);
+        assertFalse(main.contains("\"op\":\"Borrow\""), main);
+        assertTrue(main.indexOf("{\"op\":\"Drop\",\"owner\":1}") < main.indexOf("{\"op\":\"Read\",\"owner\":1}"), main);
+    }
+
+    @Test
+    void sameNamedFormalsKeepTheirOwnDeclaredOwnershipContracts() {
+        String report = BorrowReportV1.report(CLASS
+                + "fnc consume(rebind C x): int { return x.x; }\n"
+                + "fnc forward(rebind C x): int { return consume(take! x); }\n"
+                + "fnc read(C x): int { return x.x; }\n"
+                + "pub fnc main(): int { val x = new C(); val n = read(x); return n + forward(take! x); }\n",
+                "mixed-formals.atto", SHA);
+        String read = line(report, "read");
+        assertTrue(read.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), read);
+        String main = line(report, "main");
+        assertTrue(main.contains("\"local\":{\"verdict\":\"accept\",\"code\":null}"), main);
+        assertTrue(main.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), main);
+        assertTrue(main.contains("{\"op\":\"Drop\",\"owner\":1}"), main);
     }
 
     @Test
@@ -86,7 +124,7 @@ class BorrowReportV1Test {
     @Test
     void outsideTheProfileFailsClosedWithAReason() {
         String report = BorrowReportV1.report(CLASS
-                + "pub fnc main(): int { let C c = new C(); c.x = 2; return c.x; }\n", "p.atto", SHA);
+                + "pub fnc main(): int { val c = new C(); val f = |int x| -> x + c.x; return f(1); }\n", "p.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("\"mirUnavailable\":"), main);
         assertFalse(main.contains("\"mir\":{"), main);
@@ -98,6 +136,31 @@ class BorrowReportV1Test {
         String module = line(report, "<module>");
         assertTrue(module.contains("\"verdict\":\"reject\""), module);
         assertTrue(module.contains("rejected before ownership analysis"), module);
+    }
+    @Test
+    void freshScalarDataIsLentForTheWholeCallAndRetiredOnce() {
+        String report = BorrowReportV1.report(CLASS
+                + "fnc make(): C { return new C(); }\n"
+                + "fnc sum(C a, C b): int { return a.x + b.x; }\n"
+                + "pub fnc main(): int { return sum(make(), new C()); }\n", "fresh.atto", SHA);
+        String factory = line(report, "make");
+        assertTrue(factory.contains("{\"op\":\"Init\",\"owner\":1,\"copy\":false"), factory);
+        assertTrue(factory.contains("{\"op\":\"Drop\",\"owner\":1}"), factory);
+        String main = line(report, "main");
+        assertFalse(main.contains("mirUnavailable"), main);
+        assertTrue(main.contains("\"local\":{\"verdict\":\"accept\",\"code\":null}"), main);
+        int next = 0;
+        for (String op : new String[] {
+            "\"op\":\"Init\",\"owner\":1", "\"op\":\"Borrow\",\"owner\":1",
+            "\"op\":\"Init\",\"owner\":2", "\"op\":\"Borrow\",\"owner\":2",
+            "\"op\":\"EndBorrow\",\"loan\":1", "\"op\":\"EndBorrow\",\"loan\":2",
+            "\"op\":\"Drop\",\"owner\":2", "\"op\":\"Drop\",\"owner\":1", "\"op\":\"Return\""
+        }) {
+            int offset = main.indexOf(op, next);
+            assertTrue(offset >= next, main);
+            assertEquals(offset, main.lastIndexOf(op), main);
+            next = offset + op.length();
+        }
     }
 
     @Test

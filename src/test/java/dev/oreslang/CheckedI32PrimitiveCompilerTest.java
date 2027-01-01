@@ -29,7 +29,16 @@ final class CheckedI32PrimitiveCompilerTest {
         reject("mul","pub fnc main(i32 x): i32 { return x * x; }");
         reject("neg","pub fnc main(i32 x): i32 { return -x; }");
         reject("intermediate","pub fnc main(i32 x): i32 { const i32 k = 1; return (x + k) - k; }");
-        reject("division","pub fnc main(i32 x): i32 { const i32 k = 2; return x / k; }");
+    }
+
+    @Test
+    void divisionGivesADoubleAndNeverATruncatedI32() {
+        Path output=root.resolve("division");
+        var failure=assertThrows(IllegalArgumentException.class,()->CheckedI32PrimitiveCompiler.compile(
+                "pub fnc main(i32 x): i32 { const i32 k = 2; return x / k; }","main",1,BUDGET,output));
+        assertTrue(failure.getMessage().contains("FLOAT"),failure.toString());
+        assertFalse(Files.exists(output),"rejected source must not publish artifacts");
+        reject("division-compared","pub fnc main(i32 x): i32 { do if x / x > 0.5 then return 1; else return 0; fi }");
     }
 
     @Test

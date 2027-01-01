@@ -149,7 +149,7 @@ final class AttoNegativeSemanticGateTest {
             return switch (c.id()) {
                 case "duplicate-suspension-modifier" -> payload.equals("duplicate suspension modifier: 'susp', 'suspends' and 'async' mean the same");
                 case "removed-modulo" -> payload.equals("noncanonical '%' source operator: '%' is reserved; use named integer.rem or integer.mod");
-                case "removed-caret" -> payload.equals("'^' is reserved and is not attolang source syntax; use a ^^ b or integer.bitxor(a, b)");
+                case "removed-caret" -> payload.equals("'^' is reserved and is not attolang source syntax; use a ^^ b or integer.bit_xor(a, b)");
                 case "critical-suspends-modifier", "suspends-critical-modifier" ->
                         payload.equals("e_callable_modifiers: critical suspends callable is forbidden");
                 default -> false;
@@ -244,10 +244,10 @@ final class AttoNegativeSemanticGateTest {
     void positionedDedicatedDiagnosticsAndSourceEchoControls() {
         String prefix = "Oreslang source unit '/tmp/case.atto': Oreslang parse error at 1:32: ";
         assertTrue(intendedDiagnostic(CASES[0], prefix + "noncanonical '%' source operator: '%' is reserved; use named Integer.rem or Integer.mod"));
-        assertTrue(intendedDiagnostic(CASES[1], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)"));
+        assertTrue(intendedDiagnostic(CASES[1], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bit_xor(a, b)"));
         assertTrue(intendedDiagnostic(CASES[6], prefix + "E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
         assertTrue(intendedDiagnostic(CASES[7], prefix + "E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
-        assertFalse(intendedDiagnostic(CASES[2], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)"));
+        assertFalse(intendedDiagnostic(CASES[2], prefix + "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bit_xor(a, b)"));
         for (Case c : CASES) {
             assertFalse(intendedDiagnostic(c, prefix + "unexpected token; E_CALLABLE_MODIFIERS: critical suspends callable is forbidden"));
             assertFalse(intendedDiagnostic(c, prefix + "unexpected token\nsource: noncanonical '%' source operator: '%' is reserved; use named Integer.rem or Integer.mod"));

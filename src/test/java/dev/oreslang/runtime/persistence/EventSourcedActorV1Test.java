@@ -1,16 +1,16 @@
 package dev.oreslang.runtime.persistence;
 
 import dev.oreslang.compiler.EventSourcedActorSourceV1;
-import dev.oreslang.runtime.ActorRuntime;
+import dev.oreslang.runtime.persistence.EventSourcedActorV1.Effect;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Reply;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Status;
 import dev.oreslang.runtime.persistence.EventSourcedProgramV1.Decision;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -20,6 +20,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static dev.oreslang.runtime.persistence.EventSourcedTestKit.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(60)
@@ -30,6 +31,7 @@ final class EventSourcedActorV1Test {
 
     private static String actor(String decide, String apply) {
         return """
+            use namespace demo.count;
             define pub durable actor Total implements EventSourced<int, int, int> as
               state { let int total = 5; }
               pure decide(int state, int command): Result<Array<int>, string> { %s }
@@ -38,19 +40,7 @@ final class EventSourcedActorV1Test {
             """.formatted(decide, apply);
     }
 
-    private EventSourcedProgramV1 compile(String source) throws Exception {
-        Path output = Files.createTempDirectory(folder, "actor");
-        EventSourcedActorSourceV1.compile(source, output);
-        return EventSourcedActorSourceV1.load(output);
-    }
-
-    private static Reply get(CompletionStage<Reply> reply) throws Exception {
-        return reply.toCompletableFuture().get(30, TimeUnit.SECONDS);
-    }
-
-    private static void assertReply(Status status, long state, long version, boolean duplicate, Reply reply) {
-        assertEquals(new Reply(status, state, version, duplicate, ""), reply);
-    }
+    private EventSourcedProgramV1 compile(String source) throws Exception { return EventSourcedTestKit.compile(folder, source); }
 
     // The compiler.
 
@@ -62,7 +52,9 @@ final class EventSourcedActorV1Test {
             else if (command != 0) { const string same = "a"; if (same != "a") { return Err(same); } const int half = command * 2; return Ok([half, -command, state]); }
             else { return Ok([]); }
             """, APPLY));
-        assertEquals("Total.total", program.stateSlot());
+        assertEquals("demo.count", program.namespace());
+        assertEquals("Total.total", program.actorType());
+        assertNull(program.effectType());
         assertEquals(5L, program.initialState());
         assertEquals(List.of(6L, -3L, 7L), program.decide(7L, 3L).events());
         assertEquals(List.of(), program.decide(7L, 0L).events());
@@ -142,6 +134,42 @@ final class EventSourcedActorV1Test {
         assertRejected(good.replaceFirst("(?m)^  pure apply_event.*\n", ""));
     }
 
+    @Test
+    void compilesNamespacesAndEffects() throws Exception {
+        String counter = """
+            define enum Ev { Added { amount: int } }
+            define durable actor Counter implements EventSourced<int, int, Ev>, Publishes<int, Ev, string> as
+              state { let int total = 0; }
+              pure decide(int total, int change): Result<Array<Ev>, string> { return Ok([Ev.Added({ amount: change })]); }
+              pure apply_event(int total, Ev event): int { do match event over on Ev.Added { amount } -> { return total + amount; } end }
+              pure effects(int total, Ev event): Array<string> { if (total > 5) { return ["high", "over 5"]; } return []; }
+            end
+            """, good = "use namespace demo.count;\n" + counter;
+        EventSourcedProgramV1 program = compile(good);
+        Object event = program.eventType().value("Added", Map.of("amount", 1L));
+        assertEquals(EventSourcedTypeV1.STRING, program.effectType());
+        assertEquals(List.of(), program.effects(5L, event));
+        assertEquals(List.of("high", "over 5"), program.effects(6L, event));
+        for (String[] bad : new String[][] {
+                {counter, "start the file with its namespace, such as 'use namespace demo.bank;'"},
+                {"use folder namespace;\n" + counter, "start the file with its namespace"},
+                {"use namespace;\n" + counter, "start the file with its namespace"},
+                {"use namespace atto.count;\n" + counter, "the namespace atto is reserved"},
+                {"use namespace " + String.join(".", java.util.Collections.nCopies(4, "a".repeat(40))) + ";\n" + counter, "at most 128 bytes"},
+                {good.replace(", Publishes<int, Ev, string>", ""), "effects needs 'Publishes<int, Ev, Effect>'"},
+                {good.replaceFirst("  pure effects.*\n", ""), "must define effects"},
+                {good.replace("Publishes<int", "Publishes<string"), "expected 'int'"},
+                {good.replace("Publishes<int, Ev", "Publishes<int, int"), "expected 'Ev'"},
+                {good.replace("return [];", "return [1];"), ""},
+                {good.replace("return [];", "return \"one\";"), ""},
+                {good.replace("return [];", ""), ""},
+                {good.replaceFirst("(  pure effects.*\n)", "$1$1"), "duplicate method effects"}}) {
+            assertRejected(bad[0]);
+            String error = assertThrows(RuntimeException.class, () -> EventSourcedActorSourceV1.emitJava(bad[0])).getMessage();
+            assertTrue(error.contains(bad[1]), error);
+        }
+    }
+
     private static void assertRejected(String source) {
         RuntimeException error = assertThrows(RuntimeException.class,
             () -> EventSourcedActorSourceV1.emitJava(source), source);
@@ -154,7 +182,7 @@ final class EventSourcedActorV1Test {
         define enum Ev { Moved { to: string, by: int }, Flagged { on_off: bool }, Stopped }
         define record Place as string at; int total; bool flag; end
         """;
-    private static final String TYPED = TYPES + """
+    private static final String TYPED = "use namespace demo.robots;\n" + TYPES + """
         define durable actor Robot implements EventSourced<Place, Cmd, Ev> as
           state { let Place place = Place { at: "home", total: 0, flag: false }; }
           pure decide(Place s, Cmd c): Result<Array<Ev>, string> {
@@ -255,7 +283,86 @@ final class EventSourcedActorV1Test {
             assertThrows(IllegalArgumentException.class, () -> EventSourcedTypeV1.parse(bad), bad);
     }
 
-    // The runtime.
+
+    @Test
+    void theReplayRulesCoverTheTypesTheInitialStateAndApplyEventOnly() {
+        String base = rules(actor(DECIDE, APPLY));
+        assertEquals(base, rules(actor("return Err(\"closed\");", APPLY)));
+        assertEquals(base, rules("// a comment\n" + actor(DECIDE, APPLY)));
+        assertNotEquals(base, rules(actor(DECIDE, "return state + event + 1;")));
+        assertNotEquals(base, rules(actor(DECIDE, APPLY).replace("total = 5", "total = 6")));
+        assertNotEquals(rules(TYPED), rules(TYPED.replace("Stopped }", "Stopped, More }").replace("on Ev.Stopped ->", "default ->")));
+    }
+
+    private static String rules(String source) {
+        var match = java.util.regex.Pattern.compile("parseHex\\(\"([0-9a-f]{64})\"\\)")
+            .matcher(EventSourcedActorSourceV1.emitJava(source));
+        assertTrue(match.find());
+        return match.group(1);
+    }
+
+    @Test
+    void aDecisionIsEitherEventsOrARefusal() {
+        assertThrows(IllegalArgumentException.class, () -> new Decision(null, null));
+        assertThrows(IllegalArgumentException.class, () -> new Decision(List.of(), "no"));
+    }
+
+    // The runtime. A new actor stores its event type with the first event, so that ends at version 2.
+
+    private void run(Body body) throws Exception { withJournal(folder.toAbsolutePath().resolve("events.sqlite"), body); }
+
+    @Test
+    void everyAnswerIsFinalAlsoAfterLaterCommandsAndARestart() throws Exception {
+        EventSourcedProgramV1 program = compile(actor(
+            "if (command < 0) { return Err(\"negative\"); } if (command == 0) { return Ok([]); }"
+                + " return Ok([command, 1]);", APPLY));
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) {
+                assertEquals(committed(5L, 0), get(owner.ready()));
+                assertEquals(refused(0, false, "negative"), get(owner.submit("no", -1L)));
+                assertEquals(committed(5L, 0), get(owner.submit("none", 0L)));
+                assertEquals(committed(16L, 3), get(owner.submit("a", 10L)));
+                assertEquals(committed(37L, 5), get(owner.submit("b", 20L)));
+                assertEquals(again(3), get(owner.submit("a", 10L)));
+                assertEquals(not(Status.CONFLICT, "OPERATION_CONFLICT"), get(owner.submit("a", 11L)));
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) {
+                assertEquals(committed(37L, 5), get(owner.ready()));
+                assertEquals(again(3), get(owner.submit("a", 10L)));
+                assertEquals(refused(0, true, "negative"), get(owner.submit("no", -1L)));
+                assertEquals(again(0), get(owner.submit("none", 0L)));
+                assertEquals(not(Status.CONFLICT, "OPERATION_CONFLICT"), get(owner.submit("no", 1L)));
+                assertEquals(committed(39L, 7), get(owner.submit("c", 1L)));
+            }
+        });
+    }
+
+    @Test
+    void aFaultStoresNothing() throws Exception {
+        EventSourcedProgramV1 program = compile(actor(DECIDE, APPLY));
+        EventSourcedProgramV1 robot = compile(TYPED);
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) {
+                assertEquals(not(Status.FAULT, "ArithmeticOverflowError"), get(owner.submit("a", Long.MAX_VALUE)));
+                assertEquals(committed(6L, 2), get(owner.submit("a", 1L)), "the ID of a fault can be used");
+                assertEquals(committed(Long.MAX_VALUE, 3), get(owner.submit("b", Long.MAX_VALUE - 6)));
+                // Deciding b again would overflow now, but it is stored already.
+                assertEquals(again(3), get(owner.submit("b", Long.MAX_VALUE - 6)));
+                for (String name : List.of(" ", "x".repeat(129), "a\nb", "e\u0301"))
+                    assertEquals(not(Status.FAULT, "INVALID_COMMAND: INVALID_NAME"), get(owner.submit(name, 1L)), name);
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", robot)) {
+                for (Object wrong : new Object[] {1L, new EventSourcedValueV1("Move", "x", 1L)})
+                    assertEquals(not(Status.FAULT, "INVALID_COMMAND: WRONG_TYPE"), get(owner.submit("a", wrong)));
+                assertEquals(not(Status.FAULT, "TOO_LARGE"), get(owner.submit("a", move(robot, "x".repeat(65536), 1))));
+                assertEquals(Status.COMMITTED, get(owner.submit("a", move(robot, "x".repeat(65500), 1))).status());
+            }
+        });
+    }
+
+    private static Object move(EventSourcedProgramV1 robot, String to, long by) {
+        return robot.commandType().value("Move", Map.of("to", to, "by", by));
+    }
 
     @Test
     void anEventTypeCanOnlyGainCasesAtTheEnd() throws Exception {
@@ -263,37 +370,40 @@ final class EventSourcedActorV1Test {
             .replace("on Ev.Stopped -> { return s; }", "default -> { return s; }");
         EventSourcedProgramV1 old = compile(TYPED), extended = compile(more.replace("default -> { return Ok([]); }",
             "on Cmd.Stop -> { return Ok([Ev.Reset]); }"));
-        Object move = old.commandType().value("Move", Map.of("to", "x", "by", 3L));
         Object after = old.stateType().value("", Map.of("at", "x", "flag", false, "total", 3L));
+        Object further = old.stateType().value("", Map.of("at", "y", "flag", false, "total", 4L));
         List<String> changed = List.of(
             TYPED.replace("Moved", "Went"),
             TYPED.replace("Moved { to: string, by: int }, Flagged { on_off: bool }", "Flagged { on_off: bool }, Moved { to: string, by: int }"),
             TYPED.replace("Flagged { on_off: bool }, Stopped }", "Flagged { on_off: bool }, Halt, Stopped }")
                 .replace("on Ev.Stopped -> { return s; }", "default -> { return s; }"));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, old)) {
-                assertEquals(new Reply(Status.COMMITTED, after, 1, false, ""), get(owner.submit("a", move)));
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", old)) {
+                assertEquals(committed(after, 2), get(owner.submit("a", move(old, "x", 3))));
             }
-            int epoch = 2;
             for (String source : changed)
-                try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", epoch++, compile(source))) {
-                    assertEquals(new Reply(Status.UNAVAILABLE, null, 0, false, "EVENT_TYPE_CHANGED"), get(owner.ready()));
+                try (var owner = EventSourcedActorV1.open(runtime, journal, "one", compile(source))) {
+                    assertEquals(not(Status.UNAVAILABLE, "EVENT_TYPE_CHANGED"), get(owner.ready()));
                 }
-            // A new version that has stored nothing can still be rolled back.
+            // A new version that has stored nothing takes no version.
             for (EventSourcedProgramV1 program : List.of(extended, old))
-                try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", epoch++, program)) {
-                    assertEquals(new Reply(Status.COMMITTED, after, 1, false, ""), get(owner.ready()));
+                try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) {
+                    assertEquals(committed(after, 2), get(owner.ready()));
                 }
-            var id = new SqliteCommandPersistence.Identity("tenant-a", "one", "Robot.place");
-            assertEquals(List.of(old.eventType().text()), store.loadHead(id, epoch - 1).eventTypes());
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", epoch++, extended)) {
-                assertEquals(new Reply(Status.COMMITTED, after, 2, false, ""),
-                    get(owner.submit("b", extended.commandType().value("Stop", Map.of()))));
+            // Both can store the events that they know, and each says which type it used.
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", extended)) {
+                assertEquals(committed(further, 4), get(owner.submit("b", move(old, "y", 1))));
             }
-            assertEquals(List.of(old.eventType().text(), extended.eventType().text()), store.loadHead(id, epoch - 1).eventTypes());
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", old)) {
+                assertEquals(committed(after, 6), get(owner.submit("c", move(old, "x", -1))));
+                assertEquals(committed(further, 7), get(owner.submit("d", move(old, "y", 1))));
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", extended)) {
+                assertEquals(committed(further, 9), get(owner.submit("e", extended.commandType().value("Stop", Map.of()))));
+            }
             // The old version does not know the new event, so it must not guess.
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", epoch++, old)) {
-                assertEquals(new Reply(Status.UNAVAILABLE, null, 0, false, "UNKNOWN_CASE"), get(owner.ready()));
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", old)) {
+                assertEquals(not(Status.UNAVAILABLE, "UNKNOWN_CASE"), get(owner.ready()));
             }
         });
     }
@@ -305,82 +415,62 @@ final class EventSourcedActorV1Test {
             .replace("total: 0, flag: false }", "total: 0, flag: false, moves: 0 }")
             .replace("flag: s.flag, at: to }", "flag: s.flag, at: to, moves: s.moves + 1 }")
             .replace("flag: on_off }", "flag: on_off, moves: s.moves }"));
-        Object x = old.commandType().value("Move", Map.of("to", "x", "by", 3L));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, old)) {
-                get(owner.submit("a", x));
-                get(owner.submit("b", old.commandType().value("Move", Map.of("to", "y", "by", 4L))));
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", old)) {
+                get(owner.submit("a", move(old, "x", 3)));
+                get(owner.submit("b", move(old, "y", 4)));
+                get(owner.save());
             }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, counted)) {
-                assertEquals(new Reply(Status.COMMITTED, counted.stateType().value("",
-                    Map.of("at", "y", "flag", false, "total", 7L, "moves", 2L)), 2, false, ""), get(owner.ready()));
-                assertEquals(new Reply(Status.COMMITTED, null, 1, true, "STATE_TYPE_CHANGED"), get(owner.submit("a", x)));
-            }
-        });
-    }
-
-    @Test
-    void aCommandOfTheWrongTypeOrSizeIsRefusedAndTheActorContinues() throws Exception {
-        EventSourcedProgramV1 robot = compile(TYPED);
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, robot)) {
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "INVALID_COMMAND: WRONG_TYPE"), get(owner.submit("a", 1L)));
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "INVALID_COMMAND: WRONG_TYPE"),
-                    get(owner.submit("a", new EventSourcedValueV1("Move", "x", 1L))));
-                // The command alone fits, but not together with its event and the new state.
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "TOO_LARGE"), get(owner.submit("a",
-                    robot.commandType().value("Move", Map.of("to", "x".repeat(400_000), "by", 1L)))));
-                assertEquals(Status.COMMITTED, get(owner.submit("a",
-                    robot.commandType().value("Move", Map.of("to", "x".repeat(300_000), "by", 1L)))).status());
-            }
-        });
-    }
-
-    private interface Body { void run(ActorRuntime runtime, SqliteCommandPersistence store) throws Exception; }
-
-    private void withStore(Body body) throws Exception {
-        try (SqliteCommandPersistence store =
-                 new SqliteCommandPersistence(folder.toAbsolutePath().resolve("events.sqlite"), "tenant-a");
-             ActorRuntime runtime = new ActorRuntime()) {
-            body.run(runtime, store);
-        }
-    }
-
-    @Test
-    void aRetryReturnsTheOriginalResultAlsoAfterLaterCommandsAndARestart() throws Exception {
-        EventSourcedProgramV1 program = compile(actor(
-            "if (command < 0) { return Err(\"negative\"); } if (command == 0) { return Ok([]); }"
-                + " return Ok([command, 1]);", APPLY));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, program)) {
-                assertReply(Status.COMMITTED, 5, 0, false, get(owner.ready()));
-                assertReply(Status.COMMITTED, 16, 2, false, get(owner.submit("a", 10L)));
-                assertReply(Status.COMMITTED, 37, 4, false, get(owner.submit("b", 20L)));
-                assertReply(Status.COMMITTED, 16, 2, true, get(owner.submit("a", 10L)));
-                assertEquals(new Reply(Status.CONFLICT, null, 0, false, "OP_ID_CONFLICT"), get(owner.submit("a", 11L)));
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "negative"), get(owner.submit("c", -1L)));
-                assertEquals(new Reply(Status.NO_CHANGE, null, 0, false, ""), get(owner.submit("d", 0L)));
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "INVALID_OPERATION_ID"), get(owner.submit(" ", 1L)));
-            }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, program)) {
-                assertReply(Status.COMMITTED, 37, 4, false, get(owner.ready()));
-                assertReply(Status.COMMITTED, 16, 2, true, get(owner.submit("a", 10L)));
-                assertReply(Status.COMMITTED, 39, 6, false, get(owner.submit("c", 1L)));
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", counted)) {
+                assertEquals(committed(counted.stateType().value("",
+                    Map.of("at", "y", "flag", false, "total", 7L, "moves", 2L)), 3), get(owner.ready()));
+                assertEquals(3, owner.replayed());
+                assertEquals(again(2), get(owner.submit("a", move(old, "x", 3))));
             }
         });
     }
 
     @Test
-    void anEventThatCannotBeReplayedIsNeverStored() throws Exception {
-        EventSourcedProgramV1 program = compile(actor(DECIDE, APPLY));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, program)) {
-                assertEquals(new Reply(Status.REFUSED, null, 0, false, "ArithmeticOverflowError"),
-                    get(owner.submit("huge", Long.MAX_VALUE)));
-                assertReply(Status.COMMITTED, 6, 1, false, get(owner.submit("small", 1L)));
+    void aStartReadsFewEventsUnlessTheRulesChanged() throws Exception {
+        run((runtime, journal) -> {
+            long total = 0;
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1))) {
+                for (long i = 1; i <= 230; i++) assertEquals(committed(total += i, i + 1), get(owner.submit("op" + i, i)));
             }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, program)) {
-                assertReply(Status.COMMITTED, 6, 1, false, get(owner.ready()));
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1))) {
+                assertEquals(committed(total, 231), get(owner.ready()));
+                assertEquals(31, owner.replayed());
+                assertEquals(committed(total, 231), get(owner.save()));
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1))) {
+                assertEquals(committed(total, 231), get(owner.ready()));
+                assertEquals(0, owner.replayed());
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(2))) {
+                assertEquals(committed(2 * total, 231), get(owner.ready()));
+                assertEquals(231, owner.replayed(), "every event is applied by the new rules");
+                assertEquals(again(21), get(owner.submit("op20", 20L)));
+                assertEquals(committed(2 * total + 2, 232), get(owner.submit("op231", 1L)), "this saves the state under the new rules");
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(2))) {
+                assertEquals(committed(2 * total + 2, 232), get(owner.ready()));
+                assertEquals(0, owner.replayed());
+            }
+        });
+    }
+
+    @Test
+    void aLongStreamIsReadInPages() throws Exception {
+        run((runtime, journal) -> {
+            long events = 12 * 255; // Two full pages and a part, and pages end inside a command.
+            assertTrue(events > 2 * EventSourcedJournalV2.MAX_PAGE_EVENTS);
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1))) {
+                assertEquals(not(Status.FAULT, "TOO_LARGE"), get(owner.submit("op0", -256L)), "the event type takes a place");
+                for (int i = 0; i < 12; i++) assertEquals(Status.COMMITTED, get(owner.submit("op" + i, -255L)).status());
+            }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(2))) {
+                assertEquals(committed(2 * events, events + 1), get(owner.ready()));
+                assertEquals(committed(2 * events + 512, events + 257), get(owner.submit("full", -256L)));
             }
         });
     }
@@ -389,172 +479,95 @@ final class EventSourcedActorV1Test {
     void anOwnerThatCannotReplayRefusesCommands() throws Exception {
         EventSourcedProgramV1 program = compile(actor(DECIDE, APPLY));
         EventSourcedProgramV1 broken = compile(actor(DECIDE, "return state + event + 9223372036854775807;"));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, program)) {
-                get(owner.submit("a", 1L));
-            }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, broken)) {
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) { get(owner.submit("a", 1L)); }
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", broken)) {
                 var early = owner.submit("b", 1L);
-                assertEquals(new Reply(Status.UNAVAILABLE, null, 0, false, "ArithmeticOverflowError"), get(owner.ready()));
+                assertEquals(not(Status.UNAVAILABLE, "ArithmeticOverflowError"), get(owner.ready()));
                 assertEquals(Status.UNAVAILABLE, get(early).status());
                 assertEquals(Status.UNAVAILABLE, get(owner.submit("c", 1L)).status());
             }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 3, program)) {
-                assertReply(Status.COMMITTED, 6, 1, false, get(owner.ready()));
-            }
-        });
-    }
-
-    /** Stores the command as one event, or 256 events of 1 for a command of 256. */
-    private static final class Counting implements EventSourcedProgramV1 {
-        final int factor;
-        long folded;
-        Counting(int factor) { this.factor = factor; }
-        @Override public String stateSlot() { return "Counting.total"; }
-        @Override public EventSourcedTypeV1 stateType() { return EventSourcedTypeV1.INT; }
-        @Override public EventSourcedTypeV1 commandType() { return EventSourcedTypeV1.INT; }
-        @Override public EventSourcedTypeV1 eventType() { return EventSourcedTypeV1.INT; }
-        @Override public Object initialState() { return 0L; }
-        @Override public byte[] replayRules() { byte[] rules = new byte[32]; rules[0] = (byte) factor; return rules; }
-        @Override public Decision decide(Object state, Object command) {
-            return command.equals(256L) ? new Decision(java.util.Collections.nCopies(256, 1L), null) : Decision.ok(command);
-        }
-        @Override public Object applyEvent(Object state, Object event) {
-            folded++;
-            return (Long) state + (Long) event * factor;
-        }
-    }
-
-    @Test
-    void aRestartReadsTheStoredStateUnlessTheRulesChanged() throws Exception {
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, new Counting(1))) {
-                for (int i = 1; i <= 20; i++) get(owner.submit("op" + i, (long) i));
-            }
-            Counting same = new Counting(1);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, same)) {
-                assertReply(Status.COMMITTED, 210, 20, false, get(owner.ready()));
-                assertEquals(0, same.folded, "nothing to replay");
-            }
-            Counting doubled = new Counting(2);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 3, doubled)) {
-                assertReply(Status.COMMITTED, 420, 20, false, get(owner.ready()));
-                assertEquals(20, doubled.folded, "every event is folded by the new rules");
-                assertReply(Status.COMMITTED, 210, 20, true, get(owner.submit("op20", 20L)));
-                assertReply(Status.COMMITTED, 422, 21, false, get(owner.submit("op21", 1L)));
-            }
-            Counting again = new Counting(2);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 4, again)) {
-                assertReply(Status.COMMITTED, 422, 21, false, get(owner.ready()));
-                assertEquals(0, again.folded, "the last command stored a state under the new rules");
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", program)) {
+                assertEquals(committed(6L, 2), get(owner.ready()));
             }
         });
     }
 
     @Test
-    void aStreamLongerThanTheReplayLimitStillStarts() throws Exception {
-        withStore((runtime, store) -> {
-            int commands = 65536 / 256 + 1; // One command more than one page holds.
-            long events = commands * 256L;
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, new Counting(1))) {
-                for (int i = 0; i < commands; i++) assertEquals(Status.COMMITTED, get(owner.submit("op" + i, 256L)).status());
-            }
-            assertEquals("REPLAY_LIMIT_EXCEEDED", assertThrows(SqliteCommandPersistence.CommandError.class, () ->
-                store.loadFenced(new SqliteCommandPersistence.Identity("tenant-a", "one", "Counting.total"), 1)).code);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, new Counting(1))) {
-                assertReply(Status.COMMITTED, events, events, false, get(owner.ready()));
-            }
-            Counting doubled = new Counting(2);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 3, doubled)) {
-                assertReply(Status.COMMITTED, 2 * events, events, false, get(owner.ready()));
-                assertEquals(events, doubled.folded);
-            }
+    void anotherNamespaceTypeOrKeyIsAnotherActor() throws Exception {
+        String source = actor(DECIDE, APPLY);
+        EventSourcedProgramV1 total = compile(source), other = compile(source.replace("Total", "Other")),
+            moved = compile(source.replace("demo.count", "demo.other"));
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", total)) { get(owner.submit("a", 1L)); }
+            for (EventSourcedProgramV1 program : List.of(other, moved, total))
+                try (var owner = EventSourcedActorV1.open(runtime, journal, program == total ? "two" : "one", program)) {
+                    assertEquals(committed(5L, 0), get(owner.ready()));
+                }
         });
     }
 
     @Test
-    void replayPagesAlsoSplitByBytesAndInsideACommand() throws Exception {
-        Path database = folder.toAbsolutePath().resolve("events.sqlite");
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, new Counting(1))) {
-                get(owner.submit("a", 256L));
-                get(owner.submit("b", 7L));
+    void effectsAreSentUntilAReceiverHasStoredThem() throws Exception {
+        EventSourcedProgramV1 bank = compile(resource("publishing_account.atto"));
+        List<Effect> sent = new CopyOnWriteArrayList<>();
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", bank, sent::add)) {
+                get(owner.submit("open", bank.commandType().value("Open", Map.of("owner", "Ada"))));
+                get(owner.submit("in", bank.commandType().value("Deposit", Map.of("amount", 100L))));
+                assertEquals(List.of(), sent);
+                for (int retry = 0; retry < 2; retry++) get(owner.submit("out-1", withdraw(bank, 30)));
             }
-        });
-        // Room for 100 events of 8 bytes, so pages end in the middle of command a.
-        try (var store = new SqliteCommandPersistence(database, "tenant-a", 800); ActorRuntime runtime = new ActorRuntime();
-             var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, new Counting(3))) {
-            assertReply(Status.COMMITTED, 789, 257, false, get(owner.ready()));
-        }
-    }
-
-    @Test
-    void aResultWithoutRulesIsReplayedAndStillAnswersRetries() throws Exception {
-        withStore((runtime, store) -> {
-            byte[] seven = java.nio.ByteBuffer.allocate(8).putLong(7).array();
-            store.grantEpoch("one", 1);
-            // The two formats before types were stored: the state, and the state with its rules.
-            for (String operation : List.of("a", "b"))
-                store.append(new SqliteCommandPersistence.Command(
-                    new SqliteCommandPersistence.Identity("tenant-a", "one", "Counting.total"), operation, 1,
-                    operation.equals("a") ? 0 : 1, 1, seven, List.of(seven),
-                    java.util.Arrays.copyOf(seven, operation.equals("a") ? 8 : 40)));
-            Counting program = new Counting(1);
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, program)) {
-                assertReply(Status.COMMITTED, 14, 2, false, get(owner.ready()));
-                assertEquals(2, program.folded);
-                assertReply(Status.COMMITTED, 7, 1, true, get(owner.submit("a", 7L)));
-                assertReply(Status.COMMITTED, 7, 2, true, get(owner.submit("b", 7L)));
-                assertReply(Status.COMMITTED, 15, 3, false, get(owner.submit("c", 1L)));
+            Effect first = sent.get(0);
+            assertEquals(List.of(new Effect(first.id(), "out-1", 0, bank.effectType(), receipt(bank, 30, 70))), sent, "a retry sends nothing");
+            sent.clear();
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", bank)) { // Without a receiver, it waits in the store.
+                get(owner.submit("out-2", withdraw(bank, 20)));
             }
-        });
-    }
-
-    @Test
-    void aDamagedStoredStateIsNotUsed() throws Exception {
-        Path database = folder.toAbsolutePath().resolve("events.sqlite");
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, new Counting(1))) {
-                get(owner.submit("a", 7L));
+            // The receiver is another actor. It uses the effect's ID, so each transfer arrives once.
+            try (var savings = EventSourcedActorV1.open(runtime, journal, "savings", new Counting(1));
+                 var owner = EventSourcedActorV1.open(runtime, journal, "one", bank, sent::add)) {
+                get(owner.ready());
+                assertEquals(first, sent.get(0), "the ID stays the same");
+                assertEquals(List.of("out-1", "out-2"), sent.stream().map(Effect::operation).toList());
+                for (Effect effect : List.of(sent.get(0), sent.get(1), sent.get(0)))
+                    assertEquals(Status.COMMITTED, get(savings.submit(effect.id(), effect.type().field(effect.value(), "amount"))).status());
+                assertEquals(committed(50L, 3), get(savings.save()));
+                for (int retry = 0; retry < 2; retry++) assertEquals(Status.COMMITTED, get(owner.confirm(first)).status());
+                assertEquals(not(Status.FAULT, "UNKNOWN_EFFECT"), get(savings.confirm(first)), "it belongs to another actor");
             }
-        });
-        try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + database); var sql = db.createStatement()) {
-            sql.execute("DROP TRIGGER command_v2_immutable_update");
-            assertEquals(1, sql.executeUpdate("UPDATE command_v2_receipts SET result_bytes=zeroblob(40)"));
-        }
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, new Counting(1))) {
-                assertEquals(new Reply(Status.UNAVAILABLE, null, 0, false, "CORRUPT_COMMAND_RESULT"), get(owner.ready()));
+            sent.clear();
+            try (var old = EventSourcedActorV1.open(runtime, journal, "one", bank, sent::add)) {
+                get(old.ready());
+                assertEquals(List.of("out-2"), sent.stream().map(Effect::operation).toList());
+                try (var owner = EventSourcedActorV1.open(runtime, journal, "one", bank)) {
+                    get(owner.ready());
+                    assertEquals(not(Status.STALE, "STALE_EPOCH"), get(old.confirm(sent.get(0))));
+                }
             }
         });
     }
 
-    @Test
-    void theReplayRulesCoverTheInitialStateAndApplyEventOnly() {
-        String base = rules(actor(DECIDE, APPLY));
-        assertEquals(base, rules(actor("return Err(\"closed\");", APPLY)));
-        assertEquals(base, rules("// a comment\n" + actor(DECIDE, APPLY)));
-        assertNotEquals(base, rules(actor(DECIDE, "return state + event + 1;")));
-        assertNotEquals(base, rules(actor(DECIDE, APPLY).replace("total = 5", "total = 6")));
+    private static Object withdraw(EventSourcedProgramV1 bank, long amount) {
+        return bank.commandType().value("Withdraw", Map.of("amount", amount));
     }
-
-    private static String rules(String source) {
-        var match = java.util.regex.Pattern.compile("parseHex\\(\"([0-9a-f]{64})\"\\)")
-            .matcher(EventSourcedActorSourceV1.emitJava(source));
-        assertTrue(match.find());
-        return match.group(1);
+    private static Object receipt(EventSourcedProgramV1 bank, long amount, long balance) {
+        return bank.effectType().value("", Map.of("owner", "Ada", "amount", amount, "balance", balance));
     }
 
     @Test
-    void anotherActorTypeDoesNotReadTheStream() throws Exception {
-        EventSourcedProgramV1 total = compile(actor(DECIDE, APPLY));
-        EventSourcedProgramV1 other = compile(actor(DECIDE, APPLY).replace("Total", "Other"));
-        withStore((runtime, store) -> {
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, total)) {
-                get(owner.submit("a", 1L));
+    void aReceiverThatFailsStopsTheActorAndLosesNothing() throws Exception {
+        EventSourcedProgramV1 bank = compile(resource("publishing_account.atto"));
+        run((runtime, journal) -> {
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", bank, effect -> { throw new IllegalStateException("full"); })) {
+                get(owner.submit("in", bank.commandType().value("Deposit", Map.of("amount", 9L))));
+                assertEquals(Status.COMMITTED, get(owner.submit("out", withdraw(bank, 9))).status(), "it is stored");
+                assertEquals(Status.UNAVAILABLE, get(owner.submit("more", withdraw(bank, 1))).status());
             }
-            try (var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, other)) {
-                assertReply(Status.COMMITTED, 5, 0, false, get(owner.ready()));
+            List<Effect> sent = new CopyOnWriteArrayList<>();
+            try (var owner = EventSourcedActorV1.open(runtime, journal, "one", bank, sent::add)) {
+                get(owner.ready());
+                assertEquals(1, sent.size());
             }
         });
     }
@@ -570,52 +583,62 @@ final class EventSourcedActorV1Test {
 
     @Test
     void theQueueIsBoundedAndCloseFinishesOnlyTheCommandInFlight() throws Exception {
-        EventSourcedProgramV1 program = compile(actor(DECIDE, APPLY));
-        withStore((runtime, store) -> {
+        run((runtime, journal) -> {
             Gate gate = new Gate();
-            var owner = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 1, program, gate);
+            var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1), null, gate);
             var first = owner.submit("first", 1L);
             assertTrue(gate.reached.await(30, TimeUnit.SECONDS));
             List<CompletionStage<Reply>> waiting = new ArrayList<>();
             for (int i = 0; i < EventSourcedActorV1.MAX_WAITING; i++) waiting.add(owner.submit("w" + i, 1L));
-            assertEquals(new Reply(Status.FULL, null, 0, false, "QUEUE_FULL"), get(owner.submit("extra", 1L)));
+            assertEquals(not(Status.FULL, "QUEUE_FULL"), get(owner.submit("extra", 1L)));
             Thread closer = new Thread(owner::close);
             closer.start();
             while (get(owner.submit("late", 1L)).status() != Status.UNAVAILABLE) Thread.onSpinWait();
             gate.open.countDown();
             closer.join(30_000);
             assertFalse(closer.isAlive());
-            assertReply(Status.COMMITTED, 6, 1, false, get(first));
-            for (var reply : waiting) assertEquals(new Reply(Status.UNAVAILABLE, null, 0, false, "CLOSED"), get(reply));
-            try (var next = EventSourcedActorV1.open(runtime, store, "tenant-a", "one", 2, program)) {
-                assertReply(Status.COMMITTED, 6, 1, false, get(next.ready()));
+            assertEquals(committed(1L, 2), get(first));
+            for (var reply : waiting) assertEquals(not(Status.UNAVAILABLE, "CLOSED"), get(reply));
+            try (var next = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1))) {
+                assertEquals(committed(1L, 2), get(next.ready()));
             }
         });
     }
 
     @Test
-    void anOldOwnerStopsAndDoesNotGuessTheOutcome() throws Exception {
-        EventSourcedProgramV1 program = compile(actor(DECIDE, APPLY));
-        withStore((runtime, store) -> {
+    void anOldOwnerStops() throws Exception {
+        run((runtime, journal) -> {
             Gate gate = new Gate();
-            var idle = EventSourcedActorV1.open(runtime, store, "tenant-a", "idle", 1, program);
-            var busy = EventSourcedActorV1.open(runtime, store, "tenant-a", "busy", 1, program, gate);
+            var busy = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1), null, gate);
             var pending = busy.submit("a", 1L);
             assertTrue(gate.reached.await(30, TimeUnit.SECONDS));
-            store.grantEpoch("idle", 2);
-            store.grantEpoch("busy", 2);
+            // The gate holds a thread of the runtime, and a small machine has only one. So no actor takes over here.
+            assertEquals(2, journal.take(journal.stream("demo.count", "Counting.total", "one")).epoch());
             gate.open.countDown();
-            assertEquals(new Reply(Status.OUTCOME_UNKNOWN, null, 0, false, "STALE_EPOCH"), get(pending));
-            assertEquals(new Reply(Status.STALE, null, 0, false, "STALE_EPOCH"), get(idle.submit("a", 1L)));
+            assertEquals(not(Status.STALE, "STALE_EPOCH"), get(pending));
+            var idle = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1));
+            get(idle.ready());
+            var owner = EventSourcedActorV1.open(runtime, journal, "one", new Counting(1));
+            assertEquals(committed(0L, 0), get(owner.ready()), "the old command was not stored");
+            assertEquals(List.of(1L, 3L, 4L), List.of(busy.epoch(), idle.epoch(), owner.epoch()));
+            assertEquals(not(Status.STALE, "STALE_EPOCH"), get(idle.submit("a", 1L)));
             assertEquals(Status.UNAVAILABLE, get(idle.submit("b", 1L)).status());
-            idle.close();
-            busy.close();
+            assertEquals(committed(1L, 2), get(owner.submit("a", 1L)));
+            for (var actor : List.of(busy, idle, owner)) actor.close();
         });
     }
 
     @Test
-    void aDecisionIsEitherEventsOrARefusal() {
-        assertThrows(IllegalArgumentException.class, () -> new Decision(null, null));
-        assertThrows(IllegalArgumentException.class, () -> new Decision(List.of(), "no"));
+    void manyActorsShareOneStore() throws Exception {
+        run((runtime, journal) -> {
+            List<EventSourcedActorV1> owners = new ArrayList<>();
+            List<CompletionStage<Reply>> replies = new ArrayList<>();
+            for (int i = 0; i < 400; i++) {
+                owners.add(EventSourcedActorV1.open(runtime, journal, "actor-" + i, new Counting(1)));
+                replies.add(owners.get(i).submit("op", (long) i));
+            }
+            for (int i = 0; i < 400; i++) assertEquals(committed((long) i, 2), get(replies.get(i)));
+            owners.forEach(EventSourcedActorV1::close);
+        });
     }
 }

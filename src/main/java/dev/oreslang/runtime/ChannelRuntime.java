@@ -406,11 +406,11 @@ public final class ChannelRuntime {
     }
 
     /**
-     * Compiler-owned selection retirement receipt. Unlike isDone(), this
+     * Compiler-owned selection or mapped read/write retirement receipt. Unlike isDone(), this
      * completes only after notification and cancellation cleanup has drained.
      * No guest callback runs on the settling producer thread.
      */
-    public static OresFuture<Void> selectionDrained(OresFuture<SelectResult> selection) {
+    public static OresFuture<Void> selectionDrained(OresFuture<?> selection) {
         Objects.requireNonNull(selection, "selection");
         OresFuture<Void> receipt = new OresFuture<>(() -> false, () -> {});
         selection.whenNotificationsDrainedRuntime(() -> {
@@ -747,6 +747,19 @@ public final class ChannelRuntime {
             @SuppressWarnings("unchecked")
             T value = (T) publication.committedResult.value();
             return Optional.of(value);
+        }
+
+        /** The position of the last queued value of an actor mailbox that matches, from 1; 0 if none does. */
+        int lastQueued(java.util.function.Predicate<? super T> matches) {
+            if (!runtimePrivateMailbox) throw new IllegalStateException("only an actor mailbox can be inspected");
+            synchronized (runtimeMailboxLock) {
+                int position = 0, last = 0;
+                for (T value : buffer) {
+                    position++;
+                    if (matches.test(value)) last = position;
+                }
+                return last;
+            }
         }
 
         /** Runtime-only drain of committed mailbox values, including after close. */
@@ -2053,6 +2066,13 @@ public final class ChannelRuntime {
                     Object settled = awaiting.future().runtimeSelectReadyStateOrNull();
                     if (settled == null) continue;
                     Throwable failure = OresFuture.runtimeTerminalFailure(settled);
+                    try {
+                        if (awaiting.future().isSourceTaskPrincipal())
+                            throw new IllegalStateException("E_TASK_CONTROL_TARGET: select requires TaskFuture.get_ready() receipt");
+                        awaiting.future().claimSourceResultObservation();
+                    } catch (IllegalStateException invalidReceipt) {
+                        failure = invalidReceipt;
+                    }
                     if (failure != null) {
                         commitFailureLocked(chosen, failure, completions);
                     } else {

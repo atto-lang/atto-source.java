@@ -162,6 +162,78 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
      * Ordinary I/O/channel/timer Futures never acquire this capability.
      */
     private volatile TaskHandle<?> sourceTaskHandle;
+    // Source-only rights. Host/runtime observers do not consume guest result rights.
+    private final java.util.concurrent.atomic.AtomicInteger sourceResultRight = new java.util.concurrent.atomic.AtomicInteger();
+    /** The program took the result. {@code share!} uses up the right without taking it. */
+    private volatile boolean sourceResultTaken;
+    private volatile boolean sourcePrincipalTask;
+    private volatile boolean sourceTaskReceipt;
+    private volatile Object sourceTaskOwner;
+    private volatile Object sourceTaskDomain;
+
+    synchronized void mintSourceTaskPrincipal(Object owner, Object domain) {
+        if (sourceTaskHandle == null || sourcePrincipalTask || sourceTaskReceipt)
+            throw new IllegalStateException("invalid source TaskFuture mint");
+        sourceTaskOwner = Objects.requireNonNull(owner);
+        sourceTaskDomain = domain;
+        sourcePrincipalTask = true;
+    }
+
+    public boolean isSourceTaskPrincipal() { return sourcePrincipalTask; }
+    public boolean isSourceTaskReceipt() { return sourceTaskReceipt; }
+
+    void requireSourceTaskControl(Object owner, Object domain) {
+        if (!sourcePrincipalTask || sourceTaskOwner != owner || sourceTaskDomain != domain)
+            throw new SecurityException("E_TASK_CONTROL_TARGET: task control requires the owning source frame");
+    }
+
+    void claimPrincipalResult() {
+        if (!sourcePrincipalTask || !sourceResultRight.compareAndSet(0, 1))
+            throw new IllegalStateException("E_TASK_RESULT_CONSUMED: TaskFuture result already transferred");
+        sourceResultTaken = true;
+    }
+
+    synchronized void projectLegacyTaskResult(Object owner, Object domain) {
+        requireSourceTaskControl(owner, domain);
+        claimPrincipalResult();
+        sourcePrincipalTask = false;
+        sourceTaskReceipt = true;
+        sourceResultRight.set(0);
+        sourceResultTaken = false;
+        sourceTaskOwner = null;
+        sourceTaskDomain = null;
+    }
+
+    void mintSourceTaskReceipt() {
+        if (sourcePrincipalTask || sourceTaskReceipt || sourceTaskHandle != null)
+            throw new IllegalStateException("invalid task result receipt mint");
+        sourceTaskReceipt = true;
+    }
+
+    /**
+     * {@code share!} on a task's result that was already projected to a plain
+     * {@code Future}: later observers all read the same completion. Task control
+     * is not shared, and a result that was already taken stays taken.
+     */
+    public synchronized void shareSourceTaskReceipt() {
+        if (!sourceTaskReceipt) return;
+        if (!sourceResultRight.compareAndSet(0, 1))
+            throw new IllegalStateException("E_TASK_RESULT_CONSUMED: task result already transferred or observed");
+        sourceTaskReceipt = false;
+    }
+
+    /** True once the program took this task's result: awaited it, or gave it to a Future operation. */
+    boolean sourceResultTaken() {
+        return sourceResultTaken;
+    }
+
+    /** Called only at a source await or a selected Future's committed winner. */
+    public void claimSourceResultObservation() {
+        if ((sourcePrincipalTask || sourceTaskReceipt) && !sourceResultRight.compareAndSet(0, 1))
+            throw new IllegalStateException("E_TASK_RESULT_CONSUMED: task result already transferred or observed");
+        sourceResultTaken = true;
+    }
+
 
     /** Runtime-only, one-shot binding; no guest-visible way to forge authority. */
     synchronized void bindSourceTaskHandle(TaskHandle<?> handle) {

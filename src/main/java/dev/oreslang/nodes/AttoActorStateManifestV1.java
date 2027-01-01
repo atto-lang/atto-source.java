@@ -1,6 +1,7 @@
 package dev.oreslang.nodes;
 
 import dev.oreslang.ast.ActorMigration;
+import dev.oreslang.runtime.SourceActorCheckpointCodecV1;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.AttoActorStateMigratorV1;
 
@@ -23,18 +24,24 @@ import java.util.TreeMap;
  * it describes the code that is running, so the runtime keeps its own check.</p>
  */
 public final class AttoActorStateManifestV1 {
-    private static final String HEADER = "atto.actor.state-manifest.java.v1";
+    private static final String HEADER = "atto.actor.state-manifest.java.v2";
+    /** Without the message types, so any change of them is refused. */
+    private static final String OLD_HEADER = "atto.actor.state-manifest.java.v1";
     private static final String DIGEST = "[0-9a-f]{64}";
 
-    /** What an upgrade compares, minus the code digest, which may differ. */
-    public record Actor(String stateDescriptor, String messageAbiSha256, String controlContractSha256) { }
+    /**
+     * What an upgrade compares, minus the code digest, which may differ.
+     *
+     * @param messageAbi the text behind its digest, or null if the manifest has none
+     */
+    public record Actor(String stateDescriptor, String messageAbiSha256, String controlContractSha256, String messageAbi) { }
 
     private AttoActorStateManifestV1() { }
 
     /**
      * One record per actor, sorted by name, LF endings, {@code end} last:
      * {@code actor <Name> <message ABI> <control contract> <SHA-256 of the state line>}
-     * then {@code state <canonical descriptor>}.
+     * then {@code state <canonical descriptor>} and {@code messages <message ABI>}.
      */
     public static String render(Map<String, ActorRuntime.SourceUpgradeIdentity> actors) {
         StringBuilder out = new StringBuilder(HEADER).append('\n');
@@ -42,18 +49,22 @@ public final class AttoActorStateManifestV1 {
                 .append(' ').append(id.messageAbiSha256())
                 .append(' ').append(id.controlContractSha256())
                 .append(' ').append(id.stateSchemaSha256())
-                .append("\nstate ").append(id.stateDescriptor()).append('\n'));
+                .append("\nstate ").append(id.stateDescriptor())
+                .append("\nmessages ").append(id.messageAbi()).append('\n'));
         return out.append("end\n").toString();
     }
 
     public static Map<String, Actor> parse(String text) {
         String[] lines = text.split("\n", -1);
         int last = lines.length - 1;
-        if (last < 1 || !lines[0].equals(HEADER) || !lines[last].isEmpty() || !lines[last - 1].equals("end")) {
+        boolean old = lines[0].equals(OLD_HEADER);
+        if (last < 1 || !old && !lines[0].equals(HEADER) || !lines[last].isEmpty() || !lines[last - 1].equals("end")) {
             throw invalid("unknown format or truncated");
         }
         Map<String, Actor> actors = new TreeMap<>();
-        for (int i = 1; i < last - 1; i += 2) {
+        int size = old ? 2 : 3;
+        if ((last - 2) % size != 0) throw invalid("truncated");
+        for (int i = 1; i < last - 1; i += size) {
             String[] head = lines[i].split(" ", -1);
             if (head.length != 5 || !head[0].equals("actor") || !head[2].matches(DIGEST)
                     || !head[3].matches(DIGEST) || !lines[i + 1].startsWith("state ")) {
@@ -70,7 +81,13 @@ public final class AttoActorStateManifestV1 {
             } catch (IllegalArgumentException malformed) {
                 throw invalid(malformed.getMessage());
             }
-            if (actors.put(head[1], new Actor(descriptor, head[2], head[3])) != null) {
+            String messages = null;
+            if (!old) {
+                messages = lines[i + 2].startsWith("messages ") ? lines[i + 2].substring("messages ".length()) : "";
+                if (!SourceActorCheckpointCodecV1.digest(messages).equals(head[2]))
+                    throw invalid("messages do not match their digest at line " + (i + 3));
+            }
+            if (actors.put(head[1], new Actor(descriptor, head[2], head[3], messages)) != null) {
                 throw invalid("duplicate actor at line " + (i + 1));
             }
         }
@@ -88,8 +105,9 @@ public final class AttoActorStateManifestV1 {
                 out.add("E_UPGRADE_ACTOR_REMOVED" + actor + "not defined by this version");
                 return;
             }
-            if (!old.messageAbiSha256().equals(now.messageAbiSha256())) {
-                out.add("E_UPGRADE_SEAM_INCOMPATIBLE" + actor + "message protocol changed");
+            if (!old.messageAbiSha256().equals(now.messageAbiSha256())
+                    && !now.comparesMessagesWith(old.messageAbi())) {
+                out.add("E_UPGRADE_SEAM_INCOMPATIBLE" + actor + "message protocol changed, and cannot be compared");
             }
             if (!old.controlContractSha256().equals(now.controlContractSha256())) {
                 out.add("E_UPGRADE_SEAM_INCOMPATIBLE" + actor + "supervisor contract changed");

@@ -45,10 +45,8 @@ No diagnostic error detail is retained by trap. Untrapped assertion failures ret
 ordinary try/catch. Panic, cancellation, process termination, and capability or
 permission denials must bypass trap: they are not assertion mismatches.
 
-The source module uses `rt fail(String message): void`, a general runtime failure
-operation. The host only transports that failure; predicates and messages live in
-Oreslang. This operation deliberately does not enable the reserved `throw`,
-`raise`, `panic`, `recover`, or proposed `throws` syntax or typed error effects.
+The source module fails with `throw! new Error(message)`. The host only transports
+that error; predicates and messages live in Atto source.
 `true` and `false` may name declared callables and qualified members; bare boolean
 literals retain their existing meaning. Call these functions through `Assert`.
 

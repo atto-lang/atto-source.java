@@ -1,0 +1,324 @@
+// std/stream: lazy, demand-driven streams.
+//
+// Written in Atto over Channel, select, task and suspending functions. A backend
+// that has those needs no other runtime code for this unit. It must supply
+// process.monotonic_ns() and sleep(ms).
+//
+// Nothing is read and no callback runs until next(). A Stream has one consumer.
+// An operator takes over the stream it reads and the function it calls, so a
+// caller writes `take!` for a stream that has a name:
+//
+//   val odd = stream.filter<int>(stream.from_ch<int>(ch), |int n| -> Integer.rem(n, 2) == 1);
+//   val sum = await stream.take<int>(take! odd, 3).fold<int>(0, |int a, int n| -> a + n);
+//
+// Several readers of one channel share its items; this is not a broadcast.
+//
+// Known limits:
+// - Atto cannot withdraw a sleep. A channel stream that is asked to give up at a
+//   due time leaves at most one sleep behind, which ends by itself.
+// - A callback that throws fails that next(). The next call continues with the
+//   following item. fold and collect stop at the first failure.
+define module stream as
+  // One pull: an item, the end, or neither because the due time came first.
+  // `ended` is separate from the item, so an item may itself be None.
+  define pub class Step<T> as
+    pub let bool ended;
+    pub let bool late;
+    pub let Option<T> item;
+    pub constructor(bool ended, bool late, rebind Option<T> item) {
+      self.ended = ended;
+      self.late = late;
+      self.item = take! item;
+    }
+  end
+
+  define pub class Stream<T> as
+    let (susp fnc(int) => Step<T>) pull;
+    // `pull` gives the next step. Its argument is a due time on the clock of
+    // process.monotonic_ns(), or 0 for none. When that passes first, `pull` gives
+    // late() and keeps its place. Once it has ended, it must stay ended.
+    // See from_pull for a source that has no use for due times.
+    pub constructor(rebind (susp fnc(int) => Step<T>) pull) {
+      self.pull = take! pull;
+    }
+    pub susp fnc next(): Step<T> {
+      return await self.pull(0);
+    }
+    pub susp fnc next_until(int due_ns): Step<T> {
+      return await self.pull(due_ns);
+    }
+    // Every item left, or Err if there are more than `max_items`. One extra item
+    // is read to find out, and is dropped. Never returns a shortened list as Ok.
+    pub susp fnc collect(int max_items): Result<Array<T>, Error> {
+      let mut Array<T> items = new Array<T>();
+      let mut int left = max_items;
+      while true {
+        val step = await self.pull(0);
+        match step.item over
+          on Some(v) -> {
+            if left <= 0; do return Err(new Error("E_COLLECT_LIMIT: the stream has more items")); fi
+            items.add(take! v);
+            set left <- left - 1;
+          }
+          on None -> { return Ok(take! items); }
+        end
+      }
+    }
+    // Sequential left reduction of every item left.
+    pub susp fnc fold<A>(rebind A initial, (fnc(A, T) => A) f): A {
+      let mut A acc = take! initial;
+      while true {
+        val step = await self.pull(0);
+        match step.item over
+          on Some(v) -> { set acc = f(acc, v); }
+          on None -> { return acc; }
+        end
+      }
+    }
+  end
+
+  pub fnc yielded<T>(rebind T value): Step<T> {
+    return new Step<T>(false, false, Some(take! value));
+  }
+
+  pub fnc ended<T>(): Step<T> {
+    return new Step<T>(true, false, None);
+  }
+
+  pub fnc late<T>(): Step<T> {
+    return new Step<T>(false, true, None);
+  }
+
+  // `step` if it has no item: the end, or a due time that came first.
+  fnc no_item<T>(bool was_late): Step<T> {
+    return new Step<T>(!was_late, was_late, None);
+  }
+
+  // A source that ignores due times: whoever asks with one waits for the item.
+  pub fnc from_pull<T: Sendable>(rebind (susp fnc() => Step<T>) pull): Stream<T> {
+    return new Stream<T>(susp |int due_ns| : Step<T> -> await pull());
+  }
+
+  // Wakes a pull that waits for a channel once its due time has passed.
+  define class Alarm as
+    pub val Channel<int> rings;
+    // The due time of the sleep that is under way, or 0.
+    let mut int set_for;
+    // Sleeps that have not rung yet. Keeping them lets a pull end before they do.
+    let mut Array<Future<int>> sleeps;
+    constructor() {
+      self.rings = Channel.new<int>(1);
+      self.sleeps = new Array<Future<int>>();
+      self.set_for = 0;
+    }
+    // Whether a pull with this due time needs a new sleep. An earlier ring is
+    // fine: the pull then looks at the clock again.
+    pub fnc needs(int due_ns): bool {
+      return due_ns != 0 && (self.set_for == 0 || due_ns < self.set_for);
+    }
+    pub fnc keep(mut self)(int due_ns, rebind Future<int> sleeping): void {
+      self.set_for = due_ns;
+      self.sleeps.add(take! sleeping);
+      return;
+    }
+    pub fnc rang(mut self)(): void {
+      self.set_for = 0;
+      self.sleeps = new Array<Future<int>>();
+      return;
+    }
+  end
+
+  fnc ring_later(int due_ns, Channel<int> rings): Future<int> {
+    return task { return await ring_at(due_ns, rings); };
+  }
+
+  // One sleep is at most a day, so a longer wait takes several.
+  susp fnc ring_at(int due_ns, Channel<int> rings): int {
+    let mut int left_ns = due_ns - process.monotonic_ns();
+    while left_ns > 0 {
+      val int ms = Integer.div_trunc(left_ns + 999999, 1000000);
+      await sleep(if ms > 86400000 then 86400000 else ms fi);
+      set left_ns <- due_ns - process.monotonic_ns();
+    }
+    // Never waits: a ring that nobody has read yet wakes the pull as well.
+    val written = try writech rings, 1;
+    return due_ns;
+  }
+
+  fnc is_due(int due_ns): bool {
+    return due_ns != 0 && process.monotonic_ns() >= due_ns;
+  }
+
+  // Read a borrowed channel until it is closed and drained. Never closes it.
+  pub fnc from_ch<T: Sendable>(Channel<T> ch): Stream<T> {
+    let mut Alarm alarm = new Alarm();
+    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+      try {
+        while true {
+          if due_ns == 0; do return yielded<T>(readch ch); fi
+          val waiting = try readch ch;
+          if waiting.is_some(); do return new Step<T>(false, false, take! waiting); fi
+          if is_due(due_ns); do return late<T>(); fi
+          if alarm.needs(due_ns); do
+            val Future<int> sleeping = ring_later(due_ns, alarm.rings);
+            alarm.keep(due_ns, take! sleeping);
+          fi
+          val item = await select<Option<T>> {
+            when readch ch: T v -> Some(take! v),
+            when readch alarm.rings: int ring -> None
+          };
+          if item.is_some(); do return new Step<T>(false, false, take! item); fi
+          alarm.rang();
+        }
+      } catch (e) { return ended<T>(); }
+    });
+  }
+
+  pub fnc map<T: Sendable, U: Sendable>(rebind Stream<T> source, rebind (fnc(T) => U) f): Stream<U> {
+    return new Stream<U>(susp |int due_ns| : Step<U> -> {
+      val step = await source.next_until(due_ns);
+      match step.item over
+        on Some(v) -> { return yielded<U>(f(v)); }
+        on None -> { return no_item<U>(step.late); }
+      end
+    });
+  }
+
+  // Items for which `keep` returns true.
+  pub fnc filter<T: Sendable>(rebind Stream<T> source, rebind (fnc(T) => bool) keep): Stream<T> {
+    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+      while true {
+        val step = await source.next_until(due_ns);
+        match step.item over
+          on Some(v) -> { if keep(v); do return yielded<T>(take! v); fi }
+          on None -> { return no_item<T>(step.late); }
+        end
+      }
+    });
+  }
+
+  // At most `count` items. Never pulls the source again once they are out.
+  pub fnc take<T: Sendable>(rebind Stream<T> source, int count): Stream<T> {
+    let mut int left = count;
+    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+      if left <= 0; do return ended<T>(); fi
+      // Counted before the pull, so an item that fails counts too.
+      set left <- left - 1;
+      val step = await source.next_until(due_ns);
+      if step.late; do set left <- left + 1; fi
+      return step;
+    });
+  }
+
+  // Drop the first `count` items.
+  pub fnc skip<T: Sendable>(rebind Stream<T> source, int count): Stream<T> {
+    let mut int left = count;
+    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+      while left > 0 {
+        val dropped = await source.next_until(due_ns);
+        if dropped.item.is_none(); do return dropped; fi
+        set left <- left - 1;
+      }
+      return await source.next_until(due_ns);
+    });
+  }
+
+  // Pair items up, `left` first. Ends with the shorter source: when `left` ends,
+  // nothing is taken from `right`.
+  pub fnc zip<A: Sendable, B: Sendable>(rebind Stream<A> left, rebind Stream<B> right): Stream<(A, B)> {
+    // The left item of a pair whose right one was late. A list, because a lambda
+    // may take an element out of a list that it keeps, but may not give it away.
+    let mut Array<A> held = new Array<A>();
+    return new Stream<(A, B)>(susp |int due_ns| : Step<(A, B)> -> {
+      if held.size == 0; do
+        val a_step = await left.next_until(due_ns);
+        match a_step.item over
+          on Some(a) -> { held.add(take! a); }
+          on None -> { return no_item<(A, B)>(a_step.late); }
+        end
+      fi
+      let mut Step<B> b_step = ended<B>();
+      let mut bool failed = true;
+      try {
+        set b_step = await right.next_until(due_ns);
+        set failed <- false;
+      } finally {
+        if failed; do val dropped = held.pop(); fi
+      }
+      match b_step.item over
+        on Some(b) -> { return yielded<(A, B)>((held.pop().unwrap(), take! b)); }
+        on None -> { return no_item<(A, B)>(b_step.late); }
+      end
+    });
+  }
+
+  // Every item of the stream `f` returns, one inner stream at a time, in order.
+  pub fnc flat_map<T: Sendable, U: Sendable>(rebind Stream<T> source, rebind (fnc(T) => Stream<U>) f): Stream<U> {
+    let mut Stream<U> inner = new Stream<U>(susp |int due_ns| : Step<U> -> ended<U>());
+    return new Stream<U>(susp |int due_ns| : Step<U> -> {
+      while true {
+        val step = await inner.next_until(due_ns);
+        if !step.ended; do return step; fi
+        val outer = await source.next_until(due_ns);
+        match outer.item over
+          on Some(v) -> { set inner = f(v); }
+          on None -> { return no_item<U>(outer.late); }
+        end
+      }
+    });
+  }
+
+  // Items from either channel as they arrive. Order within a channel is kept,
+  // and the stream ends when both are closed and drained. It reads an item only
+  // when one is asked for, and looks first at the channel that did not deliver
+  // last. It takes channels, because two streams cannot wait at the same time:
+  // to merge streams, let a task write each one to a channel.
+  pub fnc merge<T: Sendable>(Channel<T> left, Channel<T> right): Stream<T> {
+    let mut Alarm alarm = new Alarm();
+    let mut bool left_first = true;
+    let mut bool left_over = false;
+    let mut bool right_over = false;
+    return new Stream<T>(susp |int due_ns| : Step<T> -> {
+      while true {
+        for (let int look = 0; look < 2; set look <- look + 1) {
+          val bool at_left = left_first == (look == 0);
+          if at_left && !left_over || !at_left && !right_over; do
+            try {
+              val Channel<T> looked = if at_left then left else right fi;
+              val Option<T> waiting = try readch looked;
+              if waiting.is_some(); do
+                set left_first <- !at_left;
+                return new Step<T>(false, false, take! waiting);
+              fi
+            } catch (e) {
+              // Closed, and nothing is left in it.
+              if at_left; do set left_over <- true; else set right_over <- true; fi
+            }
+          fi
+        }
+        if left_over && right_over; do return ended<T>(); fi
+        if is_due(due_ns); do return late<T>(); fi
+        if alarm.needs(due_ns); do
+          val Future<int> sleeping = ring_later(due_ns, alarm.rings);
+          alarm.keep(due_ns, take! sleeping);
+        fi
+        // A channel that is over would fail the select, so read the other twice.
+        val Channel<T> one = if left_over then right else left fi;
+        val Channel<T> other = if right_over then left else right fi;
+        try {
+          val (who, item) = await select<(int, Option<T>)> {
+            when readch one: T v -> (0, Some(take! v)),
+            when readch other: T v -> (1, Some(take! v)),
+            when readch alarm.rings: int ring -> (2, None)
+          };
+          if who == 2; do alarm.rang(); else
+            set left_first <- who == 1;
+            return new Step<T>(false, false, take! item);
+          fi
+        } catch (e) {
+          // A channel was closed while this waited for it. Look again.
+        }
+      }
+    });
+  }
+end

@@ -1,0 +1,186 @@
+package dev.oreslang.compiler;
+
+import dev.oreslang.ast.Ast;
+import dev.oreslang.imports.ImportRules;
+import dev.oreslang.parser.Parser;
+import dev.oreslang.types.TypeChecker;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** Mandatory whole-source-graph proof for the linked typed request profile.
+ * Every reachable ordinary callable is rechecked when any source body changes, including cached importers. */
+final class SourceRequestEffectVerifier {
+    private final Map<String, IncrementalCompiler.CompiledUnit> units;
+    private final Map<String, Map<String, String>> imports;
+    private final Map<String, Set<Object>> visited = new HashMap<>();
+    private record Declaration(String unit, Ast.Decl node) { }
+    private boolean visit(String unit, Object bodyOwner) {
+        return visited.computeIfAbsent(unit, ignored -> Collections.newSetFromMap(new IdentityHashMap<>())).add(bodyOwner);
+    }
+
+    private SourceRequestEffectVerifier(Map<String, IncrementalCompiler.CompiledUnit> units,
+                                        Map<String, Map<String, String>> imports) {
+        this.units = units;
+        this.imports = imports;
+    }
+
+    static void verify(Map<String, IncrementalCompiler.CompiledUnit> units, Map<String, Map<String, String>> imports) {
+        var proof = new SourceRequestEffectVerifier(units, imports);
+        for (var unit : units.values()) {
+            TypeChecker.RequestEffectFacts facts = unit.requestEffects();
+            if (facts == null) continue;
+            for (Ast.ClassDecl actor : facts.actors()) {
+                try { proof.actor(unit.unitId(), actor); }
+                catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException("E_TYPED_REQUEST_EFFECT: " + unit.unitId() + " actor "
+                            + actor.name() + ": " + failure.getMessage(), failure);
+                }
+            }
+        }
+    }
+
+    private void actor(String unit, Ast.ClassDecl klass) {
+        for (Ast.FieldDecl field : klass.fields()) scan(unit, field.initializer());
+        for (Ast.ProtectedStateField field : klass.sealedStateFields()) scan(unit, field.initializer());
+        if (klass.constructor() != null) scan(unit, klass.constructor().body());
+        for (Ast.MethodDecl method : klass.methods()) method(unit, method);
+    }
+
+    private void function(String unit, Ast.FunctionDecl function) {
+        if (function.actorKind() != Ast.ActorKind.NONE || function.async() || function.suspends()
+                || function.generator() || function.nonLexical() || !function.genericParameters().isEmpty())
+            throw denied("non-synchronous or opaque helper " + function.name());
+        if (visit(unit, function)) scan(unit, function.body());
+    }
+
+    private void method(String unit, Ast.MethodDecl method) {
+        if (method.isAbstract() || method.async() || method.suspends() || !method.genericParameters().isEmpty())
+            throw denied("non-synchronous or opaque method " + method.name());
+        if (visit(unit, method)) scan(unit, method.body());
+    }
+
+    private void constructor(String unit, Ast.ClassDecl klass) {
+        if (klass.actorKind() != Ast.ActorKind.NONE || klass.isAbstract() || !klass.parents().isEmpty()
+                || !klass.genericParameters().isEmpty()) throw denied("unproved constructor " + klass.name());
+        if (!visit(unit, klass)) return;
+        for (Ast.FieldDecl field : klass.fields()) scan(unit, field.initializer());
+        if (klass.constructor() != null) scan(unit, klass.constructor().body());
+    }
+
+    private void scan(String unit, Object node) {
+        if (node == null) return;
+        if (node instanceof Ast.RuntimeCallExpr guard
+                && dev.oreslang.runtime.SealedScalarState.isGuard(guard.operation())
+                && units.get(unit).requestEffects() != null && units.get(unit).requestEffects().site(guard) != null) {
+            // Closed plans admit only checked captures. Guarded source calls
+            // contribute their resolved target to this same traversal.
+            checkCall(unit, guard);
+            return;
+        }
+        if (node instanceof Ast.CallExpr call) checkCall(unit, call);
+        if (node instanceof Ast.NewExpr created) checkCall(unit, created);
+        if (node instanceof Ast.AwaitExpr || node instanceof Ast.TaskExpr || node instanceof Ast.ChannelOpExpr
+                || node instanceof Ast.SelectExpr || node instanceof Ast.SelectStmt || node instanceof Ast.DynamicSelectExpr)
+            throw denied("helper has independent concurrent work");
+        if (node instanceof Ast.BinaryExpr binary && binary.operator().equals("pipe"))
+            throw denied("helper has a pipeline effect");
+        if (node instanceof Ast.RuntimeCallExpr operation && !Set.of("borrow", "take", "copy", "copy!!",
+                "$binding_transfer", "fail", "throw", "raise", "panic", "$sealed_state_read", "$sealed_state_write", "$caught_rethrow").contains(operation.operation()))
+            throw denied("unproved runtime effect " + operation.operation());
+        if (node instanceof java.util.Collection<?> values) {
+            for (Object item : values) scan(unit, item);
+        } else if (node instanceof java.lang.Record record && node.getClass().getEnclosingClass() == Ast.class) {
+            for (var component : record.getClass().getRecordComponents()) {
+                if (component.getType().isPrimitive() || component.getType().isEnum() || component.getType() == String.class) continue;
+                try { scan(unit, component.getAccessor().invoke(record)); }
+                catch (ReflectiveOperationException failure) { throw denied("unreadable source effect node"); }
+            }
+        }
+    }
+
+    private void checkCall(String unit, Ast.Expr call) {
+        var compiled = units.get(unit);
+        var facts = compiled.requestEffects();
+        if (facts == null || !facts.belongsTo(compiled.program())) throw denied("missing checked call metadata for " + unit);
+        var fact = facts.site(call);
+        if (fact == null || fact.kind() == TypeChecker.RequestCallKind.UNKNOWN)
+            throw denied(fact == null ? "missing checked effect for " + call : fact.detail());
+        switch (fact.kind()) {
+            case SAFE -> { }
+            case FUNCTION -> {
+                Declaration resolved = resolve(unit, fact.symbol(), Ast.FunctionDecl.class, fact.arity());
+                function(resolved.unit(), (Ast.FunctionDecl) resolved.node());
+            }
+            case CONSTRUCTOR -> {
+                Declaration resolved = resolve(unit, fact.symbol(), Ast.ClassDecl.class, -1);
+                constructor(resolved.unit(), (Ast.ClassDecl) resolved.node());
+            }
+            case METHOD -> {
+                Declaration resolved = resolve(unit, fact.symbol(), Ast.ClassDecl.class, -1);
+                Ast.ClassDecl klass = (Ast.ClassDecl) resolved.node();
+                // Conservatively deny a possible overriding class anywhere in this closed graph.
+                for (var other : units.values()) for (Ast.ModuleDecl module : other.program().modules())
+                    for (Ast.Decl declaration : module.declarations()) if (declaration instanceof Ast.ClassDecl candidate
+                            && candidate.parents().stream().anyMatch(parent -> parent.name().equals(klass.name())
+                                    || parent.name().endsWith("." + klass.name())))
+                        throw denied("unproved virtual method family " + klass.name());
+                List<Ast.MethodDecl> methods = klass.methods().stream().filter(m -> m.name().equals(fact.detail())
+                        && m.arity() == fact.arity()).toList();
+                if (methods.size() != 1) throw denied("unknown method " + fact.symbol() + "." + fact.detail());
+                method(resolved.unit(), methods.getFirst());
+            }
+            default -> throw denied("unproved call effect");
+        }
+    }
+
+    private Declaration resolve(String source, String symbol, Class<? extends Ast.Decl> kind, int arity) {
+        int dot = symbol.lastIndexOf('.');
+        String namespace = dot < 0 ? null : symbol.substring(0, dot);
+        String name = dot < 0 ? symbol : symbol.substring(dot + 1);
+        Ast.Program program = units.get(source).program();
+        ArrayList<Declaration> matches = new ArrayList<>();
+        collect(source, namespace, name, kind, arity, false, matches);
+        for (Ast.ImportDecl edge : program.imports()) {
+            if (ImportRules.isJavaPath(edge.path())) continue;
+            String targetUnit = ImportGraph.resolveImportUnitId(source, edge, units.keySet(), imports);
+            if (targetUnit == null) continue;
+            if (namespace != null && edge.kind() == Ast.ImportKind.MODULE) {
+                for (String imported : edge.names()) if (namespace.equals(ImportRules.localName(edge, imported)))
+                    collect(targetUnit, imported, name, kind, arity, true, matches);
+            } else if (namespace != null && edge.wildcard() && namespace.equals(edge.namespace())) {
+                collect(targetUnit, Parser.ROOT_MODULE, name, kind, arity, true, matches);
+            } else if (namespace == null && kind == Ast.ClassDecl.class && edge.kind() == Ast.ImportKind.CLASS) {
+                for (String imported : edge.names()) if (name.equals(ImportRules.localName(edge, imported)))
+                    collect(targetUnit, null, imported, kind, arity, true, matches);
+            } else if (namespace != null && namespace.equals(Parser.IMPORTS_NAMESPACE)
+                    && edge.kind() == Ast.ImportKind.FUNCTION && kind == Ast.FunctionDecl.class) {
+                for (String imported : edge.names()) if (name.equals(ImportRules.localName(edge, imported)))
+                    collect(targetUnit, null, imported, kind, arity, true, matches);
+            }
+        }
+        if (matches.size() != 1) throw denied("unresolved or ambiguous effect target " + symbol + " from " + source);
+        return matches.getFirst();
+    }
+
+    private void collect(String unit, String namespace, String name, Class<? extends Ast.Decl> kind,
+                         int arity, boolean external, List<Declaration> matches) {
+        for (Ast.ModuleDecl module : units.get(unit).program().modules()) {
+            if (namespace != null && !namespace.equals(module.name())) continue;
+            for (Ast.Decl declaration : module.declarations()) {
+                if (!kind.isInstance(declaration)) continue;
+                if (declaration instanceof Ast.FunctionDecl fn && fn.name().equals(name) && fn.parameters().size() == arity
+                        && (!external || fn.visibility() == Ast.Visibility.PUBLIC)) matches.add(new Declaration(unit, fn));
+                else if (declaration instanceof Ast.ClassDecl klass && klass.name().equals(name)
+                        && (!external || klass.visibility() == Ast.Visibility.PUBLIC)) matches.add(new Declaration(unit, klass));
+            }
+        }
+    }
+
+    private static IllegalArgumentException denied(String message) { return new IllegalArgumentException(message); }
+}

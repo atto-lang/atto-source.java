@@ -56,11 +56,11 @@ public final class CheckedDispatchPlansV1 {
             if (name.isBlank() || arity < 0) {
                 throw new IllegalArgumentException("invalid checked callable selector");
             }
-            if (argumentBinding != null && (kind != AotDispatchPlannerV1.CallKind.FREE_FUNCTION
-                    || function == null || argumentBinding.omittedCount() != 0
+            if (argumentBinding != null && (function == null && method == null || argumentBinding.omittedCount() != 0
                     || argumentBinding.suppliedCount() != arity
-                    || !argumentBinding.parameterNames().equals(function.parameters().stream().map(Ast.Param::name).toList()))) {
-                throw new IllegalArgumentException("invalid direct named argument binding");
+                    || !argumentBinding.parameterNames().equals((function != null ? function.parameters()
+                            : method.parameters()).stream().map(Ast.Param::name).toList()))) {
+                throw new IllegalArgumentException("invalid named argument binding");
             }
             switch (kind) {
                 case FREE_FUNCTION -> {
@@ -97,7 +97,8 @@ public final class CheckedDispatchPlansV1 {
             if (named != (argumentBinding != null)) {
                 throw new IllegalArgumentException("named call requires its immutable argument binding");
             }
-            if (named && !argumentBinding.equals(dev.oreslang.types.DirectNamedCallV1.replayCheckedShape(call, function, checkedPuns))) {
+            if (named && !argumentBinding.equals(dev.oreslang.types.DirectNamedCallV1.replayCheckedShape(call,
+                    function != null ? function.parameters() : method.parameters(), checkedPuns))) {
                 throw new IllegalArgumentException("checked named call provenance mismatch");
             }
             if (kind == AotDispatchPlannerV1.CallKind.FREE_FUNCTION) {
@@ -151,7 +152,40 @@ public final class CheckedDispatchPlansV1 {
 
     private static void expunge() {
         Reference<? extends Ast.Program> ref;
-        while ((ref = CLEARED_PROGRAMS.poll()) != null) BY_PROGRAM.remove(ref);
+        while ((ref = CLEARED_PROGRAMS.poll()) != null) {
+            BY_PROGRAM.remove(ref);
+            NAMED_BY_PROGRAM.remove(ref);
+        }
+    }
+
+    private static final Map<ProgramKey, Map<java.util.List<Ast.Expr>, dev.oreslang.types.CheckedCallPlan>>
+            NAMED_BY_PROGRAM = new HashMap<>();
+
+    /**
+     * The accepted order of every argument list with labels, by list identity. It only
+     * places values that were evaluated in source order; it selects no target.
+     */
+    public static synchronized void publishNamedArguments(Ast.Program program,
+            Map<java.util.List<Ast.Expr>, dev.oreslang.types.CheckedCallPlan> bound) {
+        expunge();
+        if (bound.isEmpty()) return;
+        ProgramKey key = new ProgramKey(program, CLEARED_PROGRAMS);
+        var merged = new IdentityHashMap<java.util.List<Ast.Expr>, dev.oreslang.types.CheckedCallPlan>(
+                NAMED_BY_PROGRAM.getOrDefault(key, Map.of()));
+        bound.forEach((arguments, plan) -> {
+            var previous = merged.putIfAbsent(arguments, plan);
+            if (previous != null && !previous.equals(plan)) {
+                throw new IllegalStateException("one argument list acquired two named bindings");
+            }
+        });
+        NAMED_BY_PROGRAM.remove(key);
+        NAMED_BY_PROGRAM.put(key, Collections.unmodifiableMap(merged));
+    }
+
+    public static synchronized Map<java.util.List<Ast.Expr>, dev.oreslang.types.CheckedCallPlan>
+            namedArguments(Ast.Program program) {
+        expunge();
+        return NAMED_BY_PROGRAM.getOrDefault(new ProgramKey(program, null), Map.of());
     }
 
     /**

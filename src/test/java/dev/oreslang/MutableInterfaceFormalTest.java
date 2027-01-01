@@ -199,7 +199,7 @@ final class MutableInterfaceFormalTest {
 
     @Test
     void implementationCannotKeepALentArgument() {
-        rejects("only borrows it", """
+        rejects("E_LIFETIME: borrowed references cannot be assigned", """
                 define pub class Value as let int x = 1; end
                 define pub interface Holder as keep(mut self)(Value v): int; end
                 define pub class Slot implements Holder as

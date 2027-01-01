@@ -85,9 +85,13 @@ final class InlineTupleCallTest {
         assertEquals(java.util.List.of(1,0),plan.argumentBinding().abiToSource());
         assertEquals(java.util.List.of(0,1),plan.argumentBinding().sourceOrder().stream().map(s -> s.callItemIndex()).toList());
     }
+    @Test void labelledTupleIsAcceptedExactlyWhenTheUnlabelledOneIs() {
+        String prefix = "pub fnc foo(Tuple[i32] g): i32 { return g[0]; } pub fnc main(): i32 { return foo(";
+        OresCompiler.parseAndTypeCheckStrictAtto(prefix + ".(42)); }");
+        OresCompiler.parseAndTypeCheckStrictAtto(prefix + "g=.(42)); }");
+    }
     @Test void unsupportedNamedProfilesRemainFailClosed() {
         for (String source : new String[]{
-            "pub fnc foo(Tuple[i32] g): i32 { return g[0]; } pub fnc main(): i32 { return foo(g=.(42)); }",
             "pub fnc foo(Tuple[] g): int { return 42; } pub fnc main(): int { return foo(g=(:)); }",
             "pub fnc foo(int g): int { return g; } pub fnc main(): int { return foo(g=.(42)); }",
             "pub fnc foo(Tuple[int,int] g): int { return g[0]; } pub fnc main(): int { return foo(g=.(1,true)); }"}) {

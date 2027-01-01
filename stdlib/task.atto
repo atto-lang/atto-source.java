@@ -1,7 +1,9 @@
-// AttoLang std/task: executable scalar Task adapter and bounded group policy.
+// Shared AttoLang alloc source: stdlib/alloc/task.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// AttoLang std/task: portable bounded task-group policy.
 // Import via std/task (or ores.std/task). No host source or embedded JS/Java.
-// The language's task {}, task scope, Future<T>.cancel(), get_done() and
-// cooperative cancellation remain compiler/runtime-owned capabilities.
+// Task execution, Future<T> results, and cooperative cancellation MUST be
+// implemented and enforced by this backend compiler/runtime; not faked here.
 // GroupPolicy is LOCAL ACCOUNTING ONLY: it cannot spawn, cancel, authenticate
 // completions, enforce a deadline or discharge outstanding child tasks.
 // Never share one mutable GroupPolicy between unsynchronized concurrent tasks.
@@ -105,8 +107,6 @@ define module task_api as
 
   // Real guest Task/Future bridge for the currently executed scalar subset.
   // Unlike a host shim, this creates a Task using Atto's own task expression.
-  // Generic TaskFuture<T> ownership adapters remain compiler-gated, not
-  // speculatively emulated with mutable class wrappers or borrowed handles.
   pub fnc run_int_task(int value): Future<int> { return task {
     let Future<int> child = task { return value; };
     return await child;

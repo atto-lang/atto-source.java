@@ -48,8 +48,8 @@ fi
 
 component_release() {
   local record="$1"
-  if [[ "$record" =~ [[:space:]]GraalVM[[:space:]]+([0-9]+(\.[0-9]+){2,})([+][0-9.]+)?([[:space:]]|$) ]]; then
-    printf '%s\n' "${BASH_REMATCH[1]}"
+  if [[ "$record" =~ [[:space:]]GraalVM[[:space:]]+(CE[[:space:]]+)?([0-9]+(\.[0-9]+){2,})([+][0-9.]+)?([[:space:]]|$) ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
   else
     return 1
   fi

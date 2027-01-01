@@ -2,7 +2,6 @@
 // This module does NOT fabricate pointers, receipts, allocator authority or
 // successful physical allocations. The compiler/runtime owns those operations.
 // Arithmetic is bounded before additions/multiplications to avoid overflow.
-use namespace atto_alloc_allocator;
 
 pub fnc valid_alignment(int alignment): bool {
   return alignment > 0 && alignment <= 1048576 &&
@@ -183,7 +182,7 @@ define pub class ReservationLedger as
     done
   }
 
-  matches_state(borrow! Reservation ticket, int state): bool {
+  matches_state(Reservation ticket, int state): bool {
     if !ticket.is_valid() || ticket.slot >= self.limit do
       return false;
     fi
@@ -192,7 +191,7 @@ define pub class ReservationLedger as
            self.sizes.get(ticket.slot) == ticket.bytes;
   }
 
-  retire_slot(mut self)(borrow! Reservation ticket): void {
+  retire_slot(mut self)(Reservation ticket): void {
     let int slot = ticket.slot;
     let int generation = self.generations.get(slot);
     self.sizes.set(slot, 0);
@@ -225,7 +224,7 @@ define pub class ReservationLedger as
   }
 
   // Trusted provider only, AFTER a physical allocation succeeded.
-  pub record_commit(mut self)(borrow! Reservation ticket): bool {
+  pub record_commit(mut self)(Reservation ticket): bool {
     if !self.matches_state(ticket, 1) do return false; fi
     self.states.set(ticket.slot, 2);
     self.pending = self.pending - ticket.bytes;
@@ -235,7 +234,7 @@ define pub class ReservationLedger as
   }
 
   // Trusted provider only, AFTER physical allocation failed.
-  pub record_cancel(mut self)(borrow! Reservation ticket): bool {
+  pub record_cancel(mut self)(Reservation ticket): bool {
     if !self.matches_state(ticket, 1) do return false; fi
     self.pending = self.pending - ticket.bytes;
     self.retire_slot(ticket);
@@ -244,7 +243,7 @@ define pub class ReservationLedger as
 
   // A real provider must separately prove that no borrow or continuation
   // survives before entering destructor/deallocation.
-  pub begin_retirement(mut self)(borrow! Reservation ticket): bool {
+  pub begin_retirement(mut self)(Reservation ticket): bool {
     if !self.matches_state(ticket, 2) do return false; fi
     self.states.set(ticket.slot, 3);
     return true;
@@ -252,7 +251,7 @@ define pub class ReservationLedger as
 
   // Trusted provider only, AFTER T's destructor AND free have completed.
   // Failure must leave state=3 pending; it may not reuse the storage.
-  pub finish_retirement(mut self)(borrow! Reservation ticket): bool {
+  pub finish_retirement(mut self)(Reservation ticket): bool {
     if !self.matches_state(ticket, 3) do return false; fi
     self.live = self.live - ticket.bytes;
     self.owners = self.owners - 1;

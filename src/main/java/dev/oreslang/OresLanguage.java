@@ -118,7 +118,26 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
     public static PrecheckedProgramScope openCheckedLinkedProgram(CheckedLinkedImportAdmission admission) {
         java.util.Objects.requireNonNull(admission, "checked linked admission");
         var unit = admission.unit();
-        return openPrecheckedProgram(unit.unitId(), unit.sourceText(), unit.program(), true);
+        return openCheckedCompiledUnit(unit, true);
+    }
+
+    /** A normal source-linked .atto entry with verified output sites may not
+     * need the extra checked-import spelling admission. It still needs its
+     * exact uncached AST-identity parking proof. */
+    public static PrecheckedProgramScope openLinkedBufferedStdioProgram(
+            dev.oreslang.compiler.IncrementalCompiler.CompiledUnit unit) {
+        java.util.Objects.requireNonNull(unit, "checked unit");
+        if (unit.bufferedStdioProof() == null)
+            throw new IllegalArgumentException("linked buffered stdio proof required");
+        return openCheckedCompiledUnit(unit, false);
+    }
+
+    private static PrecheckedProgramScope openCheckedCompiledUnit(
+            dev.oreslang.compiler.IncrementalCompiler.CompiledUnit unit, boolean verifiedLinkedImports) {
+        PrecheckedProgramScope scope = openPrecheckedProgram(
+                unit.unitId(), unit.sourceText(), unit.program(), verifiedLinkedImports);
+        scope.lease.bufferedStdioProof = unit.bufferedStdioProof();
+        return scope;
     }
 
     private static PrecheckedProgramScope openPrecheckedProgram(
@@ -198,7 +217,8 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
                 || dev.oreslang.runtime.HotReloadManager.isManagedEntryThread(thread)
                 || ActorRuntime.isActorCarrierThread()
                 || AsyncRuntime.isAsyncCarrierThread()
-                || OresScheduler.isSchedulerCarrierThread();
+                || OresScheduler.isSchedulerCarrierThread()
+                || dev.oreslang.runtime.NativeThreads.onGuestThread();
     }
 
     @Override

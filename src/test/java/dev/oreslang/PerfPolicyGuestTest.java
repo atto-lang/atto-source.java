@@ -51,7 +51,7 @@ final class PerfPolicyGuestTest {
         }
         assertEquals("e9d2de3d6cd75bd3ead08c4b3e29c99b0bcc34b7", blob(vectors));
         byte[] policyBytes = Files.readAllBytes(Path.of("library/core/perf_policy.atto"));
-        assertEquals("c288b0e26d28fa2cb4865a969cfeab633deee6c3", blob(policyBytes));
+        // vendor/atto-stdlib/lock.json pins the source, and CI checks it.
         String policy = new String(policyBytes, StandardCharsets.UTF_8);
         var groups = new LinkedHashMap<String, List<Vector>>();
         var seen = new HashSet<String>();

@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.ExtensionMethods;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.stdlib.CoreLibrarySources;
@@ -155,6 +156,7 @@ final class ImportGraph {
                     if (matches == 0 && Reexports.find(
                             targetId, imported.kind(), name, programs, importResolutions) != null) matches = 1;
                     if (matches == 0) {
+                        rejectExtensionImport(target, imported, name, importer, targetId);
                         throw new IllegalArgumentException("import " + imported.kind().name().toLowerCase()
                                 + " '" + name + "' from '" + imported.path() + "' in '" + importer
                                 + "' does not match an exported declaration in '" + targetId + "'");
@@ -167,6 +169,37 @@ final class ImportGraph {
                 }
             }
         }
+    }
+
+    /** Names why an import of, or as, an extension finds nothing. Other imports keep their own message. */
+    private static void rejectExtensionImport(
+            Ast.Program target, Ast.ImportDecl imported, String name, String importer, String targetId) {
+        boolean asExtension = ExtensionMethods.isExtension(name);
+        String written = asExtension ? ExtensionMethods.methodName(name) : name;
+        String where = "'" + written + "' from '" + imported.path() + "' in '" + importer + "'";
+        boolean isExtension = false;
+        boolean other = false;
+        for (Ast.ModuleDecl module : target.modules()) {
+            if (!module.name().equals(Parser.ROOT_MODULE)) continue;
+            isExtension |= ExtensionMethods.find(module, written) != null;
+            other |= module.declarations().stream().anyMatch(each -> switch (each) {
+                case Ast.FunctionDecl fn -> fn.name().equals(written);
+                case Ast.ClassDecl klass -> klass.name().equals(written);
+                case Ast.InterfaceDecl iface -> iface.name().equals(written);
+                case Ast.TypeAliasDecl alias -> alias.name().equals(written);
+                default -> false;
+            });
+        }
+        if (isExtension && !asExtension) {
+            throw new IllegalArgumentException("E_IMPORT_KIND: " + where
+                    + " is an extension; use 'import extension " + written + "'");
+        }
+        if (!asExtension) return;
+        if (isExtension) {
+            throw new IllegalArgumentException("E_PRIVATE: extension " + where + " is not public");
+        }
+        if (other) throw new IllegalArgumentException("E_IMPORT_KIND: " + where + " is not an extension");
+        throw new IllegalArgumentException("E_UNBOUND: '" + targetId + "' declares no extension " + where);
     }
 
     static int exportedMatches(Ast.Program program, Ast.ImportKind kind, String name) {
@@ -194,8 +227,6 @@ final class ImportGraph {
                             && fn.kind() == Ast.CallableKind.FNC
                             && fn.actorKind() == Ast.ActorKind.NONE
                             && fn.genericParameters().isEmpty()
-                            // Imported first-class signatures cannot erase suspend effects.
-                            && !fn.suspends()
                             && fn.name().equals(name);
                     case ACTOR -> decl instanceof Ast.ClassDecl klass
                             && klass.actorKind() != Ast.ActorKind.NONE

@@ -22,7 +22,9 @@ import java.util.Map;
  *   <li>{@link AttoCoverageV1} counts function entry, statements, branch arms and
  *       the missing else, in programs made only of what the index walk
  *       descends into. It refuses every program that throws, catches or
- *       defers, so coverage is L1.</li>
+ *       defers, so coverage is L1. There are two separate profiles with the same
+ *       site plan: the evaluator ({@code jit}) and directly compiled class files
+ *       ({@code aot}). Evidence from one says nothing about the other.</li>
  *   <li>There is no profiler, debugger or tracer instrumentation.
  *       {@code TraceInstrumentationControlV1} is a policy switch with no
  *       emitted probes.</li>
@@ -61,11 +63,11 @@ public final class AttoToolHooksCapabilitiesV1 {
         b.append("  \"backend\": \"atto-source.java\",\n");
         b.append("  \"compiler_version\": \"").append(compilerVersion).append("\",\n");
         b.append("  \"contract\": \"atto.tool-hooks.v1\",\n");
-        b.append("  \"scope\": \"Truffle host; index facts cover top-level non-actor fnc only and are position-free (precision none); coverage runs a single closed source of top-level fnc bodies using bindings, assignment, return, direct calls, stdio, if, while, for and loop, and refuses anything else with E_COVERAGE_UNSUPPORTED; no profiler, debugger or tracer probes are emitted\",\n");
-        b.append("  \"flags\": {\"index\": \"--index-facts-v1 SOURCE.atto UNIT\", \"coverage\": \"--coverage-map=FILE --coverage-run=FILE --coverage-unit=UNIT --coverage-test-id=ID SOURCE.atto\"},\n");
+        b.append("  \"scope\": \"Truffle host; index facts cover top-level non-actor fnc only and are position-free (precision none); coverage runs a single closed source of top-level fnc bodies using bindings, assignment, return, direct calls, stdio, if, while, for and loop, and refuses anything else with E_COVERAGE_UNSUPPORTED; coverage mode jit is the evaluator and mode aot is the class files of StaticNominalAotCli, two separate profiles, each L1; no profiler, debugger or tracer probes are emitted\",\n");
+        b.append("  \"flags\": {\"index\": \"--index-facts-v1 SOURCE.atto UNIT\", \"coverage\": \"--coverage-map=FILE --coverage-run=FILE --coverage-unit=UNIT --coverage-test-id=ID SOURCE.atto\", \"coverage_aot\": \"StaticNominalAotCli --coverage-map=MAP.json --coverage-unit=UNIT SOURCE.atto CLASS_DIRECTORY\"},\n");
         b.append("  \"tools\": {\n");
         b.append("    \"index\": {\"modes\": [\"aot\"], \"level\": \"L1\"},\n");
-        b.append("    \"coverage\": {\"modes\": [\"jit\"], \"level\": \"L1\"},\n");
+        b.append("    \"coverage\": {\"modes\": [\"aot\", \"jit\"], \"level\": \"L1\"},\n");
         b.append("    \"profiler\": {\"modes\": [], \"level\": \"L0\"},\n");
         b.append("    \"debugger\": {\"modes\": [], \"level\": \"L0\"},\n");
         b.append("    \"tracer\": {\"modes\": [], \"level\": \"L0\"}\n");

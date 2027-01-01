@@ -43,7 +43,7 @@ final class AttoActorMigrationBlockTest {
 
     private static ActorUpgrade.Outcome upgrade(ActorRuntime.ActorRef<Object> ref,
                                                 ActorRuntime.ActorCodeExecutor to) throws Exception {
-        return ref.upgrade(ActorUpgrade.sourceCheckpoint(to)).get(30, TimeUnit.SECONDS).outcome();
+        return ref.upgrade(ActorUpgrade.source_checkpoint(to)).get(30, TimeUnit.SECONDS).outcome();
     }
 
     private static ActorRuntime.ActorRef<Object> spawn(AttoActorCohortGuestTest.Host host,
@@ -101,7 +101,7 @@ final class AttoActorMigrationBlockTest {
                 assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
                 assertEquals(reply(total + 1, count + 1, 1), tell(ref, 1));
                 assertThrows(IllegalArgumentException.class,
-                        () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(v1)), "v3 has no way back");
+                        () -> ref.upgrade(ActorUpgrade.source_checkpoint(v1)), "v3 has no way back");
                 assertEquals(reply(total + 2, count + 2, 1), tell(ref, 1));
             }
         }
@@ -176,6 +176,344 @@ final class AttoActorMigrationBlockTest {
                 }
             }
         }
+    }
+
+    /** The enum an actor receives may also be its state. */
+    private static final String MAIL_LEVEL = "define enum Level as\n  Low = 1\n  High: int = 2\nend\n";
+    private static final String LEVEL_MAIL = """
+              receive(ActorMail<Level> mail): void {
+                val Level next = mail.value;
+                val size = match next over on Level.Low -> 0, on Level.High(by) -> by end;
+                self.handle_state(critical-write |s| -> { s.count = s.count + 1; WRITE });
+                READ
+                self.send(shown);
+                return;
+              }
+            end
+            """;
+    private static final String SIZE_ACTOR = MAIL_LEVEL + """
+            define serial actor Counter receives Level as
+              let int size = 0;
+              let int count = 0;
+
+            """ + LEVEL_MAIL.replace("WRITE", "s.size = s.size + size;")
+                    .replace("READ", "val shown = self.handle_state(critical-read |s| -> s.count * 1000 + s.size);");
+    private static final String MAIL_LEVEL_ACTOR = MAIL_LEVEL + """
+            define serial actor Counter receives Level as
+              let Level level = Level.Low;
+              let int count = 0;
+
+              upgrade from (int size, int count) as |old, s| -> {
+                s.level = if old.size eq 0 then Level.Low else Level.High(old.size * 2) fi;
+              }
+
+              downgrade to (int size, int count) as |cur, s| -> {
+                s.size = match cur.level over on Level.Low -> 0, on Level.High(by) -> Integer.div_trunc(by, 2) end;
+              }
+
+            """ + LEVEL_MAIL.replace("WRITE", "if size > 0 do s.level = next; fi").replace("READ", """
+            val count = self.handle_state(critical-read |s| -> s.count * 1000);
+                val level = self.handle_state(critical-read |s| -> s.level);
+                val shown = count + (match level over on Level.Low -> 0, on Level.High(by) -> by end);""");
+
+    /** Sends {@code Level.Low} for 0 and {@code Level.High(size)} for the rest. */
+    private static long tellLevel(ActorRuntime.ActorRef<Object> ref, String unit, long size) throws Exception {
+        ref.send(size == 0 ? new NominalEnumValue(unit, "Level", "Low", 1, null)
+                : new NominalEnumValue(unit, "Level", "High", 2, size));
+        return AttoActorCohortGuestTest.nextOutput(ref);
+    }
+
+    @Test
+    void blocksBuildAndReadTheEnumAnActorReceives() throws Exception {
+        try (var host = new AttoActorCohortGuestTest.Host()) {
+            var v1 = host.link("v1.atto", SIZE_ACTOR + MAIN);
+            var v2 = host.link("v2.atto", MAIL_LEVEL_ACTOR + MAIN);
+            for (long size : new long[]{0, 1, 21, 1_000_003}) {
+                var ref = spawn(host, v1);
+                assertEquals(1000 + size, tellLevel(ref, "v1.atto", size));
+                assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+                assertEquals(2000 + 2 * size, tellLevel(ref, "v2.atto", 0));
+                assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v1));
+                assertEquals(3000 + size, tellLevel(ref, "v1.atto", 0), "the way back");
+                assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+                assertEquals(4008, tellLevel(ref, "v2.atto", 8));
+            }
+        }
+    }
+
+    private static final String LEVELS = """
+            define enum Unit { Meter, Foot }
+            define enum Level { Low, High { by: int, why: String, unit: Unit } }
+            """;
+    private static final String LEVEL_ACTOR = LEVELS + """
+            define serial actor Counter as
+              let int count = 0;
+              let Level level = Level.Low;
+
+              receive(ActorMail<int> mail): void {
+                val next = Level.High { by: mail.value, why: "up", unit: Unit.Foot };
+                self.handle_state(critical-write |s| -> {
+                  s.count = s.count + 1;
+                  if mail.value > 0 do s.level = next; fi
+                });
+                val count = self.handle_state(critical-read |s| -> s.count * 1000);
+                val level = self.handle_state(critical-read |s| -> s.level);
+                val shown = match level over
+                  on Level.Low -> 0,
+                  on Level.High { by, why, unit } ->
+                    by + (match unit over on Unit.Meter -> 100, on Unit.Foot -> 200 end) + (if why eq "up" then 400 else 0 fi)
+                end;
+                self.send(count + shown);
+                return;
+              }
+            end
+            """;
+    /** The enum whose cases changed has a new name, and the old one is still declared. */
+    private static final String MOOD_ACTOR = LEVELS + """
+            define enum Mood { Calm, Loud { by: int }, Odd { level: Level } }
+            define serial actor Counter as
+              let Mood mood = Mood.Calm;
+              let int count = 0;
+
+              upgrade from (Level level, int count) as |old, s| -> {
+                s.mood = match old.level over
+                  on Level.Low -> Mood.Calm,
+                  on Level.High { by, why, unit } ->
+                    if by eq 7 then Mood.Odd { level: Level.High { by: by, why: why, unit: unit } }
+                    else Mood.Loud { by: by * 2 } fi
+                end;
+              }
+
+              downgrade to (Level level, int count) as |cur, s| -> {
+                s.level = match cur.mood over
+                  on Mood.Calm -> Level.Low,
+                  on Mood.Loud { by } -> Level.High { by: Integer.div_trunc(by, 2), why: "back", unit: Unit.Meter },
+                  on Mood.Odd { level } -> level
+                end;
+              }
+
+              receive(ActorMail<int> mail): void {
+                self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                val count = self.handle_state(critical-read |s| -> s.count * 1000);
+                val mood = self.handle_state(critical-read |s| -> s.mood);
+                val shown = match mood over
+                  on Mood.Calm -> 0,
+                  on Mood.Loud { by } -> by,
+                  on Mood.Odd { level } -> 900
+                end;
+                self.send(count + shown);
+                return;
+              }
+            end
+            """;
+
+    @Test
+    void aBlockConvertsAnEnumWhoseCasesChanged() throws Exception {
+        try (var host = new AttoActorCohortGuestTest.Host()) {
+            var v1 = host.link("v1.atto", LEVEL_ACTOR + MAIN);
+            var v2 = host.link("v2.atto", MOOD_ACTOR + MAIN);
+            for (long[] model : new long[][]{{0, 0, 0, 0}, {21, 621, 42, 121}, {7, 607, 900, 607}}) {
+                var ref = spawn(host, v1);
+                assertEquals(1000 + model[1], tell(ref, model[0]));
+                assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+                assertEquals(2000 + model[2], tell(ref, 0));
+                assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v1));
+                assertEquals(3000 + model[3], tell(ref, 0));
+            }
+        }
+    }
+
+    /** An enum field is carried to another program while its definition is the same. */
+    @Test
+    void anUnchangedEnumIsCarriedAndAChangedOneIsNot() throws Exception {
+        String more = LEVEL_ACTOR.replace("  let Level level", "  let int extra = 50_000;\n  let Level level")
+                .replace("s.count * 1000", "s.extra + s.count * 1000");
+        String inPlace = LEVEL_ACTOR.replace("{ Meter, Foot }", "{ Meter, Yard, Foot }")
+                .replace("on Unit.Meter -> 100,", "on Unit.Meter -> 100, on Unit.Yard -> 300,");
+        try (var host = new AttoActorCohortGuestTest.Host()) {
+            var v1 = host.link("v1.atto", LEVEL_ACTOR + MAIN);
+            var v2 = host.link("v2.atto", more + MAIN);
+            var changed = host.link("v3.atto", inPlace + MAIN);
+            var ref = spawn(host, v1);
+            assertEquals(1603, tell(ref, 3));
+            assertThrows(IllegalArgumentException.class, () -> ref.upgrade(ActorUpgrade.source_checkpoint(changed)));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+            assertEquals(52_603, tell(ref, 0));
+        }
+        assertEquals(List.of(), AttoActorStateManifestV1.refusals(manifest(LEVEL_ACTOR), identitiesOf(more)));
+        assertEquals(List.of(), AttoActorStateManifestV1.refusals(manifest(LEVEL_ACTOR), identitiesOf(MOOD_ACTOR)));
+        List<String> refusals = AttoActorStateManifestV1.refusals(manifest(LEVEL_ACTOR), identitiesOf(inPlace));
+        assertEquals(1, refusals.size(), refusals::toString);
+        assertTrue(refusals.getFirst().startsWith("E_UPGRADE_MIGRATE_MISSING: actor Counter: field 'level' changed type"),
+                refusals::toString);
+    }
+
+    @Test
+    void blocksRefuseWhatIsNotAnEnumValue() {
+        String block = "upgrade from (Level level, int count) as |old, s| -> {";
+        assertTrue(MOOD_ACTOR.contains(block));
+        String helper = "define class Box as\n  pub static fnc make(int by): Mood { return Mood.Calm; }\n"
+                + "  pub static susp fnc later(int by): Mood { return Mood.Calm; }\nend\n";
+        for (String[] bad : new String[][]{
+                {"s.mood = Box.make(old.count); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"s.mood = match old.level over on Level.Low -> Mood.Calm end; }", "Level"},
+                {"s.mood = match old.level over on _ -> Box.make(1) end; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"s.mood = match old.level over on _ -> s.mood end; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                // A block runs between two turns, so nothing in it may wait.
+                {"s.mood = await Box.later(old.count); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"s.mood = match old.level over on _ -> await Box.later(1) end; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"await sleep(1ms); drop! old.level; }", "E_UPGRADE_MIGRATE_IMPURE"},
+                {"s.mood = old.level; }", "migration of actor field 'mood'"},
+                {"drop! old.level; }", "E_UPGRADE_FIELD_UNSOURCED"},
+        }) {
+            String source = helper + MOOD_ACTOR.replaceFirst("(?s)\\Q" + block + "\\E.*?\n  }\n",
+                    java.util.regex.Matcher.quoteReplacement(block + bad[0] + "\n"));
+            refused(source, bad[1]);
+        }
+        refused(MOOD_ACTOR.replace("|old, s|", "|Level, s|").replace("old.level", "Level.level"), "names of their own");
+        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "Box level")) + "define class Box as\nend\n", "");
+        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "int, bool, String, an enum or ActorRef<Name>");
+    }
+
+    /** Only plain data is a type without authority; everything else stays isolated. */
+    @Test
+    void anActorUsesOnlyPlainDataFromItsFile() {
+        String actor = "define %s Keeper as\n  let %s held = %s;\n  receive(ActorMail<int> mail): void { return; }\nend\n";
+        String isolated = "cannot use same-file";
+        refused("define enum Kept as\n  None = 1\n  Some: List<int> = 2\nend\n"
+                + actor.formatted("actor", "Kept", "Kept.None"), isolated);
+        refused("define class Box as\nend\ndefine enum Kept as\n  None = 1\n  Some: Box = 2\nend\n"
+                + actor.formatted("actor", "Kept", "Kept.None"), isolated);
+        refused("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()"), isolated);
+        refused("define enum Kept { None }\n" + actor.formatted("untrusted actor", "Kept", "Kept.None"), isolated);
+        OresCompiler.parseAndTypeCheck("define enum Kept { None }\n" + actor.formatted("actor", "Kept", "Kept.None") + MAIN);
+    }
+
+    /** Each layer names the one below twice, so expanding them would take 2^60 steps. */
+    @Test
+    @Timeout(20)
+    void layersOfEnumsAreReadOnce() {
+        StringBuilder layers = new StringBuilder("define enum E0 { Leaf }\n");
+        for (int i = 1; i <= 60; i++) {
+            layers.append("define enum E%d { Leaf, Two { a: E%d, b: E%d } }\n".formatted(i, i - 1, i - 1));
+        }
+        String actor = """
+                define actor Keeper as
+                  let E60 held = E60.Leaf;
+                  receive(ActorMail<int> mail): void {
+                    val held = self.handle_state(critical-read |s| -> s.held);
+                    val shown = match held over on E60.Leaf -> 0, on E60.Two { a, b } -> 1 end;
+                    self.send(shown);
+                    return;
+                  }
+                end
+                """;
+        String changed = layers.toString().replace("define enum E0 { Leaf }", "define enum E0 { Leaf, More }");
+        assertEquals(List.of(), AttoActorStateManifestV1.refusals(manifest(layers + actor), identitiesOf(layers + actor)));
+        assertEquals(1, AttoActorStateManifestV1.refusals(manifest(layers + actor), identitiesOf(changed + actor)).size(),
+                "a change in the lowest layer is seen at the top");
+    }
+
+    private static final String LOG = """
+            define serial actor Log as
+              let int total = 0;
+              receive(ActorMail<int> mail): void {
+                self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
+                self.send(self.handle_state(critical-read |s| -> s.total));
+                return;
+              }
+            end
+            """;
+    /** Starts its own logger, and reports the running total that this logger answers. */
+    static final String LOGS_TO = LOG + """
+            define serial actor Counter as
+              let ActorRef<Log> log;
+              let int count = 0;
+
+              on_start(): void {
+                val made = spawn Log();
+                self.handle_state(critical-write |s| -> { s.log = made; });
+              }
+
+              async receive(ActorMail<int> mail): void {
+                self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                val log = self.handle_state(critical-read |s| -> s.log);
+                log.send(mail.value * 1);
+                val answer = (await log.outputs.next()).value.unwrap();
+                self.send(answer.value);
+                return;
+              }
+            end
+            """;
+    private static final String TARGETS = LOGS_TO.replace("  let ActorRef<Log> log;\n", "  let ActorRef<Log> target;\n  let ActorRef<Log> spare;\n")
+            .replace("s.log = made;", "s.target = made; s.spare = made;").replace("s.log", "s.target").replace("mail.value * 1)", "mail.value * 100)")
+            .replace("  on_start(): void", """
+              upgrade from (ActorRef<Log> log, int count) as |old, s| -> {
+                s.target = old.log;
+                s.spare = old.log;
+              }
+
+              downgrade to (ActorRef<Log> log, int count) as |cur, s| -> {
+                s.log = cur.spare;
+                drop! cur.target;
+              }
+
+              on_start(): void""".indent(2).stripTrailing());
+
+    /**
+     * The logger's total goes on across every switch. An upgrade does not run
+     * on_start, and another logger would start from zero.
+     */
+    @Test
+    void anActorReferenceSurvivesTheUpgradeAndTheWayBack() throws Exception {
+        String more = LOGS_TO.replace("  let int count = 0;\n", "  let int count = 0;\n  let int extra = 5;\n")
+                .replace("mail.value * 1)", "mail.value * 1000)");
+        try (var host = new AttoActorCohortGuestTest.Host()) {
+            var v1 = host.link("v1.atto", LOGS_TO + MAIN);
+            var v2 = host.link("v2.atto", TARGETS + MAIN);
+            var v3 = host.link("v3.atto", more + MAIN);
+            var ref = spawn(host, v1);
+            assertEquals(2, tell(ref, 2));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+            assertEquals(302, tell(ref, 3));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v1));
+            assertEquals(306, tell(ref, 4));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
+            assertEquals(5306, tell(ref, 5));
+        }
+    }
+
+    @Test
+    void blocksRefuseAReferenceToSomethingElse() {
+        String upgrade = "s.target = old.log;";
+        assertTrue(TARGETS.contains(upgrade));
+        String audit = "define actor Audit as\n  receive(ActorMail<int> mail): void { self.send(1); return; }\nend\ndefine class Box as\nend\n";
+        OresCompiler.parseAndTypeCheck(audit + TARGETS + MAIN);
+        refused(audit + TARGETS.replace("from (ActorRef<Log> log", "from (ActorRef<Audit> log"), "migration of actor field");
+        refused(audit + TARGETS.replace("from (ActorRef<Log> log", "from (ActorRef<Box> log"), "'Box' is not an actor");
+        refused(audit + TARGETS.replace("from (ActorRef<Log> log", "from (ActorRef<Missing> log"), "'Missing' is not an actor");
+        refused(audit + TARGETS.replace(upgrade, "s.target = spawn Log();"), "E_UPGRADE_MIGRATE_IMPURE");
+        refused(audit + TARGETS.replace(upgrade, "s.target = old.count;"), "migration of actor field 'target'");
+        refused(audit + TARGETS.replace(upgrade, ""), "E_UPGRADE_FIELD_UNSOURCED");
+        refused(audit + TARGETS.replace("    drop! cur.target;\n", ""), "E_UPGRADE_FIELD_UNDISPOSED");
+        String renamed = LOGS_TO.replace("ActorRef<Log>", "ActorRef<Audit>").replace("spawn Log()", "spawn Audit()").replace(LOG, LOG + audit);
+        List<String> refusals = AttoActorStateManifestV1.refusals(manifest(LOGS_TO), identitiesOf(renamed));
+        assertTrue(refusals.stream().anyMatch(line -> line.contains("field 'log' changed type")), refusals::toString);
+    }
+
+    private static void refused(String source, String expected) {
+        RuntimeException refused = assertThrows(RuntimeException.class,
+                () -> OresCompiler.parseAndTypeCheck(source + MAIN), source);
+        assertTrue(String.valueOf(refused.getMessage()).contains(expected), expected + ": " + refused.getMessage());
+    }
+
+    private static Map<String, AttoActorStateManifestV1.Actor> manifest(String source) {
+        return AttoActorStateManifestV1.parse(AttoActorStateManifestV1.render(identitiesOf(source)));
+    }
+
+    private static Map<String, ActorRuntime.SourceUpgradeIdentity> identitiesOf(String source) {
+        return OresEvalRootNode.actorUpgradeIdentities(
+                OresCompiler.parseAndTypeCheck(source + MAIN), "enum.atto", false);
     }
 
     /** HU15: with a way back, a schema change may take part of the traffic and return. */
@@ -274,7 +612,7 @@ final class AttoActorMigrationBlockTest {
                 }
             }
         }
-        assertEquals(17, files);
+        assertEquals(18, files);
         assertEquals(List.of(), problems);
     }
 

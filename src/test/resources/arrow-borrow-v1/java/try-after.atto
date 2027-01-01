@@ -1,0 +1,6 @@
+define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let mut b = new Parcel(); let n = 0; try { let a <- b; set n <- a.value; throw new Error("x"); } catch (Error e) { b.value = 1; } return n;
+}

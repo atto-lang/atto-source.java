@@ -60,7 +60,7 @@ final class ActorRetirementVectorV1Test {
         EXPECTED.put("restart-waits-for-physical-under-tight-budget", CONFORMS);
         EXPECTED.put("queued-mail-carries-over", CONFORMS);
         EXPECTED.put("queued-mail-abandoned-at-end", CONFORMS);
-        EXPECTED.put("dead-supervisor-subtree-retires", "GAP at begin tear_down 0.0");
+        EXPECTED.put("dead-supervisor-subtree-retires", CONFORMS);
         EXPECTED.put("negative-reaper-reads-heap", CONFORMS);
         EXPECTED.put("negative-double-release", CONFORMS);
         EXPECTED.put("negative-guest-after-panic", CONFORMS);
@@ -133,20 +133,6 @@ final class ActorRetirementVectorV1Test {
             String verdict = result.contains(": ") ? result.substring(0, result.indexOf(": ")) : result;
             assertEquals(EXPECTED.get(trace.id()), verdict, result);
         }));
-    }
-
-    /**
-     * The rest of dead-supervisor-subtree-retires: tear_down is skipped, but the
-     * runtime still releases everything the children held. Not a replay.
-     */
-    @Test
-    void aDeadSupervisorsChildrenStillReleaseWhatTheyHeld() throws Exception {
-        try (Fixture fixture = new Fixture(new Trace("no-tear-down", "must_complete", 2, List.of()))) {
-            fixture.perform("acquire resource 0.0");
-            fixture.perform("acquire resource 1.0");
-            fixture.perform("supervisor dies");
-            fixture.requireEverythingRetired(); // one release each, memory returned
-        }
     }
 
     private static String replay(Trace trace) throws Exception {

@@ -1,6 +1,7 @@
 package dev.oreslang;
 
 import dev.oreslang.parser.Parser;
+import dev.oreslang.compiler.OresCompiler;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -83,8 +84,36 @@ final class GroupedActorSpawnParserAdmissionTest {
                     () -> Parser.parse(program(prefix + " with {}")));
             reject(prefix + " with {,}" + body, "E_TASK_OPTIONS_UNSUPPORTED");
         }
-        assertThrows(IllegalArgumentException.class,
-                () -> Parser.parse(program("task<Future<int>> with {} { return 42; }")));
+        // Empty placement is independent of payload typing. Concrete type
+        // arguments now reach the ordinary semantic gate, even when the
+        // backend cannot admit the eventual task result across the boundary.
+        for (String prefix : new String[]{"task<Future<int>>", "task<Result<Option<int>,String>>"}) {
+            String body = " { return 42; }";
+            assertEquals(Parser.parse(program(prefix + body)),
+                    Parser.parse(program(prefix + " with {}" + body)));
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(program(prefix + " with {}")));
+            reject(prefix + " with {,}" + body, "E_TASK_OPTIONS_UNSUPPORTED");
+        }
+    }
+
+    @Test void emptyTaskOptionsPreserveSemanticPayloadRejection() {
+        assertEquivalentPayloadRejection("task<Future<int>>", " { return 42; }",
+                "CPU task result must be concrete owned task-safe data");
+        assertEquivalentPayloadRejection("task<Result<Option<int>,String>>", " { return Ok(Some(\"wrong\")); }",
+                "return value has type");
+    }
+
+    private static void assertEquivalentPayloadRejection(String prefix, String body, String diagnostic) {
+        String enclosing = "pub susp fnc main(): int { val result = ";
+        String end = "; return 42; }";
+        // A suspending caller reaches the payload gate instead of failing the
+        // unrelated task-scope suspension rule of the parser-only routine.
+        var ordinary = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck(enclosing + prefix + body + end));
+        var emptyOptions = assertThrows(IllegalArgumentException.class, () ->
+                OresCompiler.parseAndTypeCheck(enclosing + prefix + " with {}" + body + end));
+        assertTrue(ordinary.getMessage().contains(diagnostic), ordinary::getMessage);
+        assertEquals(ordinary.getMessage(), emptyOptions.getMessage());
     }
 
     @Test void unrelatedSyntaxIsNotCaptured() {

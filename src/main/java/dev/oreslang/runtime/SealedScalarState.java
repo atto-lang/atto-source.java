@@ -72,7 +72,9 @@ public final class SealedScalarState implements AutoCloseable {
                 || !actor.fields().isEmpty() || !actor.parents().isEmpty() || !actor.genericParameters().isEmpty())) {
             throw denied("sealed scalar state requires a trusted concrete actor with no ordinary/inherited fields");
         }
-        if (schema) {
+        if (SealedOwnedState.selected(actor)) {
+            SealedOwnedState.validateDeclaration(actor);
+        } else if (schema) {
             if (actor.sealedStateFields().size() > 64) throw denied("sealed scalar field capacity");
             for (var field : actor.sealedStateFields()) {
                 String type = checkedScalarRef(field.type());
@@ -88,8 +90,10 @@ public final class SealedScalarState implements AutoCloseable {
         for (Ast.MethodDecl method : actor.methods()) {
             boolean read = method.annotations().stream().anyMatch(a -> a.name().equals(READ_AUTHORITY));
             boolean write = method.annotations().stream().anyMatch(a -> a.name().equals(WRITE_AUTHORITY));
-            if ((read || write) && (!schema || method.isStatic() || method.name().equals("tear_down")))
-                throw denied("state authority requires the owning actor's admitted instance method; teardown guards are not enabled");
+            if ((read || write) && (!schema || method.isStatic()
+                    || method.name().equals("tear_down") && (!SealedOwnedState.selected(actor)
+                            || method.async() || method.suspends())))
+                throw denied("state authority requires an owning instance method or synchronous serial teardown");
             if (schema) guardedCalls += verifySites(method.body(), read && !method.isStatic(), write && !method.isStatic(), fieldNames, 0);
         }
         if (schema && guardedCalls == 0) throw denied("sealed state requires a checked critical-state operation");
@@ -244,8 +248,8 @@ public final class SealedScalarState implements AutoCloseable {
                 if (field == null) throw denied("unknown sealed state field");
                 return checkedScalarRef(field.type());
             }
-            if (expression instanceof Ast.RuntimeCallExpr copy && copy.operation().equals("copy!!")
-                    && copy.arguments().size() == 1) {
+            if (expression instanceof Ast.RuntimeCallExpr copy && copy.arguments().size() == 1
+                    && (copy.operation().equals("copy!!") || copy.operation().equals("$binding_transfer"))) {
                 return type(copy.arguments().getFirst(), locals, depth + 1);
             }
             if (isDivTrunc(expression, binder, locals.keySet())) {
@@ -259,7 +263,12 @@ public final class SealedScalarState implements AutoCloseable {
                 require(left, right);
                 return switch (binary.valueOperator()) {
                     case "/" -> throw denied("int / int gives a double, which critical state cannot hold");
-                    case "+", "-", "*", "%" -> { require(left, "int"); yield left; }
+                    // `+` joins two Strings, as it does outside a guard.
+                    case "+" -> {
+                        if (!left.equals("String")) require(left, "int");
+                        yield left;
+                    }
+                    case "-", "*", "%" -> { require(left, "int"); yield left; }
                     case "<", "<=", ">", ">=" -> { require(left, "int"); yield "bool"; }
                     case "eq", "neq" -> "bool";
                     case "&&", "||" -> { require(left, "bool"); yield "bool"; }
@@ -349,7 +358,8 @@ public final class SealedScalarState implements AutoCloseable {
             if (binary.operator().equals("||") && (Boolean) left) return true;
             Object right = eval(binary.right(), locals);
             return switch (binary.valueOperator()) {
-                case "+" -> Math.addExact((Long) left, (Long) right);
+                case "+" -> left instanceof String text ? text.concat((String) right)
+                        : Math.addExact((Long) left, (Long) right);
                 case "-" -> Math.subtractExact((Long) left, (Long) right);
                 case "*" -> Math.multiplyExact((Long) left, (Long) right);
                 case "%" -> StrictIntegerArithmetic.rem((Long) left, (Long) right);

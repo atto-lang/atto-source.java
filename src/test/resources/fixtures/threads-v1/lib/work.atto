@@ -1,0 +1,23 @@
+// Functions that actors run on threads. An actor imports what it uses.
+pub define class Order as
+  pub val int upto;
+  pub val String label;
+end
+pub define class Total as
+  pub val int value;
+  pub val String text;
+end
+pub fnc sum(Order order): Total {
+  let int total = 0;
+  for (let int i = 1; i <= order.upto; set i <- i + 1) { set total <- total + Integer.rem(i, 7); }
+  return new Total(total, order.label);
+}
+pub fnc broken(int n): int {
+  if n > 0 do throw! new Error("no"); fi
+  return n;
+}
+pub fnc spin(int n): int {
+  let int x = 1;
+  for (let int i = 0; i < n; set i <- i + 1) { set x <- Integer.rem(x * 31 + i, 1000003); }
+  return n;
+}
