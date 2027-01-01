@@ -107,7 +107,7 @@ final class ContinuationCarrierGuestTest {
                     return;
                   }
 
-                  receive(ActorMail<int> mail): void {
+                  susp receive(ActorMail<int> mail): void {
                     val feed = self.handle_state(critical-read |s| -> s.feed);
                     writech feed, mail.value <<< 1;
                     val int doubled = await (nb readch feed);

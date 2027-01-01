@@ -185,6 +185,7 @@ public final class TypeChecker {
     /** Expected return type of the innermost enclosing callable body (for postfix `?`). */
     private Type currentReturnScope;
     private boolean currentMaySuspend;
+    private boolean insideMutexCallback;
     private boolean canonicalStdoutCheckOnly;
     private boolean canonicalStdoutWildcardImport;
     private final Set<Ast.CallExpr> canonicalStdoutSites = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -1247,6 +1248,10 @@ public final class TypeChecker {
                     nonFunctionDeclarations.add(klass.name());
                 }
                 else if (declaration instanceof Ast.InterfaceDecl iface) {
+                    if (SEALED_ACTOR_PROTOCOL_TYPES.contains(iface.name())) {
+                        throw new IllegalArgumentException(
+                                iface.name() + " is a reserved actor protocol type; interfaces cannot shadow it");
+                    }
                     { localNames.add(iface.name()); userDeclaredNames.add(iface.name()); }
                     nonFunctionDeclarations.add(iface.name());
                 }
@@ -1962,6 +1967,20 @@ public final class TypeChecker {
                 Ast.BindingKind.CONST);
     }
 
+    /**
+     * {@code await} is admitted by the enclosing callable's effect, not by
+     * whether the operand is ready: an immediate value and an unreachable
+     * branch need {@code susp} as well.
+     */
+    private void requireAwaitContext() {
+        if (!currentMaySuspend)
+            throw new IllegalArgumentException(insideMutexCallback
+                    ? "E_SUSP_REQUIRED: cannot await while holding a MutexGuard; "
+                            + "a with_lock callback never suspends"
+                    : "E_SUSP_REQUIRED: await requires a susp caller; "
+                            + "declare the enclosing callable susp");
+    }
+
     private void requireSuspendableCall(boolean suspends, String label) {
         if (suspends && !currentMaySuspend)
             throw new IllegalArgumentException(
@@ -2046,11 +2065,13 @@ public final class TypeChecker {
                         "parameter '" + param.name() + "' of actor callable '" + module + "." + fn.name() + "'");
             }
             // A suspends frame is not a Task (SUSPENDS_AWAIT_EXECUTION_CONTEXT_V1):
-            // it may take a Future it will await. Other non-Send capabilities,
+            // it may take a Future it will await, or a HasFuture
+            // object that stands for one. Other non-Send capabilities,
             // such as #2440's ActorGroup/Topic/Subscription handles, still may
             // not cross into a suspendable frame.
             if (fn.async() || asyncGeneratorProtocol
-                    || (fn.suspends() && !containsFutureType(parameterType))) {
+                    || (fn.suspends() && !containsFutureType(parameterType)
+                        && hasFutureResult(parameterType, new LinkedHashSet<>()) == null)) {
                 validateAsyncBoundaryType(
                         parameterType,
                         false,
@@ -8515,7 +8536,14 @@ public final class TypeChecker {
                                 + "struct{field: Type,...}{...}, or an explicit Map<K,V> collection");
             }
             Ast.ClassDecl klass = findClass(created.type().name());
-            if (klass == null) return resolve(created.type(), generics, self);
+            if (klass == null) {
+                Type constructed = resolve(created.type(), generics, self); // also sees through an alias
+                if (constructed instanceof Named handle && handle.name().equals("ActorRef")) {
+                    throw new IllegalArgumentException(
+                            "E_ACTOR_REF_FORGED: an ActorRef cannot be made with new; spawn returns one");
+                }
+                return constructed;
+            }
             rejectUnimportedClassNamespace(klass);
             if (klass.isAbstract()) {
                 throw new IllegalArgumentException("cannot instantiate abstract class '" + klass.name() + "'");
@@ -8652,6 +8680,7 @@ public final class TypeChecker {
             return new Named("Future", List.of(Primitive.VOID));
         }
         if (expr instanceof Ast.AwaitExpr awaited) {
+            requireAwaitContext();
             if (awaited.coreAdapter() && env.lookup("std") != null) {
                 throw new IllegalArgumentException(
                         "std.await core adapter cannot resolve through a shadowed 'std' binding");
@@ -8961,6 +8990,8 @@ public final class TypeChecker {
         }
         if (expr instanceof Ast.SelectExpr valueSelect) {
             Ast.SelectStmt selected = valueSelect.select();
+            // `await select` parses to a blocking select without an AwaitExpr.
+            if (selected.mode() == Ast.WaitMode.BLOCKING) requireAwaitContext();
             Type result = null;
             for (int i = 0; i < selected.arms().size(); i++) {
                 Ast.SelectArm arm = selected.arms().get(i);
@@ -10710,6 +10741,8 @@ public final class TypeChecker {
         // Callback signatures are synchronous even inside suspends callers.
         // A borrowed state view cannot authorize an indirect suspending call.
         boolean previousMaySuspend = currentMaySuspend;
+        boolean previousMutexCallback = insideMutexCallback;
+        insideMutexCallback = true;
         currentMaySuspend = false;
         if (nonLexical) currentClassOwner = null;
         currentConstructorOwner = null;
@@ -10722,6 +10755,7 @@ public final class TypeChecker {
                 checkCallableBlock(lambda.blockBody(), lambdaEnv, generics, Primitive.VOID, self);
             }
         } finally {
+            insideMutexCallback = previousMutexCallback;
             currentMaySuspend = previousMaySuspend;
             currentClassOwner = previousClassOwner;
             currentConstructorOwner = previousConstructorOwner;
@@ -18310,6 +18344,8 @@ public final class TypeChecker {
     private boolean assignable(Type actual, Type expected) {
         // Any is the open top type for owned values (borrows never widen to Any).
         if (isAnyTop(expected) && !(actual instanceof Borrow)) return true;
+        // A value of unproven type T is not evidence of an actor handle, also inside Option or Array.
+        if (Types.containsGeneric(actual) && Types.containsActorRef(expected) && !actual.equals(expected)) return false;
         // A negative constraint requires positive evidence that values are disjoint.
         // The generic/Unknown and dynamic compatibility paths below are not evidence.
         if (expected instanceof Types.Not) return Types.isAssignable(actual, expected);

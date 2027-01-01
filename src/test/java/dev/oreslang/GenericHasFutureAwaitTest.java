@@ -29,7 +29,7 @@ final class GenericHasFutureAwaitTest {
     @Test
     void genericAwaitPreservesReturnTypeAndRunsInGuestScheduler() throws Exception {
         String source = DECLARATIONS + """
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     val int direct = await new MyOperation<int>(answer());
                     val HasFuture<string> wrapped = new MyOperation<string>(label());
                     val string second = await wrapped;
@@ -54,7 +54,7 @@ final class GenericHasFutureAwaitTest {
     void rejectsIncorrectExpectedGenericResult() {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(DECLARATIONS + """
-                        fnc invalid(): string {
+                        susp fnc invalid(): string {
                             return await new MyOperation<int>(answer());
                         }
                         """));
@@ -67,7 +67,7 @@ final class GenericHasFutureAwaitTest {
                         define class NotAwaitable as
                             pub get_future(): Future<int> { return null; }
                         end
-                        fnc bad(NotAwaitable value): int { return await value; }
+                        susp fnc bad(NotAwaitable value): int { return await value; }
                         """));
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
@@ -90,7 +90,7 @@ final class GenericHasFutureAwaitTest {
                         pub val Future<U> pending;
                         pub get_future(): Future<U> { return share! self.pending; }
                     end
-                    fnc read(): int {
+                    susp fnc read(): int {
                         val HasFuture<int> wrapped = new Wrapper<int>(value());
                         return await wrapped;
                     }
@@ -126,7 +126,7 @@ final class GenericHasFutureAwaitTest {
                         define class Child extends Base as
                             pub suspends get_future(): Future<int> { return value(); }
                         end
-                        fnc read(Child child): int { return await child; }
+                        susp fnc read(Child child): int { return await child; }
                         """));
     }
 
@@ -143,7 +143,7 @@ final class GenericHasFutureAwaitTest {
                         return value();
                     }
                 end
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     let Counter counter = new Counter();
                     val int result = await counter;
                     stdio.stdout.write(result);
@@ -184,7 +184,7 @@ final class GenericHasFutureAwaitTest {
                 define trait HasFuture<T> as
                     get_future(): Future<T>;
                 end
-                fnc read(HasFuture<Future<int>> operation): Future<int> {
+                susp fnc read(HasFuture<Future<int>> operation): Future<int> {
                     return await operation;
                 }
                 """));
@@ -193,7 +193,7 @@ final class GenericHasFutureAwaitTest {
                         define trait HasFuture<T> as
                             get_future(): Future<T>;
                         end
-                        fnc invalid(HasFuture<Future<int>> operation): int {
+                        susp fnc invalid(HasFuture<Future<int>> operation): int {
                             return await operation;
                         }
                         """));
@@ -213,7 +213,7 @@ final class GenericHasFutureAwaitTest {
                         return answer();
                     }
                 end
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     let Provider p = new Provider();
                     val Future<int> first = p.get_future();
                     val int a = await first;
@@ -246,7 +246,7 @@ final class GenericHasFutureAwaitTest {
                         return answer();
                     }
                 end
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     val Repeatable operation = new Repeatable();
                     val int first = await operation;
                     stdio.stdout.write(first);
@@ -278,8 +278,8 @@ final class GenericHasFutureAwaitTest {
                 end
                 define class Child<U> extends Parent<U> as
                 end
-                fnc read(Child<int> child): int { return await child; }
-                fnc make(): int { return await new Child<int>(source()); }
+                susp fnc read(Child<int> child): int { return await child; }
+                susp fnc make(): int { return await new Child<int>(source()); }
                 """));
     }
 
@@ -296,7 +296,7 @@ final class GenericHasFutureAwaitTest {
                 end
                 define class Child extends Parent<int> as
                 end
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     val int number = await new Child(answer());
                     stdio.stdout.write(number);
                     return;
@@ -325,7 +325,7 @@ final class GenericHasFutureAwaitTest {
                     pub val Future<V> pending;
                     pub get_future(): Future<V> { return share! self.pending; }
                 end
-                fnc read(Derived<string> op): string { return await op; }
+                susp fnc read(Derived<string> op): string { return await op; }
                 """));
     }
 
@@ -345,7 +345,7 @@ final class GenericHasFutureAwaitTest {
                         define class Child extends Parent as
                             pub get_future(): Future<string> { return stringValue(); }
                         end
-                        fnc use(Child child): int { return await child; }
+                        susp fnc use(Child child): int { return await child; }
                         """));
     }
 
@@ -417,7 +417,7 @@ final class GenericHasFutureAwaitTest {
                         define class Child extends Base as
                             private get_future(): Future<int> { return value(); }
                         end
-                        fnc read(Child child): int { return await child; }
+                        susp fnc read(Child child): int { return await child; }
                         """));
         // Visibility is rejected by the earlier nominal override checker.
         // Keep the exact member and access violation as the assertion; a
@@ -458,7 +458,7 @@ final class GenericHasFutureAwaitTest {
                 define class Diamond implements Left<int>, Right<int> as
                     pub get_future(): Future<int> { return ready(); }
                 end
-                fnc read(Diamond value): int { return await value; }
+                susp fnc read(Diamond value): int { return await value; }
                 """));
     }
 
@@ -477,7 +477,7 @@ final class GenericHasFutureAwaitTest {
                         define class Ambiguous implements Left<int>, Right<string> as
                             pub get_future(): Future<int> { return ready(); }
                         end
-                        fnc read(Ambiguous value): int { return await value; }
+                        susp fnc read(Ambiguous value): int { return await value; }
                         """));
     }
 
@@ -501,7 +501,7 @@ final class GenericHasFutureAwaitTest {
                 define class A implements HasFuture<int> as
                     pub get_future(): Future<int> { return answer(); }
                 end
-                fnc read(): int { return await new A(); }
+                susp fnc read(): int { return await new A(); }
                 """));
     }
 }

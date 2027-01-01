@@ -474,7 +474,7 @@ final class TrapResultSemanticsTest {
                     val Dog impossible = animal as Dog;
                   }
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int impossible = await panics();
                   stdio.stdout.write("unreachable");
                   return;
@@ -510,7 +510,7 @@ final class TrapResultSemanticsTest {
                   }
                   return status;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   stdio.stdout.write(await recover_cast());
                   return;
                 }
@@ -539,7 +539,7 @@ final class TrapResultSemanticsTest {
                   }
                   return status;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
                 }
@@ -568,7 +568,7 @@ final class TrapResultSemanticsTest {
                     stdio.stdout.write("F");
                   }
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int unused = await compute();
                   stdio.stdout.write("unreachable");
                   return;
@@ -792,7 +792,7 @@ final class TrapResultSemanticsTest {
                     stdio.stdout.write("F");
                   }
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int value = await compute();
                   stdio.stdout.write(value);
                   return;

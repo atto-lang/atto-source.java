@@ -3,7 +3,7 @@
 // without requiring a blocked host pipe or nondeterministic scheduling.
 import module otel from "../src/otel";
 
-pub routine main(): void {
+pub susp routine main(): void {
   val span = otel.start("retry-test", "ores-trace-retry", "", "admission-retry");
   let String huge = "0123456789abcdef";
   huge = huge + huge;

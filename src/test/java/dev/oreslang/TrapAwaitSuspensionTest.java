@@ -43,7 +43,7 @@ final class TrapAwaitSuspensionTest {
                   stdio.stdout.write(late.is_err());
                   return 1;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int finished = await probe();
                   stdio.stdout.write(finished);
                   return;

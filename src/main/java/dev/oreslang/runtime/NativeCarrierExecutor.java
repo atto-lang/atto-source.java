@@ -409,6 +409,9 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
         return physicalRetirement.await(timeout, unit);
     }
 
+    /** Entries not yet taken by a carrier, oldest first and weakly consistent; for inspection only. */
+    Iterable<Runnable> queuedTasks() { return queue::iterator; }
+
     public boolean isQueueEmpty() { return queue.isEmpty(); }
 
     @Override

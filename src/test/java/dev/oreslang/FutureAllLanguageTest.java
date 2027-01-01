@@ -24,7 +24,7 @@ final class FutureAllLanguageTest {
                   return 22;
                 }; }
 
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val values = await Future.all([left(), right()]);
                   stdio.stdout.write(values[0]);
                   stdio.stdout.write(":");
@@ -40,7 +40,7 @@ final class FutureAllLanguageTest {
     void raceReturnsAValueThroughTheLanguageAwaitBoundary() throws Exception {
         assertEquals("7", run("""
                 fnc value(): Future<int> { return task { return 7; }; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   stdio.stdout.write(await Future.race(arr[value()]));
                   return;
                 }

@@ -62,6 +62,11 @@ final class TaskFutureAdaptersTest {
                 assertTrue(adapter.cancel("detach observer"));
                 assertInstanceOf(TaskHandle.Cancelled.class,
                         adapter.getDone().get(3, TimeUnit.SECONDS));
+                // The adapter detaches in an observer of getDone(), which may run just after get() returns.
+                for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                     producer.result().pendingRuntimeWaiterCount() != ownWaiters && System.nanoTime() < end;) {
+                    Thread.onSpinWait();
+                }
                 assertEquals(ownWaiters, producer.result().pendingRuntimeWaiterCount());
                 assertFalse(producer.isCancellationRequested());
                 assertFalse(producer.getDone().isDone(),

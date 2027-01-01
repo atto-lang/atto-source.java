@@ -40,7 +40,7 @@ final class FuturePipeTrapAwaitContractTest {
                   return 0;
                 }; }
 
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   // The trap boundary spans the suspension (#2690): a failure of the
                   // awaited Future, completed or suspended, becomes Err(Error).
                   val Result<int, Error> ok = trap await (answer());
@@ -60,7 +60,7 @@ final class FuturePipeTrapAwaitContractTest {
     void awaitTrapIsNotEquivalentToTrapAwait() {
         String source = """
                 fnc answer(): Future<int> { return task { return 21; }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Result<int, Error> value = await trap (answer());
                   return;
                 }
@@ -94,7 +94,7 @@ final class FuturePipeTrapAwaitContractTest {
         String source = """
                 fnc answer(): Future<int> { return task { return 21; }; }
                 fnc save(int value): Future<int> { return task { return value + 1; }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Result<int, Error> result = trap await (answer() |> save());
                   return;
                 }

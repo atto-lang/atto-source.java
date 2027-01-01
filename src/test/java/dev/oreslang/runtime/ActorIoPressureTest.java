@@ -66,7 +66,7 @@ final class ActorIoPressureTest {
     private static Source reader(int port) {
         return Source.newBuilder(OresLanguage.ID, """
                 define serial actor Reader as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val socket = await network.connect("127.0.0.1", %d);
                     if mail.value == "marker"; do
                       await socket.write_text("!");
@@ -187,9 +187,10 @@ final class ActorIoPressureTest {
                     assertEquals(CRASHES + 1, children.restartEvents());
                     assertThrows(RuntimeException.class, () -> old.send("late"));
                     var accepted = listener.accept();
-                    replacement.send("fresh");
+                    // Mail queued behind the cancelled read carries over (spec chapter 18):
+                    // the first message starts now and waits on its own silent peer.
                     peers.add(accepted.get(5, TimeUnit.SECONDS));
-                    assertEquals("fresh", next(replacement));
+                    assertEquals("old", next(replacement));
                     // The next crash must exhaust the budget, seal the replacement
                     // reader and leave the other 39 actors' reads untouched.
                     worker.send(0L);
@@ -200,6 +201,8 @@ final class ActorIoPressureTest {
                     assertEquals(CRASHES + 1, children.starts("worker"));
                     assertEquals(2, children.starts("reader"));
                     assertTrue(replacement.awaitTermination(5, TimeUnit.SECONDS));
+                    // Nothing follows the replacement, so the rest of that mail is counted.
+                    assertEquals(policy.maxMailboxMessages() - 1, children.abandonedMail());
                     assertEquals(0, language.nativeIo().outstandingActorOperations(replacement.id()));
                     assertEquals(-1, peers.getLast().read(ByteBuffer.allocate(1)).get(5, TimeUnit.SECONDS));
                     neighbors.getFirst().send(1L);

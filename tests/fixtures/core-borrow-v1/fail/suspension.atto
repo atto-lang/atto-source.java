@@ -5,7 +5,7 @@ define class Payload as pub let int value = 42; end
 define actor Idle as
   receive(ActorMail<int> mail): void { return; }
 end
-pub fnc main(): int {
+pub susp fnc main(): int {
   val owner = new Payload();
   val view = borrow! owner;
   val idle = await spawn Idle();

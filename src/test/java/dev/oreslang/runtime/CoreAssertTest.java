@@ -348,12 +348,12 @@ final class CoreAssertTest {
                     "defer Assert.fail(\"cleanup must not mask denial\");"}) {
                 Files.writeString(entry, """
                     import module Assert from "std/assert";
-                    trap fnc guarded(): bool {
+                    trap susp fnc guarded(): bool {
                       %s
                       await fs.write_text("%s", "forbidden");
                       return true;
                     }
-                    pub routine main(): void { val outcome = guarded(); return; }
+                    pub susp routine main(): void { val outcome = guarded(); return; }
                     """.formatted(prefix, blocked.toString().replace("\\", "\\\\").replace("\"", "\\\"")));
                 RuntimeException failure = assertThrows(RuntimeException.class,
                         () -> LinkedProgramRunner.run(
@@ -390,7 +390,7 @@ final class CoreAssertTest {
             for (boolean resumed : new boolean[]{false, true}) {
                 Files.writeString(entry, """
                     import module Assert from "std/assert";
-                    trap fnc guarded(): bool {
+                    trap susp fnc guarded(): bool {
                         %s
                         try {
                             await fs.write_text("%s", "forbidden");
@@ -409,7 +409,7 @@ final class CoreAssertTest {
                     """.formatted(
                         resumed ? "rt cooperate;" : "",
                         blocked.toString().replace("\\", "\\\\").replace("\"", "\\\""),
-                        resumed ? "async fnc" : "routine"));
+                        resumed ? "async fnc" : "susp routine"));
                 var out = new ByteArrayOutputStream();
                 LinkedProgramRunner.run(
                         entry,

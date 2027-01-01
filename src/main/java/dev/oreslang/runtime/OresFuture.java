@@ -1067,7 +1067,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     }
 
     private static void requireBlockingAllowed() {
-        if (ActorRuntime.inActorExecution() || OresScheduler.current() != null
+        if (ActorRuntime.inActorExecution() || ActorRuntime.isActorCarrierThread()
+                || OresScheduler.current() != null
                 || OresScheduler.isSchedulerCarrierThread()) {
             throw new IllegalStateException(
                     "await would block an actor dispatcher carrier or scheduler/CONTROL carrier; "

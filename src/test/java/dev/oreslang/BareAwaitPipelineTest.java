@@ -55,8 +55,8 @@ final class BareAwaitPipelineTest {
     @Test void immediateIntIsIdentityInBothFormsAndThroughContinuation() throws Exception {
         String source = """
             fnc identity(int x): int { return x; }
-            fnc prefixed(int x): int { return await x; }
-            pub fnc main(): void {
+            susp fnc prefixed(int x): int { return await x; }
+            pub susp fnc main(): void {
                 const f2 = 42 |> await;
                 const f3 = 42 |> await |> identity;
                 stdio.stdout.write(f2);
@@ -76,6 +76,6 @@ final class BareAwaitPipelineTest {
         }
         assertEquals("42424242", output.toString(StandardCharsets.UTF_8));
         assertThrows(IllegalArgumentException.class, () ->
-            OresCompiler.parseAndTypeCheckStrictAtto("pub fnc main(): int { return 42 |> std.await; }"));
+            OresCompiler.parseAndTypeCheckStrictAtto("pub susp fnc main(): int { return 42 |> std.await; }"));
     }
 }

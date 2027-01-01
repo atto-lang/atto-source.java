@@ -62,7 +62,7 @@ final class SourceTryFinallyTest {
                     stdio.stdout.write("F");
                   }
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
                 }

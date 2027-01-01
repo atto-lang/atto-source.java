@@ -31,7 +31,7 @@ public final class FuturePipelineTypingCheck {
         rejected("""
                 fnc source(): Future<int> { return task { return 21; }; }
                 fnc save(int value): int { return value + 1; }
-                fnc main(): void {
+                susp fnc main(): void {
                   val Result<int, Error> result = trap await (source() |> save());
                   return;
                 }
@@ -39,7 +39,7 @@ public final class FuturePipelineTypingCheck {
 
         TypeChecker.check(Parser.parse("""
                 fnc source(): Future<int> { return task { return 21; }; }
-                fnc main(): void {
+                susp fnc main(): void {
                   val Result<int, Error> result = trap await (source());
                   return;
                 }
@@ -47,7 +47,7 @@ public final class FuturePipelineTypingCheck {
 
         rejected("""
                 fnc source(): Future<int> { return task { return 21; }; }
-                fnc main(): void {
+                susp fnc main(): void {
                   val Result<int, Error> result = await trap (source());
                   return;
                 }

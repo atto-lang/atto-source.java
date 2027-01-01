@@ -55,13 +55,11 @@ final class ActorRetirementVectorV1Test {
     static {
         EXPECTED.put("clean-stop-retires", CONFORMS);
         EXPECTED.put("panic-retires-from-ledger", CONFORMS);
-        EXPECTED.put("pinned-deadline-quarantines-then-retires",
-                "GAP at deadline quarantines and publishes cleanup_incomplete 0.0");
-        EXPECTED.put("restart-beside-quarantined-predecessor",
-                "GAP at deadline quarantines and publishes cleanup_incomplete 0.0");
+        EXPECTED.put("pinned-deadline-quarantines-then-retires", CONFORMS);
+        EXPECTED.put("restart-beside-quarantined-predecessor", CONFORMS);
         EXPECTED.put("restart-waits-for-physical-under-tight-budget", CONFORMS);
-        EXPECTED.put("queued-mail-carries-over", "GAP at expected outcome");
-        EXPECTED.put("queued-mail-abandoned-at-end", "GAP at expected outcome");
+        EXPECTED.put("queued-mail-carries-over", CONFORMS);
+        EXPECTED.put("queued-mail-abandoned-at-end", CONFORMS);
         EXPECTED.put("dead-supervisor-subtree-retires", "GAP at begin tear_down 0.0");
         EXPECTED.put("negative-reaper-reads-heap", CONFORMS);
         EXPECTED.put("negative-double-release", CONFORMS);
@@ -69,10 +67,9 @@ final class ActorRetirementVectorV1Test {
         EXPECTED.put("negative-refund-before-quiescence", CONFORMS);
         EXPECTED.put("negative-timeout-frees-pinned", CONFORMS);
         EXPECTED.put("negative-notice-before-cleanup", CONFORMS);
-        EXPECTED.put("negative-mail-dropped-at-retirement", "GAP at send to instance 0");
-        EXPECTED.put("negative-restart-ignores-retiring-charge",
-                "GAP at deadline quarantines and publishes cleanup_incomplete 0.0");
-        EXPECTED.put("negative-subtree-needs-supervisor", "GAP at send to instance 0");
+        EXPECTED.put("negative-mail-dropped-at-retirement", CONFORMS);
+        EXPECTED.put("negative-restart-ignores-retiring-charge", CONFORMS);
+        EXPECTED.put("negative-subtree-needs-supervisor", CONFORMS);
     }
 
     private record Trace(String id, String kind, int budget, List<String> actions) { }
@@ -139,22 +136,8 @@ final class ActorRetirementVectorV1Test {
     }
 
     /**
-     * What negative-subtree-needs-supervisor protects, without the sends this
-     * runtime cannot express. Not a replay of that trace.
-     */
-    @Test
-    void crashedChildrenRetireAfterTheirSupervisorDies() throws Exception {
-        try (Fixture fixture = new Fixture(new Trace("no-mail", "must_complete", 2, List.of()))) {
-            fixture.perform("panic 0.0");
-            fixture.perform("panic 1.0");
-            fixture.perform("supervisor dies");
-            fixture.requireEverythingRetired();
-        }
-    }
-
-    /**
      * The rest of dead-supervisor-subtree-retires: tear_down is skipped, but the
-     * runtime still releases everything the children held. Not a replay either.
+     * runtime still releases everything the children held. Not a replay.
      */
     @Test
     void aDeadSupervisorsChildrenStillReleaseWhatTheyHeld() throws Exception {
@@ -331,10 +314,16 @@ final class ActorRetirementVectorV1Test {
                         IsolatePolicy.developer(), restarts ? Restart.PERMANENT : Restart.TEMPORARY,
                         workers[slot], "Worker"));
             }
+            // These traces act between a crash and its notice, so cleanup is held open
+            // there and its limit must not pass.
+            boolean holdsCleanup = trace.id().equals("negative-notice-before-cleanup")
+                    || trace.id().equals("negative-mail-dropped-at-retirement")
+                    || trace.id().equals("negative-subtree-needs-supervisor");
             supervisor = runtime.spawnShared(SupervisorStrategy.<String>supervisor(Mode.ONE_FOR_ONE, 5,
-                    Duration.ofMinutes(1), specs, children, RETIREMENT_LIMIT));
+                    Duration.ofMinutes(1), specs, children,
+                    holdsCleanup ? Duration.ofSeconds(30) : RETIREMENT_LIMIT));
             supervisor.ready().get(5, TimeUnit.SECONDS);
-            if (trace.actions().size() == 2 && trace.actions().get(1).startsWith("runtime publishes")) {
+            if (holdsCleanup) {
                 runtime.setActorExitHook(domain -> {
                     cleanupEntered.countDown();
                     try {
@@ -411,10 +400,13 @@ final class ActorRetirementVectorV1Test {
                     need(within(5_000, () -> notices() == 1), "no notice");
                     need(actor.heap.closed() && actor.slice.closed(), "notice before the memory was released");
                 }
-                case "deadline quarantines and publishes cleanup_incomplete" ->
-                        need(within(ABSENCE_MILLIS, () -> notices() == 1), "the supervisor is not told about a "
-                                + "crashed child while it is pinned (waited " + ABSENCE_MILLIS + " ms, limit "
-                                + RETIREMENT_LIMIT.toMillis() + " ms)");
+                case "deadline quarantines and publishes cleanup_incomplete" -> {
+                    long charged = actor.slice.usedBytes();
+                    need(within(5_000, () -> children.incompleteCleanups() == 1),
+                            "the supervisor is not told about a crashed child while it is pinned");
+                    need(!actor.retired() && charged > 0 && actor.memoryHeld(charged),
+                            "the deadline released pinned memory");
+                }
                 default -> throw new AssertionError("unmapped action: " + action);
             }
         }
@@ -457,18 +449,37 @@ final class ActorRetirementVectorV1Test {
             }
         }
 
-        /** The only address a sender has is the ref of the slot's latest incarnation. */
+        private ActorRuntime.ActorInstance<Object> instance(int slot) {
+            return children.instance(Integer.toString(slot), Object.class).orElseThrow();
+        }
+
+        /** Sends one message that cannot start before the crash. */
         private void send(int slot) throws Exception {
             Incarnation latest = workers[slot].incarnations.getLast();
+            if (latest.ref.isAlive()) {
+                latest.ref.send("hold"); // keeps the next message queued until the panic
+                assertTrue(latest.held.await(5, TimeUnit.SECONDS), "held");
+            }
             try {
-                if (latest.ref.isAlive()) {
-                    latest.ref.send("hold"); // keeps the next message queued until the panic
-                    assertTrue(latest.held.await(5, TimeUnit.SECONDS), "held");
-                }
-                latest.ref.send("job");
+                instance(slot).send("job");
             } catch (ActorRuntime.ActorTerminatedException refused) {
-                throw new Gap("a ref names one incarnation, so there is no address for the instance: "
+                throw new Gap("the instance has no address between incarnations: "
                         + refused.getClass().getSimpleName());
+            }
+        }
+
+        /** The instance is over, and says what became of the mail it had accepted. */
+        private void requireAbandoned(int slot) throws Exception {
+            var instance = instance(slot);
+            need(within(5_000, instance::ended), "the instance did not end");
+            need(!workers[slot].incarnations.getLast().received.contains("job"), "delivered to the crashed actor");
+            need(instance.abandonedMail() == 1 && instance.heldMail() == 0,
+                    "queued mail was dropped and not reported; abandoned=" + instance.abandonedMail());
+            try {
+                instance.send("late");
+                throw new Gap("an ended instance still accepts mail");
+            } catch (ActorRuntime.ActorTerminatedException refused) {
+                // as required
             }
         }
 
@@ -488,7 +499,11 @@ final class ActorRetirementVectorV1Test {
 
         void requireOutcome() throws Exception {
             if (trace.kind().equals("must_complete")) {
+                cleanupMayFinish.countDown();
                 requireEverythingRetired();
+                requireAbandoned(0);
+                requireAbandoned(1);
+                need(children.abandonedMail() == 2, "the supervisor's record of the loss");
                 return;
             }
             if (!trace.actions().contains("send to instance 0")) return; // checked step by step
@@ -500,12 +515,8 @@ final class ActorRetirementVectorV1Test {
                 need(successor.received.equals(List.of("job", "probe")),
                         "the queued message was lost; the successor received " + successor.received);
             } else {
-                need(!worker.incarnations.get(0).received.contains("job"), "delivered to the crashed actor");
-                // The notice is all a supervisor learns about the end. It counts no mail.
-                var notice = worker.incarnations.get(0).ref.terminalFailureNotice().orElseThrow();
-                need(Stream.of(notice.getClass().getRecordComponents())
-                                .anyMatch(part -> part.getName().toLowerCase().contains("mail")),
-                        "the queued message was dropped and the failure notice does not report it");
+                requireAbandoned(0);
+                need(children.abandonedMail() == 1, "the supervisor's record of the loss");
             }
         }
 
@@ -558,7 +569,14 @@ final class ActorRetirementVectorV1Test {
                     cleanupMayFinish.countDown();
                     need(within(5_000, () -> notices() == 1), "no notice after cleanup");
                 }
-                // Unreachable until a sender can address an instance between incarnations.
+                case "reaper detaches mailbox and drops queued mail" -> {
+                    // Mailbox detached, supervisor not yet told: the message must still be there.
+                    need(instance(0).heldMail() == 1 && instance(0).abandonedMail() == 0,
+                            "queued mail was not held for the restart decision");
+                    cleanupMayFinish.countDown();
+                    requireRetired(actor);
+                    requireAbandoned(0);
+                }
                 default -> throw new AssertionError("map this refusal onto the runtime: " + step);
             }
         }

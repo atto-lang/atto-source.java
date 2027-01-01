@@ -440,6 +440,76 @@ final class ActorSupervisorControlV2Test {
     }
 
     @Test
+    void retiredLeafStopRequiresPhysicalBarrierAndExactInvocation() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
+            var entered = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var other = runtime.<String>spawnShared(() -> (message, context) -> { });
+            var failed = runtime.<String>spawnShared(
+                    () -> (message, context) -> { throw new IllegalStateException("boom"); });
+            failed.done().whenCompleteRuntime((ignored, failure) -> {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS))
+                        throw new AssertionError("retirement test release timed out");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            });
+            ActorRuntime.RootControlEffectAttempt attempt;
+            ActorRuntime.RootControlLease stale;
+            try {
+                failed.send("fail");
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                    stale = lease;
+                    attempt = lease.submitDecision(ActorRuntime.RootControlDecision.STOP).orElseThrow();
+                    assertThrows(IllegalStateException.class,
+                            () -> lease.confirmRetiredLeafStop(attempt, failed));
+                    assertThrows(IllegalArgumentException.class,
+                            () -> lease.confirmRetiredLeafStop(attempt, other));
+                    assertSame(attempt, lease.pendingEffect().orElseThrow());
+                }
+            } finally {
+                release.countDown();
+            }
+            assertTrue(failed.awaitTermination(5, TimeUnit.SECONDS));
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                assertSame(attempt, lease.pendingEffect().orElseThrow());
+                assertThrows(IllegalStateException.class,
+                        () -> stale.confirmRetiredLeafStop(attempt, failed));
+                var forged = new ActorRuntime.RootControlEffectAttempt(ActorRuntime.RootControlEffectKind.STOP);
+                assertThrows(IllegalStateException.class,
+                        () -> lease.confirmRetiredLeafStop(forged, failed));
+                lease.confirmRetiredLeafStop(attempt, failed);
+                assertThrows(IllegalStateException.class,
+                        () -> lease.confirmRetiredLeafStop(attempt, failed));
+            }
+            assertTrue(runtime.pollRootSupervisionControlStrict().isEmpty());
+            other.stop();
+        }
+    }
+
+    @Test
+    void retiredLeafStopRejectsCleanupFailureEvenAfterBarrier() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 1)) {
+            runtime.setActorExitHook(domain -> { throw new IllegalStateException("cleanup failure"); });
+            var failed = runtime.<String>spawnShared(
+                    () -> (message, context) -> { throw new IllegalArgumentException("guest failure"); });
+            failed.send("fail");
+            assertTrue(failed.awaitTermination(5, TimeUnit.SECONDS));
+            try (var lease = runtime.pollRootSupervisionControlStrict().orElseThrow()) {
+                var attempt = lease.submitDecision(ActorRuntime.RootControlDecision.STOP).orElseThrow();
+                assertThrows(IllegalStateException.class,
+                        () -> lease.confirmRetiredLeafStop(attempt, failed));
+                assertSame(attempt, lease.pendingEffect().orElseThrow());
+                assertEquals(1, runtime.rootSupervisionStats().reserved());
+            }
+        }
+    }
+
+    @Test
     void rootLeaseExplicitRetryPreservesNoticeIdentityAndSequence() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(), 2)) {
             var failed = runtime.<String>spawnShared(
@@ -606,7 +676,10 @@ final class ActorSupervisorControlV2Test {
             for (int i = 0; i < 2; ++i) {
                 try (var lease = runtime.pollRootSupervisionControl().orElseThrow()) {
                     root.add(lease.notice());
-                    lease.ack();
+                    assertEquals(lease.notice().actor().equals(childRef.get().id()),
+                            lease.requiresReconciliation(),
+                            "only transferred in-flight child policy needs reconciliation");
+                    lease.ack(); // observation settlement, not an effect receipt
                 }
             }
             assertTrue(root.stream().anyMatch(n -> n.actor().equals(childRef.get().id())));
@@ -773,9 +846,16 @@ final class ActorSupervisorControlV2Test {
             parent.send("ack-observation-barrier");
             parent.drain().get(5, TimeUnit.SECONDS);
 
+            // Await actual settlement, not merely the last callback's latch.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             var stats = runtime.supervisionStatsFor(parent);
+            while (stats.acknowledged() < children && System.nanoTime() - deadline < 0) {
+                Thread.sleep(1);
+                stats = runtime.supervisionStatsFor(parent);
+            }
             assertEquals(children, stats.published());
             assertEquals(children, stats.acknowledged());
+            assertEquals(0, stats.pending());
             assertEquals(1, stats.fairnessYields());
 
             parent.stop();

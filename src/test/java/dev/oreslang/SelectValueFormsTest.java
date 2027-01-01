@@ -142,7 +142,7 @@ final class SelectValueFormsTest {
                     return;
                   }
 
-                  receive(ActorMail<int> mail): void {
+                  susp receive(ActorMail<int> mail): void {
                     val feed = self.handle_state(critical-read |s| -> s.feed);
                     writech feed, mail.value;
                     val int doubled = await select { when readch feed: int v -> v * 11 };

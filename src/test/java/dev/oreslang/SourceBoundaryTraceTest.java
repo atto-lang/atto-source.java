@@ -49,7 +49,7 @@ final class SourceBoundaryTraceTest {
                             return;
                           }
                         end
-                        pub routine main(): void {
+                        pub susp routine main(): void {
                           val worker = spawn Broken();
                           await worker.get_ready();
                           worker.send("go");

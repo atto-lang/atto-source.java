@@ -25,13 +25,13 @@ final class MemberSuspensionLanguageTest {
         Files.writeString(temp.resolve("library.ores"), """
                 define module library
                   pub define class Pull as
-                    pub next(): int { return self.pull(); }
-                    pub pull(): int { return 0; }
+                    pub susp next(): int { return self.pull(); }
+                    pub susp pull(): int { return 0; }
                   end
                   pub define class ChannelPull extends Pull as
                     val Channel<int> input;
                     pub constructor(Channel<int> input) { self.input = input; }
-                    pub pull(): int { return await (nb readch self.input); }
+                    pub susp pull(): int { return await (nb readch self.input); }
                   end
                 end
                 """);
@@ -49,7 +49,7 @@ final class MemberSuspensionLanguageTest {
                   }
                 end
                 """));
-        assertTrue(error.getMessage().contains("while an ordinary borrow is live"),
+        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND: method next cannot suspend while an ordinary"),
                 error.getMessage());
     }
 
@@ -58,20 +58,20 @@ final class MemberSuspensionLanguageTest {
         Files.writeString(temp.resolve("library.ores"), """
                 define module library
                   pub define class Pull as
-                    pub next(): int { return self.pull(); }
-                    pub pull(): int { return 0; }
+                    pub susp next(): int { return self.pull(); }
+                    pub susp pull(): int { return 0; }
                   end
                   pub define class ChannelPull extends Pull as
                     val Channel<int> input;
                     pub constructor(Channel<int> input) { self.input = input; }
-                    pub pull(): int { return await (nb readch self.input); }
+                    pub susp pull(): int { return await (nb readch self.input); }
                   end
                 end
                 """);
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run("""
                 import class Pull, ChannelPull from './library.ores';
                 define module app
-                  fnc consume(ChannelPull Math): int {
+                  susp fnc consume(ChannelPull Math): int {
                     val int value = Math.next();
                     return value + 1;
                   }
@@ -86,7 +86,7 @@ final class MemberSuspensionLanguageTest {
                   }
                 end
                 """));
-        assertTrue(error.getMessage().contains("while an ordinary borrow is live"),
+        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND: method next cannot suspend while an ordinary"),
                 error.getMessage());
     }
 

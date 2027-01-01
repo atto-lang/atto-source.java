@@ -66,7 +66,7 @@ final class AsyncAwaitLanguageTest {
                   return await inner();
                 }; }
 
-                pub routine main(): void {
+                pub susp routine main(): void {
                   stdio.stdout.write(await outer());
                   return;
                 }
@@ -100,7 +100,7 @@ final class AsyncAwaitLanguageTest {
                     return box;
                   }; }
 
-                  pub fnc main(): void {
+                  pub susp fnc main(): void {
                     let original = new Box();
                     val changed = await change(original);
                     stdio.println(changed.value);
@@ -128,7 +128,7 @@ final class AsyncAwaitLanguageTest {
     void awaitAcceptsReadyValues() {
         String program = """
                 define module app
-                  pub fnc main(): void {
+                  pub susp fnc main(): void {
                     val int value = await 42;
                     return;
                   }
@@ -167,7 +167,7 @@ final class AsyncAwaitLanguageTest {
                     return box.value;
                   }; }
 
-                  pub fnc main(): void {
+                  pub susp fnc main(): void {
                     let original = new Box();
                     val changed = await change(original);
                     stdio.println(original.value);

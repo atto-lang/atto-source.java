@@ -2,7 +2,7 @@ fnc answer(): Future<int> { return task {
   return 42;
 }; }
 
-pub routine main(): void {
+pub susp routine main(): void {
   val int result = await answer();
   stdio.println(result);
   return;

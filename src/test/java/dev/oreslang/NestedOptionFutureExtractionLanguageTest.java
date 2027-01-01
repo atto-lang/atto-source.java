@@ -181,7 +181,7 @@ final class NestedOptionFutureExtractionLanguageTest {
                 fnc leaf(int value): Future<int> { return task {
                   return value + 1;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Future<Future<int>> first_outer = base().map(|int value| -> {
                     return leaf(value);
                   });
@@ -213,7 +213,7 @@ final class NestedOptionFutureExtractionLanguageTest {
                 fnc leaf(int value): Future<int> { return task {
                   return value;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Box captured = new Box();
                   val Future<Future<int>> nested = base().map(|int n| -> {
                     return leaf(n + captured.value);
@@ -241,7 +241,7 @@ final class NestedOptionFutureExtractionLanguageTest {
                     return leaf(n);
                   });
                 }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Future<int> flattened = nested().flatten();
                   stdio.stdout.write(await flattened);
                   return;

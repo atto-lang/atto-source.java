@@ -23,7 +23,7 @@ final class RxFutureCancellationSelectLanguageTest {
                   return await (nb readch input);
                 }; }
 
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val Channel<int> producer = Channel.new<int>(1);
                   val Future<int> shared = compute(producer);
                   val Channel<bool> stopped = Channel.new<bool>(1);

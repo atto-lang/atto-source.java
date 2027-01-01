@@ -1252,7 +1252,7 @@ class AsyncNativeIoTest {
                   receive(ActorMail<String> mail): void { stdio.println("probe"); self.end(); return; }
                 end
                 define actor Reader as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val socket = await network.connect("127.0.0.1", %d);
                     val reading = socket.read_line();
                     self.send("reading");

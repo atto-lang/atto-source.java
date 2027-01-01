@@ -84,10 +84,13 @@ actor_callable_decl
    execution. Canonical receiver-first and legacy name-first spellings have
    the same AST identity. Neither grants runtime receiver authority. *)
 external_actor_method_decl
-                = "define" visibility "mtd"
+                = [ "define" ] visibility [ "external" ] "mtd"
                   ( "(" type_ref IDENT ")" callable_name
                   | callable_name "(" type_ref IDENT ")" )
                   "(" [ param_list ] ")" [ (":" | "=>") type_ref ] block ;
+(* receive: private (ActorMail<T>) -> void. Plain mtd is the canonical form;
+   external mtd is an optional migration spelling. init: private () -> void,
+   and it must be marked external. Both are compiler-owned ingress only. *)
 
 actor_decl      = visibility [ "shared" ] "actor" IDENT [ generic_params ]
                   [ "extends" type_ref { "," type_ref } ]

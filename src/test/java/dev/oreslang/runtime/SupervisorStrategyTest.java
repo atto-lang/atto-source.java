@@ -47,6 +47,10 @@ final class SupervisorStrategyTest {
      */
     private static final Map<ActorRuntime.ActorId, ActorNativeArena> HEAPS = new ConcurrentHashMap<>();
 
+    /** Used only by the "block" message; replaced by the test that sends it. */
+    private static volatile CountDownLatch blocked = new CountDownLatch(1);
+    private static volatile CountDownLatch unblock = new CountDownLatch(1);
+
     @BeforeEach
     void clearHeaps() {
         HEAPS.clear();
@@ -59,6 +63,10 @@ final class SupervisorStrategyTest {
             switch (message) {
                 case "fail" -> throw new IllegalStateException("injected worker failure");
                 case "quit" -> turn.self().cancel();
+                case "block" -> {
+                    blocked.countDown();
+                    unblock.await();
+                }
                 default -> { }
             }
         };
@@ -109,6 +117,36 @@ final class SupervisorStrategyTest {
 
     private static List<ChildSpec<?>> abc(Restart restart) {
         return List.of(worker("a", restart), worker("b", restart), worker("c", restart));
+    }
+
+    @Test
+    void aBlockedSiblingDelaysNeitherARestartNorTheSupervisorsFailure() throws Exception {
+        // Two shared carriers: the blocked child holds one, so the failing
+        // child and the supervisor must both make progress on the other. Which
+        // carrier each turn is queued on depends on timing, hence the rounds.
+        for (int round = 0; round < 8; round++) {
+            blocked = new CountDownLatch(1);
+            unblock = new CountDownLatch(1);
+            Children children = new Children();
+            try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
+                    new ActorRuntime.DispatcherConfig(1, 2, 64))) {
+                ActorRuntime.ActorRef<String> supervisor = spawnSupervisor(runtime, Mode.ONE_FOR_ONE, 1,
+                        Duration.ofMinutes(1), List.of(worker("a", Restart.PERMANENT),
+                                worker("b", Restart.PERMANENT)), new LongSupplierClock(), children);
+                await(() -> children.starts("b") == 1, "children started");
+                try {
+                    ref(children, "b").send("block");
+                    assertTrue(blocked.await(5, TimeUnit.SECONDS));
+                    ref(children, "a").send("fail");
+                    await(() -> children.starts("a") == 2, "restart while b blocks, round " + round);
+                    ref(children, "a").send("fail");
+                    await(() -> supervisor.failure().isPresent(),
+                            "supervisor failure while b blocks, round " + round);
+                } finally {
+                    unblock.countDown();
+                }
+            }
+        }
     }
 
     private void checkStrategy(Mode mode, Map<String, Long> expectedStarts) throws Exception {
@@ -382,29 +420,167 @@ final class SupervisorStrategyTest {
         }
     }
 
-    /**
-     * Known gap: a crashed child reports to its supervisor only after it has
-     * released its own resources, so the limit cannot start for that child.
-     */
+    private static ActorRuntime.ActorRef<String> limited(ActorRuntime runtime, Mode mode,
+            List<ChildSpec<?>> specs, Children children) throws Exception {
+        var root = runtime.spawnShared(SupervisorStrategy.<String>supervisor(mode, 5,
+                Duration.ofMinutes(1), specs, children, Duration.ofMillis(100)));
+        root.ready().get(5, TimeUnit.SECONDS);
+        return root;
+    }
+
+    @ParameterizedTest
+    @EnumSource(Mode.class)
+    void aPinnedCrashedChildIsReportedAtTheLimitAndReplacedInAFreshHeap(Mode mode) throws Exception {
+        var children = new Children();
+        try (var runtime = new ActorRuntime()) {
+            var root = limited(runtime, mode, abc(Restart.PERMANENT), children);
+            touch(children, "a", "b", "c");
+            await(() -> HEAPS.size() == 3, "heaps recorded");
+            var old = ref(children, "b");
+            var oldHeap = HEAPS.get(old.id());
+            var pin = runtime.registerHostPhysicalResource(old, ActorPhysicalRetirementRegistry.Kind.FFI);
+            try {
+                old.send("fail");
+                await(() -> children.starts("b") == 2, "replaced beside the quarantined child");
+                assertEquals(1, children.incompleteCleanups());
+                assertFalse(old.awaitTermination(0, TimeUnit.SECONDS), "not reported as retired");
+                assertFalse(oldHeap.closed(), "pinned memory is not freed");
+                var next = ref(children, "b");
+                next.send("ping");
+                await(() -> HEAPS.containsKey(next.id()), "the replacement serves");
+                assertNotSame(oldHeap, HEAPS.get(next.id()));
+            } finally {
+                runtime.settleHostPhysicalResource(old, pin, null);
+            }
+            assertTrue(old.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(oldHeap.closed());
+            Thread.sleep(150);
+            assertTrue(root.isAlive(), "the late release is not a second failure");
+            assertEquals(1, children.restartEvents());
+            assertEquals(2, children.starts("b"));
+            assertEquals(0, runtime.supervisionStatsFor(root).pending());
+            // The replacement can fail and be replaced in the ordinary way.
+            ref(children, "b").send("fail");
+            await(() -> children.starts("b") == 3, "replaced again");
+            assertEquals(1, children.incompleteCleanups());
+        }
+    }
+
     @Test
-    void aCrashedChildThatNeverLetsGoIsNotYetReported() throws Exception {
+    void aQuarantinedChildKeepsItsActorSlotSoAFullRuntimeWaitsForIt() throws Exception {
+        var children = new Children();
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer(),
+                new ActorRuntime.DispatcherConfig(1, 1, 64, 4))) {
+            var root = limited(runtime, Mode.ONE_FOR_ONE, abc(Restart.PERMANENT), children);
+            var old = ref(children, "a");
+            var pin = runtime.registerHostPhysicalResource(old, ActorPhysicalRetirementRegistry.Kind.FFI);
+            try {
+                old.send("fail");
+                await(() -> children.incompleteCleanups() == 1, "reported");
+                Thread.sleep(300); // several more limits
+                assertEquals(1, children.starts("a"));
+                assertTrue(root.isAlive(), "a full runtime delays the restart, not the supervisor's life");
+            } finally {
+                runtime.settleHostPhysicalResource(old, pin, null);
+            }
+            await(() -> children.starts("a") == 2, "restarted once the slot was free");
+            assertTrue(root.isAlive());
+        }
+    }
+
+    @Test
+    void aSlotFreedByAnotherActorLetsTheReplacementStart() throws Exception {
+        var children = new Children();
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer(),
+                new ActorRuntime.DispatcherConfig(1, 1, 64, 5))) {
+            limited(runtime, Mode.ONE_FOR_ONE, abc(Restart.PERMANENT), children);
+            var other = runtime.spawnShared(SupervisorStrategyTest::workerBehavior);
+            var old = ref(children, "a");
+            var pin = runtime.registerHostPhysicalResource(old, ActorPhysicalRetirementRegistry.Kind.FFI);
+            try {
+                old.send("fail");
+                await(() -> children.incompleteCleanups() == 1, "reported");
+                Thread.sleep(150);
+                assertEquals(1, children.starts("a"));
+                other.stop();
+                await(() -> children.starts("a") == 2, "restarted beside the quarantined child");
+                assertFalse(old.awaitTermination(0, TimeUnit.SECONDS));
+            } finally {
+                runtime.settleHostPhysicalResource(old, pin, null);
+            }
+        }
+    }
+
+    @Test
+    void aNestedSupervisorIsReplacedOnlyAfterItsWholeOldTreeRetires() throws Exception {
+        var outer = new Children();
         var inner = new Children();
         try (var runtime = new ActorRuntime()) {
-            var root = runtime.spawnShared(SupervisorStrategy.<String>supervisor(Mode.ONE_FOR_ONE, 5,
-                    Duration.ofMinutes(1), abc(Restart.PERMANENT), inner, Duration.ofMillis(100)));
-            root.ready().get(5, TimeUnit.SECONDS);
-            var stuck = ref(inner, "a");
-            var pin = runtime.registerHostPhysicalResource(stuck, ActorPhysicalRetirementRegistry.Kind.FFI);
+            var root = limited(runtime, Mode.ONE_FOR_ONE,
+                    List.of(nestedWithLimit(inner, Duration.ofSeconds(5))), outer);
+            var nested = ref(outer, "nested");
+            nested.ready().get(5, TimeUnit.SECONDS);
+            var leaf = ref(inner, "a");
+            var pin = runtime.registerHostPhysicalResource(leaf, ActorPhysicalRetirementRegistry.Kind.FFI);
             try {
-                stuck.send("fail");
-                await(() -> !stuck.isAlive(), "a crashed");
+                nested.cancel();
+                await(() -> outer.incompleteCleanups() == 1, "reported to the root");
                 Thread.sleep(300);
-                assertEquals(0, inner.restartEvents(), "the supervisor has not been told");
+                assertEquals(1, outer.starts("nested"), "no second tree beside the old one");
                 assertTrue(root.isAlive());
             } finally {
-                runtime.settleHostPhysicalResource(stuck, pin, null);
+                runtime.settleHostPhysicalResource(leaf, pin, null);
             }
-            await(() -> inner.starts("a") == 2, "restarted once it let go");
+            await(() -> outer.starts("nested") == 2, "tree replaced");
+            assertTrue(root.isAlive());
+        }
+    }
+
+    private static final java.util.concurrent.Semaphore RUNNING = new java.util.concurrent.Semaphore(0);
+    private static final java.util.concurrent.Semaphore FINISH = new java.util.concurrent.Semaphore(0);
+
+    @Test
+    void aCancelledChildIsNotReplacedWhileItsOldTurnStillRuns() throws Exception {
+        var children = new Children();
+        try (var runtime = new ActorRuntime()) {
+            limited(runtime, Mode.ONE_FOR_ONE, List.of(new ChildSpec<String>("busy",
+                    ActorRuntime.ActorKind.PRIVATE, IsolatePolicy.developer(), Restart.PERMANENT,
+                    context -> (message, turn) -> {
+                        RUNNING.release();
+                        FINISH.acquireUninterruptibly();
+                    })), children);
+            var old = ref(children, "busy");
+            old.send("work");
+            assertTrue(RUNNING.tryAcquire(5, TimeUnit.SECONDS));
+            try {
+                old.cancel();
+                await(() -> children.incompleteCleanups() == 1, "reported");
+                Thread.sleep(300);
+                assertEquals(1, children.starts("busy"), "two copies would run at once");
+            } finally {
+                FINISH.release();
+            }
+            await(() -> children.starts("busy") == 2, "replaced after the turn ended");
+        }
+    }
+
+    @Test
+    void aDeliberateStopIsNeverReportedAsAFailure() throws Exception {
+        var children = new Children();
+        try (var runtime = new ActorRuntime()) {
+            var root = limited(runtime, Mode.ONE_FOR_ONE, abc(Restart.PERMANENT), children);
+            var old = ref(children, "a");
+            var pin = runtime.registerHostPhysicalResource(old, ActorPhysicalRetirementRegistry.Kind.FFI);
+            try {
+                assertThrows(IllegalStateException.class, old::stop); // pinned past the stop deadline
+                Thread.sleep(200);
+                assertEquals(0, runtime.supervisionStatsFor(root).published());
+            } finally {
+                runtime.settleHostPhysicalResource(old, pin, null);
+            }
+            assertTrue(old.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, children.starts("a"));
+            assertTrue(root.isAlive());
         }
     }
 

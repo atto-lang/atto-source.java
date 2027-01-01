@@ -38,7 +38,7 @@ final class SourceTaskCleanupHardeningTest {
                   }
                   return counter;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
                 }
@@ -147,7 +147,7 @@ final class SourceTaskCleanupHardeningTest {
                   val Array<int> missing = new Array<int>();
                   return missing.get(0);
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int impossible = await compute();
                   stdio.stdout.write(impossible);
                   return;
@@ -198,7 +198,7 @@ final class SourceTaskCleanupHardeningTest {
                   val Dog cast = animal as Dog;
                   return 0;
                 }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val int impossible = await compute();
                   stdio.stdout.write(impossible);
                   return;

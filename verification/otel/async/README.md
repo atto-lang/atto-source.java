@@ -15,7 +15,7 @@ equality immediately after creation:
 | --- | --- |
 | `src/otel.ores` | `0f53db094ed9794b271b341aa889cb51656b4812` |
 | `tests/smoke.ores` | `6480413e7a6f8b6bef1a8a279f777f8293dc9937` |
-| `tests/span-finish-admission-retry.ores` | `7d72f983cf09ede66ea8a62c2e17e60f7b03f6ba` |
+| `tests/span-finish-admission-retry.ores` | `8fa7b890b73dca26e499a8a94e909605d66a333b` |
 | `tools/telemetry-check/src/main.rs` | `baee942bd7860cd327d34b6c4ab78c03f21cd0ba` |
 | `tools/telemetry-check/Cargo.toml` | `55fbd9508b735d0248c80339234cd82eb533275a` |
 | `tools/telemetry-check/Cargo.lock` | `cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45` |

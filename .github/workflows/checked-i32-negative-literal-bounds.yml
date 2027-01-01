@@ -23,6 +23,9 @@ on:
       - 'formal/checked-i32-shift-audit-contract.smt2'
       - 'formal/checked-i32-scalar-strength-reduction.smt2'
       - 'formal/checked-i32-strength-reduction-intervals.smt2'
+      - 'formal/checked-i32-strength-reduction-exact-guard.smt2'
+      - 'formal/checked-i32-signed-scale-exact-guard.smt2'
+      - 'formal/checked-i64-signed-scale-exact-guard.smt2'
       - 'formal/checked-i32-rewrite-context-ledger.smt2'
       - 'formal/checked-i32-multiply-rewrite-validator.smt2'
       - 'formal/checked-i32-rewrite-interval-validator.smt2'
@@ -35,6 +38,8 @@ on:
       - 'formal/checked-i32-div-rem.smt2'
       - 'formal/checked-i32-multiply-machine.smt2'
       - 'formal/CheckedI32PredicateWitnessComposition.smt2'
+      - 'verification/CheckedI32IntervalCompositionReplay.java'
+      - 'formal/CheckedI32IntervalLattice.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
@@ -75,9 +80,18 @@ jobs:
       - name: Differential interval replay
         run: |
           set -euo pipefail
-          javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32Interval.java)" = b497fcd490b37588df5d995b97fe3f0fcd96b06e
+          test "$(git hash-object verification/CheckedI32IntervalReplay.java)" = b36b1260dff34798ab3b6ea77b2c957b77c075cc
+          test "$(git hash-object verification/CheckedI32IntervalCompositionReplay.java)" = d18204f52b93a6a8f9bd64784ac711dd81035a31
+          javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java verification/CheckedI32IntervalCompositionReplay.java
           java -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalReplay | tee "$RUNNER_TEMP/interval.log"
           grep -Fx 'CHECKED_I32_INTERVAL_PASS transfers=314160 joins=314721 boundary_transfers=112' "$RUNNER_TEMP/interval.log"
+          for mode in default interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            java "${opts[@]}" -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalCompositionReplay | tee "$RUNNER_TEMP/composition-$mode.log"
+            grep -Fx 'I32_COMPOSITION_PASS refinements=248768 joins=110032 compositions=497536 exact_hulls=19136' "$RUNNER_TEMP/composition-$mode.log"
+          done
       - name: Differential predicate composition replay
         run: |
           set -euo pipefail
@@ -187,12 +201,17 @@ jobs:
           timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
           test "$(git hash-object formal/CheckedI32IntervalDomain.smt2)" = 98e64dae78c5279659c588677d1cd26f30f90058
-          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/interval-domain.log"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/interval-domain.log"
+          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/domain.log" 2> "$RUNNER_TEMP/domain.err"
+          test ! -s "$RUNNER_TEMP/domain.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/domain.log"
           test "$(git hash-object formal/CheckedI32IntervalMonotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
           timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
           test ! -s "$RUNNER_TEMP/monotonicity.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
+          test "$(git hash-object formal/CheckedI32IntervalLattice.smt2)" = ae7ef92782527d98b28d6168362be40a73ac1e70
+          timeout 60s z3 formal/CheckedI32IntervalLattice.smt2 > "$RUNNER_TEMP/lattice.log" 2> "$RUNNER_TEMP/lattice.err"
+          test ! -s "$RUNNER_TEMP/lattice.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/lattice.log"
           git diff --exit-code HEAD --
       - name: Execute bottom-aware interval domain differential replay
         run: |
@@ -249,4 +268,20 @@ jobs:
           timeout 60s z3 formal/checked-i32-scale-ledger.smt2 > "$RUNNER_TEMP/scale-ledger-proof.log" 2> "$RUNNER_TEMP/scale-ledger-proof.err"
           test ! -s "$RUNNER_TEMP/scale-ledger-proof.err"
           printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-ledger-proof.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 formal/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 formal/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
           git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

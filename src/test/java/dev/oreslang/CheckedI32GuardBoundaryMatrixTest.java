@@ -86,7 +86,7 @@ final class CheckedI32GuardBoundaryMatrixTest {
                                 }
                             }
                             assertNotNull(id);
-                            assertTrue(id.matches("[a-z0-9-]+") && ids.add(id));
+                            assertTrue(id.matches("[a-z][a-z0-9-]+") && ids.add(id));
                             assertNotNull(source);
                             assertTrue("ADMIT".equals(admission) || "E_CHECKED_I32_UNPROVEN".equals(admission));
                             assertEquals(15, expected.size());

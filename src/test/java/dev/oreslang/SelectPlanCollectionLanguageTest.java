@@ -13,7 +13,7 @@ final class SelectPlanCollectionLanguageTest {
     @Test
     void guestListAndRecordMapPlanInputsSelectThroughSharedArbiter() throws Exception {
         String source = """
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Channel<int> first = Channel.new<int>(1);
                   writech first, 7;
                   val SelectPlan reusable = SelectPlan.new([SelectCase.read(first)]);

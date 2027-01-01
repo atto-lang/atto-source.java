@@ -239,6 +239,34 @@ public final class Types {
     }
 
     // Shared package-internal proof query for both type relations.
+    /** Data that can hold an actor handle. A function type only describes one, so it does not count. */
+    static boolean containsActorRef(Type type) {
+        return switch (type) {
+            case Named named -> named.name().equals("ActorRef")
+                    || named.arguments().stream().anyMatch(Types::containsActorRef);
+            case Union union -> union.options().stream().anyMatch(Types::containsActorRef);
+            case Record record -> record.members().values().stream().anyMatch(Types::containsActorRef);
+            case ListType list -> containsActorRef(list.element());
+            case Tuple tuple -> tuple.elements().stream().anyMatch(Types::containsActorRef);
+            case Borrow borrow -> containsActorRef(borrow.target());
+            default -> false;
+        };
+    }
+
+    /** Data of a type that depends on a generic parameter. */
+    static boolean containsGeneric(Type type) {
+        return switch (type) {
+            case Generic ignored -> true;
+            case Named named -> named.arguments().stream().anyMatch(Types::containsGeneric);
+            case Union union -> union.options().stream().anyMatch(Types::containsGeneric);
+            case Record record -> record.members().values().stream().anyMatch(Types::containsGeneric);
+            case ListType list -> containsGeneric(list.element());
+            case Tuple tuple -> tuple.elements().stream().anyMatch(Types::containsGeneric);
+            case Borrow borrow -> containsGeneric(borrow.target());
+            default -> false;
+        };
+    }
+
     static boolean containsUncertainType(Type type) {
         if (type == Unknown.INSTANCE || type instanceof Generic) return true;
         if (type instanceof Union union) return union.options().stream().anyMatch(Types::containsUncertainType);

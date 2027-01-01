@@ -20,7 +20,7 @@ final class SuspendsContractLanguageTest {
                 fnc origin(): Future<int> { return task { return 40; }; }
                 suspends fnc bridge(): int { return (await origin()) + 2; }
                 fnc outer(): Future<int> { return task { return bridge(); }; }
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                     stdio.stdout.write(await outer());
                     return;
                 }

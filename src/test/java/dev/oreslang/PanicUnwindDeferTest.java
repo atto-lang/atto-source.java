@@ -122,7 +122,7 @@ final class PanicUnwindDeferTest {
                 receive(ActorMail<int> mail): void { self.end(); return; }
                 """;
         String task = """
-                receive(ActorMail<int> mail): void {
+                susp receive(ActorMail<int> mail): void {
                   let Future<int> child = task {
                     defer stdio.stdout.write("defer|");
                     try { rt cooperate; %s } finally { stdio.stdout.write("finally|"); }

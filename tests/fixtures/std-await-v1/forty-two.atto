@@ -7,7 +7,7 @@ fnc answer(): Future<int> { return task {
 fnc transform_result(int value): int {
     return value + 1;
 }
-pub fnc main(): void {
+pub susp fnc main(): void {
     val int result = answer() |> std.await |> transform_result;
     stdio.stdout.write(result);
     return;

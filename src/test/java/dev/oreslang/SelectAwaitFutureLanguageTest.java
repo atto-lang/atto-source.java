@@ -11,7 +11,7 @@ final class SelectAwaitFutureLanguageTest {
     void pendingChannelAndCompletedFutureShareOneSourceLevelSelect() throws Exception {
         String source = """
                 fnc compute(): Future<int> { return task { return 4; }; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val Channel<int> no_messages = Channel.new<int>(1);
                   val Future<int> future = compute();
                   do select first {
@@ -35,7 +35,7 @@ final class SelectAwaitFutureLanguageTest {
     void readyChannelWinsPriorityAndFutureRemainsAwaitable() throws Exception {
         String source = """
                 fnc compute(): Future<int> { return task { return 9; }; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val Channel<int> inbox = Channel.new<int>(1);
                   writech inbox, 7;
                   val Future<int> future = compute();
@@ -60,7 +60,7 @@ final class SelectAwaitFutureLanguageTest {
     void typedFutureBindingIsCheckedBeforeAnyArmCommits() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
                 fnc compute(): Future<int> { return task { return 4; }; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   do select {
                     when await compute(): string bad -> { return; }
                   }
@@ -68,7 +68,7 @@ final class SelectAwaitFutureLanguageTest {
                 }
                 """));
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
-                pub routine main(): void {
+                pub susp routine main(): void {
                   do select {
                     when await 42: int bad -> { return; }
                   }
@@ -116,7 +116,7 @@ final class SelectAwaitFutureLanguageTest {
                 IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
                         fnc compute(): Future<int> { return task { return 1; }; }
-                        pub routine main(): void {
+                        pub susp routine main(): void {
                           val Future<int> value = compute();
                           do select {
                             when await value: int received { return; }
@@ -149,7 +149,7 @@ final class SelectAwaitFutureLanguageTest {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                        pub routine main(): void {
+                        pub susp routine main(): void {
                           val Channel<int> inbox = Channel.new<int>(1);
                           do select {
                             when await inbox: int received -> { return; }

@@ -24,7 +24,7 @@ final class AsyncFilesystemAtomicLanguageTest {
         Path sourceFile = root.resolve("main.atto");
 
         String source = """
-                pub routine main(): void {
+                pub susp routine main(): void {
                   await fs.write_text_atomic_async("%s", "é🙂");
                   stdio.println(await fs.file_size_async("%s"));
                   await fs.write_text_atomic_async("%s", "replacement");
@@ -72,7 +72,7 @@ final class AsyncFilesystemAtomicLanguageTest {
         Path sourceFile = root.resolve("main.atto");
 
         String source = """
-                pub routine main(): void {
+                pub susp routine main(): void {
                   await fs.write_text_atomic_async("%s", "forbidden");
                   return;
                 }
@@ -121,7 +121,7 @@ final class AsyncFilesystemAtomicLanguageTest {
         // disclose the distinction through a filesystem exception.
         for (Path forbidden : java.util.List.of(existing, missing)) {
             String source = """
-                    pub routine main(): void {
+                    pub susp routine main(): void {
                       stdio.println(await fs.file_size_async("%s"));
                       return;
                     }
@@ -167,7 +167,7 @@ final class AsyncFilesystemAtomicLanguageTest {
 
         for (Path forbidden : java.util.List.of(existing, missingParent)) {
             String source = """
-                    pub routine main(): void {
+                    pub susp routine main(): void {
                       await fs.write_text_atomic_async("%s", "forbidden");
                       return;
                     }
@@ -205,7 +205,7 @@ final class AsyncFilesystemAtomicLanguageTest {
         for (Path target : java.util.List.of(
                 link.resolve("resource.txt"), link.resolve("absent.txt"))) {
             String source = """
-                    pub routine main(): void {
+                    pub susp routine main(): void {
                       await fs.write_text_atomic_async("%s", "forbidden");
                       return;
                     }
@@ -250,7 +250,7 @@ final class AsyncFilesystemAtomicLanguageTest {
 
         for (Path forbidden : java.util.List.of(link, root)) {
             String source = """
-                    pub routine main(): void {
+                    pub susp routine main(): void {
                       stdio.println(await fs.file_size_async("%s"));
                       return;
                     }
@@ -278,7 +278,7 @@ final class AsyncFilesystemAtomicLanguageTest {
         for (Path forbidden : java.util.List.of(
                 parentLink.resolve("secret.txt"), parentLink.resolve("absent.txt"))) {
             String source = """
-                    pub routine main(): void {
+                    pub susp routine main(): void {
                       stdio.println(await fs.file_size_async("%s"));
                       return;
                     }

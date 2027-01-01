@@ -67,7 +67,7 @@ final class GeneratorLanguageTest {
                   iterator.close();
                   return step;
                 }; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val IteratorResult<int> step = await pull();
                   stdio.stdout.write(step.value.unwrap());
                   stdio.stdout.write(":");
@@ -84,7 +84,7 @@ final class GeneratorLanguageTest {
         assertEquals("false:7:true:true:8:true:77", run("""
                 generator fnc values(): int { yield 7; return; }
                 async generator fnc stream(): int { yield 8; return; }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val Iterator<int> iterator = values();
                   val IteratorResult<int> first = iterator.next();
                   stdio.stdout.write(first.done);

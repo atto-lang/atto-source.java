@@ -41,7 +41,7 @@ final class PipelineConditionalReceiverTest {
     }
     @Test void constantConditionalReceiverAndAwaitAreProvenWithoutRuntimeCalls() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
-                "pub fnc main(): int { const int x = 42 |> await |> if is int then 30 else 20 fi; return x; }"));
+                "pub susp fnc main(): int { const int x = 42 |> await |> if is int then 30 else 20 fi; return x; }"));
         // A scalar const may take a runtime initializer (file-module-const-v1).
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
                 "pure fnc id(int n): int { return n; } pub fnc main(): int { const int x = id(42) |> if is int then 30 else 20 fi; return x; }"));
@@ -53,7 +53,7 @@ final class PipelineConditionalReceiverTest {
             fnc input(): int { stdio.stdout.write("S"); return 42; }
             pure fnc losing(): int { return 20; }
             pure fnc increment(int n): int { return n + 1; }
-            pub routine main(): void {
+            pub susp routine main(): void {
                 const int prior = input();
                 val int a = prior |> if is int then 30 else losing() fi;
                 val int b = 42 |> is type int ? 30 : losing();

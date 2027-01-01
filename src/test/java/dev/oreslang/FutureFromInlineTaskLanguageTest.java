@@ -19,7 +19,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void inlineTaskRunsOnceAndCanBeAwaitedThroughAnObservation() throws Exception {
         assertEquals("42", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   let Future<int> result = Future.from_task(
                     task {
                       return 42;
@@ -34,7 +34,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void canonicalConstFutureStringInlineTaskSurfaceIsAccepted() throws Exception {
         assertEquals("result", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   const Future<String> f = Future.from_task(
                     task {
                       return "result";
@@ -50,7 +50,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void compilerKeepsExactTaskPayloadAndVoidResultType() throws Exception {
         assertEquals("ok", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   let Future<void> finished = Future.from_task(
                     task {
                       stdio.stdout.write("ok");
