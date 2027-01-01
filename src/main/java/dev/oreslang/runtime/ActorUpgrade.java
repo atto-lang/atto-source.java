@@ -52,7 +52,7 @@ public final class ActorUpgrade<M> {
          * switch proceeds. If N still has not drained after a second deadline,
          * the upgrade rolls back. Old mail that is left when the first deadline
          * expires is lost if the switch happens: it is counted in
-         * {@link Result#rejectedMail} and handed to {@link #onRejected}.
+         * {@link Result#rejectedMail} and handed to {@link #on_rejected}.
          */
         CANCEL
     }
@@ -111,8 +111,8 @@ public final class ActorUpgrade<M> {
     /** Source actors only: generation N+1's executor, restored from a checkpoint. */
     final ActorRuntime.ActorCodeExecutor sourceCandidate;
     final Predicate<? super M> admitsQueued;
-    final Consumer<ActorRuntime.ActorInboxMail<M>> onRejected;
-    /** All queued mail goes to {@link #onRejected}, because the actor is moving elsewhere. */
+    final Consumer<ActorRuntime.ActorInboxMail<M>> on_rejected;
+    /** All queued mail goes to {@link #on_rejected}, because the actor is moving elsewhere. */
     final boolean handsOverMail;
     final Duration drainDeadline;
     final DeadlinePolicy deadlinePolicy;
@@ -120,7 +120,7 @@ public final class ActorUpgrade<M> {
     private ActorUpgrade(Rebind<M> rebind, Migrate<M> migrate,
                          ActorRuntime.ActorCodeExecutor sourceCandidate,
                          Predicate<? super M> admitsQueued,
-                         Consumer<ActorRuntime.ActorInboxMail<M>> onRejected, boolean handsOverMail,
+                         Consumer<ActorRuntime.ActorInboxMail<M>> on_rejected, boolean handsOverMail,
                          Duration drainDeadline, DeadlinePolicy deadlinePolicy) {
         this.handsOverMail = handsOverMail;
         this.deadlinePolicy = Objects.requireNonNull(deadlinePolicy, "deadlinePolicy");
@@ -128,7 +128,7 @@ public final class ActorUpgrade<M> {
         this.migrate = migrate;
         this.sourceCandidate = sourceCandidate;
         this.admitsQueued = Objects.requireNonNull(admitsQueued, "admitsQueued");
-        this.onRejected = Objects.requireNonNull(onRejected, "onRejected");
+        this.on_rejected = Objects.requireNonNull(on_rejected, "on_rejected");
         this.drainDeadline = Objects.requireNonNull(drainDeadline, "drainDeadline");
         if (drainDeadline.isNegative() || drainDeadline.isZero()) {
             throw new IllegalArgumentException("drain deadline must be positive");
@@ -184,7 +184,7 @@ public final class ActorUpgrade<M> {
      * actor it only narrows what the declared message types allow.
      */
     public ActorUpgrade<M> admitsQueued(Predicate<? super M> admits) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, onRejected, handsOverMail, drainDeadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, on_rejected, handsOverMail, drainDeadline, deadlinePolicy);
     }
 
     /**
@@ -192,16 +192,16 @@ public final class ActorUpgrade<M> {
      * cut generation N short, with its sender, on the actor's turn. Under
      * {@link DeadlinePolicy#ROLL_BACK} no mail is lost and this is never called.
      */
-    public ActorUpgrade<M> onRejected(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
+    public ActorUpgrade<M> on_rejected(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
         return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, sink, handsOverMail, drainDeadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> drainDeadline(Duration deadline) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, handsOverMail, deadline, deadlinePolicy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, on_rejected, handsOverMail, deadline, deadlinePolicy);
     }
 
     public ActorUpgrade<M> onDrainDeadline(DeadlinePolicy policy) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, onRejected, handsOverMail, drainDeadline, policy);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admitsQueued, on_rejected, handsOverMail, drainDeadline, policy);
     }
 
     /**

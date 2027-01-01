@@ -14304,7 +14304,7 @@ public final class ActorRuntime implements AutoCloseable {
                     || !filtering.nextReadsQueued(mail.value());
             if (rejected) {
                 filtering.rejected++;
-                filtering.plan.onRejected.accept(mail);
+                filtering.plan.on_rejected.accept(mail);
             }
             if (last) filtering.settleCommitted();
             return rejected;

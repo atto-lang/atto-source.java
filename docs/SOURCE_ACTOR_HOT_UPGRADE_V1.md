@@ -67,7 +67,7 @@ by the old version before the switch. It is not discarded.
 - **Deadline.** `drainDeadline` covers the old mail and the drain together.
   Under `ROLL_BACK` the old version stays, with all its mail. Under `CANCEL`
   the old mail that is left is lost if the switch happens: each message goes to
-  `onRejected` with its sender and is counted in `Result.rejectedMail`.
+  `on_rejected` with its sender and is counted in `Result.rejectedMail`.
 - **Host behaviors** have no declared message type. `admitsQueued` says which
   messages the new version can read. It must be pure, because sending threads
   call it too. Without it, the new version is taken to read everything.

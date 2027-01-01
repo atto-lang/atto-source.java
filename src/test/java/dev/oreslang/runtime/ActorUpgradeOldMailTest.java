@@ -75,7 +75,7 @@ final class ActorUpgradeOldMailTest {
             ref.send("block");
             assertTrue(log.blocked.await(10, TimeUnit.SECONDS));
             for (String message : List.of("a", "old:1", "b", "old:2", "c", "d")) ref.send(message);
-            var upgrade = ref.upgrade(log.to("v2").admitsQueued(NEXT_READS).onRejected(mail -> lost.add(mail.value())));
+            var upgrade = ref.upgrade(log.to("v2").admitsQueued(NEXT_READS).on_rejected(mail -> lost.add(mail.value())));
             ref.send("e");
             log.release.countDown();
 
@@ -207,7 +207,7 @@ final class ActorUpgradeOldMailTest {
             assertTrue(log.blocked.await(10, TimeUnit.SECONDS));
             for (String message : List.of("a", "old:1", "b", "old:2", "c")) ref.send(message);
             var upgrade = ref.upgrade(log.to("v2").admitsQueued(NEXT_READS)
-                    .onRejected(mail -> lost.add(mail.value()))
+                    .on_rejected(mail -> lost.add(mail.value()))
                     .drainDeadline(Duration.ofMillis(300))
                     .onDrainDeadline(ActorUpgrade.DeadlinePolicy.CANCEL));
             Thread.sleep(400); // past the first deadline, before the second
@@ -233,7 +233,7 @@ final class ActorUpgradeOldMailTest {
             ref.send("old:1");
             ref.send("a");
             ActorUpgrade.Result result = ref.upgrade(log.to("v2").admitsQueued(NEXT_READS)
-                    .onRejected(mail -> lost.add(mail.value()))
+                    .on_rejected(mail -> lost.add(mail.value()))
                     .drainDeadline(Duration.ofMillis(60))
                     .onDrainDeadline(ActorUpgrade.DeadlinePolicy.CANCEL)).get(10, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_DRAIN_TIMEOUT, result.outcome());
