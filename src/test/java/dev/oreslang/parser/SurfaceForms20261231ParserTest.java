@@ -158,8 +158,10 @@ final class SurfaceForms20261231ParserTest {
 
     @Test void gcg07BorrowBangIsOneCallSiteWord() {
         accepts(expr("consume(borrow! value)"), expr("consume(borrow! mut value)"), expr("f(take! a, borrow! b)"));
-        // Rejecting `borrow! T x` in a signature belongs to the call-site
-        // ownership migration (NOT_EXECUTED here; see the pull request).
+        // `borrow!` in a parameter is refused on main since #4216 (E_SIGNATURE).
+        rejectsWith("E_SIGNATURE", "fnc consume(borrow! int x): int { return x; }");
+        rejectsWith("E_SIGNATURE", "fnc consume(borrow! mut int x): int { return x; }");
+        rejectsWith("E_SIGNATURE", "fnc consume(x: borrow! int): int { return x; }");
     }
 
     @Test void gcg08DropBangEndsWithItsSemicolon() {
