@@ -436,7 +436,8 @@ public final class Lexer {
                 && peek() == '!' && peekNext() != '='
                 && !(source.startsWith("!eq", current)
                     && (current + 3 == source.length() || !isIdentPart(source.codePointAt(current + 3))))) {
-            int after = current + (text.equals("copy") && peekNext() == '!' ? 2 : 1);
+            int after = current + ((text.equals("copy") && peekNext() == '!')
+                    || (text.equals("trap") && peekNext() == '?') ? 2 : 1);
             if (after >= source.length() || " \t\r\n\u000b\f".indexOf(source.charAt(after)) < 0) {
                 throw diagnostic("E_BANG_KEYWORD_WHITESPACE", "whitespace required after bang keyword", after);
             }
@@ -473,6 +474,7 @@ public final class Lexer {
                     && (current + 3 == source.length()
                         || !isIdentPart(source.codePointAt(current + 3))))) {
             advance();
+            if (type == TRAP && peek() == '?') advance();
         }
         add(type);
     }
