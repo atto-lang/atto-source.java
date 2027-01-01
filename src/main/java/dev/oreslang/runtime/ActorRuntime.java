@@ -5820,6 +5820,14 @@ public final class ActorRuntime implements AutoCloseable {
         }
 
         /**
+         * Whether {@link #awaitTermination} would return true without waiting.
+         * It never blocks, so runtime code may ask from a scheduler turn.
+         */
+        boolean retired() {
+            return retirementBarrier.getCount() == 0;
+        }
+
+        /**
          * Host-only, one-shot claim of successful runtime-managed retirement
          * for this exact physical handle. The expected address is correlation,
          * not authority: the caller must already possess the ActorRef.

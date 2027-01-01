@@ -1015,6 +1015,21 @@ class NativeHttpTest {
                         + output.toString(StandardCharsets.UTF_8));
     }
 
+    /** A guest's {@code await server.shutdown(0)} checks its workers on the guest's own scheduler turn. */
+    @Test
+    @org.junit.jupiter.api.Timeout(30)
+    void finishedWorkerIsRecognisedFromASchedulerTurn() throws Exception {
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer());
+             var http = new NativeHttp(runtime);
+             var scheduler = new OresScheduler(1)) {
+            var actor = runtime.<String>spawn(() -> (message, context) -> { });
+            assertFalse(scheduler.startSync(() -> http.physicallyRetired(actor)).get(5, TimeUnit.SECONDS));
+            runtime.stop(actor);
+            assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(scheduler.startSync(() -> http.physicallyRetired(actor)).get(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test
     @org.junit.jupiter.api.Timeout(45)
     void twoListenersSharingHandlerDrainIndependentlyWithoutStoppingEachOther()
