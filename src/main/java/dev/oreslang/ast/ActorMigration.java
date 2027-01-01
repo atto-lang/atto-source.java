@@ -26,7 +26,7 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
                              List<String> computed, List<String> dropped) {
     private static final String FUNCTION = "$migration_";
     private static final Set<String> PURE_INTEGER =
-            Set.of("div_trunc", "rem", "mod", "bitXor", "bitAnd", "bitOr");
+            Set.of("div_trunc", "rem", "mod", "bit_xor", "bit_and", "bit_or");
     private static final Set<String> PURE_BINARY = Set.of("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>",
             "eq", "neq", "==", "!=", "<", "<=", ">", ">=", "and", "or", "&&", "||", "xor");
 

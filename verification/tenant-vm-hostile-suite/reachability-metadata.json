@@ -25,7 +25,15 @@
           "void*",
           "void*",
           "void*",
-          "int",
+          "void*",
+          "void*"
+        ]
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "void*",
+          "void*",
           "void*"
         ]
       },
@@ -84,6 +92,43 @@
           "int",
           "void*",
           "long"
+        ]
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "void*",
+          "long",
+          "void*",
+          "void*",
+          "void*",
+          "long",
+          "void*"
+        ]
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "void*",
+          "int",
+          "void*",
+          "void*",
+          "long",
+          "void*",
+          "long",
+          "void*"
+        ]
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "void*",
+          "int",
+          "void*",
+          "long",
+          "void*",
+          "long",
+          "void*"
         ]
       }
     ]

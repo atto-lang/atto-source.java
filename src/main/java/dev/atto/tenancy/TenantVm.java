@@ -33,6 +33,15 @@ public final class TenantVm implements AutoCloseable {
         return new TenantActor(core, actor, this);
     }
 
+    /** What it has used so far. Still answers after the tenant has ended, and can wait for a moment while it ends. */
+    public TenantUsage usage() {
+        try {
+            return core.usage(open());
+        } finally {
+            Reference.reachabilityFence(this); // as in waitClosed
+        }
+    }
+
     /** Ends the tenant now, also in the middle of a turn. Does not wait. */
     public TenantVmStatus kill() {
         return core.kill(open());

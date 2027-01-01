@@ -59,7 +59,7 @@ test("11 exact signed64 to binary64 vectors preserve IEEE754 bit patterns", () =
   assert.equal(new Set(conversion.cases.map(c => c.id)).size, 11);
   const bits = new DataView(new ArrayBuffer(8));
   for (const {id, operation, operand, expect} of conversion.cases) {
-    assert.equal(operation, "toFloatExact", id);
+    assert.equal(operation, "to_float_exact", id);
     const original = BigInt(operand);
     assert.ok(original >= MIN && original <= MAX, id);
     const converted = Number(original);

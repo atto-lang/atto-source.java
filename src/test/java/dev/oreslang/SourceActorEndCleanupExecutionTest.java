@@ -22,11 +22,11 @@ final class SourceActorEndCleanupExecutionTest {
                   receive(ActorMail<String> mail): void {
                     self.send("before|");
 
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("cleanup");
                     });
 
-                    // self.endWithCleanup is non-blocking for the current turn. This runs
+                    // self.end_with_cleanup is non-blocking for the current turn. This runs
                     // before cleanup, but no later receive() can start.
                     self.send("after|");
                     return;
@@ -65,7 +65,7 @@ final class SourceActorEndCleanupExecutionTest {
 
                   receive(ActorMail<String> mail): void {
                     self.send("receive|");
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("final");
                     });
                     return;
@@ -117,7 +117,7 @@ final class SourceActorEndCleanupExecutionTest {
                 define untrusted actor Worker as
                   receive(ActorMail<String> mail): void {
                     self.send("turn|");
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("cleanup");
                     });
                     self.send("after|");
@@ -150,7 +150,7 @@ final class SourceActorEndCleanupExecutionTest {
                 () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
                         define actor Worker as
                           receive(ActorMail<String> mail): void {
-                            self.endWithCleanup(|| -> {
+                            self.end_with_cleanup(|| -> {
                               val escaped = self;
                             });
                             return;
@@ -169,7 +169,7 @@ final class SourceActorEndCleanupExecutionTest {
                           receive(ActorMail<String> mail): void {
                             let int value = 7;
                             val view = rt borrow value;
-                            self.endWithCleanup(|| -> {
+                            self.end_with_cleanup(|| -> {
                               stdio.println(view);
                             });
                             return;

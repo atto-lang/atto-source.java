@@ -1127,6 +1127,10 @@ public final class Parser {
                     imports.addAll(parsePackageSelection());
                     continue;
                 }
+                if (extensionImportAhead()) {
+                    imports.addAll(parseExtensionImport());
+                    continue;
+                }
                 Ast.ImportDecl imported = parseImport();
                 if (imported != null) imports.add(imported);
             }
@@ -1506,6 +1510,10 @@ public final class Parser {
                 externalFunctions.putIfAbsent(nameToken.lexeme(), nameToken);
                 continue;
             }
+            if (isContextualIdentifier("extension") && checkNextLexeme("mtd")) {
+                rootDeclarations.add(parseExtension(annotations, modifiers));
+                continue;
+            }
             if (isContextualIdentifier("mtd") && checkNext(LPAREN) && current + 2 < tokens.size()
                     && (tokens.get(current + 2).type() == SELF
                         || (tokens.get(current + 2).type() == MUT && current + 3 < tokens.size()
@@ -1561,6 +1569,7 @@ public final class Parser {
             }
         }
         validateForwardTypes(rootForwards, rootDeclarations, "file root");
+        resolveExtensions(rootDeclarations, imports);
         for (int i = 0; i < tokens.size(); i++) {
             Token t = tokens.get(i);
             if (t.type() == IDENT && (storedPatterns.containsKey(t.lexeme()) || storedPatternArrays.containsKey(t.lexeme()) || namedPatternEnums.containsKey(t.lexeme()))
@@ -1829,6 +1838,107 @@ public final class Parser {
         selected.forEach((alias, name) -> result.add(new Ast.ImportDecl(Ast.ImportKind.ALL, List.of(), true, alias,
                 dev.oreslang.imports.ImportRules.NAMESPACE_PACKAGE_PREFIX + source + ":" + name)));
         return result;
+    }
+
+    /**
+     * Whether this import selects an extension or groups several kinds.
+     * {@code import extension from "./x.atto";} binds a namespace of that name, and
+     * {@code extension} remains an ordinary selected name after another kind.
+     */
+    private boolean extensionImportAhead() {
+        if (typeAt(current) == LPAREN) return true;
+        for (int at = current; ; at++) {
+            Token.Type type = typeAt(at);
+            if (type == FROM || type == STRING || type == SEMICOLON || type == EOF) return false;
+            if (extensionKindAt(at) && (at == current || typeAt(at - 1) == COMMA)) return true;
+        }
+    }
+
+    private boolean extensionKindAt(int at) {
+        Token.Type next = typeAt(at + 1);
+        return typeAt(at) == IDENT && tokens.get(at).lexeme().equals("extension")
+                && (next == IDENT || next == LPAREN || next == LBRACKET);
+    }
+
+    /** The kind that starts a clause at the cursor, which moves past it; null when a name follows instead. */
+    private Ast.ImportKind matchImportClauseKind() {
+        if (match(FNC)) return Ast.ImportKind.FUNCTION;
+        if (match(CLASS)) return Ast.ImportKind.CLASS;
+        if (match(ACTOR)) return Ast.ImportKind.ACTOR;
+        if (match(INTERFACE)) return Ast.ImportKind.INTERFACE;
+        if (match(CONTRACT)) return Ast.ImportKind.CONTRACT;
+        if (match(TRAIT)) return Ast.ImportKind.TRAIT;
+        if (match(STRUCT)) return Ast.ImportKind.STRUCT;
+        if (match(TYPE)) return Ast.ImportKind.TYPE;
+        if (match(TYPES)) return Ast.ImportKind.TYPES;
+        if (match(MODULE)) return Ast.ImportKind.MODULE;
+        return null;
+    }
+
+    private record ImportedName(Ast.ImportKind kind, boolean extension, String name, String alias) { }
+
+    private int extensionImports;
+
+    /**
+     * {@code import extension a, b as c from "./x.atto";}, several kinds after one
+     * {@code import}, and the grouped form {@code import (extension [a, b], namespace n) from "./x.atto";}.
+     */
+    private List<Ast.ImportDecl> parseExtensionImport() {
+        List<ImportedName> selected = new ArrayList<>();
+        boolean grouped = match(LPAREN);
+        do {
+            if (match(NAMESPACE)) {
+                String namespace = consumeImportAlias("expected imported namespace");
+                selected.add(new ImportedName(Ast.ImportKind.ALL, false, namespace,
+                        match(AS) ? consumeImportAlias("expected namespace alias") : namespace));
+                continue;
+            }
+            boolean extension = extensionKindAt(current);
+            if (extension) advance();
+            Ast.ImportKind kind = extension ? Ast.ImportKind.FUNCTION : matchImportClauseKind();
+            if (kind == null) throw error(peek(), "expected an import kind such as fnc, class, namespace or extension");
+            Token.Type closing = match(LBRACKET) ? RBRACKET : match(LPAREN) ? RPAREN : null;
+            do {
+                String name = consumeImportName(kind);
+                selected.add(new ImportedName(kind, extension, name,
+                        match(AS) ? consumeImportAlias("expected import alias") : null));
+            } while (check(COMMA) && (closing != null || !importClauseAt(current + 1)) && match(COMMA));
+            if (closing != null) consume(closing, "expected the end of the imported names");
+        } while (match(COMMA));
+        if (grouped) consume(RPAREN, "expected ')' after grouped imports");
+        Token from = consume(FROM, "expected 'from' in import");
+        if (!check(STRING)) throw error(from, "E_UNSUPPORTED: this compiler imports extensions and grouped names from files only");
+        String path = advance().lexeme();
+        if (path.isBlank()) throw error(previous(), "import path cannot be empty");
+        if (path.startsWith(dev.oreslang.imports.ImportRules.JAVA_PREFIX)
+                || path.startsWith(dev.oreslang.imports.ImportRules.PACKAGE_PREFIX)) {
+            throw error(previous(), "E_UNSUPPORTED: this compiler imports extensions and grouped names from files only");
+        }
+        consume(SEMICOLON, "expected ';' after import");
+        List<Ast.ImportDecl> result = new ArrayList<>();
+        for (ImportedName each : selected) {
+            if (each.kind() == Ast.ImportKind.ALL) {
+                if (!isFileSource(path)) {
+                    throw error(previous(), "E_UNSUPPORTED: a grouped namespace import names a file");
+                }
+                result.add(new Ast.ImportDecl(each.kind(), List.of(), true, each.alias(), path));
+            } else if (each.extension()) {
+                String local = each.alias() == null ? each.name() : each.alias();
+                result.add(new Ast.ImportDecl(each.kind(),
+                        List.of(dev.oreslang.ast.ExtensionMethods.functionName(each.name())), false,
+                        dev.oreslang.ast.ExtensionMethods.importName(extensionImports++, local), path));
+            } else {
+                result.add(new Ast.ImportDecl(each.kind(), List.of(each.name()), false, each.alias(), path));
+            }
+        }
+        return result;
+    }
+
+    private boolean importClauseAt(int at) {
+        return extensionKindAt(at) || switch (typeAt(at)) {
+            case FNC, CLASS, ACTOR, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES, MODULE, NAMESPACE -> true;
+            default -> false;
+        };
     }
 
     private Ast.ImportDecl parseImport() {
@@ -2267,6 +2377,9 @@ public final class Parser {
             return parseDefinedInterface(modifiers.visibility, INTERFACE);
         }
 
+        if (isContextualIdentifier("extension") && checkNextLexeme("mtd")) {
+            throw error(peek(), "E_UNSUPPORTED: this compiler supports extensions at file level only, not in a module");
+        }
         if (isContextualIdentifier("external") && checkNextLexeme("mtd")) {
             advance();
             return parseExternalActorMethod(annotations, modifiers, true);
@@ -2490,6 +2603,103 @@ public final class Parser {
 
     private Ast.FunctionDecl parseFunction(List<Ast.Annotation> annotations, Modifiers modifiers, Ast.CallableKind kind) {
         return parseFunction(annotations, modifiers, kind, Ast.ActorKind.NONE);
+    }
+
+    /** A parsed extension whose receiver awaits the rest of the file. */
+    private record PendingExtension(Token head, Ast.TypeRef receiver, boolean mutable) { }
+
+    private final java.util.IdentityHashMap<Ast.Decl, PendingExtension> pendingExtensions =
+            new java.util.IdentityHashMap<>();
+
+    /** {@code [pub] extension mtd (T self) name(...)}: a function whose first parameter is self. */
+    private Ast.FunctionDecl parseExtension(List<Ast.Annotation> annotations, Modifiers modifiers) {
+        Token head = advance(); // contextual extension
+        advance(); // contextual mtd
+        if (!annotations.isEmpty() || modifiers.async || modifiers.suspends || modifiers.generator
+                || modifiers.structural || modifiers.nonLexical || modifiers.trapped || modifiers.isStatic
+                || modifiers.isAbstract || modifiers.shared || modifiers.untrusted) {
+            throw error(head, "E_UNSUPPORTED: this compiler accepts only 'pub' before 'extension mtd'");
+        }
+        consume(LPAREN, "expected '(' before the extension receiver");
+        boolean mutable = match(MUT);
+        Ast.TypeRef receiver;
+        if (mutable || check(SELF)) {
+            consume(SELF, "an extension receiver must be named 'self'");
+            consume(COLON, "expected ':' and the receiver type after 'self'");
+            receiver = parseTypeRef();
+        } else {
+            receiver = parseTypeRef();
+            consume(SELF, "an extension receiver must be written out and named 'self': extension mtd (T self) name(...)");
+        }
+        consume(RPAREN, "expected ')' after the extension receiver");
+        // A taken name is the more useful report when the signature does not parse either.
+        String builtin = mutable ? null : dev.oreslang.ast.ExtensionMethods.builtin(receiver);
+        if (builtin != null && check(IDENT) && checkNext(LPAREN)) {
+            try {
+                dev.oreslang.ast.ExtensionMethods.requireFreeName(builtin, peek().lexeme());
+            } catch (IllegalArgumentException refused) {
+                throw error(head, refused.getMessage());
+            }
+        }
+        Ast.FunctionDecl fn = parseFunction(List.of(), modifiers, Ast.CallableKind.FNC);
+        if (!fn.genericParameters().isEmpty() || fn.async() || fn.suspends() || fn.generator()
+                || fn.parameters().stream().anyMatch(omittableParams::contains)) {
+            throw error(head, "E_UNSUPPORTED: this compiler does not support generic, suspending or generator "
+                    + "extensions, or extension parameters with defaults");
+        }
+        if (dev.oreslang.ast.ExtensionMethods.mentions(fn.body(), "arguments")) {
+            // It would hold self as well, which no written parameter list shows.
+            throw error(head, "E_UNSUPPORTED: this compiler does not support 'arguments' in an extension");
+        }
+        Ast.FunctionDecl extension = withReceiver(fn, receiver);
+        pendingExtensions.put(extension, new PendingExtension(head, receiver, mutable));
+        return recordVisibility(extension, modifiers);
+    }
+
+    private static Ast.FunctionDecl withReceiver(Ast.FunctionDecl fn, Ast.TypeRef receiver) {
+        boolean first = !dev.oreslang.ast.ExtensionMethods.isExtension(fn.name());
+        List<Ast.Param> params = new ArrayList<>();
+        params.add(new Ast.Param(receiver, "self"));
+        params.addAll(first ? fn.parameters() : fn.parameters().subList(1, fn.parameters().size()));
+        return new Ast.FunctionDecl(first ? dev.oreslang.ast.ExtensionMethods.functionName(fn.name()) : fn.name(),
+                fn.kind(), fn.visibility(), fn.async(), fn.suspends(), fn.generator(), fn.structural(),
+                fn.nonLexical(), fn.trapped(), fn.actorKind(), fn.genericParameters(), params, fn.returnType(),
+                fn.annotations(), fn.body(), fn.genericSpecs(), fn.effects());
+    }
+
+    /** Declaration rules D1 to D4 and D6, which need every declaration of the file. */
+    private void resolveExtensions(List<Ast.Decl> declarations, List<Ast.ImportDecl> imports) {
+        if (pendingExtensions.isEmpty()) return;
+        java.util.Set<String> functions = new java.util.HashSet<>(externalFunctions.keySet());
+        for (Ast.Decl declaration : declarations) {
+            if (declaration instanceof Ast.FunctionDecl fn && !pendingExtensions.containsKey(fn)) functions.add(fn.name());
+        }
+        java.util.Map<String, Token> names = new java.util.HashMap<>();
+        for (int i = 0; i < declarations.size(); i++) {
+            PendingExtension pending = pendingExtensions.get(declarations.get(i));
+            if (pending == null) continue;
+            Ast.FunctionDecl fn = (Ast.FunctionDecl) declarations.get(i);
+            String name = dev.oreslang.ast.ExtensionMethods.methodName(fn.name());
+            try {
+                String receiver = dev.oreslang.ast.ExtensionMethods.receiver(
+                        pending.receiver(), pending.mutable(), declarations, imports);
+                dev.oreslang.ast.ExtensionMethods.requireFreeName(receiver, name);
+                declarations.set(i, recordExplicitPrivacy(fn, withReceiver(fn, Ast.TypeRef.simple(receiver))));
+            } catch (IllegalArgumentException refused) {
+                throw error(pending.head(), refused.getMessage());
+            }
+            Token previous = names.putIfAbsent(name, pending.head());
+            if (previous != null || functions.contains(name)) {
+                throw error(pending.head(), "E_DUPLICATE: '" + name + "' is already declared in this file"
+                        + (previous == null ? " as a function" : " as an extension at " + previous.line() + ":" + previous.column())
+                        + "; a file has one extension or function of a name");
+            }
+        }
+    }
+
+    private Ast.Decl recordExplicitPrivacy(Ast.Decl before, Ast.Decl after) {
+        if (explicitlyPrivate.contains(before)) explicitlyPrivate.add(after);
+        return after;
     }
 
     private Ast.FunctionDecl parseFunction(
@@ -4298,7 +4508,7 @@ public final class Parser {
                 throw error(peek(), "actor contracts accept only mtd signatures");
             advance();
             String method = consumeCallableName("expected actor contract method name");
-            if (java.util.Set.of("init", "receive", "send", "end", "endWithCleanup",
+            if (java.util.Set.of("init", "receive", "send", "end", "end_with_cleanup",
                     "tear_down", "handle_state", "on_panic", "on_throw", "on_throws",
                     "on_raise", "on_recover", "on_start", "on_stop", "on_restart").contains(method))
                 throw error(previous(), "actor contract cannot expose runtime-owned hook: " + method);
@@ -11843,7 +12053,7 @@ public final class Parser {
             expr = new Ast.BinaryExpr("^^", expr, parseBitwiseAnd());
         }
         if (matchSingleOperator(CARET)) throw error(previous(),
-                "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bitXor(a, b)");
+                "'^' is reserved and is not AttoLang source syntax; use a ^^ b or Integer.bit_xor(a, b)");
         return expr;
     }
 

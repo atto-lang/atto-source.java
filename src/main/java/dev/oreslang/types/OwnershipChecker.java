@@ -5540,7 +5540,7 @@ public final class OwnershipChecker {
         if (isBuiltinFormattingCall(call, scope)) {
             checkFormattingArguments(call.arguments(), scope);
             boolean async = isBuiltinStdoutCall(call, "log_async", scope)
-                    || isBuiltinStdoutCall(call, "logList_async", scope)
+                    || isBuiltinStdoutCall(call, "log_list_async", scope)
                     || isBuiltinStdoutCall(call, "println_async", scope)
                     || (call.callee() instanceof Ast.MemberExpr member
                         && member.receiver() instanceof Ast.NameExpr namespace
@@ -5873,7 +5873,7 @@ public final class OwnershipChecker {
 
             if (member.receiver() instanceof Ast.NameExpr receiverName
                     && receiverName.name().equals("self")
-                    && member.member().equals("endWithCleanup")) {
+                    && member.member().equals("end_with_cleanup")) {
                 VarState actorSelf = scope.lookup("self");
                 if (actorSelf != null) {
                     actorSelf.debugName = "self";
@@ -6630,8 +6630,8 @@ public final class OwnershipChecker {
                 || isBuiltinStdoutCall(call, "log", scope)
                 || isBuiltinStdoutCall(call, "log_blocking", scope)
                 || isBuiltinStdoutCall(call, "log_async", scope)
-                || isBuiltinStdoutCall(call, "logList", scope)
-                || isBuiltinStdoutCall(call, "logList_async", scope);
+                || isBuiltinStdoutCall(call, "log_list", scope)
+                || isBuiltinStdoutCall(call, "log_list_async", scope);
     }
 
     private void checkFormattingArguments(List<Ast.Expr> arguments, Scope scope) {
@@ -8396,7 +8396,7 @@ public final class OwnershipChecker {
                 if (allowActorSelfCapture
                         && capture.name.equals("self")
                         && isActorConfinedBorrow(source)) {
-                    // self.endWithCleanup is an actor-owned final continuation:
+                    // self.end_with_cleanup is an actor-owned final continuation:
                     // the mailbox is already sealed, the actor stays alive until
                     // cleanup finishes, and no later receive turn can overlap it.
                     // Preserve self as a non-escapable borrow inside this one closure.
@@ -11698,8 +11698,8 @@ public final class OwnershipChecker {
                 || scope.lookup("Integer") != null || modules.contains("Integer")
                 || importedFncs.contains("Integer") || findClass("Integer") != null) return null;
         return switch (member.member()) {
-            case "rem", "mod", "div_trunc", "pow", "bitXor", "abs", "neg" -> Ast.TypeRef.simple("int");
-            case "toFloatExact" -> Ast.TypeRef.simple("float");
+            case "rem", "mod", "div_trunc", "pow", "bit_xor", "abs", "neg" -> Ast.TypeRef.simple("int");
+            case "to_float_exact" -> Ast.TypeRef.simple("float");
             default -> null;
         };
     }

@@ -1,6 +1,8 @@
 import dev.atto.tenancy.GuestTrust;
 import dev.atto.tenancy.TenantActor;
 import dev.atto.tenancy.TenantGuest;
+import dev.atto.tenancy.TenantLimits;
+import dev.atto.tenancy.TenantUsage;
 import dev.atto.tenancy.TenantVm;
 import dev.atto.tenancy.TenantVmEnd;
 import dev.atto.tenancy.TenantVmException;
@@ -171,6 +173,32 @@ public final class HostileSuite {
         neighbourUnharmed("host checks");
     }
 
+    /** That each limit and each number lands in the component with its name. What the limits do is tested in the core. */
+    private void checkLimits() {
+        TenantLimits defaults = host.defaultLimits();
+        TenantLimits want = new TenantLimits(64 << 20, 16 << 20, 0, 4096, 64, 65536, 4, 65536, 65536, 1000, 3, 10000, 10);
+        if (!defaults.equals(want)) fail("the default limits are " + defaults);
+        TenantLimits changed = defaults.withHeapBytes(1).withMaxQueuedBytes(2).withCpuBudgetMs(3).withMaxActors(4).withMailboxCapacity(5)
+                .withMaxInflight(6).withMaxParallelTurns(7).withMaxPayloadBytes(8).withMaxReplyBytes(9).withTurnDeadlineMs(10)
+                .withRestartBudget(11).withRestartWindowMs(12).withRestartBackoffMs(13);
+        if (!changed.equals(new TenantLimits(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13))) fail("changing each limit gave " + changed);
+        expect("a negative limit", IllegalArgumentException.class, () -> defaults.withMaxActors(-1));
+        refused(TenantVmStatus.INVALID_ARGUMENT, () -> host.open("a", guest, defaults.withMaxActors(0)));
+        try (TenantVm vm = host.open("limited", guest, defaults.withMaxActors(1).withMaxPayloadBytes(24)); TenantActor actor = vm.spawn(0)) {
+            refused(TenantVmStatus.ACTOR_QUOTA, () -> vm.spawn(0));
+            for (int i = 0; i < 3; ++i) turn(actor, 0, 1, 0);
+            TenantVmStatus large = actor.call(new byte[25], 0).status();
+            if (large != TenantVmStatus.PAYLOAD_TOO_LARGE) fail("a message over the limit: " + large);
+            TenantUsage now = vm.usage();
+            if (now.turns() != 3 || now.turnNanos() <= 0 || now.liveActors() != 1 || now.waitingMessages() != 0 || now.usedBytes() <= 0
+                    || now.usedBytes() > now.committedBytes())
+                fail("the usage of a live tenant is " + now);
+            vm.kill();
+            vm.waitClosed();
+            if (!vm.usage().equals(new TenantUsage(3, now.turnNanos(), 0, 0, 0, 0, 0, 0, 0, 0))) fail("after the end the usage is " + vm.usage());
+        }
+    }
+
     private static byte[] input(long op, long a) {
         return ByteBuffer.allocate(24).order(ByteOrder.nativeOrder()).putLong(op).putLong(a).putLong(0).array();
     }
@@ -300,6 +328,7 @@ public final class HostileSuite {
         refused(TenantVmStatus.BAD_KIND, () -> vm.spawn(1));
         refused(TenantVmStatus.DUPLICATE_TENANT, () -> host.open("neighbour", guest, Duration.ofSeconds(2)));
         checkHost(core, guestFile, digest);
+        checkLimits();
         checkAsync(core);
 
         stop = true;

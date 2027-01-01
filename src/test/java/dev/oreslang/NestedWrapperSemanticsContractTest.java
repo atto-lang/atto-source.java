@@ -108,7 +108,7 @@ final class NestedWrapperSemanticsContractTest {
                 pub fnc base(): Future<int> { return task { return 20; }; }
                 pub fnc twice(int value): Future<int> { return task { return value * 2; }; }
                 pub suspends fnc main(): void {
-                    val Future<int> explicitlyFlattened = base().flatMap(|int n| -> {
+                    val Future<int> explicitlyFlattened = base().flat_map(|int n| -> {
                         return twice(n);
                     });
                     stdio.stdout.write(await explicitlyFlattened);
@@ -119,13 +119,13 @@ final class NestedWrapperSemanticsContractTest {
                 () -> OresCompiler.parseAndTypeCheck("""
                 pub fnc base(): Future<int> { return task { return 20; }; }
                 pub fnc main(): void {
-                    val Future<int> invalid = base().flatMap(|int n| -> {
+                    val Future<int> invalid = base().flat_map(|int n| -> {
                         return n + 2;
                     });
                     return;
                 }
                 """));
-        assertTrue(badCallback.getMessage().contains("Future.flatMap callback must return Future<T>"),
+        assertTrue(badCallback.getMessage().contains("Future.flat_map callback must return Future<T>"),
                 badCallback.getMessage());
     }
 

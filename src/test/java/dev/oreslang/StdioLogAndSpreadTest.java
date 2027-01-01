@@ -125,7 +125,7 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B"];
                   stdio.stdout.log_async(...parts);
-                  stdio.stdout.logList_async(parts);
+                  stdio.stdout.log_list_async(parts);
                   return;
                 }
                 """));
@@ -150,8 +150,8 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B", true];
                   stdio.stdout.log(...parts);
-                  stdio.stdout.logList(parts);
-                  stdio.stdout.logList(("X", 2, "Y"));
+                  stdio.stdout.log_list(parts);
+                  stdio.stdout.log_list(("X", 2, "Y"));
                   return;
                 }
                 """);
@@ -251,7 +251,7 @@ final class StdioLogAndSpreadTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         pub routine main(): void {
-                          stdio.stdout.logList(42);
+                          stdio.stdout.log_list(42);
                           return;
                         }
                         """)));

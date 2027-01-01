@@ -4982,7 +4982,7 @@ public final class ActorRuntime implements AutoCloseable {
 
     /**
      * Gracefully terminate the current actor and register one final synchronous
-     * cleanup action. This is the lowering target for self.endWithCleanup(...).
+     * cleanup action. This is the lowering target for self.end_with_cleanup(...).
      * The mailbox is sealed immediately, so no later receive turn can begin.
      * Cleanup runs exactly once after the current turn body returns, while
      * actor-local state is still alive, and before outputs close or done settles.
@@ -4993,7 +4993,7 @@ public final class ActorRuntime implements AutoCloseable {
         ActorCell<?> cell = currentActor.get();
         if (cell == null) {
             throw new IllegalStateException(
-                    "self.endWithCleanup is only valid during an actor execution turn");
+                    "self.end_with_cleanup is only valid during an actor execution turn");
         }
         cell.requestEnd(finalCleanup);
     }
@@ -13802,7 +13802,7 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean sourceStopCleanupAborted;
         private boolean sourceSchedulerCloseFinished;
         private Throwable sourceSchedulerCloseFailure;
-        /** self.end()/self.endWithCleanup(...) lifecycle state; guarded by lifecycleLock. */
+        /** self.end()/self.end_with_cleanup(...) lifecycle state; guarded by lifecycleLock. */
         private boolean endRequested;
         private Runnable finalCleanup;
         private boolean finalCleanupStarted;
@@ -15465,7 +15465,7 @@ public final class ActorRuntime implements AutoCloseable {
                 if (closed.get()) {
                     throw new IllegalStateException("actor runtime is closed");
                 }
-                // self.end/self.endWithCleanup seals the mailbox immediately, but
+                // self.end/self.end_with_cleanup seals the mailbox immediately, but
                 // the current turn and its final cleanup retain the actor's output
                 // capability until finalization closes the stream.
                 if (!acceptsActorOutputLocked()) {

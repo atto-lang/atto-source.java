@@ -8,8 +8,15 @@ import java.util.function.IntFunction;
 
 /** Bounded host frame storage. Scheduler must authenticate physical access and quiescence. */
 final class ActorFrameArena {
-    static final int DEFAULT_MAX_FRAMES = 64;
-    static final int DEFAULT_MAX_BYTES = 64 * 1024;
+    /**
+     * One actor's frames over all of its tasks. Every source call that may wait is a
+     * task with a frame, so this must stay far above the depth that
+     * {@link LogicalStackQuota#heapFrames()} allows one call chain. Tail calls add a
+     * frame but no depth. Frames in use are charged to the actor's heap limit.
+     */
+    static final int DEFAULT_MAX_FRAMES = 1 << 18;
+    /** Room for that many 64-byte task frames. */
+    static final int DEFAULT_MAX_BYTES = 1 << 24;
     static final class FrameRef {
         private final Object arenaIdentity;
         private final ExecutionContext execution;
@@ -67,8 +74,8 @@ final class ActorFrameArena {
         this.ledger = Objects.requireNonNull(ledger);
         this.runtimeCharge = Objects.requireNonNull(runtimeCharge);
         this.runtimeRefund = Objects.requireNonNull(runtimeRefund);
-        if (owner.kind() != ExecutionContext.AllocationKind.ACTOR || maxFrames < 1 || maxFrames > 4096
-                || maxBytes < 1 || maxBytes > (1 << 24)) throw new IllegalArgumentException("invalid arena quota/domain");
+        if (owner.kind() != ExecutionContext.AllocationKind.ACTOR || maxFrames < 1 || maxFrames > DEFAULT_MAX_FRAMES
+                || maxBytes < 1 || maxBytes > DEFAULT_MAX_BYTES) throw new IllegalArgumentException("invalid arena quota/domain");
         if (queuedExecutionCapacity < 0) throw new IllegalArgumentException("invalid queued execution capacity");
         this.maxFrames = maxFrames; this.maxBytes = maxBytes;
         this.maxIssuedExecutions = Math.addExact(maxFrames, queuedExecutionCapacity);

@@ -152,7 +152,7 @@ final class StrictIntegerArithmeticTest {
                   stdio.println(Integer.mod(-9, -4));
                   stdio.println(Integer.pow(-2, 3));
                   stdio.println(Integer.pow(0, 0));
-                  stdio.println(Integer.bitXor(5, 3));
+                  stdio.println(Integer.bit_xor(5, 3));
                   return;
                 }
                 """);
@@ -180,7 +180,7 @@ final class StrictIntegerArithmeticTest {
                   stdio.println(Integer.mod(-9223372036854775808, -1));
                   stdio.println(Integer.mod(-1, -9223372036854775808));
                   stdio.println(Integer.mod(-9223372036854775808, 9223372036854775807));
-                  stdio.println(Integer.bitXor(-9223372036854775808, 9223372036854775807));
+                  stdio.println(Integer.bit_xor(-9223372036854775808, 9223372036854775807));
                   return;
                 }
                 """);
@@ -242,8 +242,8 @@ final class StrictIntegerArithmeticTest {
         Path entry = temp.resolve("strict-named-compositions.ores");
         Files.writeString(entry, """
                 pub routine main(): void {
-                  stdio.println(Integer.bitXor(Integer.mod(-9, 4), Integer.pow(2, 3)));
-                  stdio.println(Integer.rem(Integer.bitXor(5, 3), Integer.pow(2, 2)));
+                  stdio.println(Integer.bit_xor(Integer.mod(-9, 4), Integer.pow(2, 3)));
+                  stdio.println(Integer.rem(Integer.bit_xor(5, 3), Integer.pow(2, 2)));
                   stdio.println(Integer.pow(Integer.rem(-9, 4) + 3, 3));
                   stdio.println(Integer.mod(Integer.pow(-2, 3), 5));
                   stdio.println(Integer.pow(-2, 63));
@@ -292,7 +292,7 @@ final class StrictIntegerArithmeticTest {
                 "Integer.neg(false)",
                 "Integer.mod(2)",
                 "Integer.pow(2.5, 2)",
-                "Integer.bitXor(true, 1)",
+                "Integer.bit_xor(true, 1)",
                 "Integer.rem(2, 1, 4)")) {
             Path entry = temp.resolve("reject-" + invalidCall.length() + "-"
                     + Math.abs(invalidCall.hashCode()) + ".ores");
@@ -309,8 +309,8 @@ final class StrictIntegerArithmeticTest {
         Path entry = temp.resolve("to-float.ores");
         Files.writeString(entry, """
                 pub routine main(): void {
-                  val float exactly = Integer.toFloatExact(42);
-                  val float min = Integer.toFloatExact(-9223372036854775808);
+                  val float exactly = Integer.to_float_exact(42);
+                  val float min = Integer.to_float_exact(-9223372036854775808);
                   stdio.println(exactly);
                   return;
                 }
@@ -319,7 +319,7 @@ final class StrictIntegerArithmeticTest {
         Path invalid = temp.resolve("to-float-lossy.ores");
         Files.writeString(invalid, """
                 pub routine main(): void {
-                  val float wrong = Integer.toFloatExact(9007199254740993);
+                  val float wrong = Integer.to_float_exact(9007199254740993);
                   return;
                 }
                 """);

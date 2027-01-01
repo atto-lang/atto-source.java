@@ -1508,7 +1508,7 @@ final class ParserTest {
         for (String expression : List.of(
                 "7 % 3", "-7 % -3", "(8 % 3) * 2",
                 "-9223372036854775808 % -1",
-                "Integer.bitXor(7 % 3, 5)")) {
+                "Integer.bit_xor(7 % 3, 5)")) {
             IllegalArgumentException rejected = assertThrows(
                     IllegalArgumentException.class,
                     () -> Parser.parse("pub fnc main(): int { return " + expression + "; }"));

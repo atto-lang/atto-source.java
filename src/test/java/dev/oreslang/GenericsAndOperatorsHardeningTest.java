@@ -497,7 +497,7 @@ final class GenericsAndOperatorsHardeningTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define module app
                   fnc bits(int a, int b): int {
-                    return ((~a & b) | Integer.bitXor(a, b)) <<< 1 >>> 1 >>> 1;
+                    return ((~a & b) | Integer.bit_xor(a, b)) <<< 1 >>> 1 >>> 1;
                   }
 
                   fnc logic(bool a, bool b): bool {

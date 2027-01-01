@@ -166,7 +166,10 @@ final class ActorSourceTaskFrameTest {
     void rejectedRootCannotInvalidateAlreadySuspendedTasks() throws Exception {
         try (ActorRuntime runtime = new ActorRuntime(
                 IsolatePolicy.developer(), new ActorRuntime.DispatcherConfig(1, 1, 8))) {
-            int limit = ActorFrameArena.DEFAULT_MAX_FRAMES;
+            int limit = 64;
+            // Other frames of this actor leave room for exactly `limit` tasks.
+            int others = ActorFrameArena.DEFAULT_MAX_FRAMES - limit;
+            AtomicReference<ExecutionContext> filler = new AtomicReference<>();
             OresFuture<Integer> gate = new OresFuture<>();
             AtomicReference<ActorFrameArena> arena = new AtomicReference<>();
             AtomicReference<List<OresFuture<Integer>>> live = new AtomicReference<>();
@@ -174,11 +177,17 @@ final class ActorSourceTaskFrameTest {
             AtomicInteger entered = new AtomicInteger();
             var actor = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> {
                 if ("stop".equals(message)) { turn.self().stop(); return; }
+                if ("drain".equals(message)) {
+                    arena.get().cancel(filler.get());
+                    return;
+                }
                 if ("reject".equals(message)) {
                     rejected.set(runtime.startActorTask(resume -> fail("unadmitted task ran")));
                     return;
                 }
                 arena.set(ActorRuntime.currentActorFrameArena());
+                filler.set(arena.get().newSynchronousExecution());
+                for (int i = 0; i < others; i++) arena.get().push(filler.get(), 1);
                 var roots = new java.util.ArrayList<OresFuture<Integer>>();
                 for (int i = 0; i < limit; i++) {
                     int tag = i;
@@ -202,15 +211,17 @@ final class ActorSourceTaskFrameTest {
             var refused = assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> rejected.get().get(3, TimeUnit.SECONDS));
             var overflow = assertInstanceOf(LogicalStackOverflowException.class, refused.getCause());
-            assertEquals(limit, overflow.quota());
-            assertEquals(limit, overflow.depth());
+            assertEquals(ActorFrameArena.DEFAULT_MAX_FRAMES, overflow.quota());
+            assertEquals(ActorFrameArena.DEFAULT_MAX_FRAMES, overflow.depth());
             assertFalse(overflow.carrierCeiling());
-            assertEquals(limit, arena.get().liveFrames());
-            assertEquals(limit * ActorSourceTaskFrame.FRAME_CHARGE_BYTES, arena.get().usedBytes());
+            assertEquals(ActorFrameArena.DEFAULT_MAX_FRAMES, arena.get().liveFrames());
+            assertEquals(others + limit * ActorSourceTaskFrame.FRAME_CHARGE_BYTES, arena.get().usedBytes());
             assertFalse(arena.get().isPoisoned());
             gate.completeFromRuntime(1);
             for (int i = 0; i < limit; i++)
                 assertEquals(i, live.get().get(i).get(3, TimeUnit.SECONDS));
+            actor.send("drain");
+            awaitCondition(() -> arena.get().liveFrames() == 0);
             assertEquals(0, arena.get().usedBytes());
             assertEquals(0, arena.get().liveFrames());
             actor.send("stop");

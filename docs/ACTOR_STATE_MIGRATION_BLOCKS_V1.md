@@ -35,7 +35,7 @@ end
   may also start from its literal, unless `on_start` replaces that literal: a
   hot upgrade never runs `on_start`.
 - An expression may use constants, operators, `if`, and `Integer.div_trunc`,
-  `rem`, `mod`, `bitAnd`, `bitOr` and `bitXor`. Nothing else can be called.
+  `rem`, `mod`, `bit_and`, `bit_or` and `bit_xor`. Nothing else can be called.
 
 ## What happens at run time
 
