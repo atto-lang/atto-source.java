@@ -66,7 +66,18 @@ final class ClosureSuspensionLoanTest {
             new Shape("field", "define class Holder as pub val Fnc<int> run; "
                     + "constructor(rebind Fnc<int> f) { self.run = take! f; } end\n",
                     "val h = new Holder(|| -> int { BODY });", "h.run()"),
-            new Shape("pipeline stage", "", "", "1 |> (|int n| -> int { BODY })"));
+            new Shape("pipeline stage", "", "", "1 |> (|int n| -> int { BODY })"),
+            // Only one of the two closures may suspend, and a branch picks one at run time.
+            new Shape("conditional, suspending first", "", "val quick = || -> int { return 2; }; val slow = || -> int { BODY }; "
+                    + "val f = c.x > 0 ? slow : quick;", "f()"),
+            new Shape("conditional, suspending last", "", "val quick = || -> int { return 2; }; val slow = || -> int { BODY }; "
+                    + "val f = c.x > 0 ? quick : slow;", "f()"),
+            new Shape("conditional named function", "fnc quick(): int { return 2; }\nfnc slow(): int { BODY }\n",
+                    "val f = c.x > 0 ? quick : slow;", "f()"),
+            new Shape("assigned in one branch", "", "let mut Fnc<int> f = || -> int { return 2; }; "
+                    + "if c.x > 0 do f = || -> int { BODY }; fi", "f()"),
+            new Shape("returned by one branch", "fnc pick(int n): Fnc<int> { if n > 0 do return || -> int { BODY }; fi "
+                    + "return || -> int { return 2; }; }\n", "val f = pick(c.x);", "f()"));
 
     static Stream<Shape> shapes() { return SHAPES.stream(); }
 
