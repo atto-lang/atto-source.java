@@ -27,6 +27,10 @@ public record Token(Type type, String lexeme, int line, int column, char stringQ
         EQUAL, EQUAL_EQUAL, BANG_EQUAL,
         LT, LTE, GT, GTE,
         ARROW, FAT_ARROW, BULLET,
+        /** `$`: an explicit-invocation placeholder argument (atto-spec explicit-invocation-v1). */
+        DOLLAR,
+        /** `#![`, which opens an inner attribute (atto-spec unified-annotations-attributes-v1). */
+        INNER_ATTRIBUTE_OPEN,
         EOF
     }
 }
