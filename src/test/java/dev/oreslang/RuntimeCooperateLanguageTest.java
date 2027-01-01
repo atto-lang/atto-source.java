@@ -168,13 +168,13 @@ final class RuntimeCooperateLanguageTest {
     void untrustedActorCannotLaunderCooperateThroughHelper() {
         var program = TypeChecker.check(Parser.parse("""
                 define module app as
-                  fnc cooperativeHelper(): void {
+                  fnc cooperative_helper(): void {
                     rt cooperate;
                     return;
                   }
 
                   pub untrusted actor fnc worker(): void {
-                    cooperativeHelper();
+                    cooperative_helper();
                     return;
                   }
                 end

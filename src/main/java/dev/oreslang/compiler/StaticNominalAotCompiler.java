@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Closed synchronous nominal/classfile lowering of production-checked source.
@@ -28,6 +30,7 @@ public final class StaticNominalAotCompiler {
     private static final String GENERATED_PACKAGE = "dev.oreslang.generated";
     /** Failures are guest errors, which generated catch blocks see. */
     private static final String ARITHMETIC = "dev.oreslang.runtime.GuestIntegerArithmetic.";
+    private static final String CLEANUP = "dev.oreslang.runtime.GuestFinally.";
     private static final int MAX_CALLABLES = 128, MAX_CLASSES = 64, MAX_DEPTH = 64, MAX_STATEMENTS = 4096;
 
     public record ScalarAccessor(String javaName, String kind) { }
@@ -176,6 +179,7 @@ public final class StaticNominalAotCompiler {
         final StringBuilder publicMethods = new StringBuilder();
         final List<InterfaceId> contracts = new ArrayList<>();
         boolean interfaceMethodsPrepared;
+        boolean complete;
         Layout(String name) { this.name = name; }
     }
     private record Code(String name, Type result, List<Type> params, ValueMode resultMode) { }
@@ -238,16 +242,26 @@ public final class StaticNominalAotCompiler {
     }
 
     private static final String VALUE_SUPPORT = """
-                    // A checked source owner moves the reference exactly once.
+                    /** Hides a constant loop condition, so that Java does not reject the code after the loop. */
+                    private static boolean holds(boolean condition) { return condition; }
+                    /** A local that owns its value and moves it exactly once, or borrows it with `a <- b`. */
                     private static final class Slot<T> {
                         private T value;
+                        private boolean lent;
                         Slot(T value) { this.value = Objects.requireNonNull(value); }
                         T get() {
                             if (value == null) throw new IllegalStateException("moved source owner");
                             return value;
                         }
-                        T take() { T result = get(); value = null; return result; }
-                        void set(T replacement) { value = Objects.requireNonNull(replacement); }
+                        static <T> Slot<T> lent(T value) { Slot<T> slot = new Slot<>(value); slot.lent = true; return slot; }
+                        /** The value, to write through it. */
+                        T own() {
+                            if (lent) throw new IllegalStateException("write or move through a loan");
+                            return get();
+                        }
+                        T take() { T result = own(); value = null; return result; }
+                        void set(T replacement) { value = Objects.requireNonNull(replacement); lent = false; }
+                        void lend(T loan) { value = Objects.requireNonNull(loan); lent = true; }
                     }
                     private static final class Maybe<T> {
                         private final boolean present;
@@ -462,13 +476,22 @@ public final class StaticNominalAotCompiler {
                 throw unsupported("invalid nominal field");
             if (field.initializer() != null) fieldInitializer(klass.module, lowered);
         }
+        layout.complete = true;
         return layout;
     }
 
     private String fieldInitializer(Module module, Field field) {
-        if (field.type.kind == Kind.ARRAY && field.source.initializer() instanceof Ast.NewExpr fresh
-                && fresh.arguments().isEmpty() && type(module, fresh.type()).equals(field.type)) {
-            return "new ArrayList<>()";
+        if (field.source.initializer() instanceof Ast.NewExpr fresh && fresh.arguments().isEmpty()
+                && type(module, fresh.type()).equals(field.type)) {
+            if (field.type.kind == Kind.ARRAY) return "new ArrayList<>()";
+            if (field.type.kind == Kind.NOMINAL && field.type.nominal.ast.constructor() == null) {
+                Layout layout = layout(field.type.nominal);
+                // Otherwise making one object would make another one of the same class, without end.
+                if (!layout.complete) throw unsupported("field initializer makes its own class");
+                if (layout.fields.values().stream().anyMatch(part -> part.source.initializer() == null))
+                    throw unsupported("positional constructor arity");
+                return "new " + layout.name + "()";
+            }
         }
         if (field.type == INT && field.source.initializer() instanceof Ast.UnaryExpr negative
                 && negative.operator().equals("-") && negative.operand() instanceof Ast.LiteralExpr literal
@@ -827,7 +850,11 @@ public final class StaticNominalAotCompiler {
         final StringBuilder java = new StringBuilder();
         int nextLocal;
         int loopDepth;
+        /** Whether the innermost open loop has a `break` that can run. */
+        boolean leavesLoop;
         boolean selfTail;
+        /** Open `try` and `finally` bodies. A call in one returns to it, so it is not a tail call. */
+        int guarded;
         Frame(Callable callable, Code function) { this.callable = callable; this.function = function; }
         void cover(int site) { line("$cover(" + site + ");"); }
         void line(String text) { java.append("            ").append(text).append('\n'); }
@@ -843,10 +870,10 @@ public final class StaticNominalAotCompiler {
          */
         boolean block(List<Ast.Stmt> body, int depth) {
             if (depth > MAX_DEPTH) throw unsupported("block nesting budget");
-            boolean completes = true, tailBeforeDead = false;
+            boolean completes = true, tailBeforeDead = false, leftBeforeDead = false;
             int live = -1;
             for (Ast.Stmt stmt : body) {
-                if (!completes && live < 0) { live = java.length(); tailBeforeDead = selfTail; }
+                if (!completes && live < 0) { live = java.length(); tailBeforeDead = selfTail; leftBeforeDead = leavesLoop; }
                 if (++statements > MAX_STATEMENTS) throw unsupported("statement budget");
                 // A block is not a site; the statements in it are.
                 if (probes != null && !(stmt instanceof Ast.BlockStmt)) cover(probes.statement(stmt));
@@ -865,7 +892,9 @@ public final class StaticNominalAotCompiler {
                     Ast.TypeRef declared = binding.declaredType();
                     Type expected = declared == null ? null : type(callable.module,
                             declared.isBorrow() ? declared.borrowedTarget() : declared);
-                    Value value = expression(binding.initializer(), false, depth + 1, expected);
+                    Value value = declared != null && declared.isBorrow()
+                            ? expression(binding.initializer(), false, depth + 1, expected)
+                            : stored(binding.initializer(), depth + 1, expected);
                     if (declared != null && declared.isBorrow()
                             && (declared.mutableBorrow()
                                     ? value.mode != ValueMode.MUT_BORROW : value.mode != ValueMode.BORROW))
@@ -875,7 +904,10 @@ public final class StaticNominalAotCompiler {
                     require(type, value.type);
                     if (type == VOID) throw unsupported("void binding");
                     String name = "v" + nextLocal++;
-                    boolean slot = type.reference() && value.mode == ValueMode.OWNER;
+                    // `let a <- b` lends b to a local that may own something else later.
+                    boolean lent = type.reference() && binding.kind() == Ast.BindingKind.LET
+                            && value.mode == ValueMode.BORROW;
+                    boolean slot = type.reference() && value.mode == ValueMode.OWNER || lent;
                     if (type.reference() && binding.kind() == Ast.BindingKind.LET && !slot)
                         throw unsupported("mutable borrowed binding");
                     locals.put(binding.name(), new Local(type, name, slot,
@@ -883,23 +915,13 @@ public final class StaticNominalAotCompiler {
                                     || slot && (binding.mutableReferent() || binding.kind() == Ast.BindingKind.VAL),
                             binding.kind() == Ast.BindingKind.LET));
                     line((slot ? "Slot<" + javaType(type) + ">" : javaType(type)) + " " + name
-                            + " = " + (slot ? "new Slot<>(" + value.code + ")" : value.code) + ";");
+                            + " = " + (lent ? "Slot.lent(" + value.code + ")"
+                                    : slot ? "new Slot<>(" + value.code + ")" : value.code) + ";");
                 } else if (stmt instanceof Ast.ReturnStmt ret) {
                     if (callable.constructor != null) throw unsupported("constructor control exit");
                     completes = false;
                     if (ret.value() == null) { require(VOID, function.result); line("return;"); }
-                    else {
-                        if (emitSelfTail(ret.value(), depth + 1)) continue;
-                        // `return x` hands an owned x over, like `return take! x`.
-                        Value value = ret.value() instanceof Ast.NameExpr name && function.resultMode == ValueMode.OWNER
-                                && locals.containsKey(name.name()) && local(name.name()).slot
-                                ? new Value(local(name.name()).type, local(name.name()).code + ".take()", ValueMode.OWNER)
-                                : expression(ret.value(), true, depth + 1, function.result);
-                        require(function.result, value.type);
-                        if (value.type.reference() && value.mode != function.resultMode)
-                            throw unsupported("returned reference has the wrong ownership mode");
-                        line("return " + value.code + ";");
-                    }
+                    else returned(ret.value(), depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                     assignment(assign, depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr) {
@@ -930,10 +952,15 @@ public final class StaticNominalAotCompiler {
                     String variable = "v" + nextLocal++;
                     line("for (" + javaType(element) + " " + variable + " : " + collection.code + ") {");
                     locals.put(loop.bindingName(), new Local(element, variable, false, false, false));
-                    loopDepth++;
-                    scoped(loop.body(), depth + 1);
-                    loopDepth--;
+                    loopBody(loop.body(), depth + 1);
                     locals.remove(loop.bindingName()); line("}");
+                } else if (stmt instanceof Ast.ForStmt loop && loop.initializer() == null && loop.update() == null
+                        && loop.condition() != null) {
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    if (!whileLoop(loop.condition(), loop.body(), depth + 1)) completes = false;
+                } else if (stmt instanceof Ast.LoopStmt loop) {
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    if (!whileLoop(new Ast.LiteralExpr(true), loop.body(), depth + 1)) completes = false;
                 } else if (stmt instanceof Ast.ForStmt loop) {
                     if (callable.constructor != null || !(loop.initializer() instanceof Ast.BindingStmt)
                             || !(loop.update() instanceof Ast.AssignExpr update) || !(update.target() instanceof Ast.NameExpr name))
@@ -945,39 +972,238 @@ public final class StaticNominalAotCompiler {
                     if (!counter.rebind || counter.slot || counter.type != INT)
                         throw unsupported("counted loop requires a rebindable int counter");
                     Value test = expression(loop.condition(), false, depth + 1); require(BOOL, test.type);
-                    Value advance = expression(transferOperand(update.value()), false, depth + 1);
+                    Value advance = expression(update.value(), false, depth + 1);
                     require(INT, advance.type);
                     String probe = probes == null ? "" : "$cover(" + probes.statement(update) + "), ";
-                    line("for (; " + test.code + "; " + probe + counter.code + " = " + advance.code + ") {");
-                    loopDepth++;
-                    scoped(loop.body(), depth + 1);
-                    loopDepth--;
+                    line("for (; " + loopTest(loop.condition(), test) + "; " + probe + counter.code + " = " + advance.code + ") {");
+                    loopBody(loop.body(), depth + 1);
                     line("}"); line("}");
                     locals.keySet().retainAll(prior);
                 } else if (stmt instanceof Ast.BreakStmt || stmt instanceof Ast.ContinueStmt) {
                     if (loopDepth == 0) throw unsupported("control exit outside loop");
+                    if (stmt instanceof Ast.BreakStmt) leavesLoop = true;
                     line(stmt instanceof Ast.BreakStmt ? "break;" : "continue;");
                     completes = false;
                 } else if (stmt instanceof Ast.TryStmt attempt) {
-                    if (callable.constructor != null || !attempt.finallyBody().isEmpty()
-                            || attempt.errorName() == null || locals.containsKey(attempt.errorName()))
-                        throw unsupported("unsupported checked try/catch shape");
-                    line("try {"); boolean reachesEnd = scoped(attempt.body(), depth + 1);
-                    String error = "caught" + nextLocal++;
-                    line("} catch (dev.oreslang.runtime.GuestOrdinaryThrow " + error + ") {");
-                    locals.put(attempt.errorName(), new Local(ERROR, error + ".error()", false, false, false));
-                    reachesEnd |= scoped(attempt.catchBody(), depth + 1);
-                    locals.remove(attempt.errorName());
-                    line("}");
-                    if (!reachesEnd) completes = false;
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    if (!attempt(attempt, depth + 1)) completes = false;
+                } else if (stmt instanceof Ast.MatchStmt matched) {
+                    if (callable.constructor != null) throw unsupported("constructor control exit");
+                    List<Arm> arms = new ArrayList<>();
+                    for (Ast.MatchArm arm : matched.arms()) arms.add(new Arm(arm.pattern(), arm.guard(), arm.body(), null, null));
+                    if (!matched.ordered()) arms.sort(Comparator.comparing(Arm::fallback));
+                    if (!match(matched.subject(), arms, depth + 1, arm -> block(arm.body, depth + 1))) completes = false;
                 } else if (stmt instanceof Ast.BlockStmt nested && !nested.localStreamTerminal()) {
                     line("{"); if (!scoped(nested.body(), depth + 1)) completes = false; line("}");
                 } else throw unsupported("unsupported statement " + stmt.getClass().getSimpleName());
             }
-            if (live >= 0) { java.setLength(live); selfTail = tailBeforeDead; }
+            if (live >= 0) { java.setLength(live); selfTail = tailBeforeDead; leavesLoop = leftBeforeDead; }
             return completes;
         }
+        private void returned(Ast.Expr result, int depth) {
+            if (result instanceof Ast.MatchExpr choice) {
+                // Each arm returns, so a call in an arm is a tail call like any other.
+                match(choice.subject(), valueArms(choice), depth, arm -> {
+                    if (arm.type != null) require(function.result, type(callable.module, arm.type));
+                    prefix(arm, depth);
+                    returned(arm.value, depth + 1);
+                    return false;
+                });
+                return;
+            }
+            if (emitSelfTail(result, depth)) return;
+            // `return x` hands an owned x over, like `return take! x`.
+            Value value = function.resultMode == ValueMode.OWNER && ownedName(result)
+                    ? stored(result, depth, function.result)
+                    : expression(result, guarded == 0, depth, function.result);
+            require(function.result, value.type);
+            if (value.type.reference() && value.mode != function.resultMode)
+                throw unsupported("returned reference has the wrong ownership mode");
+            line("return " + value.code + ";");
+        }
+        /** @return whether execution can go on after the statement. */
+        private boolean attempt(Ast.TryStmt attempt, int depth) {
+            boolean cleans = !attempt.finallyBody().isEmpty();
+            String pending = "pending" + nextLocal++;
+            if (cleans) { line("Throwable " + pending + " = null;"); line("try {"); guarded++; }
+            boolean reachesEnd;
+            if (attempt.hasCatch()) {
+                if (locals.containsKey(attempt.errorName())) throw unsupported("catch binder hides a local");
+                line("try {");
+                guarded++;
+                reachesEnd = scoped(attempt.body(), depth);
+                guarded--;
+                String error = "caught" + nextLocal++;
+                line("} catch (dev.oreslang.runtime.GuestOrdinaryThrow " + error + ") {");
+                line("if (!" + CLEANUP + "catches(" + error + ")) throw " + error + ";");
+                locals.put(attempt.errorName(), new Local(ERROR, error + ".error()", false, false, false));
+                reachesEnd |= scoped(attempt.catchBody(), depth);
+                locals.remove(attempt.errorName());
+                line("}");
+            } else reachesEnd = scoped(attempt.body(), depth);
+            if (!cleans) return reachesEnd;
+            String failure = "failure" + nextLocal++;
+            line("} catch (RuntimeException | Error " + failure + ") { " + pending + " = " + failure + "; throw " + failure + "; }");
+            line("finally { if (!" + CLEANUP + "skipped(" + pending + ")) {");
+            line("try {");
+            // Cleanup cannot leave through a loop around it.
+            int loops = loopDepth;
+            loopDepth = 0;
+            if (!scoped(attempt.finallyBody(), depth)) throw unsupported("finally never ends");
+            loopDepth = loops;
+            line("} catch (RuntimeException | Error " + failure + ") { throw " + CLEANUP + "failed(" + pending + ", " + failure + "); }");
+            line("} }");
+            guarded--;
+            return reachesEnd;
+        }
+
+        /** An arm of a statement match, which has no value, or of a value match. */
+        private record Arm(Ast.Pattern pattern, Ast.Expr guard, List<Ast.Stmt> body, Ast.Expr value, Ast.TypeRef type) {
+            boolean fallback() {
+                return guard == null && (pattern instanceof Ast.WildcardPattern || pattern instanceof Ast.BindingPattern);
+            }
+        }
+        private static List<Arm> valueArms(Ast.MatchExpr choice) {
+            return choice.arms().stream().map(arm -> new Arm(arm.pattern(), arm.guard(), arm.prefixStatements(),
+                    arm.value(), arm.resultType() == null ? choice.resultType() : arm.resultType())).toList();
+        }
+        /** The statements before an arm's value. They cannot leave through a loop around the match. */
+        private void prefix(Arm arm, int depth) {
+            int loops = loopDepth;
+            loopDepth = 0;
+            if (!block(arm.body, depth)) throw unsupported("match arm never gives its value");
+            loopDepth = loops;
+        }
+        /**
+         * Tests the arms in order. {@code body} lowers an arm in the scope of its names.
+         * @return whether execution can go on after the match.
+         */
+        private boolean match(Ast.Expr subjectExpr, List<Arm> arms, int depth, Predicate<Arm> body) {
+            Value subject = expression(subjectExpr, false, depth);
+            if (subject.type == VOID) throw unsupported("match on a void value");
+            String label = "match" + nextLocal++, value = "v" + nextLocal++;
+            line(label + ": {");
+            line(javaType(subject.type) + " " + value + " = " + subject.code + ";");
+            boolean completes = false, covered = false;
+            for (Arm arm : arms) {
+                if (covered) throw unsupported("match arm after one that always matches");
+                Set<String> prior = Set.copyOf(locals.keySet());
+                List<String> tests = new ArrayList<>(), names = new ArrayList<>();
+                pattern(arm.pattern, new Value(subject.type, value, subject.mode), arm.guard != null, tests, names);
+                line(tests.isEmpty() ? "{" : "if (" + String.join(" && ", tests) + ") {");
+                names.forEach(this::line);
+                if (arm.guard != null) {
+                    Value guard = expression(arm.guard, false, depth + 1); require(BOOL, guard.type);
+                    line("if (" + guard.code + ") {");
+                }
+                covered = tests.isEmpty() && arm.guard == null;
+                if (body.test(arm)) { completes = true; if (!covered) line("break " + label + ";"); }
+                line(arm.guard != null ? "} }" : "}");
+                locals.keySet().retainAll(prior);
+            }
+            // The checker has proved that one arm matches.
+            if (!covered) line("throw new IllegalStateException(\"no match arm accepts the value\");");
+            line("}");
+            return completes;
+        }
+        /** Adds the tests for {@code pattern}, and the declarations of the names it binds. */
+        private void pattern(Ast.Pattern pattern, Value value, boolean guarded, List<String> tests, List<String> names) {
+            switch (pattern) {
+                case Ast.WildcardPattern any -> { }
+                case Ast.LiteralPattern literal -> {
+                    Value wanted = expression(new Ast.LiteralExpr(literal.value()), false, 0);
+                    require(wanted.type, value.type);
+                    tests.add(value.type == TEXT ? "(" + value.code + ").equals(" + wanted.code + ")"
+                            : value.code + " == " + wanted.code);
+                }
+                case Ast.BindingPattern binding -> {
+                    if (locals.containsKey(binding.name()) || Set.of("Some", "None", "Ok", "Err").contains(binding.name()))
+                        throw unsupported("match name hides a local or a constructor");
+                    String name = "v" + nextLocal++;
+                    // A match on a value of its own gives the arm the object; a match on a local lends it.
+                    boolean slot = value.mode == ValueMode.OWNER;
+                    if (slot && guarded) throw unsupported("guard on an owned object");
+                    String java = javaType(value.type);
+                    names.add((slot ? "Slot<" + java + ">" : java) + " " + name + " = "
+                            + (slot ? "new Slot<>(" + value.code + ")" : value.code) + ";");
+                    locals.put(binding.name(), new Local(value.type, name, slot, false, false));
+                }
+                case Ast.ConstructorPattern sum -> {
+                    String test = switch (sum.constructor()) {
+                        case "Some", "None" -> value.type.kind == Kind.OPTION ? "present" : null;
+                        case "Ok", "Err" -> value.type.kind == Kind.RESULT ? "success" : null;
+                        default -> null;
+                    };
+                    if (test == null) throw unsupported("unsupported constructor pattern " + sum.constructor());
+                    boolean holds = Set.of("Some", "Ok").contains(sum.constructor()), error = sum.constructor().equals("Err");
+                    if (sum.arguments().size() != (sum.constructor().equals("None") ? 0 : 1))
+                        throw unsupported("constructor pattern arity");
+                    tests.add((holds ? "" : "!") + value.code + "." + test);
+                    if (sum.arguments().isEmpty()) return;
+                    Type payload = error ? value.type.error : value.type.element;
+                    ValueMode mode = !payload.reference() ? ValueMode.COPY
+                            : value.mode == ValueMode.OWNER ? ValueMode.OWNER : ValueMode.BORROW;
+                    pattern(sum.arguments().getFirst(), new Value(payload, value.code + "." + (error ? "error" : "value"), mode),
+                            guarded, tests, names);
+                }
+                default -> throw unsupported("unsupported pattern " + pattern.getClass().getSimpleName());
+            }
+        }
+        /** A match that gives a value, as one Java expression, so that what stands before it runs first. */
+        private Value matchValue(Ast.MatchExpr choice, int depth, Type expected) {
+            Type[] result = {choice.resultType() == null ? expected : type(callable.module, choice.resultType())};
+            int start = java.length();
+            match(choice.subject(), valueArms(choice), depth, arm -> {
+                prefix(arm, depth);
+                Value value = expression(arm.value, false, depth + 1, result[0]);
+                if (arm.type != null) require(type(callable.module, arm.type), value.type);
+                if (result[0] == null) result[0] = value.type;
+                require(result[0], value.type);
+                if (value.type == VOID) throw unsupported("match arm without a value");
+                if (value.type.reference() && value.mode != ValueMode.OWNER)
+                    throw unsupported("match arm needs an owned object");
+                String name = "v" + nextLocal++;
+                line(javaType(result[0]) + " " + name + " = " + value.code + ";");
+                line("yield " + name + ";");
+                return false;
+            });
+            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
+            java.setLength(start);
+            return new Value(result[0], code, mode(result[0]));
+        }
+        /** @return whether the loop can end, other than by leaving the function. */
+        private boolean whileLoop(Ast.Expr condition, List<Ast.Stmt> body, int depth) {
+            boolean endless = condition instanceof Ast.LiteralExpr literal && Boolean.TRUE.equals(literal.value());
+            Value test = expression(condition, false, depth); require(BOOL, test.type);
+            line("while (" + (endless ? "true" : loopTest(condition, test)) + ") {");
+            boolean leaves = loopBody(body, depth);
+            line("}");
+            return !endless || leaves;
+        }
+        /** @return whether the body has a `break` that can run. */
+        private boolean loopBody(List<Ast.Stmt> body, int depth) {
+            boolean outer = leavesLoop;
+            leavesLoop = false;
+            loopDepth++;
+            scoped(body, depth);
+            loopDepth--;
+            boolean leaves = leavesLoop;
+            leavesLoop = outer;
+            return leaves;
+        }
+        private static String loopTest(Ast.Expr condition, Value test) {
+            return constant(condition) ? "holds(" + test.code + ")" : test.code;
+        }
+        private static boolean constant(Ast.Expr expr) {
+            return expr instanceof Ast.LiteralExpr
+                    || expr instanceof Ast.UnaryExpr unary && constant(unary.operand())
+                    || expr instanceof Ast.BinaryExpr binary && constant(binary.left()) && constant(binary.right())
+                    || expr instanceof Ast.ConditionalExpr choice && constant(choice.condition())
+                            && constant(choice.whenTrue()) && constant(choice.whenFalse());
+        }
         private boolean emitSelfTail(Ast.Expr expr, int depth) {
+            // The next turn of the tail loop would be outside the `try`.
+            if (guarded > 0) return false;
             if (!(expr instanceof Ast.CallExpr call) || call.typeArgumentsPresent()
                     || call.origin() != Ast.CallOrigin.DIRECT || call.arguments().size() != function.params.size()) return false;
             boolean direct = callable.function != null && call.callee() instanceof Ast.NameExpr name
@@ -1011,20 +1237,26 @@ public final class StaticNominalAotCompiler {
             locals.keySet().retainAll(prior);
             return completes;
         }
-        private Ast.Expr transferOperand(Ast.Expr rhs) {
-            if (rhs instanceof Ast.RuntimeCallExpr op && op.operation().equals("$binding_transfer")
-                    && op.arguments().size() == 1) return op.arguments().getFirst();
-            return rhs;
+        /** A name that stands for a local with a slot of its own. */
+        private boolean ownedName(Ast.Expr expr) {
+            return expr instanceof Ast.NameExpr name && locals.containsKey(name.name()) && local(name.name()).slot;
+        }
+        /** The value for a binding, a set or a return: a plain name gives its object away, `<-` and a name lend it. */
+        private Value stored(Ast.Expr expr, int depth, Type expected) {
+            if (!ownedName(expr)) return expression(expr, false, depth, expected);
+            Local local = local(((Ast.NameExpr)expr).name());
+            return new Value(local.type, local.code + ".take()", ValueMode.OWNER);
         }
 
         private void assignment(Ast.AssignExpr assign, int depth) {
-            Value value = expression(transferOperand(assign.value()), false, depth);
+            Value value = stored(assign.value(), depth, null);
             if (assign.target() instanceof Ast.NameExpr name) {
                 Local local = local(name.name()); require(local.type, value.type);
                 if (!local.rebind) throw unsupported("assignment to fixed binding");
                 if (local.slot) {
-                    if (value.mode != ValueMode.OWNER) throw unsupported("assignment needs an owned replacement");
-                    line(local.code + ".set(" + value.code + ");");
+                    if (value.mode != ValueMode.OWNER && value.mode != ValueMode.BORROW)
+                        throw unsupported("assignment needs an owned or lent value");
+                    line(local.code + (value.mode == ValueMode.OWNER ? ".set(" : ".lend(") + value.code + ");");
                 } else {
                     if (local.type.reference()) throw unsupported("assignment through borrowed local");
                     line(local.code + " = " + value.code + ";");
@@ -1059,7 +1291,7 @@ public final class StaticNominalAotCompiler {
             if (expr instanceof Ast.NameExpr name) {
                 Local local = local(name.name());
                 if (!local.writable) throw unsupported("field assignment requires writable owner");
-                return new Value(local.type, local.read(), ValueMode.MUT_BORROW);
+                return new Value(local.type, local.slot ? local.code + ".own()" : local.code, ValueMode.MUT_BORROW);
             }
             if (expr instanceof Ast.MemberExpr member) {
                 Value receiver = writablePlace(member.receiver());
@@ -1114,14 +1346,24 @@ public final class StaticNominalAotCompiler {
                 if (value instanceof Boolean b) return copy(BOOL, b.toString());
             }
             if (expr instanceof Ast.RuntimeCallExpr op && op.arguments().size() == 1) {
+                // `set a <- b`. What the arrow does with b follows from its type.
+                if (op.operation().equals("$binding_transfer"))
+                    return expression(op.arguments().getFirst(), false, depth + 1, expected);
+                if (op.operation().equals("copy") || op.operation().equals("copy!!")) {
+                    Value value = expression(op.arguments().getFirst(), false, depth + 1, expected);
+                    if (!scalar(value.type)) throw unsupported("copy of an object");
+                    return value;
+                }
                 if (op.operation().equals("take") && op.arguments().getFirst() instanceof Ast.NameExpr n) {
                     Local local = local(n.name());
+                    // A string or a scalar is a value. The ownership check has refused later reads.
+                    if (scalar(local.type)) return copy(local.type, local.code);
                     if (!local.slot) throw unsupported("take requires an owning local slot");
                     return new Value(local.type, local.code + ".take()", ValueMode.OWNER);
                 }
                 if (op.operation().equals("borrow")) {
                     Value value = expression(op.arguments().getFirst(), false, depth + 1);
-                    if (value.type.kind == Kind.SHARED) return value;
+                    if (value.type.kind == Kind.SHARED || scalar(value.type)) return value;
                     if (!value.type.reference() || value.mode != ValueMode.BORROW) throw unsupported("borrow requires a live reference");
                     return value;
                 }
@@ -1135,6 +1377,15 @@ public final class StaticNominalAotCompiler {
                 }
             }
             if (expr instanceof Ast.BinaryExpr binary) return binary(binary, depth);
+            if (expr instanceof Ast.MatchExpr choice) return matchValue(choice, depth + 1, expected);
+            if (expr instanceof Ast.ConditionalExpr choice) {
+                Value test = expression(choice.condition(), false, depth + 1); require(BOOL, test.type);
+                Value yes = expression(choice.whenTrue(), false, depth + 1, expected);
+                Value no = expression(choice.whenFalse(), false, depth + 1, expected);
+                require(yes.type, no.type);
+                if (!scalar(yes.type)) throw unsupported("conditional value of an object");
+                return copy(yes.type, "((" + test.code + ") ? (" + yes.code + ") : (" + no.code + "))");
+            }
             if (expr instanceof Ast.UnaryExpr unary) {
                 if (unary.operator().equals("&mut")) return writablePlace(unary.operand());
                 Value value = expression(unary.operand(), false, depth + 1);

@@ -62,12 +62,7 @@ final class TaskFutureAdaptersTest {
                 assertTrue(adapter.cancel("detach observer"));
                 assertInstanceOf(TaskHandle.Cancelled.class,
                         adapter.getDone().get(3, TimeUnit.SECONDS));
-                // The adapter detaches in an observer of getDone(), which may run just after get() returns.
-                for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-                     producer.result().pendingRuntimeWaiterCount() != ownWaiters && System.nanoTime() < end;) {
-                    Thread.onSpinWait();
-                }
-                assertEquals(ownWaiters, producer.result().pendingRuntimeWaiterCount());
+                assertWaitersFallTo(ownWaiters, producer.result());
                 assertFalse(producer.isCancellationRequested());
                 assertFalse(producer.getDone().isDone(),
                         "adapter physical retirement does not prove upstream retirement");
@@ -119,7 +114,7 @@ final class TaskFutureAdaptersTest {
             assertTrue(adapter.cancel("observer no longer needed"));
             assertInstanceOf(TaskHandle.Cancelled.class,
                     adapter.getDone().get(3, TimeUnit.SECONDS));
-            assertEquals(0, source.pendingRuntimeWaiterCount());
+            assertWaitersFallTo(0, source);
             assertFalse(source.isDone());
             assertTrue(source.completeFromRuntime(100));
             assertEquals(100, source.join());
@@ -196,7 +191,7 @@ final class TaskFutureAdaptersTest {
                     adapter.cancel("already completed or cancelling");
                 }
                 adapter.getDone().get(3, TimeUnit.SECONDS);
-                assertEquals(0, source.pendingRuntimeWaiterCount());
+                assertWaitersFallTo(0, source);
                 assertFalse(source.isCancelled());
             }
         }
@@ -238,4 +233,11 @@ final class TaskFutureAdaptersTest {
         }
     }
 
+
+    /** The adapter detaches in an observer of getDone(), which may run just after get() returns. */
+    private static void assertWaitersFallTo(int expected, OresFuture<?> future) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (future.pendingRuntimeWaiterCount() != expected && System.nanoTime() < end) Thread.onSpinWait();
+        assertEquals(expected, future.pendingRuntimeWaiterCount());
+    }
 }

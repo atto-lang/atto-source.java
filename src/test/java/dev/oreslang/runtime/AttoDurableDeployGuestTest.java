@@ -6,6 +6,7 @@ import dev.oreslang.runtime.AttoKeyedActorShardsV1.Node;
 import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
 import dev.oreslang.runtime.deploy.AttoDeployTargetV1;
+import dev.oreslang.runtime.deploy.AttoDeployTestKey;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,7 +75,7 @@ final class AttoDurableDeployGuestTest {
     private Thread control;
     private volatile boolean stop;
     private volatile Throwable controlFailure;
-    private Path socket;
+    private Path socket, trust;
 
     @BeforeEach void start() throws Exception {
         // Short, because a socket path may have about 100 bytes, and private to this user.
@@ -101,6 +102,7 @@ final class AttoDurableDeployGuestTest {
             assertTrue(closed.add(node.name()), "closed twice");
         });
         endpoint = AttoDeployEndpointV1.open(socket);
+        if (trust != null) endpoint.trust(trust);
         if (build != null) endpoint.keepPromoted(Files.createDirectories(base.folder.resolve("store"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))), build, 60_000, reports::add);
         before.run();
@@ -503,6 +505,41 @@ final class AttoDurableDeployGuestTest {
         assertEquals("host", field(ask("inspect"), "stable"));
         ran(keys, 6, 5);
         assertEquals(List.of(), reports);
+    }
+
+    @Test void signedVersionsOfSavedActorsSurviveARestart() throws Exception {
+        List<String> keys = IntStream.range(0, 10).mapToObj(i -> "k" + i).toList();
+        AttoDeployTestKey ours = new AttoDeployTestKey("counters"), theirs = new AttoDeployTestKey("counters");
+        String[] v2 = image("v2");
+        endProcess();
+        trust = AttoDeployTestKey.trust(base.folder.resolve("keys"), ours.line("ours"));
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        String[] id = field(ask("issue", "counters"), "operation").split(":");
+        String epoch = field(ask("inspect"), "epoch");
+        assertEquals("only signed images are taken here", field(ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0]), "error"));
+        assertEquals("no trusted key signed this image for this cohort",
+                field(ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0], "signature:" + theirs.sign(v2[1])), "error"));
+        assertEquals(0, loads.get(), "nothing was loaded");
+        String reply = ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0], "signature:" + ours.sign(v2[1]));
+        assertTrue(reply.startsWith("atto-deploy-control/1\t0\t"), reply);
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        assertEquals(v2[1], field(operate(0, "promote"), "after_restart"));
+        endProcess();
+
+        process("build-1", null, () -> { });
+        assertEquals(SHARDS, onNew());
+        assertEquals(v2[1], field(ask("inspect"), "stable"));
+        endProcess();
+        assertEquals(List.of(), reports);
+
+        trust = AttoDeployTestKey.trust(base.folder.resolve("keys"), theirs.line("theirs"));
+        process("build-1", null, () -> { });
+        assertEquals(0, onNew());
+        assertEquals("host", field(ask("inspect"), "stable"));
+        assertEquals(List.of("actor counters starts on the program's own version: no trusted key signed the stored one"), reports);
+        ran(keys, 2, 7);
     }
 
     @Test void aTableInUseStaysOnItsVersion() throws Exception {

@@ -227,6 +227,36 @@ endpoint.keepPromoted(Path.of("/var/lib/shop/deploy"), BUILD_COMMIT, 10_000, log
 
 The path has not been run in a Native Image.
 
+#### Signed versions
+
+With a file of trusted keys, the program takes only versions that are signed with one
+of them:
+
+```sh
+atto-deploy keygen --out deploy.pem --name release-2027   # prints the line for deploy.keys
+java ... Main --allow-net-listen=127.0.0.1:8080 --actor-control-service=shop --actor-control-trust=/etc/shop/deploy.keys
+
+atto-deploy stage --service shop --cohort Counter --image counter.image --sha256 HEX --sign-with deploy.pem
+```
+
+A host program in Java calls `endpoint.trust(Path.of("/etc/shop/deploy.keys"))` before
+`keepPromoted` and its first `add`.
+
+- A signature is for one version and one cohort. `stage` refuses anything else before
+  any code of the version is loaded.
+- The store keeps the signature, and the next process checks it again. If no trusted
+  key made it, the program uses the version it was built with.
+- Only `stage` needs a key. Whoever can connect can still move traffic, promote, abort
+  and roll back versions that were staged.
+- The program does not start if the file has no key, more than 16, or a line that is
+  not a key, or if its group or others can write it. Keep it, and the way the program
+  is started, out of reach of those who only deploy.
+- Without trusted keys only the SHA-256 is checked, and a request with a signature is
+  refused.
+
+The format is that of every Atto runtime: atto-common-source
+`contracts/v1/hot-deploy/README.md`.
+
 ## Director inventory
 
 A trusted Java host can register a linked actor using `SupervisorStrategy.ChildSpec.source`.

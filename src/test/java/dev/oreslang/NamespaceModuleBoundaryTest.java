@@ -41,7 +41,7 @@ final class NamespaceModuleBoundaryTest {
         Map<String, String> sources = Map.of(
                 "provider.ores", """
                         namespace source_api;
-                        pub fnc publicFunction(): int { return 42; }
+                        pub fnc public_function(): int { return 42; }
                         """,
                 "consumer.ores", """
                         import module __root__ from "./provider.ores";

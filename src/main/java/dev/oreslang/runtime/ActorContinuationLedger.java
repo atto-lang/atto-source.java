@@ -218,6 +218,14 @@ final class ActorContinuationLedger {
             }
         }
 
+        /** Like close(), and tells a scheduler turn that it will never run. */
+        void discard() {
+            final Runnable unrun;
+            synchronized (ActorContinuationLedger.this) { unrun = state == State.QUEUED ? callback : null; }
+            try { close(); }
+            finally { if (unrun instanceof LocalityCarrierPool.DiscardableTurn turn) turn.discard(); }
+        }
+
         @Override
         public void close() {
             final AutoCloseable discardedCodeLease;

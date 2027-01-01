@@ -205,6 +205,19 @@ public interface DurableActorStore {
         throw new UnsupportedOperationException("durable state conversion is not supported");
     }
 
+    /**
+     * Keep what a code generation's state looks like, for a later version that
+     * converts it. No change if it is already there.
+     */
+    default void describeState(String codeGeneration, String descriptor) {
+        throw new UnsupportedOperationException("durable state descriptions are not supported");
+    }
+
+    /** What {@link #describeState} kept, or null. */
+    default String stateDescription(String codeGeneration) {
+        throw new UnsupportedOperationException("durable state descriptions are not supported");
+    }
+
     /** Provision an actor with its initial state. False, and no change, if it already exists. */
     default boolean bootstrap(Address address, Snapshot initial) {
         throw new UnsupportedOperationException("durable actor provisioning is not supported");

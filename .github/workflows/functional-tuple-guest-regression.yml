@@ -1,23 +1,32 @@
 name: Functional tuple JVM and native host regression
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java
+      - src/test/resources/atto/functional-tuple/**
+      - scripts/functional_tuple_native_host.py
+      - pom.xml
+      - .github/workflows/functional-tuple-guest-regression.yml
+      - src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java
+      - src/test/java/dev/oreslang/InlineTupleCallTest.java
+      - src/test/java/dev/oreslang/ReverseDirectionalPipelineParityTest.java
   pull_request:
     paths:
-      - 'src/main/java/**'
-      - 'src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java'
-      - 'src/test/resources/atto/functional-tuple/**'
-      - 'scripts/functional_tuple_native_host.py'
-      - 'pom.xml'
-      - '.github/workflows/functional-tuple-guest-regression.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/java/**'
-      - 'src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java'
-      - 'src/test/resources/atto/functional-tuple/**'
-      - 'scripts/functional_tuple_native_host.py'
-      - 'pom.xml'
-      - '.github/workflows/functional-tuple-guest-regression.yml'
+      - src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java
+      - src/test/resources/atto/functional-tuple/**
+      - scripts/functional_tuple_native_host.py
+      - pom.xml
+      - .github/workflows/functional-tuple-guest-regression.yml
+      - src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java
+      - src/test/java/dev/oreslang/InlineTupleCallTest.java
+      - src/test/java/dev/oreslang/ReverseDirectionalPipelineParityTest.java
+  schedule:
+    - cron: 20 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -1,16 +1,20 @@
 name: Strict i32 arithmetic boundary proof
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - formal/StrictI32ArithmeticBoundary.smt2
+      - .github/workflows/strict-i32-arithmetic-boundary.yml
   pull_request:
     paths:
-      - 'formal/StrictI32ArithmeticBoundary.smt2'
-      - 'src/main/java/**'
-      - '.github/workflows/strict-i32-arithmetic-boundary.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/StrictI32ArithmeticBoundary.smt2'
-      - 'src/main/java/**'
-      - '.github/workflows/strict-i32-arithmetic-boundary.yml'
+      - formal/StrictI32ArithmeticBoundary.smt2
+      - .github/workflows/strict-i32-arithmetic-boundary.yml
+  schedule:
+    - cron: 0 10 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -1,7 +1,14 @@
 name: Accelerator typed source safety
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/dop-accelerator-safety.yml
+      - scripts/verify-accelerator-safety.sh
+  schedule:
+    - cron: 0 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -19,7 +19,7 @@ final class AttoRedisStdioOptionGuestTest {
                   if first.is_none() {
                     stdio.println("unexpected");
                     return;
-                  } fi
+                  }
                   stdio.println(first.unwrap());
                   val Option<string> eof = stdio.stdin.read_line();
                   stdio.println(eof.is_none());

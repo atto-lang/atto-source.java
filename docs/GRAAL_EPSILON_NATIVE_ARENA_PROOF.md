@@ -50,6 +50,7 @@ Checkout the exact Git commit to test, then:
 ```sh
 export JAVA_HOME=/path/to/graalvm-25
 export ATTO_EXPECTED_SOURCE_HEAD_SHA="$(git rev-parse HEAD)"
+mvn -B -ntp clean test-compile
 bash scripts/verify-graal-epsilon-native-arena.sh
 ```
 

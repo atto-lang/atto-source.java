@@ -1,10 +1,24 @@
 name: Actor step demo native Graal guest
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   push:
     branches:
       - feat/actor-step-source-guest-baseline-20261028
+    paths:
+      - .github/workflows/actor-demo-native-guest.yml
+      - src/test/java/dev/oreslang/SourceActorDemoWorkflowExecutionTest.java
+      - src/test/java/dev/oreslang/SourceActorStepWorkflowExecutionTest.java
+      - src/test/resources/parity/actor-coordinator-fork-join.ores
   pull_request:
+    paths:
+      - .github/workflows/actor-demo-native-guest.yml
+      - src/test/java/dev/oreslang/SourceActorDemoWorkflowExecutionTest.java
+      - src/test/java/dev/oreslang/SourceActorStepWorkflowExecutionTest.java
+      - src/test/resources/parity/actor-coordinator-fork-join.ores
+  schedule:
+    - cron: 10 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -32,7 +46,9 @@ jobs:
           git diff --cached --exit-code
           test "$(git ls-files 'src/test/resources/parity/step-demo-v1/*.ores' | wc -l)" -eq 13
           # Four actor-step fixtures + thirteen canonical demo fixtures.
-          test "$(git ls-files 'src/test/resources/parity/actor-*.ores' | wc -l)" -eq 4
+          for name in step-sequential step-parallel step-rejection coordinator-fork-join; do
+            git ls-files --error-unmatch "src/test/resources/parity/actor-$name.ores"
+          done
           test "$(git hash-object src/test/resources/parity/actor-coordinator-fork-join.ores)" = "6f089f24ca103f5cb4b074d4bc5540cd86ea5983"
           echo "NATIVE_GUEST_SOURCE_HEAD=$EXPECTED_SHA"
       - name: Set up GraalVM

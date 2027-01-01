@@ -2098,6 +2098,9 @@ public final class OresScheduler implements AutoCloseable {
                 releaseDeadlineSlotIfRetired();
                 quiescenceState.set(cleanupIncomplete.get() ? 3 : 2);
                 quarantineIfStopped();
+                // A cancelled Future may have been published before this last dispatch
+                // let go. An actor that is ending then still waits for this task.
+                notifyActorStopQuiescent();
             }
         }
 

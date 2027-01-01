@@ -1,7 +1,14 @@
 name: Actor bound slot settlement host runtime
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/actor-bound-slot-settlement.yml
+      - src/test/java/dev/oreslang/runtime/ActorBoundSlotSettlementTest.java
+  schedule:
+    - cron: 0 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

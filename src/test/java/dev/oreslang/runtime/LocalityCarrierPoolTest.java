@@ -322,6 +322,80 @@ final class LocalityCarrierPoolTest {
         assertThrows(RejectedExecutionException.class, () -> pool.execute(ran::incrementAndGet));
     }
 
+    private static Runnable holder(CountDownLatch started, CountDownLatch release, CountDownLatch done) {
+        return () -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                done.countDown();
+            }
+        };
+    }
+
+    /** Two submissions in a row must not both wake the same sleeping carrier. */
+    @Test
+    void everyBlockingTaskGetsItsOwnSleepingCarrier() throws Exception {
+        LocalityCarrierPool pool = pool(3, 64, TimeUnit.MILLISECONDS.toNanos(1));
+        try {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            for (int round = 0; System.nanoTime() < end; round++) {
+                CountDownLatch started = new CountDownLatch(3);
+                CountDownLatch release = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(3);
+                for (int i = 0; i < 3; i++) pool.execute(holder(started, release, done));
+                boolean all = started.await(5, TimeUnit.SECONDS);
+                release.countDown();
+                assertTrue(all, "round " + round + ": a task stayed queued beside a sleeping carrier");
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            close(pool);
+        }
+    }
+
+    /**
+     * A carrier that sleeps until a young local task may be stolen can be woken
+     * for other work. Another sleeping carrier must then watch that task.
+     */
+    @Test
+    void aYoungLocalTaskKeepsAWatcherWhenItsWatcherGetsOtherWork() throws Exception {
+        LocalityCarrierPool pool = pool(3, 64, TimeUnit.MILLISECONDS.toNanos(50));
+        try {
+            // The start of the wake scan moves by one per submission, so the
+            // number of small tasks decides which carrier each wake reaches.
+            for (int shift = 0; shift < 6; shift++) {
+                CountDownLatch release = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(2);
+                CountDownLatch homeBusy = new CountDownLatch(1);
+                CountDownLatch otherBusy = new CountDownLatch(1);
+                CountDownLatch ran = new CountDownLatch(1);
+                AtomicInteger home = new AtomicInteger(-1);
+                Runnable first = holder(homeBusy, release, done);
+                pool.execute(() -> {
+                    home.set(pool.currentSlot());
+                    first.run();
+                });
+                assertTrue(homeBusy.await(5, TimeUnit.SECONDS));
+                for (int i = 0; i < shift; i++) {
+                    runNear(pool, LocalityCarrierPool.NO_PREFERENCE, new AtomicInteger());
+                    Thread.sleep(5);
+                }
+                pool.executeNear(ran::countDown, home.get());
+                Thread.sleep(10);
+                pool.execute(holder(otherBusy, release, done));
+                boolean both = otherBusy.await(5, TimeUnit.SECONDS) && ran.await(5, TimeUnit.SECONDS);
+                release.countDown();
+                assertTrue(both, "shift " + shift + ": the local task waited for its busy home");
+                assertTrue(done.await(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            close(pool);
+        }
+    }
+
     @Test
     void invalidConfigurationIsRejected() {
         assertThrows(IllegalArgumentException.class, () -> new LocalityCarrierPool(0, 1, DAEMONS));

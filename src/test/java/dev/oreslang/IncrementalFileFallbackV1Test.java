@@ -235,6 +235,29 @@ final class IncrementalFileFallbackV1Test {
     }
 
     @Test
+    void aChangedDefaultRebuildsTheImporters() {
+        IncrementalCompiler compiler = new IncrementalCompiler();
+        Map<String, String> files = new LinkedHashMap<>();
+        files.put("lib.atto", "pub fnc step(int by? = 1): int { return by; }\n");
+        files.put("caller.atto", """
+                import fnc {step} from './lib.atto';
+                pub fnc main(): int { return step(); }
+                """);
+        files.put("other.atto", TWO);
+        var first = compiler.compile(files);
+        assertTrue(first.units().get("caller.atto").program().toString().contains("LiteralExpr[value=1]"));
+
+        Map<String, String> changed = new LinkedHashMap<>(files);
+        changed.put("lib.atto", "pub fnc step(int by? = 2): int { return by; }\n");
+        var result = compiler.compile(changed);
+        assertTrue(result.rebuilt("caller.atto"), "the caller holds the old default");
+        String caller = result.units().get("caller.atto").program().toString();
+        assertTrue(caller.contains("LiteralExpr[value=2]"), caller);
+        assertFalse(caller.contains("LiteralExpr[value=1]"), caller);
+        assertTrue(result.reused("other.atto"));
+    }
+
+    @Test
     void publicDeclarationReorderIsNotAnApiChange() {
         IncrementalCompiler compiler = new IncrementalCompiler();
         Map<String, String> files = new LinkedHashMap<>();

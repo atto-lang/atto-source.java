@@ -4,6 +4,7 @@ import dev.oreslang.runtime.deploy.AttoCohortRoutingV1;
 import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
 import dev.oreslang.runtime.deploy.AttoDeployTargetV1;
+import dev.oreslang.runtime.deploy.AttoDeployTestKey;
 import dev.oreslang.runtime.deploy.AttoRestartDeployTargetV1;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
@@ -110,9 +112,12 @@ final class AttoDeployRestartV1Test {
             try { while (!stop) endpoint.poll(20); } catch (Throwable broken) { failure = broken; }
         });
 
-        Program(Versions target, String type, String build, int confirm) throws IOException {
+        Program(Versions target, String type, String build, int confirm) throws IOException { this(target, type, build, confirm, null); }
+
+        Program(Versions target, String type, String build, int confirm, Path trust) throws IOException {
             this.target = target;
             try {
+                if (trust != null) endpoint.trust(trust);
                 endpoint.keepPromoted(store, build, confirm, reports::add);
                 assertTrue(endpoint.add("shop", type, target));
             } catch (IOException | RuntimeException failed) {
@@ -220,6 +225,84 @@ final class AttoDeployRestartV1Test {
             until(() -> images().equals(Set.of(sha("v3"))));
         }
         assertEquals(List.of(), List.copyOf(reports));
+    }
+
+    @Test void onlySignedVersionsAreTaken() throws Exception {
+        AttoDeployTestKey ours = new AttoDeployTestKey("shop"), next = new AttoDeployTestKey("shop"), theirs = new AttoDeployTestKey("shop");
+        Path one = AttoDeployTestKey.trust(root.resolve("1"), "# who may deploy", "", ours.line("ours")),
+                both = AttoDeployTestKey.trust(root.resolve("2"), ours.line("ours"), next.line("next")),
+                others = AttoDeployTestKey.trust(root.resolve("3"), next.line("next"));
+        String v2 = sha("v2"), v3 = sha("v3"), path = image("v2").toString(), good = ours.sign(v2);
+        try (Program first = signed(one)) {
+            assertEquals("1", first.operator.field("trusted_keys"));
+            String[] id = first.operator.ask("issue", "shop").lines().filter(line -> line.startsWith("operation\t")).findFirst().orElseThrow()
+                    .substring("operation\t".length()).split(":");
+            java.util.function.Function<List<String>, String> stage = options -> {
+                List<String> fields = new ArrayList<>(List.of("stage", "shop", id[0], id[1], "1", v2, path));
+                fields.addAll(options);
+                return first.operator.ask(fields.toArray(String[]::new));
+            };
+            for (List<String> options : List.of(List.<String>of(), List.of("signature:" + theirs.sign(v2)), List.of("signature:" + ours.sign(v2, "Shop")),
+                    List.of("signature:" + ours.sign(v3)), List.of("signature:" + good.substring(2)), List.of("signature:" + good.toUpperCase()),
+                    List.of("signature:" + "0".repeat(128)))) {
+                String reply = stage.apply(options);
+                assertTrue(reply.startsWith("atto-deploy-control/1\t" + AttoDeployRouteV1.INVALID_ARTIFACT + "\t") && reply.contains("\nran\t0\n")
+                        && reply.contains("\nerror\t" + (options.isEmpty() ? "only signed images are taken here" : "no trusted key signed this image for this cohort") + "\n"), reply);
+            }
+            for (List<String> options : List.of(List.of("signature:"), List.of("signature:" + good, "signature:" + good), List.of(good), List.of("")))
+                assertTrue(stage.apply(options).startsWith("atto-deploy-control/1\t" + AttoDeployRouteV1.INVALID_ARGUMENT + "\t"), () -> "" + options);
+            assertEquals("0", first.operator.field("images"), "nothing was loaded");
+            // None of that used the operation up. A request that is sent again needs its signature again.
+            String reply = stage.apply(List.of("signature:" + good));
+            assertTrue(reply.startsWith("atto-deploy-control/1\t0\t") && reply.contains("\nreplayed\t0\n"), reply);
+            assertTrue(stage.apply(List.of()).startsWith("atto-deploy-control/1\t" + AttoDeployRouteV1.INVALID_ARTIFACT + "\t"));
+            reply = stage.apply(List.of("signature:" + good));
+            assertTrue(reply.startsWith("atto-deploy-control/1\t0\t") && reply.contains("\nreplayed\t1\n"), reply);
+            // Only stage needs a key.
+            first.operator.raw("traffic", List.of("10000"));
+            first.operator.raw("promote", List.of());
+            assertEquals(v2, first.after());
+            assertEquals(record("v2", 0).replace("end\n", "signature\t" + good + "\nend\n"), record());
+            if (!Objects.requireNonNullElse(System.getenv("ATTO_DEPLOY"), "").isEmpty()) {
+                first.stage(2, "v3"); // refused before it is sent
+                first.operator.operate(0, "stage", "--image", image("v3").toString(), "--sha256", v3, "--sign-with", ours.pem(root.resolve("key.pem")).toString());
+                first.operator.operate(0, "abort");
+            }
+        }
+        // A start without keys keeps the signature, and the next one with keys still takes it.
+        for (Path trust : java.util.Arrays.asList(one, both, null, one)) {
+            try (Program later = signed(trust)) {
+                assertEquals("v2", later.target.stable);
+                assertEquals(v2, later.after());
+            }
+            Files.writeString(store.resolve("shop.record"), record().replaceFirst("starts\t\\d+", "starts\t0"));
+        }
+        assertEquals(List.of(), List.copyOf(reports));
+        String kept = record();
+        String[] untrusted = {kept, record("v2", 0), kept.replace(good, theirs.sign(v2)), record("v3", 0).replace("end\n", "signature\t" + good + "\nend\n")};
+        for (int at = 0; at < untrusted.length; at++) {
+            Files.writeString(store.resolve("shop.record"), untrusted[at]);
+            try (Program later = signed(at == 0 ? others : one)) {
+                assertNull(later.target.stable, "record " + at);
+                assertEquals("host", later.after());
+                assertEquals("", later.operator.field("unconfirmed_starts"));
+            }
+            assertEquals(untrusted[at], record(), "it is not damaged");
+            assertEquals(List.of("actor shop starts on the program's own version: no trusted key signed the stored one"), List.copyOf(reports));
+            reports.clear();
+        }
+    }
+
+    private Program signed(Path trust) throws IOException { return new Program(new Restartable(), "Shop", "one", NEVER, trust); }
+
+    @Test void withoutTrustedKeysASignatureIsRefused() throws Exception {
+        try (Program program = program()) {
+            assertEquals("0", program.operator.field("trusted_keys"));
+            String reply = program.operator.raw("stage", List.of(sha("v2"), image("v2").toString(), "signature:" + new AttoDeployTestKey("shop").sign(sha("v2"))));
+            assertTrue(reply.startsWith("atto-deploy-control/1\t" + AttoDeployRouteV1.INVALID_ARGUMENT + "\t")
+                    && reply.contains("\nerror\tno keys are trusted here, so the signature cannot be checked\n"), reply);
+            assertThrows(IllegalStateException.class, () -> program.endpoint.trust(AttoDeployTestKey.trust(root.resolve("late"), new AttoDeployTestKey("shop").line("late"))));
+        }
     }
 
     @Test void aVersionThatNeverStartsWellIsGivenUp() throws Exception {
@@ -361,7 +444,7 @@ final class AttoDeployRestartV1Test {
             image("v2");
             String[][] bad = {{root.resolve("none").toString(), sha("v2")}, {root.toString(), sha("v2")}, {root.resolve("v2").toString(), sha("v3")}};
             for (String[] file : bad)
-                assertTrue(first.operator.operate(1, "stage", "--image", file[0], "--sha256", file[1]).contains("INVALID_ARTIFACT"));
+                assertTrue(first.operator.raw("stage", List.of(file[1], file[0])).contains("INVALID_ARTIFACT")); // the command does not send these
             first.stage(1, "unloadable");
             until(() -> images().isEmpty());
         }

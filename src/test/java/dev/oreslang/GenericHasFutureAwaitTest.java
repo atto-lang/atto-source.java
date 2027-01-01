@@ -337,13 +337,13 @@ final class GenericHasFutureAwaitTest {
                         define trait HasFuture<T> as
                             get_future(): Future<T>;
                         end
-                        fnc integerValue(): Future<int> { return task { return 4; }; }
-                        fnc stringValue(): Future<string> { return task { return "wrong"; }; }
+                        fnc integer_value(): Future<int> { return task { return 4; }; }
+                        fnc string_value(): Future<string> { return task { return "wrong"; }; }
                         define class Parent implements HasFuture<int> as
-                            pub get_future(): Future<int> { return integerValue(); }
+                            pub get_future(): Future<int> { return integer_value(); }
                         end
                         define class Child extends Parent as
-                            pub get_future(): Future<string> { return stringValue(); }
+                            pub get_future(): Future<string> { return string_value(); }
                         end
                         susp fnc use(Child child): int { return await child; }
                         """));

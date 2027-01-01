@@ -100,7 +100,7 @@ final class StaticBorrowEscapeBoundaryTest {
                 fnc pass(Option<int> value): Option<int> {
                   return value;
                 }
-                fnc suspendOwned(Option<int> value): void {
+                fnc suspend_owned(Option<int> value): void {
                   rt cooperate;
                   return;
                 }

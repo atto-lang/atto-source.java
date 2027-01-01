@@ -87,10 +87,10 @@ final class InferredRecordRuntimeTest {
     @Test
     void missingRuntimeKeyAndOutOfRangeTupleIndexFailRatherThanReifyUnknown() {
         String missingKey = """
-                fnc dynamicMissingKey(): string { return "missing"; }
+                fnc dynamic_missing_key(): string { return "missing"; }
                 pub fnc main(): void {
                     const r = record{x: 3.0};
-                    const string key = dynamicMissingKey();
+                    const string key = dynamic_missing_key();
                     stdio.println(r[key]);
                     return;
                 }
@@ -105,10 +105,10 @@ final class InferredRecordRuntimeTest {
         });
 
         String badTupleIndex = """
-                fnc dynamicOutsideIndex(): int { return 3; }
+                fnc dynamic_outside_index(): int { return 3; }
                 pub fnc main(): void {
                     const T t = tuple(3.0, 4.0);
-                    const int index = dynamicOutsideIndex();
+                    const int index = dynamic_outside_index();
                     stdio.println(t[index]);
                     return;
                 }

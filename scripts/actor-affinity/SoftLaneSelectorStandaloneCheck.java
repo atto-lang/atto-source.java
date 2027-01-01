@@ -2,7 +2,7 @@ package dev.oreslang.runtime;
 
 import java.util.concurrent.atomic.AtomicIntegerArray;
 
-/** Actual production selector exercised with plain JDK 21, no JNI/Maven. */
+/** Actual production selector without JUnit or JNI, from the classes Maven compiled. */
 public final class SoftLaneSelectorStandaloneCheck {
     private SoftLaneSelectorStandaloneCheck() { }
 

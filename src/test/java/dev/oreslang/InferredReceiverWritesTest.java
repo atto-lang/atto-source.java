@@ -125,6 +125,44 @@ final class InferredReceiverWritesTest {
         }
     }
 
+    private static final String OUTSIDE = """
+            define class Counter as
+              pub let int n = 2;
+              bump(): void { self.n = self.n + 40; return; }
+            end
+            """;
+    private static final String COUNTED =
+            "\npub fnc main(): int { val c = new Counter(); val got = c.go(); return got + 0; }\n";
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(mut self: Counter)", "(mut Counter self)", "(Counter)"})
+    void aMethodOutsideItsClassCanWrite(String receiver) throws Exception {
+        for (String write : new String[] {"self.n = self.n + 40;", "self.bump();"}) {
+            String method = "pub mtd " + receiver + " go(): int { " + write + " return self.n; }\n";
+            assertEquals(42, run(OUTSIDE + method + COUNTED));
+            assertEquals(42, run(method + OUTSIDE + COUNTED));
+            rejects(OUTSIDE + method + "pub fnc main(): int { const c = new Counter(); return c.go() + 0; }");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(self: Counter)", "(Counter self)"})
+    void aMethodOutsideItsClassKeepsItsPromiseNotToWrite(String receiver) throws Exception {
+        String method = "pub mtd " + receiver + " go(): int { BODY return self.n + 40; }\n";
+        assertEquals(42, run(OUTSIDE + method.replace("BODY", "") + COUNTED));
+        for (String write : new String[] {"self.n = 3;", "self.bump();"}) {
+            rejects(OUTSIDE + method.replace("BODY", write) + COUNTED);
+            rejects(method.replace("BODY", write) + OUTSIDE + COUNTED);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"(mut Counter)", "(mut Counter other)", "(Counter other)", "(mut other: Counter)"})
+    void aReceiverOutsideItsClassIsNamedSelf(String receiver) {
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                OUTSIDE + "pub mtd " + receiver + " go(): int { return 42; }\n" + COUNTED));
+    }
+
     private static final String COUNTER = """
             define pub class Counter as
               pub let int n = 0;

@@ -3,18 +3,16 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-base=src/main/java/dev/oreslang
-testbase=src/test/java/dev/oreslang/parser
-sed "s|^|$base/|" ci/list-aot/sources.txt >"$dir/sources"
 export GRAALVM_HOME="${GRAALVM_HOME:-${JAVA_HOME:?set JAVA_HOME to GraalVM}}"
-javac -d "$dir/compiler" "$base/launcher/ListBuildCommand.java" \
-    src/test/java/dev/oreslang/launcher/ListBuildCommandTest.java \
-     @"$dir/sources" "$testbase"/{ListAotTest,ListComprehensionParserV1Test}.java
-java -cp "$dir/compiler" dev.oreslang.parser.ListComprehensionParserV1Test
-java -cp "$dir/compiler" dev.oreslang.parser.ListAotTest ci/list-aot/cases "$dir"
+# The parser and type checker reach most of the compiler, so Maven builds all of it.
+mvn -B -ntp -q test-compile
+mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$dir/classpath"
+classes="target/classes:target/test-classes:$(cat "$dir/classpath")"
+java -cp "$classes" dev.oreslang.parser.ListComprehensionParserV1Test
+java -cp "$classes" dev.oreslang.parser.ListAotTest ci/list-aot/cases "$dir"
 expect_rejection() {
     local source=$1 target=$2 diagnostic=$3
-    if java -cp "$dir/compiler" dev.oreslang.launcher.ListBuildCommandTest \
+    if java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \
         build --list-native "$source" "$target" 2>"$dir/error"; then
         echo "Unexpected build success" >&2
         exit 1
@@ -41,7 +39,7 @@ for case_id in LC01 LC02 LC03 LC04 LC05 LC06 LC07 flags filter empty_flags pairs
     if [[ $case_id == reversed ]]; then expected=1; fi
     guest="$dir/$case_id"
     clang -O2 -x ir "$guest/guest.ll" -o "$guest/llvm"
-    java -cp "$dir/compiler" dev.oreslang.launcher.ListBuildCommandTest \
+    java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \
         build --list-native "ci/list-aot/cases/$case_id.atto" "$guest/native"
     mkdir "$guest/run"
     mv "$guest/llvm" "$guest/native" "$guest/run/"

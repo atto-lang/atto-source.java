@@ -332,7 +332,7 @@ final class StdioLogAndSpreadTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define class Bad<T> as
-                          pub static fnc leakInside(): void {
+                          pub static fnc leak_inside(): void {
                             stdio.stdout.log(...arr[process.dynamic as T]);
                             return;
                           }

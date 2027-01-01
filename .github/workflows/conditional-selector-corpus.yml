@@ -1,11 +1,18 @@
 name: Shared conditional selector JVM guest parity
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'contracts/conditional-return-v1/**'
-      - '.github/workflows/conditional-selector-corpus.yml'
+      - contracts/conditional-return-v1/**
+      - .github/workflows/conditional-selector-corpus.yml
+      - src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java
+      - src/test/java/dev/oreslang/ConditionalReturnScalarTest.java
+      - src/test/java/dev/oreslang/ConditionalReturnSharedCorpusTest.java
+      - src/test/java/dev/oreslang/StaticSelectReturnModeAdmissionTest.java
+  schedule:
+    - cron: 45 6 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

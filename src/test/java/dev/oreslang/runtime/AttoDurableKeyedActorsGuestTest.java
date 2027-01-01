@@ -105,6 +105,8 @@ final class AttoDurableKeyedActorsGuestTest {
         Faults(DurableActorStore real) { this.real = real; }
         @Override public List<SavedStates> savedStates(String t, String w, String r) { return real.savedStates(t, w, r); }
         @Override public List<WaitingMessages> waitingMessages(String t, String w, String r) { return real.waitingMessages(t, w, r); }
+        @Override public void describeState(String generation, String descriptor) { real.describeState(generation, descriptor); }
+        @Override public String stateDescription(String generation) { return real.stateDescription(generation); }
         @Override public boolean exists(Address a) { return real.exists(a); }
         @Override public boolean bootstrap(Address a, Snapshot s) { return real.bootstrap(a, s); }
         @Override public Activation activate(Address a) { return real.activate(a); }
@@ -225,6 +227,10 @@ final class AttoDurableKeyedActorsGuestTest {
         var refused = assertThrows(IllegalArgumentException.class,
                 () -> new Host(AttoActorMigrationBlockTest.LOGS_TO + "\npub routine main(): void { return; }\n", 8));
         assertEquals("actor Counter cannot be saved: field 'log' holds an ActorRef", refused.getMessage());
+        // It starts as Link.Nobody, which could be stored, but that is not what it will hold.
+        var inEnum = assertThrows(IllegalArgumentException.class,
+                () -> new Host(AttoActorMigrationBlockTest.LINKS_TO + "\npub routine main(): void { return; }\n", 8));
+        assertEquals("actor Counter cannot be saved: field 'link' holds an ActorRef", inEnum.getMessage());
     }
 
     @Test void messagesSentTogetherToANewKeyKeepTheirOrder() throws Exception {
@@ -481,12 +487,87 @@ final class AttoDurableKeyedActorsGuestTest {
             }
             """;
 
-    @Test void anEnumInTheStateIsSavedButNotYetConverted() throws Exception {
+    /** LEVEL with a case more, in an enum with a name of its own. */
+    private static final String MOOD = LEVEL
+            .replace("define actor", "define enum Mood { Calm, Loud { by: int }, Silent }\ndefine actor")
+            .replace("let Level level = Level.Low;", """
+                    let Mood mood = Mood.Calm;
+                      upgrade from (Level level) as |old, s| -> {
+                        s.mood = match old.level over on Level.Low -> Mood.Calm, on Level.High { by } -> Mood.Loud { by: by + 100 } end;
+                      }
+                      downgrade to (Level level) as |s, old| -> {
+                        old.level = match s.mood over on Mood.Calm -> Level.Low, on Mood.Loud { by } -> Level.High { by: by - 100 }, on Mood.Silent -> Level.Low end;
+                      }
+                    """)
+            .replace("s.level", "s.mood")
+            .replace("on Level.Low -> 0, on Level.High { by } -> by end", "on Mood.Calm -> 0, on Mood.Loud { by } -> by, on Mood.Silent -> 0 end")
+            .replace("val next = Level.High", "val next = Mood.Loud");
+
+    @Test void anEnumInTheStateIsConverted() throws Exception {
+        try (Host h = new Host(LEVEL, 8)) {
+            for (String key : List.of("x", "y")) {
+                h.tell(key, "m1", 5L);
+                h.awaitOut(key, "m1/0=5");
+            }
+        }
+        open.clear();
+        // The same enum beside a new field.
+        String more = LEVEL.replace("= Level.Low;", "= Level.Low; let int extra = 1;");
+        var states = check(more, null);
+        assertTrue(states.ok(), states.toString());
+        assertTrue(states.states().getFirst().descriptor().contains("|0:level:Level#"), states.toString());
+        try (Host h = new Host(more, 8)) {
+            h.tell("x", "m2", 6L);
+            h.awaitOut("x", "m2/0=11");
+        }
+        open.clear();
+        // Another enum, converted by a block, and back by the newer version's block.
+        try (Host h = new Host(MOOD, 8)) {
+            h.tell("y", "m2", 6L);
+            h.awaitOut("y", "m2/0=111");
+        }
+        open.clear();
+        assertFalse(check(LEVEL, null).ok());
+        assertEquals(1, check(LEVEL, MOOD).states().stream().filter(saved -> saved.problem() != null).count()); // x has `extra`
+        try (Host h = new Host(LEVEL, 8, MOOD)) {
+            h.tell("y", "m3", 1L);
+            h.awaitOut("y", "m3/0=12");
+        }
+        open.clear();
+    }
+
+    @Test void anEnumWhoseCasesChangedIsAnotherType() throws Exception {
         try (Host h = new Host(LEVEL, 8)) {
             h.tell("x", "m1", 5L);
             h.awaitOut("x", "m1/0=5");
         }
         open.clear();
+        for (String changed : List.of(
+                LEVEL.replace("{ Low, High { by: int } }", "{ Low, High { by: int }, Top }").replace("-> by end", "-> by, on Level.Top -> 0 end"),
+                LEVEL.replace("{ Low, High { by: int } }", "{ High { by: int }, Low }"))) {
+            String problem = check(changed, null).states().getFirst().problem();
+            assertTrue(problem != null && problem.contains("field level retyped Level#"), problem);
+            try (Host h = new Host(changed, 8)) {
+                h.tell("x", "m2", 1L);
+                assertTrue(h.awaitStopped("x").reason().contains("field level retyped Level#"), h.status("x").toString());
+            }
+            open.clear();
+        }
+        try (Host h = new Host(LEVEL, 8)) {
+            h.resume("x", Resume.RETRY);
+            h.awaitOut("x", "m2/0=6");
+        }
+        open.clear();
+    }
+
+    /** Actors saved before the table kept descriptions, and a damaged description. */
+    @Test void anEnumWithoutItsDescriptionIsNotConverted() throws Exception {
+        try (Host h = new Host(LEVEL, 8)) {
+            h.tell("x", "m1", 5L);
+            h.awaitOut("x", "m1/0=5");
+        }
+        open.clear();
+        sql("DELETE FROM durable_state_schemas");
         var same = check(LEVEL, null);
         assertTrue(same.ok(), same.toString());
         try (Host h = new Host(LEVEL, 8)) {
@@ -494,6 +575,7 @@ final class AttoDurableKeyedActorsGuestTest {
             h.awaitOut("x", "m2/0=11");
         }
         open.clear();
+        sql("DELETE FROM durable_state_schemas");
         String more = LEVEL.replace("= Level.Low;", "= Level.Low; let int extra = 1;");
         var states = check(more, null).states();
         assertEquals(1, states.size());
@@ -509,6 +591,129 @@ final class AttoDurableKeyedActorsGuestTest {
             h.awaitOut("x", "m3/0=12", "m4/0=14");
         }
         open.clear();
+        assertTrue(check(more, null).ok()); // the version that saved it has run again
+        sql("UPDATE durable_state_schemas SET descriptor=replace(descriptor, 'Low', 'low') || 'x'");
+        assertTrue(check(more, null).states().getFirst().problem().contains("description of the saved state is damaged"));
+        assertTrue(check(LEVEL, null).ok(), "it needs no description");
+    }
+
+    /** The stored bytes do not show that the cases moved, so nothing may be read as another case. */
+    @Test void anEnumWithMovedCasesAndNoDescriptionKeepsItsState() throws Exception {
+        try (Host h = new Host(LEVEL, 8)) {
+            h.tell("x", "m1", 5L);
+            h.awaitOut("x", "m1/0=5");
+        }
+        open.clear();
+        sql("DELETE FROM durable_state_schemas");
+        String before = storedState();
+        String moved = LEVEL.replace("{ Low, High { by: int } }", "{ High { by: int }, Low }");
+        assertTrue(check(moved, null).states().getFirst().problem().contains("field level is an enum"));
+        try (Host h = new Host(moved, 8)) {
+            h.tell("x", "m2", 1L);
+            assertTrue(h.awaitStopped("x").reason().contains("field level is an enum"), h.status("x").toString());
+        }
+        open.clear();
+        assertEquals(before, storedState());
+        try (Host h = new Host(LEVEL, 8)) {
+            h.resume("x", Resume.RETRY);
+            h.awaitOut("x", "m2/0=6");
+        }
+        open.clear();
+    }
+
+    private String storedState() throws Exception {
+        try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("actors.db"));
+                var row = db.createStatement().executeQuery(
+                        "SELECT code_generation || '/' || state_version || '/' || hex(state) FROM durable_actors")) {
+            assertTrue(row.next());
+            return row.getString(1);
+        }
+    }
+
+    /** Chapter 22 of the spec: the declaration says that the runtime stores the actor. */
+    static final String DURABLE = COUNTER.replace("define actor", "define durable actor");
+
+    @Test void aDurableActorIsSaved() throws Exception {
+        run(DURABLE, null, "k", 1, 3, 1, 2);
+        run(DURABLE, null, "k", 3, 6, 3);
+        // The word adds no state, so an actor may gain or lose it between versions.
+        run(COUNTER, null, "k", 4, 10, 4);
+        run(DURABLE.replace("durable actor", "serial durable actor"), null, "k", 5, 15, 5);
+        run(DURABLE.replace("durable actor", "durable serial actor"), null, "k", 6, 21, 6);
+    }
+
+    /** Its messages are stored all the same. .NET stores the same bytes for it. */
+    @Test void aDurableActorMayHaveNoFields() throws Exception {
+        String echo = """
+                define durable actor Counter as
+                  state { }
+
+                  receive(ActorMail<int> mail): void { self.send(mail.value); return; }
+                end
+                pub routine main(): void { return; }
+                """;
+        try (Host h = new Host(echo, 8)) {
+            h.tell("x", "m1", 5L);
+            h.awaitOut("x", "m1/0=5");
+        }
+        open.clear();
+        assertTrue(storedState().endsWith("/1/4154544F4153303100000000"), storedState());
+        try (Host h = new Host(echo, 8)) {
+            h.tell("x", "m1", 5L);
+            h.tell("x", "m2", 6L);
+            h.awaitOut("x", "m2/0=6");
+        }
+        open.clear();
+    }
+
+    @Test void aDurableActorDoesNotRunInMemoryOnly() throws Exception {
+        List<Context> contexts = new ArrayList<>();
+        try {
+            Node durable = link(contexts, "a", DURABLE), plain = link(contexts, "b", COUNTER);
+            for (ActorRuntime.ActorKind kind : List.of(ActorRuntime.ActorKind.SHARED, ActorRuntime.ActorKind.PRIVATE)) {
+                var refused = assertThrows(IllegalArgumentException.class, () -> durable.actors().spawnCodeActor(
+                        kind, IsolatePolicy.developer(), durable.executor(), "Counter"));
+                assertTrue(refused.getMessage().startsWith("E_PERSISTENCE_IO: actor Counter is durable"), refused.getMessage());
+            }
+            var live = plain.actors().spawnCodeActor(
+                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), plain.executor(), "Counter");
+            var refused = assertThrows(Exception.class, () -> live.upgrade(ActorUpgrade.source_checkpoint(durable.executor()))
+                    .get(60, TimeUnit.SECONDS));
+            assertTrue(refused.toString().contains("E_PERSISTENCE_IO: the new version of Counter is durable"), refused.toString());
+        } finally {
+            contexts.forEach(Context::close);
+        }
+        String spawns = DURABLE.replace("  return;\n}\n", "  val c = spawn Counter();\n  return;\n}\n");
+        assertNotEquals(DURABLE, spawns);
+        refused(spawns, "E_PERSISTENCE_IO: spawn has no storage for the durable actor 'Counter'");
+    }
+
+    @Test void whatADurableActorMayNotDeclare() {
+        String state = "state { let int count = 0; }";
+        refused(DURABLE.replace("durable actor", "persistent durable actor"), "E_ACTOR_PERSISTENCE_MODIFIER");
+        refused(DURABLE.replace("durable actor", "durable persistent actor"), "E_ACTOR_PERSISTENCE_MODIFIER");
+        refused(DURABLE.replace("durable actor", "durable durable actor"), "E_ACTOR_PERSISTENCE_MODIFIER");
+        refused(DURABLE.replace("durable actor", "persistent actor"), "persistent actors");
+        refused("define durable class Cart as\nend\n", "E_ACTOR_PERSISTENCE_MODIFIER");
+        refused(DURABLE.replace("durable actor", "durable http actor"), "a durable actor cannot have a transport");
+        refused(DURABLE.replace(state, ""), "a durable actor needs a state block");
+        refused(DURABLE.replace(state, state + "\n" + state), "duplicate sealed actor state container");
+        refused(DURABLE.replace(state, "state { let int count = 0; let Option<Counter> other = None; }"), "E_NON_PERSISTABLE_STATE");
+        for (String hook : List.of("load_state", "save_state"))
+            refused(DURABLE.replace(state, state + "\n  susp fnc " + hook + "(int snapshot): int { return snapshot; }"),
+                    "E_DURABLE_HOOK_OVERRIDE");
+    }
+
+    private static void refused(String source, String reason) {
+        var problem = assertThrows(IllegalArgumentException.class, () -> dev.oreslang.types.TypeChecker.check(
+                dev.oreslang.parser.Parser.parse(source)));
+        assertTrue(problem.getMessage().contains(reason), problem.getMessage());
+    }
+
+    private void sql(String statement) throws Exception {
+        try (var db = java.sql.DriverManager.getConnection("jdbc:sqlite:" + folder.resolve("actors.db"))) {
+            assertTrue(db.createStatement().executeUpdate(statement) > 0);
+        }
     }
 
     @Test void newFieldsStartFromTheirLiteralsWithoutABlock() throws Exception {

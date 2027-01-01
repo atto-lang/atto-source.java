@@ -15,10 +15,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
-/** {@code TenantVmCApi.h}, version 10. */
+/** {@code TenantVmCApi.h}, version 12. */
 final class TenantVmCore {
-    private static final int REQUIRED_API_VERSION = 11;
-    private static final long LIMITS_BYTES = 64, USAGE_BYTES = 80, UPGRADE_BYTES = 32; // OresVmCLimits, OresVmCUsage, AttoVmCUpgrade
+    private static final int REQUIRED_API_VERSION = 12;
+    private static final long OPTIONS_BYTES = 96, USAGE_BYTES = 80, UPGRADE_BYTES = 32; // AttoVmCOpenOptions, OresVmCUsage, AttoVmCUpgrade
     private static TenantVmCore current;
 
     private final Path path;
@@ -56,8 +56,8 @@ final class TenantVmCore {
         coreScheduling = link("atto_vm_c_core_scheduling", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         predictorFlush = link("atto_vm_c_predictor_flush", FunctionDescriptor.of(JAVA_INT, ADDRESS));
         guestLoad = bind("guest_load", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS));
-        openGuest = bind("open_guest_limited", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
-        defaultLimits = bind("default_limits", FunctionDescriptor.ofVoid(ADDRESS));
+        openGuest = link("atto_vm_c_open_guest_with", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        defaultLimits = link("atto_vm_c_default_open_options", FunctionDescriptor.ofVoid(ADDRESS));
         usage = bind("usage", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         spawn = bind("spawn", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS));
         call = bind("call", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS));
@@ -94,7 +94,7 @@ final class TenantVmCore {
         deployNew = link("atto_vm_c_deploy_new", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
         deployFree = link("atto_vm_c_deploy_free", FunctionDescriptor.ofVoid(ADDRESS));
         deployOffer = link("atto_vm_c_deploy_offer", FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
-        deployOpen = link("atto_vm_c_deploy_open", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+        deployOpen = link("atto_vm_c_deploy_open_with", FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         deployPoll = link("atto_vm_c_deploy_poll", FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
         deployStarted = link("atto_vm_c_deploy_started", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     }
@@ -211,21 +211,21 @@ final class TenantVmCore {
 
     TenantLimits defaultLimits() {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment l = arena.allocate(LIMITS_BYTES, 8);
+            MemorySegment l = arena.allocate(OPTIONS_BYTES, 8);
             defaultLimits.invokeExact(l);
             return new TenantLimits(l.get(JAVA_LONG, 0), l.get(JAVA_LONG, 8), l.get(JAVA_LONG, 16), l.get(JAVA_INT, 24), l.get(JAVA_INT, 28),
                     l.get(JAVA_INT, 32), l.get(JAVA_INT, 36), l.get(JAVA_INT, 40), l.get(JAVA_INT, 44), l.get(JAVA_INT, 48),
-                    l.get(JAVA_INT, 52), l.get(JAVA_INT, 56), l.get(JAVA_INT, 60));
+                    l.get(JAVA_INT, 52), l.get(JAVA_INT, 56), l.get(JAVA_INT, 60), l.get(JAVA_INT, 64));
         } catch (Throwable thrown) {
             throw unexpected(thrown);
         }
     }
 
     private static MemorySegment copy(TenantLimits l, Arena arena) {
-        MemorySegment to = arena.allocate(LIMITS_BYTES, 8);
+        MemorySegment to = arena.allocate(OPTIONS_BYTES, 8);
         long[] longs = {l.heapBytes(), l.maxQueuedBytes(), l.cpuBudgetMs()};
         int[] ints = {l.maxActors(), l.mailboxCapacity(), l.maxInflight(), l.maxParallelTurns(), l.maxPayloadBytes(), l.maxReplyBytes(),
-                l.turnDeadlineMs(), l.restartBudget(), l.restartWindowMs(), l.restartBackoffMs()};
+                l.turnDeadlineMs(), l.restartBudget(), l.restartWindowMs(), l.restartBackoffMs(), l.actorStackBytes()};
         MemorySegment.copy(longs, 0, to, JAVA_LONG, 0, longs.length);
         MemorySegment.copy(ints, 0, to, JAVA_INT, 24, ints.length);
         return to;

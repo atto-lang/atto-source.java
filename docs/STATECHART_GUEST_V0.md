@@ -31,7 +31,7 @@ pub routine main(): void {
   val Symbol idle = step(rt borrow chart, busy, #reset);
   if !(idle eq #idle) {
     throw! Error("statechart regression");
-  } fi
+  }
   return;
 }
 ```

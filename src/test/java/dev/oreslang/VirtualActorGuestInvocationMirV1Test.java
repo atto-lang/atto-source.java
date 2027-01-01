@@ -127,7 +127,7 @@ final class VirtualActorGuestInvocationMirV1Test {
         String source = cart();
         rejected(source.replace("pub async fnc main()", "pub fnc main()"));
         rejected(source.replace("return 0;", "return 1;"));
-        rejected(source.replace("await cart.add(2);", "if true { await cart.add(2); } fi"));
+        rejected(source.replace("await cart.add(2);", "if true { await cart.add(2); }"));
         rejected(source + "\npub fnc other(): int { return 1; }\n");
         // A second state field is refused earlier, by the protected-state stage.
         var spare = assertThrows(IllegalArgumentException.class, () -> lower(

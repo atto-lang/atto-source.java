@@ -1,13 +1,16 @@
 name: Canonical code-image lease JVM guest (exact head)
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'tests/fixtures/code-lease-v1.atto'
-      - 'src/test/java/dev/oreslang/AttoCodeImageLeaseGuestTest.java'
-      - 'src/main/**'
-      - 'pom.xml'
-      - '.github/workflows/atto-code-lease-guest.yml'
+      - tests/fixtures/code-lease-v1.atto
+      - src/test/java/dev/oreslang/AttoCodeImageLeaseGuestTest.java
+      - pom.xml
+      - .github/workflows/atto-code-lease-guest.yml
+  schedule:
+    - cron: 40 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

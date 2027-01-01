@@ -1,14 +1,17 @@
 name: Inline task guests shared with .NET
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/**'
-      - 'src/test/java/dev/oreslang/InlineTaskTerminalReturnTest.java'
-      - 'pom.xml'
-      - 'tests/fixtures/inline-task-net-parity/**'
-      - 'tools/run-inline-task-net-parity.py'
-      - '.github/workflows/inline-task-net-parity.yml'
+      - src/test/java/dev/oreslang/InlineTaskTerminalReturnTest.java
+      - pom.xml
+      - tests/fixtures/inline-task-net-parity/**
+      - tools/run-inline-task-net-parity.py
+      - .github/workflows/inline-task-net-parity.yml
+  schedule:
+    - cron: 45 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

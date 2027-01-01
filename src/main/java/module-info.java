@@ -9,7 +9,9 @@ module dev.oreslang {
     requires java.logging;
     requires jdk.management;
     requires org.graalvm.polyglot;
+    requires org.graalvm.jniutils;
     requires org.graalvm.nativeimage;
+    requires org.graalvm.word;
     requires org.graalvm.truffle;
     requires org.tomlj;
     requires org.xerial.sqlitejdbc;

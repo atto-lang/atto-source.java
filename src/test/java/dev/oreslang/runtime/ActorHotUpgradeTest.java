@@ -304,8 +304,9 @@ final class ActorHotUpgradeTest {
                     .admits_queued(message -> !message.startsWith("legacy:"))
                     .on_rejected(mail -> rejected.add(mail.value())));
             assertThrows(ActorRuntime.ActorMessageClosedException.class, () -> ref.send("legacy:3"));
-            queued.countDown();
+            // Complete the message first: once its turn ends, the actor takes the next one from its queue.
             held.get().completeFromRuntime("done");
+            queued.countDown();
             ActorUpgrade.Result result = upgrade.get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, result.outcome());
             assertEquals(0, result.rejectedMail());
@@ -676,7 +677,8 @@ final class ActorHotUpgradeTest {
         AtomicReference<Runnable> asTurnEnds = new AtomicReference<>();
         ActorRuntime.TurnExecutor turns = turn -> {
             turn.run();
-            Runnable hook = asTurnEnds.getAndSet(null);
+            // The actor is ready before its start turn has ended, so that turn can still come by here.
+            Runnable hook = seen.isEmpty() ? null : asTurnEnds.getAndSet(null);
             if (hook != null) hook.run();
         };
         try (ActorRuntime runtime = new ActorRuntime(

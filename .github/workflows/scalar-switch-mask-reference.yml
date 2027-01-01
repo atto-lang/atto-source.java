@@ -1,13 +1,18 @@
 name: Java scalar mask and real guest switch qualification
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'pom.xml'
-      - 'verification/ScalarSwitchMaskWitness.java'
-      - 'verification/ScalarSwitchAllocationWitness.java'
-      - 'verification/scalar-switch-mask-absolute-residue.smt2'
-      - '.github/workflows/scalar-switch-mask-reference.yml'
+      - pom.xml
+      - verification/ScalarSwitchMaskWitness.java
+      - verification/ScalarSwitchAllocationWitness.java
+      - verification/scalar-switch-mask-absolute-residue.smt2
+      - .github/workflows/scalar-switch-mask-reference.yml
+      - src/test/java/dev/oreslang/ScalarColonSwitchTest.java
+  schedule:
+    - cron: 20 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -22,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
@@ -31,7 +36,7 @@ jobs:
           distribution: graalvm
       - name: Exact source and standalone primitive helper
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"

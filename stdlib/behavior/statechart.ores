@@ -19,7 +19,7 @@ fnc index_of(borrow Array<Symbol> states, Symbol target): int {
   for (let i = 0; i < states.size; i = i + 1) {
     if states.get(i) eq target {
       return i;
-    } fi
+    }
   }
   return -1;
 }
@@ -30,19 +30,19 @@ pub fnc validate(borrow Chart chart): void {
 
   if count < 1 | count > 256 {
     throw! new Error("Statechart: invalid state count");
-  } fi
+  }
   if chart.parent_index.size != count {
     throw! new Error("Statechart: parent/state cardinality mismatch");
-  } fi
+  }
   if edges > 1024 | chart.event_keys.size != edges | chart.targets.size != edges {
     throw! new Error("Statechart: invalid transition tables");
-  } fi
+  }
 
   for (let i = 0; i < count; i = i + 1) {
     for (let j = 0; j < i; j = j + 1) {
       if chart.states.get(i) eq chart.states.get(j) {
         throw! new Error("Statechart: duplicate state Symbol");
-      } fi
+      }
     }
 
     // Every ancestor chain terminates at -1 in at most count hops.
@@ -51,12 +51,12 @@ pub fnc validate(borrow Chart chart): void {
     while cursor != -1 {
       if cursor < 0 | cursor >= count {
         throw! new Error("Statechart: unknown parent index");
-      } fi
+      }
       cursor = chart.parent_index.get(cursor);
       hops = hops + 1;
       if hops > count {
         throw! new Error("Statechart: cyclic parent hierarchy");
-      } fi
+      }
     }
   }
 
@@ -64,13 +64,13 @@ pub fnc validate(borrow Chart chart): void {
     if index_of(rt borrow chart.states, chart.sources.get(i)) == -1 |
        index_of(rt borrow chart.states, chart.targets.get(i)) == -1 {
       throw! new Error("Statechart: unknown source or target");
-    } fi
+    }
     for (let j = 0; j < i; j = j + 1) {
       if chart.sources.get(i) eq chart.sources.get(j) {
         if chart.event_keys.get(i) eq chart.event_keys.get(j) {
           throw! new Error("Statechart: duplicate state/event transition");
-        } fi
-      } fi
+        }
+      }
     }
   }
   return;
@@ -97,11 +97,11 @@ pub fnc step(borrow Chart chart, Symbol active, Symbol event): Symbol {
     if chart.states.get(i) eq active {
       cursor = i;
       break;
-    } fi
+    }
   }
   if cursor == -1 {
     throw! new Error("Statechart: active state is undeclared");
-  } fi
+  }
 
   while cursor != -1 {
     val Symbol candidate = chart.states.get(cursor);
@@ -109,8 +109,8 @@ pub fnc step(borrow Chart chart, Symbol active, Symbol event): Symbol {
       if chart.sources.get(i) eq candidate {
         if chart.event_keys.get(i) eq event {
           return chart.targets.get(i);
-        } fi
-      } fi
+        }
+      }
     }
     cursor = chart.parent_index.get(cursor);
   }

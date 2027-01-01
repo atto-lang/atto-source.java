@@ -40,13 +40,14 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class AttoDeployStoreV1 implements AutoCloseable {
     /**
-     * @param build  the build of the program that the image was promoted on
-     * @param starts starts with this image since the last good one, unsigned
+     * @param build     the build of the program that the image was promoted on
+     * @param starts    starts with this image since the last good one, unsigned
+     * @param signature empty if nobody had to sign the image
      */
-    record Promoted(String build, String type, String sha256, long starts) {
+    record Promoted(String build, String type, String sha256, long starts, String signature) {
         String text() {
             return "atto-deploy-record/1\nbase\t" + build + "\ntype\t" + type + "\nimage\t" + sha256
-                    + "\nstarts\t" + Long.toUnsignedString(starts) + "\nend\n";
+                    + "\nstarts\t" + Long.toUnsignedString(starts) + (signature.isEmpty() ? "" : "\nsignature\t" + signature) + "\nend\n";
         }
     }
 
@@ -124,10 +125,10 @@ final class AttoDeployStoreV1 implements AutoCloseable {
             throw damaged;
         }
         String[] words = text.split("[\n\t]", -1);
-        if (words.length == 11 && text.length() <= MAXIMUM_RECORD && digest(words[6]) && words[8].matches("[0-9]{1,20}")) {
+        if ((words.length == 11 || words.length == 13) && text.length() <= MAXIMUM_RECORD && digest(words[6]) && words[8].matches("[0-9]{1,20}")) {
             try {
                 // Only the exact bytes that write() produces are accepted.
-                Promoted record = new Promoted(words[2], words[4], words[6], Long.parseUnsignedLong(words[8]));
+                Promoted record = new Promoted(words[2], words[4], words[6], Long.parseUnsignedLong(words[8]), words.length == 13 ? words[10] : "");
                 if (record.text().equals(text)) return record;
             } catch (NumberFormatException tooLarge) {
                 // Damaged.

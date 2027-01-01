@@ -135,6 +135,8 @@ public final class OresContext implements AutoCloseable {
     // Exactly one immutable code image per linked source unit for all actor kinds.
     // Per-actor mutable heaps/closures are never published into this store.
     private final SharedCodeImageStore sharedCodeImages = new SharedCodeImageStore();
+    private final Map<String, EvaluatedUnit> evaluatedUnits =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> linkedImportResolutions = new HashMap<>();
 
     public Object asGuestHostValue(Object value) {
@@ -191,10 +193,10 @@ public final class OresContext implements AutoCloseable {
         this.env = env;
         this.guestArguments = GuestProcessArguments.forNewContext();
         this.input = new BufferedReader(new InputStreamReader(env.in(), StandardCharsets.UTF_8));
-        this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
+        this.output = new PrintWriter(new OutputStreamWriter(IsolateHostStream.of(env.out()), StandardCharsets.UTF_8), true);
         this.asyncStdio = AsyncStdioLogs.standardOutput(this.output);
         this.asyncStderr = new AsyncStdioLogs(new PrintWriter(
-                new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true));
+                new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true));
         this.bufferedOutputs = new BufferedStdioOutputs(asyncStdio, asyncStderr, null);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
         if (isolatePolicy.adversarial()
@@ -497,6 +499,27 @@ public final class OresContext implements AutoCloseable {
     public SharedCodeImageStore.CodeImage registerSharedCodeImage(
             String codeUnitId, Ast.Program immutableProgram) {
         return sharedCodeImages.publish(codeUnitId, immutableProgram);
+    }
+
+    /**
+     * The program that runs when {@code source} is evaluated. A unit can be
+     * evaluated again with the same text, and then its first program runs.
+     * The engine's own cache does that too, but only until the host's source
+     * object is garbage collected.
+     */
+    @com.oracle.truffle.api.CompilerDirectives.TruffleBoundary
+    public com.oracle.truffle.api.RootCallTarget firstProgram(String codeUnitId,
+            com.oracle.truffle.api.source.Source source, com.oracle.truffle.api.RootCallTarget program) {
+        if (!source.isCached()) return program;
+        EvaluatedUnit first = evaluatedUnits.putIfAbsent(codeUnitId, new EvaluatedUnit(source, program));
+        // Not Source.equals: an equal source gets a new identity once the first is collected.
+        return first != null && first.program != program && first.text().equals(source.getCharacters().toString())
+                ? first.program : program;
+    }
+
+    private record EvaluatedUnit(com.oracle.truffle.api.source.Source source,
+            com.oracle.truffle.api.RootCallTarget program) {
+        String text() { return source.getCharacters().toString(); }
     }
 
     public SharedCodeImageStore.CodeImage sharedCodeImage(String codeUnitId) {
@@ -942,6 +965,7 @@ public final class OresContext implements AutoCloseable {
             linkedCodeUnits.clear();
             linkedImportResolutions.clear();
             sharedCodeImages.close();
+            evaluatedUnits.clear();
         }
         actorPubSub.close();
         garbageCollector.close();
@@ -952,7 +976,7 @@ public final class OresContext implements AutoCloseable {
         // exporter, no guest hot-path I/O, and never enabled by default.
         if (autoTraceReceipt) {
             java.io.PrintWriter diagnostics = new java.io.PrintWriter(
-                    new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true);
+                    new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true);
             autoTrace.dumpNumericReceipt(diagnostics);
         }
         QUARANTINED_CONTEXTS.remove(this);

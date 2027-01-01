@@ -16,7 +16,7 @@ final class OwnershipAndClosureTest {
     @Test
     void lexicalClosureEscapesAndRetainsMutableCapturedState() throws Exception {
         String output = run("""
-                fnc makeCounter(): (() => int) {
+                fnc make_counter(): (() => int) {
                   let int count = 0;
                   return || -> {
                     count = count + 1;
@@ -25,7 +25,7 @@ final class OwnershipAndClosureTest {
                 }
 
                 pub routine main(): void {
-                  val (() =>int) counter = makeCounter();
+                  val (() =>int) counter = make_counter();
                   stdio.stdout.write(counter());
                   stdio.stdout.write(counter());
                   return;

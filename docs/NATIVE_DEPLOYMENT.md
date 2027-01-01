@@ -21,6 +21,10 @@ rejects `--mode=jit` and `--mode=hybrid`; a hybrid image accepts `--mode=hybrid`
 supports it. JVM execution profiles remain available for policy testing, but do
 not turn the JVM process into a native executable.
 
+The library of a polyglot isolate (`-Pnative-isolate`) also needs
+`-Datto.native.isolate=true` while it is built. Without it, output from threads of
+the isolate does not reach the host. No other image may be built with it.
+
 ## Fail-closed guest-AOT and guest-memory admission
 
 `--build-info` now reports independent Boolean certifications:

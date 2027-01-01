@@ -39,6 +39,8 @@ final class AttoCohortDeployGuestTest {
     private final Host host = new Host();
     /** By SHA-256. Linked before any actor runs: later the context belongs to the actors' threads. */
     private final Map<String, ActorRuntime.ActorCodeExecutor> linked = new HashMap<>();
+    /** Linked once. A second link finds the same program only while the engine still caches its source. */
+    private ActorRuntime.ActorCodeExecutor v1;
     private final Map<Long, Long> totals = new HashMap<>();
     private Path root;
     private AttoActorCohortV1 cohort;
@@ -56,7 +58,8 @@ final class AttoCohortDeployGuestTest {
             Files.writeString(file, version.getValue());
             linked.put(sha(file), host.link(version.getKey() + ".atto", version.getValue()));
         }
-        cohort = host.open(host.link("v1.atto", V1));
+        v1 = host.link("v1.atto", V1);
+        cohort = host.open(v1);
         for (long key = 1; key <= MEMBERS; key++) {
             host.add(cohort, key);
             totals.put(key, 0L);
@@ -130,7 +133,7 @@ final class AttoCohortDeployGuestTest {
     @Test void newActorsStartOnWhatAnEarlierProcessPromoted() throws Exception {
         Path store = Files.createDirectory(root.resolve("store"), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         for (int process = 0; process < 2; process++) {
-            AttoActorCohortV1 kept = host.open(host.link("v1.atto", V1));
+            AttoActorCohortV1 kept = host.open(v1);
             Path socket = root.resolve("kept");
             try (var second = AttoDeployEndpointV1.open(socket)) {
                 second.keepPromoted(store, "one", 60_000, line -> fail(line));

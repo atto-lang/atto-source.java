@@ -225,6 +225,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     private final List<ActorRuntime.ActorCodeExecutor> versions = new CopyOnWriteArrayList<>();
     /** By node: what its version calls its state schema. Any version with the same one can read the state. */
     private final Map<String, String> schemas = new ConcurrentHashMap<>();
+    /** The versions whose state schema storage has a description of. */
+    private final Set<ActorRuntime.ActorCodeExecutor> described = ConcurrentHashMap.newKeySet();
     private final Map<String, Counts> counts = new ConcurrentHashMap<>();
     private final Object membership = new Object();
     /** Nodes being removed. They get no more shards. */
@@ -287,7 +289,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         synchronized (membership) {
             if (nodes.containsKey(node.name())) throw new IllegalArgumentException("duplicate node " + node.name());
             ActorRuntime.SourceUpgradeIdentity code = node.executor().upgradeIdentity(actorType);
-            requireSavable(actorType, code);
+            requireSavable(actorType, node.executor());
             for (AttoKeyedActorShardsV1.Node other : nodes.values()) {
                 ActorRuntime.SourceUpgradeIdentity present = other.executor().upgradeIdentity(actorType);
                 requireSwitch(present, other.name(), code, node.name());
@@ -323,7 +325,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         synchronized (membership) {
             if (used || closed) return false;
             ActorRuntime.SourceUpgradeIdentity code = start.getFirst().executor().upgradeIdentity(actorType);
-            requireSavable(actorType, code);
+            requireSavable(actorType, start.getFirst().executor());
             // The host goes on sending what it was built to send.
             if (!code.messageAbiSha256().equals(nodes.values().iterator().next().executor().upgradeIdentity(actorType).messageAbiSha256()))
                 throw new IllegalArgumentException("the version receives other messages");
@@ -389,7 +391,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
                     if (!saved.codeGeneration().equals(schema(code))) continue;
                     for (ActorRuntime.ActorCodeExecutor other : rest) {
                         try {
-                            conversion(actorType, saved.codeGeneration(), saved.sample(), other, others);
+                            conversion(store, actorType, saved.codeGeneration(), saved.sample(), other, others);
                         } catch (RuntimeException needed) {
                             return new Removed(Status.BUSY, saved.actors() + " saved actors still need its downgrade block", saved.actors());
                         }
@@ -401,6 +403,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
                 if (same != null) versions.add(same);
                 versions.remove(node.executor());
             }
+            described.retainAll(versions);
             nodes.remove(node.name());
             schemas.remove(node.name());
             counts.remove(node.name());
@@ -472,9 +475,9 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
             try {
                 ActorRuntime.SourceUpgradeIdentity code = version.upgradeIdentity(actorType);
                 descriptor = saved.codeGeneration().equals(schema(code)) ? code.stateDescriptor()
-                        : version.checkpointStateDescriptor(actorType, saved.sample());
-                requireSavable(actorType, code);
-                conversion(actorType, saved.codeGeneration(), saved.sample(), version, versions);
+                        : descriptor(store, actorType, saved.codeGeneration(), saved.sample(), version);
+                requireSavable(actorType, version);
+                conversion(store, actorType, saved.codeGeneration(), saved.sample(), version, versions);
             } catch (RuntimeException failure) {
                 problem = failure.getMessage();
             }
@@ -502,17 +505,40 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     }
 
     /** Saved state outlives the actors it names, so refuse before the first message is accepted. */
-    private static void requireSavable(String actorType, ActorRuntime.SourceUpgradeIdentity code) {
-        if (code.stateDescriptor() == null) return;
-        for (var field : AttoActorStateMigratorV1.Descriptor.parse(code.stateDescriptor()).fields())
-            if (field.type().startsWith("ActorRef<")) throw new IllegalArgumentException(
-                    "actor " + actorType + " cannot be saved: field '" + field.name() + "' holds an ActorRef");
+    private static void requireSavable(String actorType, ActorRuntime.ActorCodeExecutor version) {
+        if (version.upgradeIdentity(actorType).stateDescriptor() == null) return;
+        for (String field : version.stateFieldsWithReferences(actorType))
+            throw new IllegalArgumentException("actor " + actorType + " cannot be saved: field '" + field + "' holds an ActorRef");
     }
 
     private static String schema(ActorRuntime.SourceUpgradeIdentity code) { return "state:" + code.stateSchemaSha256(); }
 
+    /**
+     * The fields of saved state. Its bytes name them, but not what an enum's
+     * cases were. That is in the description that this table stores.
+     */
+    private static String descriptor(DurableActorStore store, String actorType, String savedSchema, byte[] state,
+                                     ActorRuntime.ActorCodeExecutor version) {
+        String kept = store.stateDescription(savedSchema);
+        if (kept == null) return version.checkpointStateDescriptor(actorType, state);
+        if (!savedSchema.equals("state:" + SourceActorCheckpointCodecV1.digest(kept)))
+            throw new IllegalStateException("the stored description of the saved state is damaged");
+        return kept;
+    }
+
+    /** Before the first state of a schema is saved, so that no state lacks its description. */
+    private void describe() {
+        for (ActorRuntime.ActorCodeExecutor version : versions) {
+            if (described.contains(version)) continue;
+            ActorRuntime.SourceUpgradeIdentity code = version.upgradeIdentity(actorType);
+            if (code.stateDescriptor() != null) store.describeState(schema(code), code.stateDescriptor());
+            described.add(version);
+            if (!versions.contains(version)) described.remove(version); // its node left meanwhile
+        }
+    }
+
     /** Null if {@code version} can read the state as it is. */
-    private static Conversion conversion(String actorType, String savedSchema, byte[] state,
+    private static Conversion conversion(DurableActorStore store, String actorType, String savedSchema, byte[] state,
                                          ActorRuntime.ActorCodeExecutor version, List<ActorRuntime.ActorCodeExecutor> versions) {
         ActorRuntime.SourceUpgradeIdentity code = version.upgradeIdentity(actorType);
         if (savedSchema.equals(schema(code))) return null;
@@ -520,7 +546,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         for (ActorRuntime.ActorCodeExecutor known : versions)
             if (savedSchema.equals(schema(known.upgradeIdentity(actorType)))) saver = known;
         ActorRuntime.SourceUpgradeIdentity later = saver == null ? null : saver.upgradeIdentity(actorType);
-        String from = version.checkpointStateDescriptor(actorType, state);
+        String from = descriptor(store, actorType, savedSchema, state, version);
         String problem = ActorRuntime.SourceUpgradeIdentity.stateIncompatibility(
                 from, later == null ? Set.of() : later.downgradesTo(), code);
         if (problem != null)
@@ -597,6 +623,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
                 boolean spoke = ref.outputs().tryNext().isPresent();
                 stop(ref);
                 if (spoke) throw new IllegalStateException("a durable actor cannot send from on_start");
+                describe();
                 // If another owner was first, its state stands.
                 store.bootstrap(address(key), new DurableActorStore.Snapshot(0, 0, schema, 0, provisioner.initial));
             } catch (RuntimeException caught) {
@@ -626,6 +653,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         Active a = new Active(key, owner(s));
         a.converting = converting;
         try {
+            describe();
             DurableActorStore.Activation saved = store.activate(address(key));
             a.epoch = saved.epoch();
             a.state = saved.snapshot();
@@ -638,7 +666,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
                 return;
             }
             if (foreign)
-                a.conversion = conversion(actorType, a.state.codeGeneration(), a.state.encodedState(), a.node.executor(), versions);
+                a.conversion = conversion(store, actorType, a.state.codeGeneration(), a.state.encodedState(), a.node.executor(), versions);
             a.running = converting != null;
             a.ref = a.node.actors().spawnKeyedCodeActor(kind, policy, new Turns(a), actorType);
         } catch (RuntimeException failure) {
@@ -1091,6 +1119,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
 
         Provisioner(ActorRuntime.ActorCodeExecutor delegate) { super(delegate); }
 
+        @Override public boolean lacksStorage(String type) { return false; }
+
         @Override ActorRuntime.ActorOwnedGuestState begin(
                 String type, ActorRuntime.ActorContext<Object> context, Start start) throws Exception {
             var state = super.begin(type, context, start);
@@ -1109,6 +1139,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
             super(active.node.executor());
             this.active = active;
         }
+
+        @Override public boolean lacksStorage(String type) { return false; }
 
         @Override ActorRuntime.ActorOwnedGuestState begin(
                 String type, ActorRuntime.ActorContext<Object> context, Start start) throws Exception {

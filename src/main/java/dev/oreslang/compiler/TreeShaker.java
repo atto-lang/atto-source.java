@@ -371,7 +371,8 @@ public final class TreeShaker {
                         substitute(binary.right(), substitutions, shadowed));
             }
             if (expression instanceof Ast.TrapExpr trapped) {
-                return new Ast.TrapExpr(substitute(trapped.expression(), substitutions, shadowed));
+                return new Ast.TrapExpr(substitute(trapped.expression(), substitutions, shadowed),
+                        trapped.option());
             }
             if (expression instanceof Ast.UnaryExpr unary) {
                 return new Ast.UnaryExpr(
@@ -986,7 +987,7 @@ public final class TreeShaker {
             }
             if (expression instanceof Ast.TrapExpr trapped) {
                 // A trap is an effect boundary, never a constant-folding shortcut.
-                return new Ast.TrapExpr(rewriteExpression(trapped.expression(), module, locals));
+                return new Ast.TrapExpr(rewriteExpression(trapped.expression(), module, locals), trapped.option());
             }
             if (expression instanceof Ast.UnaryExpr unary) {
                 Ast.UnaryExpr rewritten = new Ast.UnaryExpr(

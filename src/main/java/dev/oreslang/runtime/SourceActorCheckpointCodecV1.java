@@ -46,6 +46,16 @@ public final class SourceActorCheckpointCodecV1 {
         public Field(String name, EnumShape shape) { this(name, "enum", Objects.requireNonNull(shape, "shape")); }
 
         String kind() { return type.startsWith("ActorRef<") ? "ref" : type; }
+
+        /** Whether any value of this field, also inside an enum, can name an actor. */
+        public boolean mayHoldReference() { return mayHoldReference(new java.util.HashSet<>()); }
+
+        private boolean mayHoldReference(java.util.Set<String> visited) {
+            if (shape == null) return kind().equals("ref");
+            // One visit per enum: layers of enums can name each other exponentially often.
+            return visited.add(shape.name()) && shape.cases().values().stream()
+                    .flatMap(each -> each.fields().stream()).anyMatch(part -> part.mayHoldReference(visited));
+        }
     }
 
     /** An enum as the unit that reads or writes the checkpoint declares it. */

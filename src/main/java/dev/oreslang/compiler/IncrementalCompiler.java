@@ -6,6 +6,7 @@ import dev.oreslang.imports.ImportRules;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
+import dev.oreslang.types.RuntimeParkingLoanGraph;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -419,6 +420,7 @@ public final class IncrementalCompiler {
             Ast.Program checked;
             TypeChecker.BufferedStdioParkingProof stdioProof = null;
             TypeChecker.RequestEffectFacts requestEffects = null;
+            var crossFile = new OwnershipChecker.CrossFileLoans();
             LinkedClasses linked = linkedById.get(id);
             Map<String, Ast.InterfaceDecl> contracts =
                     linkedInterfaces(id, parsed.get(id), parsed, normalizedImportResolutions);
@@ -451,7 +453,7 @@ public final class IncrementalCompiler {
                     OwnershipChecker.checkWithImportedClasses(
                             checked, linked.ownershipClasses(), analysis.shortInferredAliases(),
                             linkedOwnershipModules, linkedFunctions,
-                            contracts, readSlots, writers, ownWriters, exportedModes);
+                            contracts, readSlots, writers, ownWriters, exportedModes, crossFile);
                 }
             } catch (IllegalArgumentException invalid) {
                 Ast.Program sourceProgram = parsed.get(id);
@@ -470,7 +472,9 @@ public final class IncrementalCompiler {
                     normalized.get(id),
                     checked,
                     stdioProof,
-                    requestEffects);
+                    requestEffects,
+                    crossFile.calls(),
+                    crossFile.parking());
             next.put(id, unit);
             rebuilt.add(id);
         }
@@ -1326,6 +1330,8 @@ public final class IncrementalCompiler {
             if (param.receives() != null) abi.append(' ').append(param.receives());
             // Named arguments make source parameter names observable API.
             appendLengthPrefixed(abi, param.name());
+            // A caller that leaves the argument out has this value compiled into it.
+            if (param.defaultValue() != null) appendLengthPrefixed(abi.append(" default "), param.defaultValue().toString());
             abi.append(',');
         }
         abi.append(')');
@@ -1470,11 +1476,13 @@ public final class IncrementalCompiler {
             String sourceText,
             Ast.Program program,
             TypeChecker.BufferedStdioParkingProof bufferedStdioProof,
-            TypeChecker.RequestEffectFacts requestEffects) {
+            TypeChecker.RequestEffectFacts requestEffects,
+            List<OwnershipChecker.ImportedCallUnderLoan> importedCallsUnderLoan,
+            RuntimeParkingLoanGraph waitingCalls) {
         public CompiledUnit(String unitId, String packageId, String namespace, String sourceDigest,
                             String abiDigest, Set<String> dependencies, String sourceText,
                             Ast.Program program, TypeChecker.BufferedStdioParkingProof proof) {
-            this(unitId, packageId, namespace, sourceDigest, abiDigest, dependencies, sourceText, program, proof, null);
+            this(unitId, packageId, namespace, sourceDigest, abiDigest, dependencies, sourceText, program, proof, null, List.of(), null);
         }
         public CompiledUnit(String unitId, String packageId, String namespace, String sourceDigest,
                             String abiDigest, Set<String> dependencies, String sourceText,
@@ -1485,6 +1493,7 @@ public final class IncrementalCompiler {
 
         public CompiledUnit {
             dependencies = Set.copyOf(dependencies);
+            importedCallsUnderLoan = List.copyOf(importedCallsUnderLoan);
             if (requestEffects != null && !requestEffects.belongsTo(program))
                 throw new IllegalArgumentException("request effect proof does not bind this checked unit");
             if (bufferedStdioProof != null && (!bufferedStdioProof.closedExecutable()

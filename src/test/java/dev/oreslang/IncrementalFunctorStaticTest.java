@@ -374,7 +374,7 @@ final class IncrementalFunctorStaticTest {
                 """));
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc expressionBody(): int {
+                fnc expression_body(): int {
                   val Fnc<int> x = () -> 1;
                   return x();
                 }

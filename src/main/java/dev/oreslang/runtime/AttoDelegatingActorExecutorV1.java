@@ -16,6 +16,8 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
 
     @Override public boolean servesUnaryHttp(String type) { return delegate.servesUnaryHttp(type); }
 
+    @Override public boolean lacksStorage(String type) { return delegate.lacksStorage(type); }
+
     @Override public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String type) {
         return delegate.upgradeIdentity(type);
     }
@@ -86,8 +88,14 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
         return delegate.messageFor(type, message);
     }
 
+    @Override public boolean readsRequest(String type, Object packet) { return delegate.readsRequest(type, packet); }
+
     @Override public String checkpointStateDescriptor(String type, byte[] snapshot) {
         return delegate.checkpointStateDescriptor(type, snapshot);
+    }
+
+    @Override public java.util.List<String> stateFieldsWithReferences(String type) {
+        return delegate.stateFieldsWithReferences(type);
     }
 
     @Override public ActorRuntime.ActorOwnedGuestState restoreActorState(

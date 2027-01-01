@@ -1,0 +1,41 @@
+// A plain function parameter is lent for the call, like an object
+// (atto-spec decisions/2027-01-01-stored-function-values.md).
+
+type Change = fnc(int) => int;
+
+define pub class Item as
+    pub let int n;
+    pub constructor(int n) { self.n = n; }
+end
+
+fnc once((fnc(int) => int) f, int n): int { return f(n); }
+fnc twice((fnc(int) => int) f, int n): int { return once(f, once(f, n)); }
+fnc aliased(Change f, int n): int { return f(n); }
+fnc make((fnc(int) => Item) f): Item { return f(1); }
+fnc inc(int n): int { return n + 1; }
+
+fnc in_loop((fnc(int) => int) f, int n): int {
+    let int t = n;
+    for (let int i = 0; i < 3; set i <- i + 1) do set t <- f(t); done
+    return t;
+}
+
+// A lambda that is only lent may read what this function was lent.
+fnc reads_function((fnc(int) => int) f, int n): int { return once(|int m| -> f(m) + 1, n); }
+fnc reads_object(Item i): int { return once(|int m| -> once(|int k| -> i.n + k, m), 1); }
+fnc makes_object(Item i): Item { return make(|int m| -> new Item(i.n + m)); }
+
+pub fnc main(): int {
+    val (fnc(int) => int) f = |int n| -> n + 2;
+    stdio.println(twice(f, 1));
+    // The caller still has it.
+    stdio.println(f(1));
+    stdio.println(aliased(f, 1) + aliased(inc, 1) + once(inc, 1));
+    stdio.println(in_loop(f, 0));
+    stdio.println(reads_function(f, 1));
+    stdio.println(twice(|int n| -> n + 1, 40));
+    val Item i = new Item(41);
+    stdio.println(reads_object(i));
+    stdio.println(makes_object(i).n + i.n);
+    return 0;
+}

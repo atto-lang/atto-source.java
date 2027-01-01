@@ -73,6 +73,9 @@ public final class SqliteDurableActorStore implements DurableActorStore, AutoClo
         execute("""
                 CREATE INDEX IF NOT EXISTS durable_outbox_pending
                 ON durable_outbox(tenant, workflow, run, node, sequence) WHERE receipt_id IS NULL""");
+        execute("""
+                CREATE TABLE IF NOT EXISTS durable_state_schemas (
+                  code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)""");
     }
 
     /** The host chooses the file; a guest must never be able to. */
@@ -150,6 +153,28 @@ public final class SqliteDurableActorStore implements DurableActorStore, AutoClo
                 return null;
             }
         });
+    }
+
+    @Override public synchronized void describeState(String codeGeneration, String descriptor) {
+        transaction(() -> {
+            try (PreparedStatement q = db.prepareStatement(
+                    "INSERT OR IGNORE INTO durable_state_schemas (code_generation,descriptor) VALUES (?,?)")) {
+                q.setString(1, codeGeneration);
+                q.setString(2, descriptor);
+                return q.executeUpdate();
+            }
+        });
+    }
+
+    @Override public synchronized String stateDescription(String codeGeneration) {
+        try (PreparedStatement q = db.prepareStatement("SELECT descriptor FROM durable_state_schemas WHERE code_generation=?")) {
+            q.setString(1, codeGeneration);
+            try (ResultSet r = q.executeQuery()) {
+                return r.next() ? r.getString(1) : null;
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("SQLite durable state description failed", failure);
+        }
     }
 
     private interface Row<T> { T read(ResultSet r) throws SQLException; }

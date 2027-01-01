@@ -90,7 +90,7 @@ final class LanguageHardeningTest {
                   }
                 end
 
-                fnc callDirectly(): int {
+                fnc call_directly(): int {
                   return service.ping(41);
                 }
                 """)));

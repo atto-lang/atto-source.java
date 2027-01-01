@@ -80,6 +80,32 @@ define module num as
     if b > 0 do return a >= Integer.div_trunc(low, b); fi
     return a >= Integer.div_trunc(9223372036854775807, b);
   }
+  // False for a zero divisor, and for the one quotient that does not fit: lowest / -1.
+  pub fnc can_div(int a, int b): bool {
+    return b != 0 && (b != 0 - 1 || a != 0 - 9223372036854775807 - 1);
+  }
+  pub fnc checked_mul(int a, int b): Option<int> {
+    if can_mul(a, b) do return Some(a * b); fi
+    return None;
+  }
+  // The whole quotient, rounded toward zero. `/` on two integers gives a double.
+  pub fnc checked_div_trunc(int a, int b): Option<int> {
+    if !can_div(a, b) do return None; fi
+    return Some(Integer.div_trunc(a, b));
+  }
+  // The remainder that belongs to checked_div_trunc; it has the sign of a.
+  pub fnc checked_rem(int a, int b): Option<int> {
+    if !can_div(a, b) do return None; fi
+    return Some(Integer.rem(a, b));
+  }
+  pub fnc checked_neg(int x): Option<int> {
+    if x == 0 - 9223372036854775807 - 1 do return None; fi
+    return Some(0 - x);
+  }
+  pub fnc checked_abs(int x): Option<int> {
+    if x < 0 do return checked_neg(x); fi
+    return Some(x);
+  }
   pub fnc saturating_mul(int a, int b): int {
     if can_mul(a, b) do return a * b; fi
     if (a > 0) == (b > 0) do return 9223372036854775807; fi

@@ -115,7 +115,7 @@ final class CallableSemanticsTest {
                   }
                 end
 
-                nlex fnc makeOffsetter(): IntFn {
+                nlex fnc make_offsetter(): IntFn {
                   return |value| -> {
                     return math.offset(value);
                   };
@@ -133,7 +133,7 @@ final class CallableSemanticsTest {
                     return math.offset(value) + outer_bias;
                   };
 
-                  val IntFn inherited_nlex = makeOffsetter();
+                  val IntFn inherited_nlex = make_offsetter();
 
                   stdio.stdout.write(math.factorial(5));
                   stdio.stdout.write(":");
@@ -210,12 +210,12 @@ final class CallableSemanticsTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
-                          pub mtd addOne(int value): int { return value + 1; }
+                          pub mtd add_one(int value): int { return value + 1; }
                         end
 
                         fnc bad(): void {
                           val box = new Box();
-                          val Fnc<int, int> callback = box.addOne;
+                          val Fnc<int, int> callback = box.add_one;
                         }
                         """)));
         assertTrue(error.getMessage().contains("direct-call-only"), error::getMessage);
@@ -226,14 +226,14 @@ final class CallableSemanticsTest {
                 }
 
                 define class Box as
-                  pub mtd addOne(int value): int { return value + 1; }
+                  pub mtd add_one(int value): int { return value + 1; }
                   pub static fnc twice(int value): int { return value * 2; }
                 end
 
                 pub routine main(): void {
                   val box = new Box();
                   val Fnc<int, int> wrapped = |int value| -> {
-                    return box.addOne(value);
+                    return box.add_one(value);
                   };
                   val Fnc<int, int> static_callback = Box.twice;
 
@@ -413,7 +413,7 @@ final class CallableSemanticsTest {
                   return callback(value);
                 }
 
-                fnc makeAdder(int base): (() => int) {
+                fnc make_adder(int base): (() => int) {
                   return || -> base + 1;
                 }
 
@@ -421,7 +421,7 @@ final class CallableSemanticsTest {
                   val int direct = apply(|value| -> value * 2, 5);
                   val (() => (() => int)) outer = || -> || -> 9;
                   val inner = outer();
-                  val add = makeAdder(4);
+                  val add = make_adder(4);
 
                   stdio.stdout.write(direct);
                   stdio.stdout.write(":");

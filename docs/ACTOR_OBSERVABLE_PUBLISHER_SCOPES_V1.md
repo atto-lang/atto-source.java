@@ -74,6 +74,6 @@ Focused JUnit candidates:
   retained quota, and publisher departure/stop cleanup.
 - `ActorEventBusTest`: original bounded RELIABLE/LATEST/LOSSY behavior.
 
-Workflow `actor-observable-publisher-scope.yml` verifies exact checked-out
-commit/tree and runs both classes on GraalVM JDK 25. Pending execution does
+`.github/workflows/fast-ci.yml` runs both classes on GraalVM JDK 25 as part of
+the full test suite. Pending execution does
 not count as passing CI; source-org GitHub Actions may fail before any step.

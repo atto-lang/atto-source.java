@@ -15,15 +15,15 @@ object-write-lender-while-borrowed rejects E_BORROW
 object-write-through-borrow rejects E_MUTABILITY
 object-explicit-borrow-same runs 84
 object-borrow-ends-at-next-set runs 42
-object-borrow-outlives-lender rejects E_LIFETIME
+object-borrow-outlives-lender rejects which ends here
 object-take-from-inner-scope runs 42
 object-take-from-borrower rejects E_BORROW
 object-take runs 42
 object-read-after-take rejects E_MOVED
 object-take-then-reinitialize runs 84
-int-self-set rejects E_OWNERSHIP
-string-self-set rejects E_OWNERSHIP
-object-self-take rejects E_OWNERSHIP
+int-self-set rejects E_SELF_MOVE
+string-self-set rejects E_SELF_MOVE
+object-self-take rejects E_SELF_MOVE
 let-string-value-both-readable runs 42
 let-string-value-source-set-later runs 42
 let-object-borrow-both-readable runs 84

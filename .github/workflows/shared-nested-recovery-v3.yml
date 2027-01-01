@@ -1,8 +1,15 @@
 name: Java unchanged strict Atto nested recovery v3
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
-    paths: ['src/main/java/**','src/test/java/dev/oreslang/SharedNestedRecoveryV3Test.java','pom.xml','.github/workflows/shared-nested-recovery-v3.yml']
+    paths:
+      - src/test/java/dev/oreslang/SharedNestedRecoveryV3Test.java
+      - pom.xml
+      - .github/workflows/shared-nested-recovery-v3.yml
+  schedule:
+    - cron: 25 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
@@ -28,10 +35,10 @@ jobs:
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
           git init -q "$RUNNER_TEMP/corpus"
-          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 511c1b7796531c9d66f06fb438c5767f50ba832b
           git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = 511c1b7796531c9d66f06fb438c5767f50ba832b
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 03623a12bfca9130edb8fce2401ec7efefcffb5f
           git -C "$RUNNER_TEMP/corpus" fsck --full
       - name: Execute real strict Atto guest and nonmatching-return control
         env:

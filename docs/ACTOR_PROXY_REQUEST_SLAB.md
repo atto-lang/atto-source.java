@@ -17,7 +17,7 @@ Real guest lowering, cross-backend LLVM storage, pinned byte buffers, receipt ow
 
 ## Tests and evidence
 
-`ActorProxyRequestSlabTest` exercises the existing actor runtime across SoA/AoSoA layouts, slot reuse after two late completions, stale request ID, duplicate receipt, pin cap and backpressure, arena revocation, and private actor arena byte refunds. `.github/workflows/actor-proxy-slab-exact-head.yml` checks out the exact GitHub head and invokes focused JDK25/GraalVM Maven JUnit.
+`ActorProxyRequestSlabTest` exercises the existing actor runtime across SoA/AoSoA layouts, slot reuse after two late completions, stale request ID, duplicate receipt, pin cap and backpressure, arena revocation, and private actor arena byte refunds. `.github/workflows/fast-ci.yml` runs it on JDK25/GraalVM as part of the full test suite.
 
 A **standalone JDK21 smoke** of the exact new slab Java source against an API-equivalent local actor-lease stub passed (including seeded 12,000-step slot exercise across ten capacities and layouts). That smoke validates JDK syntax and deterministic slot state transitions, **not** the real ActorRuntime owner checks, Maven/JUnit, JDK25, Graal AOT, LLVM, guest language, or actual proxying. No cross-organization private-source mirroring is authorized by this document.
 

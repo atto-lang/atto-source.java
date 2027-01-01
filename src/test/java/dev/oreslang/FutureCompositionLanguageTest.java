@@ -59,12 +59,12 @@ final class FutureCompositionLanguageTest {
     @Test
     void voidFutureOnSuccessPassesNullThroughOneCallbackSlot() throws Exception {
         String program = """
-                fnc noValue(): Future<void> { return task {
+                fnc no_value(): Future<void> { return task {
                   return;
                 }; }
 
                 pub suspends fnc main(): void {
-                  val Future<void> observed = noValue().on_success(|void ignored| -> {
+                  val Future<void> observed = no_value().on_success(|void ignored| -> {
                     stdio.stdout.write("seen");
                     return;
                   });
@@ -80,11 +80,11 @@ final class FutureCompositionLanguageTest {
     void mapKeepsNestedFutureUntilAnExplicitSecondAwait() throws Exception {
         String program = """
                 pub fnc initial(): Future<int> { return task { return 20; }; }
-                pub fnc doubleIt(int value): Future<int> { return task { return value * 2; }; }
+                pub fnc double_it(int value): Future<int> { return task { return value * 2; }; }
 
                 pub suspends fnc main(): void {
                     val Future<Future<int>> nested = initial().map(|int value| -> {
-                        return doubleIt(value);
+                        return double_it(value);
                     });
                     val Future<int> inner = await nested;
                     stdio.stdout.write(await inner);

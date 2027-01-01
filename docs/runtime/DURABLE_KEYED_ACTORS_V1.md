@@ -5,8 +5,34 @@ so a key survives the loss of the process that owned it. Use
 `AttoKeyedActorShardsV1` instead when state may be lost with its owner: it is
 faster and moves live actors in memory.
 
-Both are host APIs. Neither is reachable from Atto source, and `define durable
-actor` is not lowered to this table yet.
+Both are host APIs: a program cannot start such an actor itself.
+
+## Declaring it
+
+```atto
+define durable actor Counter as
+  state { let int count = 0; }
+
+  receive(ActorMail<int> mail): void {
+    self.handle_state(critical-write |s| -> { set s.count <- s.count + mail.value; });
+    return;
+  }
+end
+```
+
+`durable` says that the runtime stores the actor, so it never runs in memory only:
+
+- `spawn Counter()` does not compile. The host starts one actor per key, with this table.
+- Any other host API that starts actors refuses it, and a running actor without
+  storage cannot be upgraded to a durable version (`E_PERSISTENCE_IO`).
+- It needs a `state` block, which may be empty. Its fields are `int`, `bool`
+  or `String` (`E_NON_PERSISTABLE_STATE`).
+- It may not declare `load_state` or `save_state` (`E_DURABLE_HOOK_OVERRIDE`), and
+  `persistent`, for actors that do, is not supported yet.
+- `serial durable` is allowed. Transports such as `http` are not.
+
+The table also runs actors without the word, as before. Adding or removing it does
+not change the saved state.
 
 ## What it guarantees
 
@@ -187,6 +213,9 @@ atto-deploy stage  --cohort orders --image order-v2 --sha256 "$DIGEST"
 atto-deploy canary --cohort orders --steps 1,10,50,100 --samples 500 --step-timeout 120
 ```
 
+With `endpoint.trust(file)` it takes only signed versions, see
+[SOURCE_ACTOR_HOT_UPGRADE_V1](../SOURCE_ACTOR_HOT_UPGRADE_V1.md#signed-versions).
+
 - **The host loads the code.** `nodesFor` must check that the file has this
   SHA-256, and return nodes with names that the table does not use. What kind of
   file it is, is up to the host.
@@ -241,6 +270,12 @@ Payloads are dropped once a message is consumed or an output is acknowledged.
 Their IDs stay, because they are what recognizes a repeat, so the file still
 grows slowly with the number of messages.
 
+The table `durable_state_schemas` holds the fields and types of every state schema
+that was saved, with a fingerprint for each enum. A conversion needs it, because the
+saved bytes do not say what an enum's cases were. State with an enum that was saved
+before this table existed can be converted once the version that saved it has run
+again.
+
 `PostgresDurableActorStore` implements the same interface, but this table has not
 been tested with it.
 
@@ -248,10 +283,12 @@ been tested with it.
 
 - Messages and outputs are `int`, `double`, `bool` or `String`.
 - State is what a hot-upgrade checkpoint supports: `int`, `bool` and `String`
-  fields, and enums of them. Saved state with an enum field cannot be converted
-  to another schema yet, because it does not hold the enum's definition: the
-  check reports it, and such a key stops with its state unchanged. Methods may
-  declare `using state.read` or `using state.write`.
+  fields, and enums of them, declared directly in the actor. Methods may declare
+  `using state.read` or `using state.write`. A `state { }` block cannot hold an enum
+  yet.
+- An enum whose cases changed is another type. Keep the old enum, give the new one
+  another name, and convert the field in an `upgrade from` block. The order of the
+  fields in a payload does not matter.
 - Output from `on_start` is refused.
 - Mail an actor sends straight to another actor is neither held back nor saved.
 - A key's actor stays in memory once started.

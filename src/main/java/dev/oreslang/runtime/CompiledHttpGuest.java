@@ -83,7 +83,8 @@ public final class CompiledHttpGuest {
 
     /** Serves atto-deploy between two lines of output. Each worker pool is a cohort with the name of its actor. */
     private static final class Control implements AutoCloseable {
-        private static final String SOCKET = "--actor-control-socket=", SERVICE = "--actor-control-service=", STORE = "--actor-control-store=";
+        private static final String SOCKET = "--actor-control-socket=", SERVICE = "--actor-control-service=", STORE = "--actor-control-store=",
+                TRUST = "--actor-control-trust=";
         private static final Duration DRAIN = Duration.ofSeconds(5), CONFIRM = Duration.ofSeconds(10);
         private static final long PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
@@ -101,20 +102,22 @@ public final class CompiledHttpGuest {
         }
 
         static boolean isOption(String argument) {
-            return argument.startsWith(SOCKET) || argument.startsWith(SERVICE) || argument.startsWith(STORE);
+            return argument.startsWith(SOCKET) || argument.startsWith(SERVICE) || argument.startsWith(STORE) || argument.startsWith(TRUST);
         }
 
         /** Before any actor runs, so that a program that was asked to listen for an operator does, or does not start. */
         static Control open(List<String> options, Class<?> program, NativeHttp http, SharedCodeImageStore images) throws IOException {
             if (options.isEmpty()) return null;
             List<String> stores = options.stream().filter(option -> option.startsWith(STORE)).toList(),
-                    sockets = options.stream().filter(option -> !option.startsWith(STORE)).toList();
-            if (sockets.size() != 1 || stores.size() > 1)
-                throw new IllegalArgumentException("a program has one actor control socket, and at most one store for it");
+                    trusts = options.stream().filter(option -> option.startsWith(TRUST)).toList(),
+                    sockets = options.stream().filter(option -> option.startsWith(SOCKET) || option.startsWith(SERVICE)).toList();
+            if (sockets.size() != 1 || stores.size() > 1 || trusts.size() > 1)
+                throw new IllegalArgumentException("a program has one actor control socket, and at most one store and one file of trusted keys for it");
             String option = sockets.getFirst(), value = option.substring(option.indexOf('=') + 1);
             AttoDeployEndpointV1 endpoint = option.startsWith(SOCKET) ? AttoDeployEndpointV1.open(Path.of(value))
                     : AttoDeployEndpointV1.openService(value);
             try {
+                if (!trusts.isEmpty()) endpoint.trust(Path.of(trusts.getFirst().substring(TRUST.length())));
                 if (!stores.isEmpty()) endpoint.keepPromoted(Path.of(stores.getFirst().substring(STORE.length())), build(program),
                         (int) CONFIRM.toMillis(), line -> System.err.println("actor control: " + line));
             } catch (IOException | RuntimeException failure) {

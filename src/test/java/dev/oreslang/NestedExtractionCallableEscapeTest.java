@@ -43,10 +43,10 @@ final class NestedExtractionCallableEscapeTest {
                 fnc extract(Option<Option<int>> nested): int {
                     return nested.unwrap_all();
                 }
-                fnc flattenOption(Option<Option<int>> nested): Option<int> {
+                fnc flatten_option(Option<Option<int>> nested): Option<int> {
                     return nested.flatten();
                 }
-                fnc flattenFuture(Future<Future<int>> nested): Future<int> {
+                fnc flatten_future(Future<Future<int>> nested): Future<int> {
                     return nested.flatten();
                 }
                 """));

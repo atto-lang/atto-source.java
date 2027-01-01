@@ -42,7 +42,7 @@ final class SealedActorStateGuestTest {
     private static final String COUNTING = """
             self.handle_state(critical-write |s| -> {
               val int before = s.count;
-              if s.open { s.count = before + mail.value; } else { s.count = 0; } fi
+              if s.open { s.count = before + mail.value; } else { s.count = 0; }
               s.open = s.count < 100;
             });
             val seen = self.total();
@@ -121,7 +121,7 @@ final class SealedActorStateGuestTest {
     @Test
     void readGuardsAndConstantsCannotBeWritten() {
         refused("self.handle_state(critical-read |s| -> { s.count = 1; });", "critical-read cannot assign");
-        refused("self.handle_state(critical-read |s| -> { if s.open { s.count = 1; } fi });", "critical-read cannot assign");
+        refused("self.handle_state(critical-read |s| -> { if s.open { s.count = 1; } });", "critical-read cannot assign");
         refused("self.handle_state(critical-write |s| -> { s.step = 1; });", "step");
         refused("self.handle_state(critical-write |s| -> { s.open = 1; });", "");
     }

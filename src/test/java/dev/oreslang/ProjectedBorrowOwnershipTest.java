@@ -28,7 +28,7 @@ final class ProjectedBorrowOwnershipTest {
         String program = TYPES + """
                 fnc inspect(borrow Item item): int { return item.number; }
 
-                fnc valueAt(borrow Holder holder, int i): int {
+                fnc value_at(borrow Holder holder, int i): int {
                   val borrow Item view = rt borrow holder.items[i];
                   return inspect(view);
                 }
@@ -37,7 +37,7 @@ final class ProjectedBorrowOwnershipTest {
                   val List<Item> values = new List<Item>();
                   values.add(new Item(42));
                   val Holder holder = new Holder(values);
-                  stdio.stdout.write(valueAt(rt borrow holder, 0));
+                  stdio.stdout.write(value_at(rt borrow holder, 0));
                   stdio.stdout.write(inspect(rt borrow holder.items[0]));
                   return;
                 }

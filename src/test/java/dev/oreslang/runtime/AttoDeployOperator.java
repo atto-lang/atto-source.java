@@ -56,7 +56,9 @@ record AttoDeployOperator(Path socket, String cohort) {
             Map<String, String> option = IntStream.range(0, options.length / 2).boxed().collect(Collectors.toMap(i -> options[2 * i], i -> options[2 * i + 1]));
             boolean cancels = verb.equals("rollback") && Set.of("running", "rolling-back").contains(field("canary"));
             List<String> rest = switch (verb) {
-                case "stage" -> List.of(option.get("--sha256"), option.get("--image"));
+                case "stage" -> option.containsKey("--signature")
+                        ? List.of(option.get("--sha256"), option.get("--image"), "signature:" + option.get("--signature"))
+                        : List.of(option.get("--sha256"), option.get("--image"));
                 case "traffic" -> List.of(option.get("--percent") + "00");
                 case "rollback" -> List.of("0");
                 case "canary" -> List.of(Arrays.stream(option.get("--steps").split(",")).map(step -> step + "00").collect(Collectors.joining(",")),

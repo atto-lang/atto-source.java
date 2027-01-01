@@ -178,18 +178,19 @@ public final class ExtensionMethods {
      * The program with each key of {@code calls} replaced by its value. Parts
      * without a replaced call are shared, so their identity does not change.
      */
-    public static Ast.Program replaceCalls(Ast.Program program, IdentityHashMap<Ast.CallExpr, Ast.CallExpr> calls) {
+    public static Ast.Program replaceCalls(Ast.Program program, IdentityHashMap<Ast.Expr, Ast.Expr> calls) {
         return calls.isEmpty() ? program : (Ast.Program) replace(program, calls, new IdentityHashMap<>());
     }
 
-    private static Object replace(Object node, IdentityHashMap<Ast.CallExpr, Ast.CallExpr> calls,
+    private static Object replace(Object node, IdentityHashMap<Ast.Expr, Ast.Expr> calls,
                                   IdentityHashMap<Object, Object> done) {
         if (!(node instanceof Record || node instanceof List || node instanceof Map)) return node;
         Object known = done.get(node);
         if (known != null) return known;
         Object result;
         // The replacement still holds the original receiver and arguments.
-        Object source = node instanceof Ast.CallExpr call && calls.containsKey(call) ? calls.get(call) : node;
+        Object source = node;
+        while (source instanceof Ast.Expr call && calls.containsKey(call)) source = calls.get(call);
         if (source instanceof List<?> list) {
             List<Object> items = new ArrayList<>(list.size());
             boolean changed = false;
@@ -215,7 +216,7 @@ public final class ExtensionMethods {
         return result;
     }
 
-    private static Object replaceComponents(Record node, IdentityHashMap<Ast.CallExpr, Ast.CallExpr> calls,
+    private static Object replaceComponents(Record node, IdentityHashMap<Ast.Expr, Ast.Expr> calls,
                                             IdentityHashMap<Object, Object> done) {
         RecordComponent[] components = node.getClass().getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];

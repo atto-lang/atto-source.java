@@ -107,7 +107,7 @@ final class EqualityIdentityOperatorTest {
                   fi
                 }
 
-                fnc matchClassify(Animal animal): int {
+                fnc match_classify(Animal animal): int {
                   match first animal
                     is Dog dog -> { return 1; }
                     else -> { return 0; }

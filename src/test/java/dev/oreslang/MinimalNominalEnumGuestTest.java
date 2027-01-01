@@ -237,11 +237,16 @@ final class MinimalNominalEnumGuestTest {
                 end
                 """;
 
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(program)));
+        String withRef = program.replace("STALE = 1", "STALE = 1\n    SEEN: ActorRef<Bad> = 2");
+        for (String plain : new String[]{program, withRef,
+                program.replace("STALE = 1", "STALE = 1\n    SEEN: double = 2"),
+                program.replace("define actor", "define untrusted actor")})
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(plain)), plain);
         for (String isolated : new String[]{
                 program.replace("STALE = 1", "STALE = 1\n    SEEN: List<int> = 2"),
                 "define class Box as\nend\n" + program.replace("STALE = 1", "STALE = 1\n    SEEN: Box = 2"),
-                program.replace("define actor", "define untrusted actor")}) {
+                // An ActorRef is authority, also inside an enum.
+                withRef.replace("define actor", "define untrusted actor")}) {
             var parsed = Parser.parse(isolated);
             IllegalArgumentException refused = assertThrows(
                     IllegalArgumentException.class, () -> TypeChecker.check(parsed), isolated);

@@ -385,8 +385,8 @@ final class AttoActorMigrationBlockTest {
         refused("define class Box as\nend\ndefine enum Kept as\n  None = 1\n  Some: Box = 2\nend\n"
                 + actor.formatted("actor", "Kept", "Kept.None"), isolated);
         refused("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()"), isolated);
-        refused("define enum Kept { None }\n" + actor.formatted("untrusted actor", "Kept", "Kept.None"), isolated);
-        OresCompiler.parseAndTypeCheck("define enum Kept { None }\n" + actor.formatted("actor", "Kept", "Kept.None") + MAIN);
+        for (String kind : new String[]{"actor", "untrusted actor"})
+            OresCompiler.parseAndTypeCheck("define enum Kept { None }\n" + actor.formatted(kind, "Kept", "Kept.None") + MAIN);
     }
 
     /** Each layer names the one below twice, so expanding them would take 2^60 steps. */
@@ -481,6 +481,83 @@ final class AttoActorMigrationBlockTest {
             assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
             assertEquals(5306, tell(ref, 5));
         }
+    }
+
+    /** The same counter, which keeps the reference in an enum of its file (atto-spec S-73). */
+    static final String LINKS_TO = LOG + """
+            define enum Link { Nobody, Peer { to: ActorRef<Log>, by: int } }
+            define enum Route { None, Via { link: Link } }
+            define serial actor Counter as
+              let Link link = Link.Nobody;
+              let int count = 0;
+
+              on_start(): void {
+                val made = spawn Log();
+                val link = Link.Peer { to: made, by: 1 };
+                self.handle_state(critical-write |s| -> { s.link = link; });
+              }
+
+              async receive(ActorMail<int> mail): void {
+                self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                val link = self.handle_state(critical-read |s| -> s.link);
+                do match link over
+                  on Link.Peer { to, by } -> {
+                    to.send(mail.value * by);
+                    val answer = (await to.outputs.next()).value.unwrap();
+                    self.send(answer.value);
+                  }
+                  on Link.Nobody -> { self.send(-1); }
+                end
+                return;
+              }
+            end
+            """;
+    private static final String ROUTES_TO = LINKS_TO
+            .replace("  let Link link = Link.Nobody;\n", "  let Route route = Route.None;\n")
+            .replace("val link = Link.Peer { to: made, by: 1 };", "val route = Route.Via { link: Link.Peer { to: made, by: 1 } };")
+            .replace("s.link = link;", "s.route = route;")
+            .replace("val link = self.handle_state(critical-read |s| -> s.link);",
+                    "val route = self.handle_state(critical-read |s| -> s.route);\n"
+                            + "    val link = match route over on Route.Via { link } -> link, on Route.None -> Link.Nobody end;")
+            .replace("  on_start(): void", """
+              upgrade from (Link link, int count) as |old, s| -> {
+                s.route = match old.link over
+                  on Link.Peer { to, by } -> Route.Via { link: Link.Peer { to: to, by: 100 } },
+                  on Link.Nobody -> Route.None
+                end;
+              }
+
+              downgrade to (Link link, int count) as |cur, s| -> {
+                s.link = match cur.route over
+                  on Route.Via { link } -> link,
+                  on Route.None -> Link.Nobody
+                end;
+              }
+
+              on_start(): void""".indent(2).stripTrailing());
+
+    @Test
+    void anActorReferenceInAnEnumSurvivesTheUpgradeAndTheWayBack() throws Exception {
+        String more = LINKS_TO.replace("  let int count = 0;\n", "  let int count = 0;\n  let int extra = 5;\n")
+                .replace("mail.value * by)", "mail.value * 1000)");
+        try (var host = new AttoActorCohortGuestTest.Host()) {
+            var v1 = host.link("v1.atto", LINKS_TO + MAIN);
+            var v2 = host.link("v2.atto", ROUTES_TO + MAIN);
+            var v3 = host.link("v3.atto", more + MAIN);
+            var ref = spawn(host, v1);
+            assertEquals(2, tell(ref, 2));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+            assertEquals(302, tell(ref, 3));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v1));
+            assertEquals(702, tell(ref, 4), "the enum came back with the factor that the block set");
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
+            assertEquals(5702, tell(ref, 5));
+        }
+        String audit = "define actor Audit as\n  receive(ActorMail<int> mail): void { self.send(1); return; }\nend\n";
+        List<String> refusals = AttoActorStateManifestV1.refusals(manifest(audit + LINKS_TO),
+                identitiesOf(audit + LINKS_TO.replace("ActorRef<Log>", "ActorRef<Audit>").replace("spawn Log()", "spawn Audit()")));
+        assertTrue(refusals.stream().anyMatch(line -> line.contains("field 'link' changed type")), refusals::toString);
+        refused(ROUTES_TO.replace("Link.Peer { to: to, by: 100 }", "Link.Peer { to: spawn Log(), by: 100 }"), "E_UPGRADE_MIGRATE_IMPURE");
     }
 
     @Test
