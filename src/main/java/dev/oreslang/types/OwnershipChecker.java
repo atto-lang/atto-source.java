@@ -146,14 +146,19 @@ public final class OwnershipChecker {
     // Conservative stand-in only for unproved call targets in the staged typed lane.
     private final Object unresolvedParkingTarget = new Object();
     /**
-     * Stands for every function value of the program: a closure, or a named
-     * function used as a value. A {@code Fnc} type does not say whether the
-     * function suspends, so an indirect call may reach any of them.
+     * Stands for every plain function value of the program: a closure, or a named
+     * function used as a value. Its body may wait without saying so in its type,
+     * so a call through a {@code Fnc} type may reach any of them.
      */
     private final Object functionValueParkingTarget = new Object();
+    /**
+     * Stands for every {@code susp} closure. Its type says that a call waits, so
+     * only a call of a value of unknown type may reach one unseen.
+     */
+    private final Object suspendingValueParkingTarget = new Object();
     /** The body of the innermost {@code task} being checked; null outside tasks. */
     private Object startedTaskBody;
-    /** True in a lambda body, unless a task inside that lambda is being checked. */
+    /** True in the body of a plain lambda, unless a task inside it is being checked. */
     private boolean insideFunctionValue;
     // Check-only provenance from the exact expanded/type-checked AST; null for legacy passes.
     private Set<Ast.CallExpr> typedParkingSites;
@@ -3454,24 +3459,39 @@ public final class OwnershipChecker {
     /** A call of a function value, whose body the checker cannot name. */
     private void recordFunctionValueCall(Scope scope, String label) {
         recordRuntimeParkingCall(functionValueParkingTarget, scope, label);
+        recordRuntimeParkingCall(suspendingValueParkingTarget, scope, label);
         recordUnresolvedRuntimeParkingCall(scope, label);
     }
 
     /**
-     * True for a method of a built-in handle that gets no function to run, such
-     * as {@code future.cancel()}. Every other dynamic call may run one.
+     * True for a method call during which the caller runs no function value: it
+     * gets none, and no class keeps one in a field of that name. {@code items.add(x)}
+     * is one, {@code items.map(f)} and {@code handler.run()} with a field
+     * {@code run} are not.
      */
     private boolean runsNoFunctionValue(Ast.CallExpr call, Scope scope) {
         if (!(call.callee() instanceof Ast.MemberExpr member)) return false;
         Ast.TypeRef receiver = receiverType(member.receiver(), scope);
-        if (receiver == null || !(receiver.name().equals("Future") || receiver.name().equals("Channel"))
-                || findClass(receiver.name()) != null) return false;
-        for (Ast.Expr argument : call.arguments()) {
-            Ast.TypeRef type = syntacticType(argument, scope);
-            if (type == null || !isCopyType(type) || type.name().equals("$infer$")
-                    || type.name().equals("Fnc") || type.name().equals("Function")) return false;
+        // The callback of a future runs in a task of its own, never in the caller.
+        if (receiver != null && receiver.name().equals("Future") && findClass("Future") == null
+                && Set.of("map", "compose", "flat_map", "on_success").contains(member.member())) return true;
+        // An array only stores what it gets, also a function.
+        boolean stores = receiver != null && receiver.name().equals("Array")
+                && findClass("Array") == null && member.member().equals("add");
+        for (Ast.Expr argument : stores ? List.<Ast.Expr>of() : call.arguments()) {
+            boolean written = argument instanceof Ast.ChannelOpExpr channel
+                    && channel.operation() == Ast.ChannelOperation.WRITE;
+            if (!written && mayBeFunction(syntacticType(argument, scope))) return false;
         }
-        return true;
+        return classes.values().stream().flatMap(type -> type.fields().stream())
+                .noneMatch(field -> field.name().equals(member.member()) && mayBeFunction(field.type()));
+    }
+
+    private boolean mayBeFunction(Ast.TypeRef type) {
+        if (type == null || type.name().equals("$infer$")) return true;
+        if (type.isBorrow()) return mayBeFunction(type.arguments().getFirst());
+        return type.name().equals("Fnc") || type.name().equals("Function")
+                || waitingShape(type) != null || hasLocalTypeAliasNamed(type.name());
     }
 
     /** The program uses this function as a value, so an indirect call may run it. */
@@ -9664,11 +9684,10 @@ public final class OwnershipChecker {
             boolean deferredCleanup,
             Ast.TypeRef expectedCallback,
             boolean immediatePipelineStage) {
-        // A `susp` lambda is lowered to one that returns a task for its caller to await.
-        if (lambda.suspends()) runtimeParking.markParking(functionValueParkingTarget);
+        if (lambda.suspends()) runtimeParking.markParking(suspendingValueParkingTarget);
         boolean savedInsideFunctionValue = insideFunctionValue;
         lambdaBodyDepth++;
-        insideFunctionValue = true;
+        insideFunctionValue = !lambda.suspends();
         boolean enclosing = inSuspendingLambda;
         inSuspendingLambda |= lambda.suspends() && !(lambda.expressionBody() instanceof Ast.TaskExpr);
         try {

@@ -63,6 +63,9 @@ final class ClosureSuspensionLoanTest {
             new Shape("closure that calls a closure", "", "val f = || -> int { BODY }; val g = || -> int { return f(); };",
                     "g()"),
             new Shape("called where it is written", "", "", "(|| -> int { BODY })()"),
+            new Shape("field", "define class Holder as pub val Fnc<int> run; "
+                    + "constructor(rebind Fnc<int> f) { self.run = take! f; } end\n",
+                    "val h = new Holder(|| -> int { BODY });", "h.run()"),
             new Shape("pipeline stage", "", "", "1 |> (|int n| -> int { BODY })"));
 
     static Stream<Shape> shapes() { return SHAPES.stream(); }
@@ -209,5 +212,63 @@ final class ClosureSuspensionLoanTest {
         accepts(lent.replace("ACTION", "f.cancel();"));
         rejects(lent.replace("ACTION", "val r = await f;"));
         rejects(lent.replace("ACTION", "val int r = await start(2);"));
+    }
+
+    /** A method that gets no function runs none, whatever closures the program has. */
+    @Test
+    void aBuiltInMethodMayRunUnderALoan() {
+        accepts("""
+                define class Keeper as
+                  let mut Array<Future<int>> waits;
+                  constructor() { self.waits = new Array<Future<int>>(); }
+                  pub fnc keep(mut self)(rebind Future<int> wait): void { self.waits.add(take! wait); return; }
+                end
+                fnc pause(): int { rt cooperate; return 1; }
+                pub susp fnc main(): int {
+                  val f = || -> int { return pause(); };
+                  val g = susp || : int -> { await sleep(1); return 1; };
+                  let mut Keeper k = new Keeper();
+                  k.keep(task { await sleep(1); return 1; });
+                  return f();
+                }
+                """);
+    }
+
+    /** A plain function type cannot hold a {@code susp} closure, so its call does not reach one. */
+    @Test
+    void aPlainFunctionFieldMayRunUnderALoanDespiteASuspClosure() {
+        String program = """
+                define class Source as
+                  let (fnc() => int) source;
+                  constructor(rebind (fnc() => int) source) { self.source = take! source; }
+                  pub fnc open(): int { return self.source(); }
+                end
+                pub susp fnc main(): int {
+                  val later = susp || : int -> { await sleep(1); return 1; };
+                  val s = new Source(|| : int -> { BODY });
+                  return s.open();
+                }
+                """;
+        accepts(program.replace("BODY", NO_SUSPENSION));
+        rejects(program.replace("BODY", "rt cooperate; return 1;"));
+    }
+
+    /** The callback of a future runs in a task of its own, not in the caller. */
+    @Test
+    void aFutureCallbackDoesNotSuspendItsCaller() {
+        String program = """
+                define class Box as pub int v; constructor(int b) { self.v = b; } end
+                fnc pause(): int { rt cooperate; return 1; }
+                fnc start(): Future<int> { return task { await sleep(1); return 1; }; }
+                pub susp fnc main(): int {
+                  val f = || -> int { return pause(); };
+                  val started = start();
+                  val c = new Box(1); val b = borrow! c;
+                  CALL
+                  return b.v;
+                }
+                """;
+        accepts(program.replace("CALL", "val later = started.map(|int x| : int -> x + 1);"));
+        rejects(program.replace("CALL", "val int now = f();"));
     }
 }
