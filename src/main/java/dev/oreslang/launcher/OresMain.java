@@ -304,6 +304,7 @@ public final class OresMain {
         String reachabilityReportPath = null;
         String actorStateManifestPath = null;
         String upgradeFromPath = null;
+        String journal = null;
         String actorControl = null, coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
         List<String> buildDefines = new ArrayList<>();
         Set<String> buildEntryPoints = new LinkedHashSet<>();
@@ -323,7 +324,11 @@ public final class OresMain {
                 // The native CLI probe supplies scoped paths as two tokens.
                 // Preserve the legacy bare --allow-read grant when no scope
                 // follows (including a source file that still needs selecting).
-                if (separator >= 0 && arg.equals("--allow-read") && argIndex + 1 < args.length
+                if (arg.equals("--journal")) {
+                    if (journal != null || argIndex + 1 == args.length || args[argIndex + 1].isEmpty() || args[argIndex + 1].startsWith("-"))
+                        throw new UsageException("--journal needs the path of one file");
+                    journal = args[++argIndex];
+                } else if (separator >= 0 && arg.equals("--allow-read") && argIndex + 1 < args.length
                         && !args[argIndex + 1].startsWith("-")
                         && (filename != null || !isGuestSourceFile(args[argIndex + 1])
                             && !args[argIndex + 1].endsWith(".java"))) {
@@ -445,6 +450,9 @@ public final class OresMain {
         if (actorControl != null && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio
                 || strictStandaloneAtto || coverageMap != null))
             throw new UsageException("--actor-control-socket needs a program that runs, without coverage or the strict standalone profile");
+        if (journal != null && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio
+                || strictStandaloneAtto || strict || coverageMap != null))
+            throw new UsageException("--journal needs a program that runs, without coverage, --strict-isolate or the strict standalone profile");
         if (!guestArguments.isEmpty() && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio))
             throw new UsageException("guest arguments require ordinary source execution");
         if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
@@ -677,7 +685,7 @@ public final class OresMain {
                 allowedHostClasses, System.getenv(),
                 policy.capabilities().contains(IsolatePolicy.Capability.STDIN) ? System.in : null,
                 System.out, System.err, false, guestArguments,
-                actorControl == null ? null : Path.of(actorControl)).exitStatus();
+                actorControl == null ? null : Path.of(actorControl), journal == null ? null : Path.of(journal)).exitStatus();
     }
 
     // Preserve legacy .ores while admitting new AttoLang .atto with the same
@@ -874,7 +882,7 @@ public final class OresMain {
                         + "[--qualify-closed-buffered-stdio-v1] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
-                        + "[--actor-control-socket=PATH] [--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
+                        + "[--journal FILE] [--actor-control-socket=PATH] [--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
                         + "[file.atto|file.ores|file.java] [-- GUEST_ARG...]");
         System.err.println(
                 "       oreslang-compiler --static-safety [--fail-on=never|warning] file.ores "

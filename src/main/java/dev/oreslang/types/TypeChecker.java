@@ -1421,6 +1421,9 @@ public final class TypeChecker {
                         fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(),
                         fn.effects(), fn.namedLifetimes());
             }
+            Ast.ImportDecl enumImport = importedEnumOf(program, local);
+            // No source name has a `$`, so this entry is only found for a call of the enum's method.
+            if (enumImport != null) checker.importedFunctions.put(local, enumImport);
             if (fn == null || !checker.importedFunctions.containsKey(local)
                     || fn.visibility() != Ast.Visibility.PUBLIC
                     || !linkableSignature(fn, linkedClasses.keySet())) continue;
@@ -1781,7 +1784,8 @@ public final class TypeChecker {
                     { localNames.add(alias.name()); userDeclaredNames.add(alias.name()); }
                     nonFunctionDeclarations.add(alias.name());
                 }
-                else if (declaration instanceof Ast.EnumDecl enumeration) localNames.add(enumeration.name());
+                else if (declaration instanceof Ast.EnumDecl enumeration && enumeration.origin() == null)
+                    localNames.add(enumeration.name());
             }
         }
 
@@ -1845,6 +1849,17 @@ public final class TypeChecker {
                 }
             }
         }
+    }
+
+    /** The {@code import enum} behind a method {@code Status$label}, or null if {@code local} is something else. */
+    private static Ast.ImportDecl importedEnumOf(Ast.Program program, String local) {
+        int end = local.indexOf('$');
+        if (end <= 0) return null;
+        for (Ast.ImportDecl imported : program.imports()) {
+            if (imported.kind() == Ast.ImportKind.ENUM && !imported.wildcard()
+                    && ImportRules.exposedBindings(imported).contains(local.substring(0, end))) return imported;
+        }
+        return null;
     }
 
     private void collect(Ast.Program program) {
@@ -8172,7 +8187,8 @@ public final class TypeChecker {
                             ? -1 : lowered.lastIndexOf('.', enumReceiver.name().length());
                     Ast.ModuleDecl home = alias < 0 ? null : linkedModuleDeclarations.get(lowered.substring(0, alias));
                     String imported = lowered.substring(alias + 1);
-                    if (alias < 0 ? findSingleFunction(lowered) == null
+                    boolean named = alias < 0 && linkedImportCallables.contains(lowered); // `import enum`
+                    if (alias < 0 ? !named && findSingleFunction(lowered) == null
                             : home == null || home.declarations().stream().noneMatch(declaration ->
                                     declaration instanceof Ast.FunctionDecl fn && fn.name().equals(imported))) {
                         throw new IllegalArgumentException("enum " + enumReceiver.name()
@@ -8181,7 +8197,8 @@ public final class TypeChecker {
                     List<Ast.Expr> bound = new ArrayList<>();
                     bound.add(member.receiver());
                     bound.addAll(call.arguments());
-                    Ast.Expr callee = alias < 0 ? new Ast.NameExpr(lowered)
+                    Ast.Expr callee = named ? new Ast.MemberExpr(new Ast.NameExpr(Parser.IMPORTS_NAMESPACE), lowered)
+                            : alias < 0 ? new Ast.NameExpr(lowered)
                             : new Ast.MemberExpr(new Ast.NameExpr(lowered.substring(0, alias)), imported);
                     return typeOf(new Ast.CallExpr(callee, call.typeArguments(),
                             call.typeArgumentsPresent(), bound, call.origin()), env, generics, self);
@@ -13611,6 +13628,8 @@ public final class TypeChecker {
                     new Named("Future", List.of(Primitive.STRING)));
             case "host_fs.write_text" -> new Function(List.of(Primitive.STRING, Primitive.STRING),
                     new Named("Future", List.of(Primitive.VOID)));
+            case "host_actors.call" -> new Function(List.of(Primitive.STRING),
+                    new Named("Future", List.of(Primitive.STRING)));
             default -> throw new IllegalArgumentException("unknown host operation " + host + "." + operation);
         };
     }

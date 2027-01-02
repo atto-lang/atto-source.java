@@ -847,7 +847,8 @@ public final class Parser {
      * for a named .atto unit. Legacy and unversioned inputs are unchanged. */
     public static Ast.Program parseSourceUnit(String source, String unitId) {
         var scanned = ContextualIntLowering.lower(
-                ClosedStructLowering.lower(ReactiveSignalLowering.scan(source)));
+                ClosedStructLowering.lower(ReactiveSignalLowering.scan(
+                        dev.oreslang.compiler.EventSourcedActorSourceV1.callers(source))));
         return new Parser(scanned, null, false, false, unitId.endsWith(".atto")).parseProgram();
     }
 
@@ -1938,6 +1939,13 @@ public final class Parser {
                 && (next == IDENT || next == LPAREN || next == LBRACKET);
     }
 
+    /** {@code enum} is an ordinary name unless a selected name follows. */
+    private boolean enumKindAt(int at) {
+        Token.Type next = typeAt(at + 1);
+        return typeAt(at) == IDENT && tokens.get(at).lexeme().equals("enum")
+                && (next == IDENT || next == LPAREN || next == LBRACKET || next == LBRACE);
+    }
+
     /** {@code const} or, for several names, {@code consts}. */
     private boolean constKindAt(int at) {
         return typeAt(at) == CONST
@@ -1953,6 +1961,7 @@ public final class Parser {
         if (match(CONTRACT)) return Ast.ImportKind.CONTRACT;
         if (match(TRAIT)) return Ast.ImportKind.TRAIT;
         if (match(STRUCT)) return Ast.ImportKind.STRUCT;
+        if (enumKindAt(current) && advance() != null) return Ast.ImportKind.ENUM;
         if (match(TYPE)) return Ast.ImportKind.TYPE;
         if (match(TYPES)) return Ast.ImportKind.TYPES;
         if (match(MODULE)) return Ast.ImportKind.MODULE;
@@ -2021,7 +2030,7 @@ public final class Parser {
     }
 
     private boolean importClauseAt(int at) {
-        return extensionKindAt(at) || constKindAt(at) || switch (typeAt(at)) {
+        return extensionKindAt(at) || constKindAt(at) || enumKindAt(at) || switch (typeAt(at)) {
             case FNC, CLASS, ACTOR, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES, MODULE, NAMESPACE -> true;
             default -> false;
         };
@@ -2169,9 +2178,10 @@ public final class Parser {
             else if (match(CONTRACT)) kind = Ast.ImportKind.CONTRACT;
             else if (match(TRAIT)) kind = Ast.ImportKind.TRAIT;
             else if (match(STRUCT)) kind = Ast.ImportKind.STRUCT;
+            else if (enumKindAt(current) && advance() != null) kind = Ast.ImportKind.ENUM;
             else if (match(TYPE)) kind = Ast.ImportKind.TYPE;
             else if (match(TYPES)) kind = Ast.ImportKind.TYPES;
-            else throw error(peek(), "expected module, actor, class, fnc, interface, contract, trait, struct, type, types, or * after import");
+            else throw error(peek(), "expected module, actor, class, fnc, interface, contract, trait, struct, enum, type, types, or * after import");
 
             if (match(STAR)) {
                 wildcard = true;
@@ -16206,7 +16216,7 @@ public final class Parser {
         }
         if (match(ARR)) {
             consume(LBRACKET, "expected '[' after arr");
-            List<Ast.Expr> items = parseArgumentsUntil(RBRACKET);
+            List<Ast.Expr> items = parseElements();
             consume(RBRACKET, "expected ']' after arr literal");
             // arr[...] is an explicit array constructor, unlike bare [...].
             // Do not permit contextual coercion to a finite Tuple type.
@@ -16282,7 +16292,7 @@ public final class Parser {
             return first;
         }
         if (match(LBRACKET)) {
-            List<Ast.Expr> items = parseArgumentsUntil(RBRACKET);
+            List<Ast.Expr> items = parseElements();
             if (check(FOR)) {
                 if (items.size() > 1)
                     throw error(peek(), "E_LIST_COMPREHENSION_MIXED: unexpected 'for' after list entries");
@@ -17087,10 +17097,20 @@ public final class Parser {
         return named && canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
     }
 
+    /** The elements of an array up to {@code ]}. The last one may have a comma after it. */
+    private List<Ast.Expr> parseElements() {
+        return parseArgumentsUntil(RBRACKET, true);
+    }
+
     private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator) {
+        return parseArgumentsUntil(terminator, false);
+    }
+
+    private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator, boolean trailingComma) {
         if (check(terminator)) return List.of();
         List<Ast.Expr> args = new ArrayList<>();
         do {
+            if (trailingComma && !args.isEmpty() && check(terminator)) break;
             // `f(mut x)` requests an exclusive call loan, same as `f(borrow! mut x)`.
             if (check(MUT) && checkNext(IDENT)) {
                 advance();
