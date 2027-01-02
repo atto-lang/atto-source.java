@@ -3,21 +3,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const sink = readFileSync(new URL('../stdlib/log_sink.atto', import.meta.url),'utf8');
-const log = readFileSync(new URL('../stdlib/log.atto', import.meta.url),'utf8');
 
-// These are source guards only; the Java/Graal compiler must execute the guest
-// and the #1344 async stdio dependency before an executable sink claim.
-test('sink is a separate file-level namespace that imports native log', () => {
+// These tests read the source text. ExampleProgramsTest runs the sink.
+test('sink is a separate file-level namespace that imports the shared log files', () => {
   assert.match(sink,/^namespace log_sink;$/m);
-  assert.match(sink,/import \* as log from "\.\/log\.atto";/);
-  assert.match(log,/^namespace log;$/m);
+  assert.match(sink,/^import module log from "atto\.std\/log";$/m);
+  assert.match(sink,/^import module log_buffer from "atto\.std\/log_buffer";$/m);
   assert.doesNotMatch(sink,/define module|java\.|System\.|ffi\.|new Thread/);
 });
 
 test('sink validates record and every variable field before output', () => {
   const guard = sink.slice(sink.indexOf('pub fnc valid_for_line'),sink.indexOf('pub async routine'));
   const call = sink.slice(sink.indexOf('pub async routine'));
-  assert.ok(guard.indexOf('log.valid_entry(record)') >= 0);
+  assert.ok(guard.indexOf('log_buffer.valid_entry(record)') >= 0);
   for (const k of ['target','message','field1_key','field1_value','field2_key','field2_value']) {
     assert.match(guard,new RegExp('safe_component\\(record\\.'+k+','));
   }

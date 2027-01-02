@@ -17,7 +17,7 @@ import java.util.stream.LongStream;
  * One of several processes that share the shards of a saved actor. It tells messages and runs those of
  * its shards until it is killed. It says which it tries ("?key text") and which were accepted ("!key text").
  *
- * <p>Arguments: NAME FILE. The test of atto-source.net, {@code --shared-with}, starts it beside its own
+ * <p>Arguments: NAME FILE, or NAME and another store of {@link AttoTestStores}. The test of atto-source.net, {@code --shared-with}, starts it beside its own
  * processes on the same file, kills and freezes them, and checks that every message ran once and in order.</p>
  */
 final class AttoSharedShardsHost {
@@ -25,7 +25,7 @@ final class AttoSharedShardsHost {
         List<Context> contexts = new ArrayList<>();
         String source = Files.readString(Path.of(AttoSharedShardsHost.class.getResource("/durable-general-actors/ledger.atto").toURI()));
         PrintStream says = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true);
-        var table = new AttoDurableKeyedActorsV1(SqliteDurableActorStore.open(Path.of(args[1])), Executors.newFixedThreadPool(2),
+        var table = new AttoDurableKeyedActorsV1(AttoTestStores.open(args[1]), Executors.newFixedThreadPool(2),
                 "tenant", "test", "Ledger", ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), 8,
                 List.of(AttoDurableKeyedActorsGuestTest.link(contexts, "a", source)), (key, id, value) -> { }, null)
                 .share(args[0], Duration.ofMillis(500));

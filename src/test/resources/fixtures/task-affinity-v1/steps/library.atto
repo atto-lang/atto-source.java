@@ -1,0 +1,13 @@
+import task from std.task;
+import future from std.future;
+
+pub susp fnc run(string place): void {
+  if task.can_admit(0, 1) do stdio.println(place + " admitted"); fi
+  val twice = await future.map_limit([3, 2, 1], 2, susp |int n| : int -> {
+    await process.sleep_async(n);
+    stdio.println(place + " worker");
+    return n * 2;
+  });
+  stdio.println(place + " mapped");
+  return;
+}

@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -82,7 +83,9 @@ public final class PackageGraph {
 
     private final Node root;
     private final Map<String, Node> nodes = new LinkedHashMap<>();
-    private final Set<String> open = new HashSet<>();
+    /** The packages being linked, from the root down to the current one. */
+    private final Set<String> open = new LinkedHashSet<>();
+    private final List<List<String>> cycles = new ArrayList<>();
     private final Set<String> usedLocks = new HashSet<>();
     private final List<String> order = new ArrayList<>();
     private final PackageLock lock;
@@ -150,8 +153,24 @@ public final class PackageGraph {
         if (manifest.name() != null) order.add(manifest.name());
     }
 
-    /** Package names, dependencies first. */
+    /** Package names, dependencies first. In a cycle, the package reached first comes last. */
     List<String> order() { return List.copyOf(order); }
+
+    /** Ways from a package back to itself. Every cycle of the graph shares a dependency with one of them. */
+    List<List<String>> cycles() { return List.copyOf(cycles); }
+
+    /** One line for each of {@link #cycles()}: they compile, but the registry refuses such packages. */
+    public List<String> warnings() {
+        return cycles.stream().map(way -> "warning: W_PACKAGE_CYCLE: " + String.join(" -> ", way)
+                + "; packages that depend on each other cannot be published").toList();
+    }
+
+    private List<String> wayBackTo(String name) {
+        List<String> way = new ArrayList<>(open);
+        way = new ArrayList<>(way.subList(way.indexOf(name), way.size()));
+        way.add(name);
+        return List.copyOf(way);
+    }
 
     private Node resolve(Manifest from, String name, Dependency declared) throws IOException {
         // The root decides for every package, so that the graph can have one version of each.
@@ -184,10 +203,12 @@ public final class PackageGraph {
                         + known.manifest.folder() + " and " + folder);
             }
             requireVersion(known.manifest, wanted.version(), from.name());
-            if (open.contains(name)) {
-                throw new IllegalArgumentException("E_PACKAGE_CYCLE: '" + from.name() + "' and '" + name
-                        + "' depend on each other");
+            if (name.equals(from.name())) {
+                throw new IllegalArgumentException("E_PACKAGE_CYCLE: '" + name + "' depends on itself");
             }
+            // The root was read as what is built; here it is a dependency, which only a library can be.
+            if (known == root) readManifest(folder, OresProjectConfig.ATTO_MANIFEST_NAME, name);
+            if (open.contains(name)) cycles.add(wayBackTo(name));
             return known;
         }
         if (nodes.size() >= MAX_PACKAGES) {

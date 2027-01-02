@@ -1,0 +1,33 @@
+// Tasks, nested tasks and detached tasks run where they were started, also after a wait.
+// exit: 42
+// lines: 8
+import steps from "./steps/start.atto";
+
+define actor Shared as
+  susp receive(ActorMail<int> mail): void { await steps.run("shared"); return; }
+end
+
+define isolated actor Own as
+  susp receive(ActorMail<int> mail): void { await steps.run("own"); return; }
+end
+
+define isolated actor Other as
+  susp receive(ActorMail<int> mail): void { await steps.run("other"); return; }
+end
+
+pub susp fnc main(): int {
+  val s = await spawn Shared();
+  val o = await spawn Own();
+  val p = await spawn Other();
+  s.send(1);
+  o.send(1);
+  p.send(1);
+  await steps.run("root");
+  stop! s;
+  stop! o;
+  stop! p;
+  await s.get_done();
+  await o.get_done();
+  await p.get_done();
+  return 42;
+}

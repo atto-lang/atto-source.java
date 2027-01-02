@@ -357,6 +357,7 @@ public final class SealedOwnedState implements AutoCloseable {
 
     /** See {@link AttoSealedStateCells#trackSteps}. Undoes which owner a slot holds, not changes inside it. */
     public synchronized void trackSteps() { tracksSteps = true; }
+    public synchronized boolean stepChanged() { return committed != null; }
     public synchronized void commitStep() { committed = null; }
     public synchronized void rollbackStep() {
         if (committed != null) values.putAll(committed);

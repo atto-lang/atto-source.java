@@ -1,0 +1,19 @@
+pub susp fnc run(string place): void {
+  val a = task<int> { await process.sleep_async(2); return 4; };
+  val mapped = a.map(|int n| : int -> { stdio.println(place + " map"); return n + 1; });
+  val chained = mapped.flat_map(|int n| : Future<int> -> {
+    stdio.println(place + " flat_map");
+    return task<int> { await process.sleep_async(1); stdio.println(place + " flat_map task"); return n + 1; };
+  });
+  val six = await chained;
+  stdio.println(place + " chained " + six.to_string());
+  val slow = task<int> { await process.sleep_async(20); stdio.println(place + " loser"); return 1; };
+  val fast = task<int> { await process.sleep_async(2); return 2; };
+  val left = slow.get_ready();
+  val right = fast.get_ready();
+  val int won = await select<int> { when await left: int x -> x, when await right: int y -> y };
+  stdio.println(place + " selected " + won.to_string());
+  val last = await left;
+  stdio.println(place + " loser joined");
+  return;
+}

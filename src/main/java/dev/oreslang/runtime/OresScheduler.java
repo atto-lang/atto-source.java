@@ -944,6 +944,51 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /**
+     * Trusted host entry for explicitly independent DATA frames. The caller
+     * supplies state-loan checks and any actor-level carrier serialization.
+     * A full gate returns null without scheduling the task or taking ownership.
+     * A successful admission retains its permit across every TaskRunner await,
+     * including cancellation until both cleanup and notification drain return.
+     */
+    <T> OresFuture<T> tryStartReceive(ActorReceiveAdmission gate, long incarnation,
+                                      Task<T> task, Runnable cleanup) {
+        Objects.requireNonNull(gate, "gate");
+        Objects.requireNonNull(cleanup, "cleanup");
+        ReceiveRetirement debt = new ReceiveRetirement(gate, incarnation);
+        return startAdmitted(task, () -> {
+            cleanup.run(); // failure deliberately retains debt for quarantine
+            debt.retirePhysical();
+        }, null, 0L, debt::drainObservers, null, debt);
+    }
+
+    private static final class ReceiveRetirement {
+        private final ActorReceiveAdmission gate;
+        private final long incarnation;
+        private ActorReceiveAdmission.Permit permit;
+        private boolean physical, drained;
+
+        ReceiveRetirement(ActorReceiveAdmission gate, long incarnation) {
+            this.gate = gate;
+            this.incarnation = incarnation;
+        }
+
+        synchronized boolean enter() {
+            permit = gate.tryEnter(incarnation);
+            return permit != null;
+        }
+
+        synchronized void retirePhysical() {
+            physical = true;
+            if (drained) permit.close();
+        }
+
+        synchronized void drainObservers() {
+            drained = true;
+            if (physical) permit.close();
+        }
+    }
+
+    /**
      * Trusted host adapter only. The check captures a specific authorized
      * incarnation, placement and artifact. It must read local, nonblocking
      * authority state and deny stale or unavailable evidence. No guest calls.
@@ -956,20 +1001,21 @@ public final class OresScheduler implements AutoCloseable {
         return startAdmitted(task, onQuiescent,
                 Objects.requireNonNull(deadlineFailure, "deadlineFailure"),
                 Math.max(0L, remainingNanos), onNotificationDrained,
-                Objects.requireNonNull(turnAuthorized, "turnAuthorized"));
+                Objects.requireNonNull(turnAuthorized, "turnAuthorized"), null);
     }
 
     private <T> OresFuture<T> startAdmitted(
             Task<T> task, Runnable onQuiescent, Throwable deadlineFailure,
             long remainingNanos, Runnable onNotificationDrained) {
         return startAdmitted(task, onQuiescent, deadlineFailure, remainingNanos,
-                onNotificationDrained, null);
+                onNotificationDrained, null, null);
     }
 
     private <T> OresFuture<T> startAdmitted(
             Task<T> task, Runnable onQuiescent,
             Throwable deadlineFailure, long remainingNanos,
-            Runnable onNotificationDrained, java.util.function.BooleanSupplier turnAuthorized) {
+            Runnable onNotificationDrained, java.util.function.BooleanSupplier turnAuthorized,
+            ReceiveRetirement receive) {
         Objects.requireNonNull(task, "task");
         Objects.requireNonNull(onQuiescent, "onQuiescent");
         Objects.requireNonNull(onNotificationDrained, "onNotificationDrained");
@@ -978,6 +1024,7 @@ public final class OresScheduler implements AutoCloseable {
         // Shutdown must still cancel this task if enqueue blocks or rejects.
         TaskRunner<T> runner = new TaskRunner<>(task, onQuiescent,
                 deadlineFailure != null, onNotificationDrained, turnAuthorized);
+        boolean registered = false;
         try {
             synchronized (taskAdmissionLock) {
                 ensureTaskAdmissionOpen();
@@ -988,18 +1035,24 @@ public final class OresScheduler implements AutoCloseable {
                     }
                     runner.reserveDeadlineSlot();
                 }
+                // A receive has no wall-deadline slot. Return its provisional
+                // actor frame if the gate is full, before live-set publication.
+                if (receive != null && !receive.enter()) {
+                    return null;
+                }
                 try {
                     tasks.add(runner);
                     pendingTerminalNotifications.incrementAndGet();
+                    registered = true;
                 } catch (RuntimeException | Error failure) {
                     tasks.remove(runner);
+                    if (receive != null) receive.permit.close();
                     runner.releaseUnusedDeadlineSlot();
                     throw failure;
                 }
             }
-        } catch (RuntimeException | Error failure) {
-            runner.retireUnregisteredFrame();
-            throw failure;
+        } finally {
+            if (!registered) runner.retireUnregisteredFrame();
         }
         try {
             if (deadlineFailure != null) {

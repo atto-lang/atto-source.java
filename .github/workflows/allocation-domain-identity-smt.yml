@@ -29,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           case "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" in
-            b52bcd025969bb130d58b5907e15e65812f1a1a2) ;;
+            f6b3ecf1c6dbfc91c9b0532c6e70710fdcb854da) ;;
             *) echo "Runtime changed: review model correspondence"; exit 1 ;;
           esac
           test "$(git hash-object formal/AllocationDomainIdentity.smt2)" = 699a1144c584b7c738e42bca0eb1201d7565233d

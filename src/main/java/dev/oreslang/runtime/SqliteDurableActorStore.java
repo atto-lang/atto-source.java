@@ -166,6 +166,25 @@ public final class SqliteDurableActorStore implements SharedDurableActorStore, A
         }
     }
 
+    @Override public synchronized Backlog backlog(String tenantId, String workflowId, String runId) {
+        long[] waiting = new long[2];
+        String of = " WHERE tenant=? AND workflow=? AND run=? AND ";
+        try (PreparedStatement q = db.prepareStatement("SELECT (SELECT count(*) FROM durable_inbox" + of + "consumed=0), "
+                + "(SELECT count(*) FROM durable_outbox" + of + "receipt_id IS NULL)")) {
+            for (int i = 0; i < 6; i += 3) {
+                q.setString(i + 1, tenantId);
+                q.setString(i + 2, workflowId);
+                q.setString(i + 3, runId);
+            }
+            try (ResultSet r = q.executeQuery()) {
+                r.next();
+                return new Backlog(r.getLong(1), r.getLong(2));
+            }
+        } catch (SQLException failure) {
+            throw new IllegalStateException("SQLite durable actor summary failed", failure);
+        }
+    }
+
     @Override public void convert(Address a, long epoch, Snapshot next, String convertedFrom) {
         byte[] state = checked(next.encodedState());
         transaction(() -> {

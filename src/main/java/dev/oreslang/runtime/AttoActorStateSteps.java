@@ -8,6 +8,8 @@ package dev.oreslang.runtime;
 public interface AttoActorStateSteps {
     /** From now on {@link #rollbackStep} undoes every write since the last {@link #commitStep}. */
     void trackSteps();
+    /** Whether the running step has written anything. */
+    boolean stepChanged();
     void commitStep();
     void rollbackStep();
 }

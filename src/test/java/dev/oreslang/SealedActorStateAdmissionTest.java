@@ -52,7 +52,7 @@ final class SealedActorStateAdmissionTest {
         }
         assertEquals("42", output.toString(java.nio.charset.StandardCharsets.UTF_8));
         rejected(source.replace("receive(ActorMail", "let int hidden = 0; receive(ActorMail"),
-                "arena isolation and sealed state-loan lowering");
+                "E_ACTOR_FIELD: isolated actor 'Worker' has the plain field 'hidden'");
     }
 
     @Test void typedStateSchemaDoesNotBecomeAnOrdinaryActorField() {
