@@ -19,6 +19,11 @@ final class TryValueTest {
     private static final String SUPPORT = """
             define class C as pub let mut int x = 1; end
             fnc risky(int n): int { if n > 2 do throw new Error("big"); fi return n * 10; }
+            define class N as
+              pub let int x;
+              constructor(int x) { self.x = x; }
+              pub up(): void { set self.x <- self.x + 1; }
+            end
             fnc nothing(): void { }
             define class Lost extends Error as end
             async fnc later(int n): int {
@@ -30,6 +35,12 @@ final class TryValueTest {
     private static Arguments pick(String name, long expected, String body) {
         return Arguments.of(name, expected, "fnc pick(int n): int { " + body + " }\n" + MAIN);
     }
+
+    /** As {@link #pick}, with two objects and a number to start from. */
+    private static Arguments loan(String name, long expected, String body) {
+        return pick(name, expected, LOAN + body);
+    }
+    private static final String LOAN = "let N a = new N(1); let N b = new N(2); let int k = 0; ";
 
     /** kinds(1) gives 1; 2, 3 and 4 throw a Low, a High and a plain Error. */
     private static final String TYPED = """
@@ -57,6 +68,18 @@ final class TryValueTest {
             pick("finally runs after the value is computed", 115075,
                 "let int log = 1; let int v = try risky(n) + log; catch (e) 7; finally set log <- 5; end; return v * 10 + log;"),
             pick("a try inside a try", 10009, "return try try risky(n) catch (e) risky(n + 1) end catch () 9 end;"),
+            pick("a try inside a try, each with a semicolon", 10009, "return try try risky(n); catch (e) risky(n + 1); end; catch () 9; end;"),
+            pick("a try in a catch, with a semicolon", 10009, "return try risky(n); catch (e) try risky(n + 1); catch () 9; end; end;"),
+            pick("statements that end in a semicolon", 10009, "let int v = 0; do try set v <- risky(n); catch (e) set v <- 1; end; "
+                + "try set v <- risky(n); catch (e) set v <- 9; end; return v;"),
+            loan("set of an object from either body", 10001, "set b <- try let N t = new N(risky(n)); t catch (e) new N(1) end; return b.x;"),
+            loan("set of an object that moves", 1001, "set b <- try risky(n); take! a catch (e) new N(1) end; return b.x;"),
+            loan("a loan that starts in the body and is used after it", 12002, "set k <- try set b <- a; risky(n) + b.x; catch (e) b.x end; return k + b.x;"),
+            loan("a loan in the body of a let", 12004, "let int v = try set b <- a; risky(n) + b.x; catch (e) b.x + 2 end; return v + b.x;"),
+            loan("a loan in the body of a return", 11007, "return try set b <- a; risky(n) + b.x; catch (e) b.x + 6 end;"),
+            loan("a loan in catch", 12002, "set k <- try risky(n) catch (e) set b <- a; b.x end; return k + b.x;"),
+            loan("a loan in finally", 11002, "set k <- try risky(n) catch (e) 1 finally set b <- a; end; return k + b.x;"),
+            loan("a loan that is over before its owner moves", 12003, "set k <- try set b <- a; risky(n) + b.x; catch (e) 2 end; let N d = take! a; return k + d.x;"),
             pick("a try in the middle of a body", 9009,
                 "return try let int a = try risky(n); catch (e) 3; end; risky(a); catch () 9 end;"),
             pick("a catch that throws fits any type", 10008,
@@ -144,8 +167,20 @@ final class TryValueTest {
             no("is a statement and gives no value", "let int v = try { risky(n); } catch (e) { 7; }; return v;"),
             no("takes no braces", "do try { return risky(n); } catch (e) { return 7; }"),
             no("one attempt that does not wait", "const ch = new Channel<int>(3); do try readch ch; catch (e) return 1; end return 2;"),
+            no("E_CHANNEL_WORD", "const ch = new Channel<int>(3); let int v = try nb readch ch; 1 catch (e) 2 end; return v;"),
+            no("E_CHANNEL_WORD", "const ch = new Channel<int>(3); do try nb! writech ch, 1; catch (e) return 1; end return 2;"),
+            no("E_CHANNEL_WORD", "const ch = new Channel<int>(3); let f = nb try readch ch; return 1;"),
+            no("E_CHANNEL_WORD", "const ch = new Channel<int>(3); nb do writech ch, 1; return 1;"),
+            no("E_CHANNEL_WORD", "const ch = new Channel<int>(3); do nb readch ch; return 1;"),
             no("Borrow", "let C c = try let mut C t = new C(); borrow! t catch (e) new C() end; return c.x;"),
             no("E_MOVED", "let mut C a = new C(); let C c = try take! a catch (e) new C() end; return c.x + a.x;"),
+            no("E_BORROW", LOAN + "set k <- try set b <- a; 1 catch (e) 2 end; let N d = take! a; return b.x + d.x;"),
+            no("E_BORROW", LOAN + "set k <- try set b <- a; risky(n) catch (e) let N d = take! a; d.x end; return k + b.x;"),
+            no("E_BORROW", LOAN + "set k <- try set b <- a; risky(n) catch (e) 1 finally a.up(); end; return k + b.x;"),
+            no("E_BORROW", LOAN + "let N d = try set b <- a; take! a catch (e) new N(2) end; return d.x + b.x;"),
+            no("E_LIFETIME", LOAN + "set k <- try let N t = new N(7); set b <- t; 1 catch (e) 2 end; return k + b.x;"),
+            no("E_LIFETIME", LOAN + "set k <- k + try set b <- a; 1 catch (e) 2 end; return k + b.x;"),
+            no("E_COPY_GRAPH_UNPROVEN", LOAN + "set b <- try a catch (e) new N(3) end; return b.x;"),
             no("unknown name 'k'", "let int v = try let int k = risky(1); k catch (e) k end; return v;"));
     }
 
