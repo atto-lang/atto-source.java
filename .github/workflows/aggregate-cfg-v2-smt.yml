@@ -5,12 +5,7 @@ on:
       - 'formal/AggregateCfgLifetimeV2Invariants.smt2'
       - 'tools/check-aggregate-cfg-v2-smt.sh'
       - '.github/workflows/aggregate-cfg-v2-smt.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/AggregateCfgLifetimeV2Invariants.smt2'
-      - 'tools/check-aggregate-cfg-v2-smt.sh'
-      - '.github/workflows/aggregate-cfg-v2-smt.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -2,8 +2,7 @@ name: Java continuation ledger bounded refinement
 on:
   pull_request:
     paths: ['verification/ContinuationLedgerRefinement.java','src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java','.github/workflows/continuation-ledger-refinement.yml']
-  push:
-    paths: ['verification/ContinuationLedgerRefinement.java','src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java','.github/workflows/continuation-ledger-refinement.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

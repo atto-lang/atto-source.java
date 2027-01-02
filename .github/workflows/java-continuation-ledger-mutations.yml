@@ -2,9 +2,6 @@ name: Java continuation ledger induction and mutation controls
 on:
   pull_request:
     paths: ['verification/actor_continuation_ledger_mutations.py', '.github/workflows/java-continuation-ledger-mutations.yml', 'formal/ContinuationReleaseQuarantineInduction.smt2', 'verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
-  push:
-    branches: [main]
-    paths: ['verification/actor_continuation_ledger_mutations.py', '.github/workflows/java-continuation-ledger-mutations.yml', 'formal/ContinuationReleaseQuarantineInduction.smt2', 'verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
   workflow_dispatch:
 permissions:
   contents: read

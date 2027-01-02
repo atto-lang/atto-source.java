@@ -5,12 +5,7 @@ on:
       - 'formal/HeterogeneousPlacement.smt2'
       - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
       - '.github/workflows/heterogeneous-placement-smt.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/HeterogeneousPlacement.smt2'
-      - 'src/main/java/dev/oreslang/compiler/HeterogeneousPlacementPolicy.java'
-      - '.github/workflows/heterogeneous-placement-smt.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

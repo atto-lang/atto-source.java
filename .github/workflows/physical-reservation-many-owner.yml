@@ -2,9 +2,6 @@ name: JVM physical reservation many-owner parity
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java', 'verification/PhysicalReservationExhaustionRace.java','.github/workflows/physical-reservation-many-owner.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalReservationManyOwner.java', 'verification/PhysicalReservationExhaustionRace.java','.github/workflows/physical-reservation-many-owner.yml']
   workflow_dispatch:
 permissions:
   contents: read

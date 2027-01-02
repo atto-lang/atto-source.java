@@ -2,9 +2,6 @@ name: Java vector ledger many-owner qualification
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','verification/MultiPoolManyOwner.java','.github/workflows/multi-pool-many-owner-java.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','verification/MultiPoolManyOwner.java','.github/workflows/multi-pool-many-owner-java.yml']
   workflow_dispatch:
 permissions:
   contents: read

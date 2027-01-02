@@ -1,9 +1,6 @@
 name: AOT artifact manifest contract
 on:
-  push:
-    paths:
-      - 'contracts/v1/aot-artifact/**'
-      - '.github/workflows/aot-artifact-contract.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'contracts/v1/aot-artifact/**'

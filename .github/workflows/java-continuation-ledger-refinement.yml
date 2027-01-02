@@ -2,9 +2,6 @@ name: Actual Java continuation ledger refinement
 on:
   pull_request:
     paths: ['verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', '.github/workflows/java-continuation-ledger-refinement.yml']
-  push:
-    branches: [main]
-    paths: ['verification/ActorContinuationLedgerRefinement.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', '.github/workflows/java-continuation-ledger-refinement.yml']
   workflow_dispatch:
 permissions:
   contents: read

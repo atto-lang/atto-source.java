@@ -7,14 +7,7 @@ on:
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'tools/stdlib-boundary-audit/**'
       - '.github/workflows/stdlib-boundary.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'stdlib/**'
-      - 'src/main/resources/dev/oreslang/core/**'
-      - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
-      - 'tools/stdlib-boundary-audit/**'
-      - '.github/workflows/stdlib-boundary.yml'
+  workflow_dispatch:
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.
 concurrency:
   group: stdlib-boundary-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}

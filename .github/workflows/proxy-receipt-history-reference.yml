@@ -6,13 +6,7 @@ on:
       - 'formal/proxy-receipt-realtime-reference.mjs'
       - 'formal/IndependentCompletionProduct.mjs'
       - '.github/workflows/proxy-receipt-history-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/proxy-receipt-history-reference.mjs'
-      - 'formal/proxy-receipt-realtime-reference.mjs'
-      - 'formal/IndependentCompletionProduct.mjs'
-      - '.github/workflows/proxy-receipt-history-reference.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

@@ -11,16 +11,6 @@ on:
       - 'tools/formal/contracts/trace_v0.py'
       - 'scripts/check_symbolic_behavior_models.sh'
       - '.github/workflows/symbolic-behavior-formal.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/java/dev/oreslang/runtime/OresSymbol.java'
-      - 'tools/formal/SymbolicBehaviorModelCheck.java'
-      - 'tools/formal/FsmTraceWitness.java'
-      - 'tools/formal/check_fsm_trace_witness.py'
-      - 'tools/formal/contracts/trace_v0.py'
-      - 'scripts/check_symbolic_behavior_models.sh'
-      - '.github/workflows/symbolic-behavior-formal.yml'
   workflow_dispatch:
 
 permissions:

@@ -2,9 +2,6 @@ name: Weighted checkpoint certificate Java reference (not guest parity)
 on:
   pull_request:
     paths: ['tests/WeightedCheckpointCertificateV1.java', '.github/workflows/weighted-checkpoint-certificate-v1.yml']
-  push:
-    branches: [main]
-    paths: ['tests/WeightedCheckpointCertificateV1.java', '.github/workflows/weighted-checkpoint-certificate-v1.yml']
   workflow_dispatch:
 permissions:
   contents: read

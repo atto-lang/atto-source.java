@@ -4,11 +4,6 @@ on:
     paths:
       - verification/formal/named-range-prefix-induction.smt2
       - .github/workflows/named-range-prefix-induction.yml
-  push:
-    branches: [main]
-    paths:
-      - verification/formal/named-range-prefix-induction.smt2
-      - .github/workflows/named-range-prefix-induction.yml
   workflow_dispatch:
 permissions:
   contents: read

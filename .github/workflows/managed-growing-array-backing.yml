@@ -2,9 +2,7 @@ name: Managed native growable Array backing
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/*V1.java','verification/growing-array-backing/**','.github/workflows/managed-growing-array-backing.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/*V1.java','verification/growing-array-backing/**','.github/workflows/managed-growing-array-backing.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

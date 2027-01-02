@@ -2,8 +2,6 @@ name: Experimental scalar block one-temporary native differential
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java', 'tools/formal-standalone/ScalarBlock*Harness.java', '.github/workflows/scalar-block-parallel-copy-native.yml']
-  push:
-    paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java', 'tools/formal-standalone/ScalarBlock*Harness.java', '.github/workflows/scalar-block-parallel-copy-native.yml']
   workflow_dispatch:
 permissions:
   contents: read

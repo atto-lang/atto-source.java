@@ -9,16 +9,7 @@ on:
       - 'src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java'
       - 'pom.xml'
       - '.github/workflows/strict-import-cache-lifecycle.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/java/dev/oreslang/compiler/**'
-      - 'src/main/java/dev/oreslang/types/**'
-      - 'formal/CacheLifecycleIdentityReference.js'
-      - 'src/test/java/dev/oreslang/Strict*Graph*Test.java'
-      - 'src/test/java/dev/oreslang/StrictImportCacheLifecycleTest.java'
-      - 'pom.xml'
-      - '.github/workflows/strict-import-cache-lifecycle.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

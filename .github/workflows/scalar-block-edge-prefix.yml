@@ -6,9 +6,7 @@ on:
       - 'src/main/java/dev/oreslang/compiler/ScalarBlockMir.java'
       - 'src/main/java/dev/oreslang/compiler/ScalarBlockC.java'
       - '.github/workflows/scalar-block-edge-prefix.yml'
-  push:
-    branches: [main]
-    paths: ['formal/ScalarBlockEdgePrefix.smt2', 'src/main/java/dev/oreslang/compiler/ScalarBlockMir.java', 'src/main/java/dev/oreslang/compiler/ScalarBlockC.java', '.github/workflows/scalar-block-edge-prefix.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

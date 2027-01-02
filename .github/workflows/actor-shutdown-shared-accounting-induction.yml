@@ -5,12 +5,6 @@ on:
       - 'formal/ActorShutdownSharedAccounting.smt2'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
       - '.github/workflows/actor-shutdown-shared-accounting-induction.yml'
-  push:
-    branches: [main, 'formal/shutdown-shared-accounting-phase-induction-20261203']
-    paths:
-      - 'formal/ActorShutdownSharedAccounting.smt2'
-      - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
-      - '.github/workflows/actor-shutdown-shared-accounting-induction.yml'
   workflow_dispatch:
 permissions:
   contents: read

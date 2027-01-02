@@ -4,11 +4,6 @@ on:
     paths:
       - formal/ContinuationHistory.java
       - .github/workflows/jvm-continuation-history.yml
-  push:
-    branches: [main]
-    paths:
-      - formal/ContinuationHistory.java
-      - .github/workflows/jvm-continuation-history.yml
   workflow_dispatch:
 permissions:
   contents: read

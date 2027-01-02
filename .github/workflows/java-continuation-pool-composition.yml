@@ -2,9 +2,6 @@ name: Java continuation two-pool host composition
 on:
   pull_request:
     paths: ['verification/ActorContinuationPoolComposition.java', '.github/workflows/java-continuation-pool-composition.yml', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
-  push:
-    branches: [main]
-    paths: ['verification/ActorContinuationPoolComposition.java', '.github/workflows/java-continuation-pool-composition.yml', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java']
   workflow_dispatch:
 permissions:
   contents: read

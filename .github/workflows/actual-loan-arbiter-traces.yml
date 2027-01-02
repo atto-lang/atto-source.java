@@ -5,12 +5,6 @@ on:
       - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
       - 'ci/formal/ActorReadWriteLoansTraceMain.java'
       - '.github/workflows/actual-loan-arbiter-traces.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/java/dev/oreslang/runtime/ActorReadWriteLoans.java'
-      - 'ci/formal/ActorReadWriteLoansTraceMain.java'
-      - '.github/workflows/actual-loan-arbiter-traces.yml'
   workflow_dispatch:
 permissions:
   contents: read

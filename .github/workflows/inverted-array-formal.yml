@@ -7,13 +7,7 @@ on:
       - 'formal/INVERTED_ARRAY_MODEL.md'
       - '.github/workflows/inverted-array-formal.yml'
       - 'docs/INVERTED_CLASS_DOP_V1.md'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/inverted_array_model.py'
-      - 'formal/test_inverted_array_model.py'
-      - 'formal/INVERTED_ARRAY_MODEL.md'
-      - '.github/workflows/inverted-array-formal.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

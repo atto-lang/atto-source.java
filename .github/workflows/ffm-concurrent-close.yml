@@ -2,9 +2,6 @@ name: Java FFM concurrent close qualification
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java','.github/workflows/ffm-concurrent-close.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/scoped-multi-pool/ScopedAllocationConcurrentCheck.java','.github/workflows/ffm-concurrent-close.yml']
   workflow_dispatch:
 permissions:
   contents: read

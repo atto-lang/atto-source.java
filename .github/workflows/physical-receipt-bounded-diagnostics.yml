@@ -2,9 +2,6 @@ name: Physical receipt bounded diagnostic induction
 on:
   pull_request:
     paths: ['formal/PhysicalReceiptBoundedDiagnostics.smt2','.github/workflows/physical-receipt-bounded-diagnostics.yml']
-  push:
-    branches: [main]
-    paths: ['formal/PhysicalReceiptBoundedDiagnostics.smt2','.github/workflows/physical-receipt-bounded-diagnostics.yml']
   workflow_dispatch:
 permissions:
   contents: read

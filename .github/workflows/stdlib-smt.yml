@@ -9,15 +9,6 @@ on:
       - 'formal/stdlib/**'
       - 'examples/native-core-smt-refinement.ores'
       - '.github/workflows/stdlib-smt.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'stdlib/core.atto'
-      - 'stdlib/trace.ores'
-      - 'stdlib/testing.ores'
-      - 'formal/stdlib/**'
-      - 'examples/native-core-smt-refinement.ores'
-      - '.github/workflows/stdlib-smt.yml'
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

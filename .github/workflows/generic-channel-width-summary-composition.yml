@@ -2,9 +2,6 @@ name: Generic Channel width summary composition
 on:
   pull_request:
     paths: ['formal/GenericChannelWidthSummaryComposition.mjs', 'src/main/java/dev/oreslang/types/TypeChecker.java', '.github/workflows/generic-channel-width-summary-composition.yml']
-  push:
-    branches: [main]
-    paths: ['formal/GenericChannelWidthSummaryComposition.mjs', 'src/main/java/dev/oreslang/types/TypeChecker.java', '.github/workflows/generic-channel-width-summary-composition.yml']
   workflow_dispatch:
 permissions:
   contents: read

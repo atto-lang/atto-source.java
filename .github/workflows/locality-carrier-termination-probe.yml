@@ -2,9 +2,6 @@ name: Locality carrier STOP termination receipt
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/LocalityCarrierPoolTerminationProbe.java', '.github/workflows/locality-carrier-termination-probe.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/LocalityCarrierPoolTerminationProbe.java', '.github/workflows/locality-carrier-termination-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read

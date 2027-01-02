@@ -6,13 +6,7 @@ on:
       - 'formal/ConditionalEffectTrace1698.mjs'
       - 'formal/ZordeStringPolicyEntailment.smt2'
       - '.github/workflows/portable-abstract-regression-gate.yml'
-  push:
-    branches: ['main', 'formal/qualify-existing-budget-conditional-zorde-20261203']
-    paths:
-      - 'formal/ScalarMirBudgetCutoffReference.mjs'
-      - 'formal/ConditionalEffectTrace1698.mjs'
-      - 'formal/ZordeStringPolicyEntailment.smt2'
-      - '.github/workflows/portable-abstract-regression-gate.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

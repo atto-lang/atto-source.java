@@ -2,9 +2,6 @@ name: Actual mixed scalar MIR path-set oracle
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirMixedDagHarness.java', '.github/workflows/actual-mir-mixed-dag.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirMixedDagHarness.java', '.github/workflows/actual-mir-mixed-dag.yml']
   workflow_dispatch:
 permissions:
   contents: read

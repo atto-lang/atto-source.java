@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/RetirementDebtOwnership.smt2'
       - '.github/workflows/retirement-debt-ownership-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/RetirementDebtOwnership.smt2'
-      - '.github/workflows/retirement-debt-ownership-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

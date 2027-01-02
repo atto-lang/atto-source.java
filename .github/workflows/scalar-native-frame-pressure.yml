@@ -2,9 +2,7 @@ name: Scalar emitted native frame pressure
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java','tools/formal-standalone/Scalar*java','tools/formal-standalone/scalar-native-frame-gate.sh','.github/workflows/scalar-native-frame-pressure.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/ScalarBlock*.java','tools/formal-standalone/Scalar*java','tools/formal-standalone/scalar-native-frame-gate.sh','.github/workflows/scalar-native-frame-pressure.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

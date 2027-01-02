@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/ConditionalEffectTrace1698.mjs'
       - '.github/workflows/conditional-effect-trace-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ConditionalEffectTrace1698.mjs'
-      - '.github/workflows/conditional-effect-trace-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

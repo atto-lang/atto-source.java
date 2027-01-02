@@ -2,9 +2,7 @@ name: Scoped native multi-pool backing
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','formal/ScopedAllocationMask.smt2','.github/workflows/scoped-multi-pool-backing.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java','src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java','verification/**','formal/ScopedAllocationMask.smt2','.github/workflows/scoped-multi-pool-backing.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

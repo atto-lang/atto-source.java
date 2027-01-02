@@ -2,9 +2,6 @@ name: Inspection grant reuse receipt isolation
 on:
   pull_request:
     paths: ['formal/inspection-grant-reuse-receipt-isolation.mjs', '.github/workflows/inspection-grant-reuse-receipt-isolation.yml']
-  push:
-    branches: [main]
-    paths: ['formal/inspection-grant-reuse-receipt-isolation.mjs', '.github/workflows/inspection-grant-reuse-receipt-isolation.yml']
   workflow_dispatch:
 permissions:
   contents: read

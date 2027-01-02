@@ -2,8 +2,6 @@ name: Scalar parallel-copy count and XOR metadata proof
 on:
   pull_request:
     paths: ['formal/ScalarParallelCopyMetadata.smt2', '.github/workflows/scalar-parallel-copy-metadata.yml']
-  push:
-    paths: ['formal/ScalarParallelCopyMetadata.smt2', '.github/workflows/scalar-parallel-copy-metadata.yml']
   workflow_dispatch:
 permissions:
   contents: read

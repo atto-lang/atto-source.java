@@ -2,9 +2,6 @@ name: Actual generational reply registry
 on:
   pull_request:
     paths: ['src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java', 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java', 'src/main/java/dev/oreslang/runtime/CheckedProtocolIdentity.java', '.github/workflows/actual-generational-reply-registry.yml']
-  push:
-    branches: [main]
-    paths: ['src/test/java/dev/oreslang/runtime/GenerationalReplyRegistryCheck.java', 'src/main/java/dev/oreslang/runtime/GenerationalReplyRegistry.java', 'src/main/java/dev/oreslang/runtime/CheckedProtocolIdentity.java', '.github/workflows/actual-generational-reply-registry.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,9 +2,7 @@ name: Java periodic wake receipt (HOST_ONLY)
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/runtime/PhaseLockedIntervalSchedule.java', 'src/main/java/dev/oreslang/runtime/OresTimers.java', 'src/test/java/dev/oreslang/runtime/PhaseLockedIntervalScheduleTest.java', '.github/workflows/phase-locked-receipt-host.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/runtime/PhaseLockedIntervalSchedule.java', 'src/main/java/dev/oreslang/runtime/OresTimers.java', 'src/test/java/dev/oreslang/runtime/PhaseLockedIntervalScheduleTest.java', '.github/workflows/phase-locked-receipt-host.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

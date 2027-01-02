@@ -1,10 +1,6 @@
 name: Proxy stream credit ledger host reference
 on:
-  push:
-    paths:
-      - 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java'
-      - 'tools/formal-standalone/ProxyStreamCredit*Harness.java'
-      - '.github/workflows/proxy-stream-credit-ledger.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java'

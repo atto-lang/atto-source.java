@@ -2,9 +2,6 @@ name: Receipt host product differential
 on:
   pull_request:
     paths: ['verification/receipt-host-product/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-host-product.yml']
-  push:
-    branches: [main]
-    paths: ['verification/receipt-host-product/**', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', '.github/workflows/receipt-host-product.yml']
   workflow_dispatch:
 permissions:
   contents: read

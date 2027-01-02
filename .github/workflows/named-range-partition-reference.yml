@@ -2,9 +2,6 @@ name: Named range partition reference
 on:
   pull_request:
     paths: ['formal/NamedRangePartitionReference.mjs', '.github/workflows/named-range-partition-reference.yml']
-  push:
-    branches: [main]
-    paths: ['formal/NamedRangePartitionReference.mjs', '.github/workflows/named-range-partition-reference.yml']
   workflow_dispatch:
 permissions:
   contents: read
