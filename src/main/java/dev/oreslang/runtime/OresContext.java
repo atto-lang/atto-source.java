@@ -51,6 +51,8 @@ public final class OresContext implements AutoCloseable {
     private final AsyncRuntime asyncRuntime;
     private final RuntimeGarbageCollector garbageCollector;
     private final AsyncNativeIo nativeIo = new AsyncNativeIo();
+    private final HostFiles hostFiles = new HostFiles(this);
+    public HostFiles hostFiles() { return hostFiles; }
     private final SourceSqlite sourceSqlite = new SourceSqlite(this);
     public SourceSqlite sourceSqlite() { return sourceSqlite; }
     private final SourceStdin sourceStdin = new SourceStdin();

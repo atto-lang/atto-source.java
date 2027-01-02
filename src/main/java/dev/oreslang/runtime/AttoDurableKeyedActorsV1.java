@@ -133,6 +133,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         /** Running a message, or being converted without one. */
         boolean running;
         boolean retired;
+        /** The number of its last message, on its shard. */
+        long used;
         /** Set if the actor was started only to convert its state. */
         CompletableFuture<Outcome> converting;
         /** Written by the actor before it emits {@link #turnEnd}. */
@@ -177,6 +179,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         final int index;
         volatile AttoKeyedActorShardsV1.Placement placement;
         final Map<String, Active> active = new HashMap<>();
+        long messages;
         /** Written on the lane, read anywhere. */
         final Map<String, Stop> stopped = new ConcurrentHashMap<>();
         final Map<String, Provisioning> provisioning = new HashMap<>();
@@ -251,6 +254,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     private static final long MOST_BETWEEN_PASSES = 3_600_000;
     /** In milliseconds, or -1 for ever. */
     private volatile long remembered = Duration.ofDays(7).toMillis();
+    private volatile int idleKeys = 256;
     /** Held by the thread that removes receipts. It guards the two below. */
     private final ReentrantLock forgetting = new ReentrantLock();
     private DurableActorStore.ReceiptPass pass;
@@ -310,6 +314,18 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     public AttoDurableKeyedActorsV1 remember(Duration time) {
         if (time != null && time.toMillis() < 1) throw new IllegalArgumentException("time to remember: " + time);
         remembered = time == null ? -1 : time.toMillis();
+        return this;
+    }
+
+    /**
+     * How many keys without work each shard keeps in memory, if not 256. Of more, the one that was
+     * idle for longest is dropped; its next message loads it again, which costs a write.
+     *
+     * @return this table
+     */
+    public AttoDurableKeyedActorsV1 keepIdle(int keys) {
+        if (keys < 0) throw new IllegalArgumentException("idle keys: " + keys);
+        idleKeys = keys;
         return this;
     }
 
@@ -1017,11 +1033,29 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
             stopKey(s, a, failure.toString());
             return;
         }
-        if (s.move != null) finishMoveIfQuiet(s);
-        else next(s, a);
+        a.used = ++s.messages;
+        if (s.move != null) {
+            finishMoveIfQuiet(s);
+            return;
+        }
+        next(s, a);
+        dropIdle(s);
     }
 
-    private void save(Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
+    private void dropIdle(Shard s) {
+        int most = idleKeys, idle = 0;
+        if (s.active.size() <= most) return;
+        Active oldest = null;
+        for (Active a : s.active.values()) {
+            if (a.running || !a.pending.isEmpty()) continue;
+            idle++;
+            if (oldest == null || a.used < oldest.used) oldest = a;
+        }
+        if (idle > most) retire(s, oldest);
+    }
+
+    private void save(
+Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
                       List<DurableActorStore.Outbound> outgoing) {
         DurableActorStore.Snapshot next = nextSnapshot(a, stateSchema, state);
         store.commitTurn(new DurableActorStore.Turn(

@@ -39,7 +39,7 @@ pub fnc byte_prefix(borrow List<int> partial, borrow List<int> candidate): bool 
   loop {
     if i == partial.size then return true; fi
     if partial.get(i) != candidate.get(i) then return false; fi
-    i = i + 1;
+    set i <- i + 1;
   }
 }
 
@@ -120,9 +120,9 @@ pub async routine main(): void {
           await worker.get_done();
           return;
         fi
-        frame = [];
+        set frame <- [];
       fi
-      i = i + 1;
+      set i <- i + 1;
     }
   }
 }

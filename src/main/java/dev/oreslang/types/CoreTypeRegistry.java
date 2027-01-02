@@ -335,6 +335,14 @@ public final class CoreTypeRegistry {
         if ("Option".equals(name) || "Result".equals(name)) return true;
         return info.canonicalIdentity().startsWith("core/primitive/");
     }
+    /**
+     * A built-in scalar type such as {@code decimal}. A module may have the same
+     * name: a module name only stands before a dot, so it cannot replace the type.
+     */
+    public static boolean scalarType(String name) {
+        TypeInfo info = TYPES.get(name);
+        return info != null && info.canonicalIdentity().startsWith("core/primitive/");
+    }
     public static boolean coreConstructor(String name) {
         TypeInfo info = TYPES.get(name);
         return info != null && info.scope() == Scope.CORE && info.kind() == Kind.CONSTRUCTOR;

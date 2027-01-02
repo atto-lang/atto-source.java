@@ -66,7 +66,7 @@ final class AttoActorCanaryGuestTest {
                     let int i = mail.value;
                     loop {
                       if i <= 0 then break; fi
-                      i = i - 1;
+                      set i <- i - 1;
                     }
             """;
     private static final String V1 = counter("", "", "mail.value", "total");

@@ -67,8 +67,8 @@ final class CpuTaskLanguageTest {
                 pub async fnc main(): void {
                   let Future<int> t = cpu task {
                     let total = 0;
-                    for (let i = 0; i < 10000; i = i + 1) {
-                      total = total + 1;
+                    for (let i = 0; i < 10000; set i <- i + 1) {
+                      set total <- total + 1;
                     }
                     return total;
                   };
@@ -240,7 +240,7 @@ final class CpuTaskLanguageTest {
                 pub async fnc main(): void {
                   let int value = 41;
                   let Future<int> worker = task { return value; };
-                  value = 99;
+                  set value <- 99;
                   stdio.stdout.write(await worker);
                   stdio.stdout.write("|");
                   stdio.stdout.write(value);

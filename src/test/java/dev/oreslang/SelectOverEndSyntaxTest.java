@@ -264,7 +264,7 @@ final class SelectOverEndSyntaxTest {
                 pub fnc count(): int {
                   let int passes = 0;
                   loop {
-                    passes = passes + 1;
+                    set passes <- passes + 1;
                     do select over
                       default: {
                         rt cooperate;

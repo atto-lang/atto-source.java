@@ -12,3 +12,5 @@ deploy_upgrade.atto is stdlib/core/deploy_upgrade.atto of the same commit:
 87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25  deploy_upgrade.atto
 image-signature-vectors-v1.txt is from atto-common-source@60b0b163f4fcf3e950bee3526b5dec3dc937e8b9 (contracts/v1/hot-deploy/):
 0d5ec28e2fd4ed33ef4776702ad3361e43420f0e53027da1c3c89e2c9661f648  image-signature-vectors-v1.txt
+key-vectors-v1.txt is from atto-common-source@f0f295eb81d20b5e02c9c76eaafc3841b312cea5 (contracts/v1/hot-deploy/):
+fe2d025e26c94c7778041f0fd5cfece628c56cef911f33f9ca38b8de71a1dbdb  key-vectors-v1.txt

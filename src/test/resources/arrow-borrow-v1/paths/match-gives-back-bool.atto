@@ -4,6 +4,6 @@ end
 fnc some(int n): Option<int> { if n > 0 do return Some(n); fi return None; }
 pub fnc main(): int {
   let int k = 0; let mut a = new C(); let mut b = take! a;
-  do match k > 0 over on true -> { a = new C(); } on false -> { a = new C(); } end
+  do match k > 0 over on true -> { set a <- new C(); } on false -> { set a <- new C(); } end
   return a.x + b.x;
 }

@@ -91,7 +91,7 @@ define module Perf as
       val int finished = process.monotonic_ns();
       let int elapsed = 0;
       if finished >= started_ns; do
-        elapsed = finished - started_ns;
+        set elapsed <- finished - started_ns;
       fi
       return self.record_event(new Event(1, trace_id, span_id, parent_span_id,
                                          probe_id, elapsed, outcome));

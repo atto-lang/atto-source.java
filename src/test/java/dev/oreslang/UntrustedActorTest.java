@@ -34,7 +34,7 @@ final class UntrustedActorTest {
 
         Ast.Program fnProgram = Parser.parse("""
                 pub untrusted actor fnc worker() : void {
-                  for (let i = 0; i < 10; i = i + 1) {
+                  for (let i = 0; i < 10; set i <- i + 1) {
                     val x = i;
                   }
                   return;

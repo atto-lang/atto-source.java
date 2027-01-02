@@ -92,12 +92,12 @@ define module compute as
       let int chunk = left;
       let int count = 1;
       while count <= remaining - count && chunk <= room - chunk {
-        chunk = chunk + chunk;
-        count = count + count;
+        set chunk <- chunk + chunk;
+        set count <- count + count;
       }
       if chunk > room; do return false; fi
-      room = room - chunk;
-      remaining = remaining - count;
+      set room <- room - chunk;
+      set remaining <- remaining - count;
     }
     return true;
   }

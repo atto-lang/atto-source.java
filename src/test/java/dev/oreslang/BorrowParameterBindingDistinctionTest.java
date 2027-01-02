@@ -41,7 +41,7 @@ final class BorrowParameterBindingDistinctionTest {
                 """);
         rejects("""
                 fnc invalid(borrow mut Box s): void {
-                  s = new Box();
+                  set s <- new Box();
                   return;
                 }
                 """);
@@ -57,7 +57,7 @@ final class BorrowParameterBindingDistinctionTest {
                 """);
         admits("""
                 fnc valid(Box mut s): int {
-                  s = new Box();
+                  set s <- new Box();
                   return s.value;
                 }
                 """);
@@ -236,7 +236,7 @@ final class BorrowParameterBindingDistinctionTest {
                 fnc invalid(): void {
                   val Fnc<borrow mut Box, void> handler =
                     |borrow mut s| -> void {
-                      s = new Box();
+                      set s <- new Box();
                       return;
                     };
                   return;

@@ -114,6 +114,17 @@ public final class CompiledActorUpgradeV1 {
         return allocate(image, values);
     }
 
+    /** What the next incarnation of a failed actor starts from. Every value is immutable. */
+    public Object committed(CompiledScalarState state) { return Map.copyOf(state.snapshot(fields)); }
+
+    /** The state of the next incarnation of a failed actor. */
+    @SuppressWarnings("unchecked")
+    public CompiledScalarState restart(String type, SharedCodeImageStore.CodeImage image,
+            Object committed, ActorRuntime.ActorContext<Object> context) {
+        requireOwner(type, image, context);
+        return allocate(image, (Map<String, Object>) committed);
+    }
+
     private CompiledScalarState allocate(SharedCodeImageStore.CodeImage image, Map<String, Object> values) {
         return fields.isEmpty() ? null
                 : CompiledScalarState.allocate(image, actorType, values, immutable, serial);

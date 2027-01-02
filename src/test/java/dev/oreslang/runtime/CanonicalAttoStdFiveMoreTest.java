@@ -15,11 +15,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class CanonicalAttoStdFiveMoreTest {
     private static final Set<String> MIGRATED = Set.of(
-            "compute", "trace", "db_pool", "http_wire", "actor_persistence");
+            "compute", "trace", "http_wire", "actor_persistence");
     @TempDir Path temp;
 
     @Test
-    void fiveCanonicalModulesUseOneSourceAndPreserveLegacyUnitIds() throws Exception {
+    void canonicalModulesUseOneSourceAndPreserveLegacyUnitIds() throws Exception {
         for (String stem : MIGRATED) {
             String canonical = "std/" + stem + ".atto";
             String legacy = "ores.std/" + stem + ".ores";
@@ -45,13 +45,17 @@ final class CanonicalAttoStdFiveMoreTest {
     }
 
     private void expectGuest(String stem, String expected) throws Exception {
+        expectGuest(stem, "@std/" + stem + ".ores", expected);
+    }
+
+    private void expectGuest(String stem, String unit, String expected) throws Exception {
         Path fixture = Path.of("src/test/resources/stdlib-parity/five-more",
                 stem + ".atto");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         var linked = LinkedProgramRunner.run(fixture,
                 IsolatePolicy.developer(), ExecutionProfile.serverJit(), out, err);
-        assertTrue(linked.units().containsKey("@std/" + stem + ".ores"),
+        assertTrue(linked.units().containsKey(unit),
                 () -> "missing compiler-owned unit: " + stem);
         assertEquals(expected,
                 out.toString(StandardCharsets.UTF_8).trim().replace("\r", ""),
@@ -70,7 +74,8 @@ final class CanonicalAttoStdFiveMoreTest {
 
     @Test
     void dbPoolAttoRunsBoundedAdmissionAndRelease() throws Exception {
-        expectGuest("db_pool", "true\nfalse\ntrue\n0");
+        // The old name selects the shared file of the alloc layer.
+        expectGuest("db_pool", "@atto.alloc/db_pool.atto", "true\nfalse\ntrue\n0");
     }
 
     @Test
@@ -107,7 +112,7 @@ final class CanonicalAttoStdFiveMoreTest {
     @Test
     void unknownAndUnmigratedAttoModulesRemainFailClosed() {
         for (String unknown : new String[]{
-                "std/missing.atto", "std/testing.atto", "std/data_pool.atto",
+                "std/missing.atto", "std/testing.atto", "std/data_pool.ores",
                 "std/trace.atto.ores", "std/http_wire.java",
                 "std/../actor_persistence.atto"}) {
             assertThrows(IllegalArgumentException.class,
