@@ -15,7 +15,7 @@ final class ActorSuperfamilyTypeCheckTest {
         var error=assertThrows(IllegalArgumentException.class,
             ()->TypeChecker.check(Parser.parse("""
                 define actor Parent as
-                  let int mutable_counter = 1;
+                  state { let int mutable_counter = 1; }
                 end
                 define actor Child from Parent as
                 end
@@ -29,7 +29,7 @@ final class ActorSuperfamilyTypeCheckTest {
         var error=assertThrows(IllegalArgumentException.class,
             ()->TypeChecker.check(Parser.parse("""
                 define actor Grandparent as
-                  val int hidden = 5;
+                  state { val int hidden = 5; }
                 end
                 define actor Parent from Grandparent as
                 end

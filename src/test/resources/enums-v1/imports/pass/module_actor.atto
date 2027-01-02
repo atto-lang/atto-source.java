@@ -5,7 +5,7 @@ define module paint as
   define pub enum Color { Red, Mixed { amount: int } }
 end
 define actor Brush receives paint.Color as
-  let paint.Color last = paint.Color.Red;
+  state { let paint.Color last = paint.Color.Red; }
   receive(ActorMail<paint.Color> mail): void using state.read, state.write {
     val next = mail.value;
     self.handle_state(critical-write |s| -> { s.last = next; });

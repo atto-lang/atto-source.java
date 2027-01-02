@@ -39,7 +39,7 @@ final class AttoKeyedActorShardsGuestTest {
     /** Adds the message. 0 crashes; a negative number announces the turn, then stays busy that long. */
     private static final String COUNTER = """
             define serial actor Counter as
-              let int count;
+              state { let int count; }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 0; });

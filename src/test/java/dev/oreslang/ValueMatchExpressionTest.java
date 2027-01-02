@@ -106,7 +106,7 @@ final class ValueMatchExpressionTest {
                     on 0 -> 1;
                     on x -> ::
                         val int y = x + 1;
-                        defer marker = 9;
+                        defer { set marker <- 9; }
                         return y;
                     end
                 end;
@@ -213,7 +213,7 @@ final class ValueMatchExpressionTest {
                         return match<int> value over
                             on n -> ::
                                 let int result = n + 1;
-                                defer result = result + 1;
+                                defer { set result <- result + 1; }
                                 return result;
                             end
                         end;
@@ -245,7 +245,7 @@ final class ValueMatchExpressionTest {
         assertDoesNotThrow(() -> ReturnCleanupChecker.check(Parser.parse("""
             fnc f(bool selected): int {
                 let int source = 1;
-                defer source = 2;
+                defer { set source <- 2; }
 
                 val int result = match<int> selected over
                     on true -> ::
@@ -268,7 +268,7 @@ final class ValueMatchExpressionTest {
                         let int result = 1;
                         defer match<int> selected over
                             on true -> ::
-                                result = 2;
+                                set result <- 2;
                                 return 1;
                             end
                             on false -> 0;

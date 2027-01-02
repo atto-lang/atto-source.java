@@ -31,7 +31,14 @@ final class ExampleProgramsTest {
 
     @Test
     void logNamespaceSmokeRuns() throws Exception {
-        assertEquals("ATTO_STD_LOG_GUEST_OK", run(Path.of("examples/log-namespace-guest-smoke.atto")));
+        assertEquals("severity=WARN|target=guest|message=disk is slow|source_id=12|trace_id=34|span_id=56"
+                        + "|field1=ms:250|field2=:\nATTO_STD_LOG_GUEST_OK",
+                run(Path.of("examples/log-namespace-guest-smoke.atto")));
+    }
+
+    @Test
+    void perfTraceRuns() throws Exception {
+        assertEquals("events=2 dropped=1 probe=27\n", run(Path.of("examples/perf-trace.atto")));
     }
 
     @Test

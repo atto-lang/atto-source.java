@@ -28,6 +28,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>In a canary a good sample is a message that an actor finished on the new
  * version. A failure is a message that failed on it, or an actor whose state
  * could not be moved to it.</p>
+ *
+ * <p>An actor on a new version is on trial (atto-spec chapter 27 section 3.5). If
+ * the version fails there for good, the actor goes back by itself, and tries that
+ * version again only when the traffic changes.</p>
  */
 final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     private static final int RETRY_MILLISECONDS = 1000;
@@ -46,12 +50,14 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     }
 
     /** The code as it runs in one actor. */
-    private static final class Running extends AttoDelegatingActorExecutorV1 {
+    private final class Running extends AttoDelegatingActorExecutorV1 {
+        final Member member;
         final Version version;
         final AtomicInteger failures = new AtomicInteger();
 
-        Running(Version version) {
+        Running(Member member, Version version) {
             super(version.code);
+            this.member = member;
             this.version = version;
         }
 
@@ -66,6 +72,28 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
             version.bad.incrementAndGet();
             super.reportFailure(type, failure, restarts);
         }
+
+        @Override public void trialKeeps(String type, ActorRuntime.ActorCodeExecutor earlier) {
+            synchronized (CompiledActorCohortV1.this) { member.kept = earlier == null ? null : ((Running) earlier).version; }
+        }
+
+        @Override public void wentBack(String type, ActorRuntime.ActorCodeExecutor earlier, Throwable cause, long lostChanges) {
+            host.reportTrial(type, ActorRuntime.wentBackText(((Running) earlier).version != version, lostChanges));
+            synchronized (CompiledActorCohortV1.this) {
+                if (((Running) earlier).version == version) return;
+                member.installed = (Running) earlier;
+                member.refused = version;
+                member.busy = false;
+                member.retryAt = Long.MAX_VALUE;
+            }
+        }
+
+        @Override public void keepsNoState(String type) { host.reportTrial(type, ActorRuntime.NO_KEPT_STATE); }
+
+        @Override public void lostMail(String type, long messages) {
+            host.reportTrial(type, ActorRuntime.lostMailText(messages));
+            synchronized (CompiledActorCohortV1.this) { messagesLost += messages; }
+        }
     }
 
     /** Guarded by the cohort, but for the finals. */
@@ -78,6 +106,8 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
         boolean ended;
         /** The version that could not take over its state, or that it is still too busy for. */
         Version refused;
+        /** The version whose state it keeps while it is on trial, or null. */
+        Version kept;
         boolean busy;
         long retryAt;
 
@@ -130,16 +160,21 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     // ---- Actors ----
 
     ActorRuntime.ActorRef<Object> spawn(List<Object> arguments) {
+        return spawn(arguments, false, null);
+    }
+
+    ActorRuntime.ActorRef<Object> spawn(List<Object> arguments, boolean workers, Integer mailboxCapacity) {
         Member member;
         Running code;
         synchronized (this) {
             member = new Member(++lastNumber, List.copyOf(arguments));
-            member.installed = code = new Running(chosen(member, routing.trafficBps()));
+            member.installed = code = new Running(member, chosen(member, routing.trafficBps()));
             members.add(member);
         }
         ActorRuntime.ActorRef<Object> ref;
         try {
-            ref = runtime.spawnProgramActor(kind, code, name, member.arguments, java.util.Map.of());
+            ref = workers ? runtime.spawnWorkersCodeActor(kind, code, name, member.arguments, mailboxCapacity)
+                    : runtime.spawnProgramActor(kind, code, name, member.arguments, java.util.Map.of());
         } catch (RuntimeException | Error failure) {
             synchronized (this) { members.remove(member); }
             throw failure;
@@ -175,7 +210,7 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
                     continue;
                 }
                 if (member.refused == to && now() - member.retryAt < 0) continue;
-                member.next = new Running(to);
+                member.next = new Running(member, to);
                 steps.add(new Step(member, member.next));
             }
         }
@@ -183,6 +218,8 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
                 ? ActorUpgrade.DeadlinePolicy.CANCEL : ActorUpgrade.DeadlinePolicy.ROLL_BACK;
         for (Step step : steps) {
             var how = ActorUpgrade.source_checkpoint(step.to).drain_deadline(time).on_drain_deadline(late);
+            // Back from a version that failed, no state is worth keeping the actor on it.
+            if (phase == CanaryPhase.ROLLING_BACK && candidateFailures() > policy.failures()) how = how.orKeptState(Long.MAX_VALUE);
             try {
                 step.member.ref.upgrade(how).whenCompleteRuntime((result, failure) -> moved(step.member, step.to, result));
             } catch (ActorRuntime.ActorTerminatedException tooLate) {
@@ -202,6 +239,7 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
         if (result != null) {
             messagesLost += result.rejectedMail();
             receivesCancelled += result.cancelledWork();
+            if (result.lostChanges() != 0) host.reportTrial(name, ActorRuntime.wentBackText(true, result.lostChanges()));
         }
         if (result != null && result.outcome() == ActorUpgrade.Outcome.ABORTED_ACTOR_TERMINATED) member.ended = true;
         if (member.ended) return;
@@ -245,7 +283,8 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
 
     @Override public synchronized boolean retire(Object image) {
         for (Member member : members)
-            if (member.installed.version == image || member.next != null && member.next.version == image) return false;
+            if (member.installed.version == image || member.kept == image
+                    || member.next != null && member.next.version == image) return false;
         return true;
     }
 
@@ -355,13 +394,17 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     private Outcome promote() {
         if (candidate != null && routing.trafficBps() == AttoDeployRouteV1.BUCKETS && !settled())
             return Outcome.refused(AttoDeployRouteV1.BUSY, "some actors still finish messages of the old version");
+        List<ActorRuntime.ActorRef<Object>> accepted = new ArrayList<>();
         synchronized (this) {
             int status = routing.promote(routing.routingEpoch());
             if (status != AttoDeployRouteV1.OK) return Outcome.of(status);
             stable = candidate;
             candidate = null;
-            return Outcome.of(status);
+            for (Member member : members)
+                if (member.ref != null && !member.ended && member.installed.version == stable) accepted.add(member.ref);
         }
+        accepted.forEach(runtime::acceptUpgrade);
+        return Outcome.of(AttoDeployRouteV1.OK);
     }
 
     private synchronized Outcome abort() {

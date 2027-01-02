@@ -455,7 +455,8 @@ final class DynamicPropertyAccessRuntimeTest {
                     stdio.println(fromMatch);
 
                     let Parent assigned = new Parent();
-                    stdio.println((assigned = new Child())["id"]);
+                    set assigned <- new Child();
+                    stdio.println(assigned["id"]);
 
                     val Parent borrowed = new Child();
                     stdio.println((rt borrow borrowed)["id"]);

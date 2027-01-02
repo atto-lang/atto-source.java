@@ -1,0 +1,57 @@
+name: Direct JVM signal conformance
+on:
+  pull_request:
+    paths:
+      - "src/main/java/dev/oreslang/parser/ReactiveSignalLowering.java"
+      - "src/main/java/dev/oreslang/parser/Parser.java"
+      - "src/main/java/dev/oreslang/parser/Lexer.java"
+      - "src/main/java/dev/oreslang/compiler/StaticNominalAotCompiler.java"
+      - "tools/SignalImportCheck.java"
+      - "library/*/reactive.atto"
+      - "vendor/atto-stdlib/upstream/stdlib/*/reactive.atto"
+      - "vendor/atto-stdlib/lock.json"
+      - "pom.xml"
+      - ".github/workflows/signal-frontend.yml"
+permissions:
+  contents: read
+jobs:
+  signals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          distribution: 'graalvm'
+          github-token: ''
+      - name: Verify pinned conformance inputs and compiler library files
+        run: |
+          set -euo pipefail
+          git init -q cases
+          git -C cases -c fetch.fsckObjects=true fetch -q --depth=1 --no-tags https://github.com/atto-lang/atto-platform-conformance.git 50f020daf4d07d238225588e89d33c4f31848371
+          git -C cases checkout -q --detach FETCH_HEAD
+          test "$(git -C cases rev-parse HEAD)" = 50f020daf4d07d238225588e89d33c4f31848371
+          git -C cases rev-parse HEAD^{tree}
+          git -C cases diff --exit-code HEAD
+          git init -q spec
+          git -C spec -c fetch.fsckObjects=true fetch -q --depth=1 --no-tags https://github.com/atto-lang/atto-spec.git a37ca67490aa21c9ea5ccad0811dcfed49fb30c8
+          git -C spec checkout -q --detach FETCH_HEAD
+          test "$(git -C spec rev-parse HEAD)" = a37ca67490aa21c9ea5ccad0811dcfed49fb30c8
+          git -C spec rev-parse HEAD^{tree}
+          git -C spec diff --exit-code HEAD
+          mvn -B -ntp -Dmaven.test.skip=true compile dependency:build-classpath -Dmdep.outputFile=target/shared-stdlib-classpath
+          cmp vendor/atto-stdlib/lock.json target/classes/dev/oreslang/shared/lock.json
+          for layer in core alloc std; do
+            cmp "library/$layer/reactive.atto" "target/classes/dev/oreslang/shared/$layer/reactive.atto"
+            cmp "library/$layer/reactive.atto" "target/classes/dev/oreslang/lib/$layer/reactive.atto"
+          done
+      - name: Check direct JAR and Native Image outcomes
+        run: node cases/tools/reactive_jvm.mjs direct spec --native-image
+      - name: Check direct library import boundaries
+        run: |
+          set -euo pipefail
+          cp="target/classes:$(cat target/shared-stdlib-classpath)"
+          java --enable-native-access=ALL-UNNAMED -cp "$cp" tools/SignalImportCheck.java

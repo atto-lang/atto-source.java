@@ -13,7 +13,7 @@
     let int remainder = Integer.rem(cursor, alignment);
     let mut int padding = 0;
     if remainder != 0 then
-      padding = alignment - remainder;
+      set padding <- alignment - remainder;
     fi
     if padding > limit - cursor then return -1; fi
     let int start = cursor + padding;

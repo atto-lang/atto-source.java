@@ -179,6 +179,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
         final int index;
         volatile AttoKeyedActorShardsV1.Placement placement;
         final Map<String, Active> active = new HashMap<>();
+        /** The size of {@link #active}, for other threads. */
+        volatile int running;
         long messages;
         /** Written on the lane, read anywhere. */
         final Map<String, Stop> stopped = new ConcurrentHashMap<>();
@@ -259,6 +261,8 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     private final ReentrantLock forgetting = new ReentrantLock();
     private DurableActorStore.ReceiptPass pass;
     private long nextPass;
+    private volatile String removalProblem = "";
+    private final AttoDurableReportV1.Clock saves = new AttoDurableReportV1.Clock();
 
     /**
      * Shards start spread over the nodes that run the first node's version, in
@@ -511,8 +515,10 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
                 pass = store.beginReceiptPass(now, now - remember);
             }
             if (pass != null) pass = store.forgetReceipts(tenant, domain, actorType, pass, 256);
-        } catch (IllegalStateException failure) { // what a message does to the store tells the host
+            removalProblem = "";
+        } catch (IllegalStateException failure) { // no reason to refuse the message
             pass = null;
+            removalProblem = String.valueOf(failure.getMessage());
         } finally {
             forgetting.unlock();
         }
@@ -833,7 +839,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     }
 
     private Status accept(Shard s, String key, DurableActorStore.Inbound mail) {
-        boolean fresh = store.enqueue(address(key), mail);
+        boolean fresh = saves.time(() -> store.enqueue(address(key), mail));
         Active active = s.active.get(key);
         // An activation reads the whole stored inbox, so only a live one is told.
         if (active == null) {
@@ -901,6 +907,7 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
             a.state = saved.snapshot();
             a.pending.addAll(saved.inbox());
             s.active.put(key, a);
+            s.running = s.active.size();
             for (DurableActorStore.Outbound output : saved.pendingOutbox()) deliver(a, output);
             boolean foreign = !a.state.codeGeneration().equals(schemas.get(a.node.name()));
             if (a.pending.isEmpty() && (converting == null || !foreign)) {
@@ -1058,9 +1065,9 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
 Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
                       List<DurableActorStore.Outbound> outgoing) {
         DurableActorStore.Snapshot next = nextSnapshot(a, stateSchema, state);
-        store.commitTurn(new DurableActorStore.Turn(
+        saves.time(() -> store.commitTurn(new DurableActorStore.Turn(
                 address(a.key), a.epoch, a.state.stateVersion(), mail.deliveryId(), next, outgoing,
-                stateSchema.equals(a.state.codeGeneration()) ? null : a.state.codeGeneration()));
+                stateSchema.equals(a.state.codeGeneration()) ? null : a.state.codeGeneration())));
         a.state = next;
         a.pending.remove();
     }
@@ -1073,7 +1080,7 @@ Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
     /** If the sink fails, the output stays in the store for the next activation. */
     private void deliver(Active a, DurableActorStore.Outbound output) {
         sink.accept(a.key, output.intentId(), decode(output.payload()));
-        if (!store.acknowledge(address(a.key), a.epoch, output.intentId(), "delivered"))
+        if (!saves.time(() -> store.acknowledge(address(a.key), a.epoch, output.intentId(), "delivered")))
             throw new IllegalStateException("output " + output.intentId() + " was not acknowledged");
     }
 
@@ -1102,6 +1109,7 @@ Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
         a.retired = true;
         if (a.converting != null) a.converting.complete(Outcome.NOTHING_TO_DO); // unless it ended before
         s.active.remove(a.key, a);
+        s.running = s.active.size();
         if (a.ref != null) stop(a.ref);
     }
 
@@ -1222,6 +1230,32 @@ Active a, DurableActorStore.Inbound mail, String stateSchema, byte[] state,
     public NodeStats stats(String node) {
         Counts c = counts.get(node(node).name());
         return new NodeStats(c.saved.get(), c.stopped.get(), c.converted.get());
+    }
+
+    /**
+     * How the table is doing. It counts what waits in the store, so ask every few seconds, not for
+     * every message.
+     *
+     * @param keys how many of the stopped keys to name
+     */
+    public CompletableFuture<AttoDurableReportV1> report(int keys) {
+        if (keys < 0) throw new IllegalArgumentException("keys must not be negative");
+        return CompletableFuture.supplyAsync(() -> {
+            DurableActorStore.Backlog waiting = store.backlog(tenant, domain, actorType);
+            long active = 0, stopped = 0;
+            List<AttoDurableReportV1.StoppedKey> first = new ArrayList<>();
+            for (Shard s : shards) {
+                active += s.running;
+                Map<String, Stop> those = new java.util.TreeMap<>(s.stopped);
+                stopped += those.size();
+                those.entrySet().stream().limit(keys - first.size()).forEach(one -> first.add(new AttoDurableReportV1.StoppedKey(
+                        one.getKey(), s.index, one.getValue().node(), one.getValue().reason())));
+            }
+            Map<String, NodeStats> did = new HashMap<>();
+            counts.forEach((node, c) -> did.put(node, new NodeStats(c.saved.get(), c.stopped.get(), c.converted.get())));
+            return new AttoDurableReportV1(actorType, shards().size(), active, stopped, List.copyOf(first), Map.copyOf(did),
+                    waiting.messages(), waiting.outputs(), saves.read(), removalProblem);
+        }, storage);
     }
 
     /**

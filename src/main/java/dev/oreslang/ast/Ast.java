@@ -1055,11 +1055,20 @@ public final class Ast {
             List<Param> parameters,
             TypeRef returnType,
             EffectSpec effects,
-            boolean mutableReceiver) implements InterfaceMember {
+            boolean mutableReceiver,
+            boolean suspends) implements InterfaceMember {
         public InterfaceFunctionDecl {
             genericParameters = List.copyOf(genericParameters);
             parameters = List.copyOf(parameters);
             java.util.Objects.requireNonNull(effects, "interface checked effects");
+        }
+
+        /** A signature whose method never waits. */
+        public InterfaceFunctionDecl(String name, boolean structural,
+                                     List<String> genericParameters,
+                                     List<Param> parameters, TypeRef returnType, EffectSpec effects,
+                                     boolean mutableReceiver) {
+            this(name, structural, genericParameters, parameters, returnType, effects, mutableReceiver, false);
         }
 
         /** A signature whose method only reads its object. */
@@ -1436,6 +1445,9 @@ public final class Ast {
     }
     public record ExprStmt(Expr expression) implements Stmt { }
     public record DeferStmt(Expr expression) implements Stmt {
+        /** {@code susp defer { … }}: the block may wait. */
+        public boolean waits() { return expression instanceof LambdaExpr cleanup && cleanup.suspends(); }
+
         /**
          * Bounded explicit registration factory: (|T x| -> || -> {...})(v).
          * This is a source shape, not an authorization: the type and ownership

@@ -59,7 +59,7 @@ public final class PureConditionalAotProbe {
         reject(source("if true then 1 else io() fi"), "E_IF_EFFECT");
         reject(source("if true then 1 elif io() then 2 else 3 fi"), "E_IF_EFFECT");
         reject(source("if true then 1 else const int a = io(); a fi"), "E_IF_EFFECT");
-        reject(source("if true then 1 else x = 4; 3 fi"), "E_IF_EFFECT");
+        reject(source("if true then 1 else set x <- 4; 3 fi"), "E_IF_EFFECT");
         reject("pure fnc bad(int n): int { return io(); } pure fnc wrapper(int n): int { return bad(n); } "
                 + source("if true then 1 else wrapper(x) fi"), "E_PURE_EFFECT");
         PureConditionalCompiler.check("pure fnc twice(int n): int { return n * 2; } "

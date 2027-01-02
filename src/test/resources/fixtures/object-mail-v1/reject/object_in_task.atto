@@ -1,0 +1,9 @@
+// expect: a task cannot use mail.value
+import class Cell from "../types.atto";
+define actor A as
+  susp receive(ActorMail<Cell<int>> mail): void {
+    val t = task { return mail.value.item; };
+    stdio.println(to_string(await t));
+  }
+end
+pub susp fnc main(): int { return 0; }
