@@ -86,6 +86,29 @@ final class PortableImportResolutionTest {
                 () -> run("import namespace nope from core.nope;", "42"));
     }
 
+    /** Before `from`, actor is a kind of declaration. After it, actor is the fourth library layer. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "import fnc actor_should_restart from actor.policy;", "import fnc actor_should_restart from \"actor.policy\";",
+            "import fnc actor_should_restart from \"atto.actor/policy\";"})
+    void actorUnitsHaveDottedNames(String imports) throws Exception {
+        assertEquals("true", run(imports, "actor_should_restart(1, true)"));
+    }
+
+    @Test
+    void unknownActorUnitsNeverBecomeFiles() throws Exception {
+        put("app/src/actor.nope.atto", LIB);
+        assertThrows(IllegalArgumentException.class, () -> run("import fnc twice from actor.nope;", "twice(21)"));
+        assertThrows(IllegalArgumentException.class, () -> run("import fnc twice from \"actor.nope\";", "twice(21)"));
+    }
+
+    @Test
+    void aPartOfALibraryNameMayBeAKeyword() throws Exception {
+        assertEquals("64", run("import fnc int_value_bits from core.types;", "int_value_bits()"));
+        assertThrows(IllegalArgumentException.class,
+                () -> run("import fnc int_value_bits from core.Types;", "int_value_bits()"));
+    }
+
     @Test
     void projectFilesNeverReplaceALibraryUnit() throws Exception {
         String planted = "pub fnc max(int a, int b): int { return 7; }\n";
