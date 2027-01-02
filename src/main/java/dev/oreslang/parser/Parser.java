@@ -738,7 +738,8 @@ public final class Parser {
 
     public static Ast.Program parse(String source) {
         var gaps = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Token, Boolean>());
-        Parser parser = new Parser(ContextualIntLowering.lower(new Lexer(source).scanWithLabelGaps(gaps)));
+        Parser parser = new Parser(ContextualIntLowering.lower(
+                ClosedStructLowering.lower(new Lexer(source).scanWithLabelGaps(gaps))));
         parser.labelGaps = gaps;
         return parser.parseProgram();
     }
@@ -877,6 +878,7 @@ public final class Parser {
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
             }
         }
+        if (!pureConditionals && !listProfile) scanned = ClosedStructLowering.lower(scanned);
         Parser parser = new Parser(scanned, null, true, false);
         parser.labelGaps = gaps;
         parser.strictStaticTemplateKeys = true;
@@ -964,7 +966,7 @@ public final class Parser {
     }
 
     public static ParseResult parseWithWarnings(String source) {
-        Parser parser = new Parser(new Lexer(source).scan());
+        Parser parser = new Parser(ClosedStructLowering.lower(new Lexer(source).scan()));
         Ast.Program program = parser.parseProgram();
         return new ParseResult(program, parser.warnings);
     }
