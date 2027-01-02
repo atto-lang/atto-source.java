@@ -4899,7 +4899,7 @@ public final class Parser {
         do {
             Token at = peek();
             String type = dev.oreslang.ast.ActorMigration.fieldType(parseTypeRef());
-            if (type == null) throw error(at, title + ": state fields are int, bool, String, an enum or ActorRef<Name> here");
+            if (type == null) throw error(at, title + ": state fields are int, bool, double, String, an enum, an array of them, InvertedArray<Name> or ActorRef<Name> here");
             String name = consume(IDENT, "expected a field name").lexeme();
             if (!names.add(name)) throw error(previous(), title + ": duplicate field '" + name + "'");
             header.add(new dev.oreslang.ast.ActorMigration.Field(name, type));
@@ -4943,7 +4943,7 @@ public final class Parser {
         String title = dev.oreslang.ast.ActorMigration.title(block.reverse());
         List<dev.oreslang.ast.ActorMigration.Field> ownFields = dev.oreslang.ast.ActorMigration.fields(fields, sealed);
         if (ownFields == null || ownFields.isEmpty()) {
-            throw new IllegalArgumentException(title + ": the actor needs state fields of type int, bool, String or an enum");
+            throw new IllegalArgumentException(title + ": every state field of the actor must be an int, bool, double, String, enum, array of them, InvertedArray or ActorRef");
         }
         var ownSchema = dev.oreslang.ast.ActorMigration.schema(ownFields);
         var otherSchema = dev.oreslang.ast.ActorMigration.schema(block.header());
@@ -4958,29 +4958,37 @@ public final class Parser {
         }
         var source = block.reverse() ? ownFields : block.header();
         var target = block.reverse() ? otherSchema : ownSchema;
-        java.util.Set<String> readable = dev.oreslang.ast.ActorMigration.schema(source).keySet();
+        var readable = dev.oreslang.ast.ActorMigration.schema(source);
         java.util.Set<String> read = new java.util.HashSet<>();
         List<String> dropped = new ArrayList<>();
         java.util.LinkedHashMap<String, Ast.Expr> computed = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, String> arrays = new java.util.LinkedHashMap<>();
         for (Object step : block.steps()) {
             if (step instanceof dev.oreslang.ast.ActorMigration.Assignment assignment) {
                 String field = assignment.field();
                 if (!target.containsKey(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
-                if (computed.containsKey(field)) {
+                if (computed.containsKey(field) || arrays.containsKey(field)) {
                     throw new IllegalArgumentException(
                             "E_UPGRADE_STATE_DUPLICATED: field '" + field + "' is assigned twice");
+                }
+                if (dev.oreslang.ast.ActorMigration.isArray(target.get(field))) {
+                    arrays.put(field, dev.oreslang.ast.ActorMigration.array(title, field, target.get(field),
+                            assignment.value(), block.from(), readable, dropped, read));
+                    continue;
                 }
                 computed.put(field, dev.oreslang.ast.ActorMigration.pure(
                         assignment.value(), block.from(), readable, dropped, read));
             } else {
                 String field = (String) step;
-                if (!readable.contains(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
-                if (dropped.contains(field)) throw new IllegalArgumentException("field '" + field + "' is dropped twice");
+                if (!readable.containsKey(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
+                if (dropped.contains(field)) throw new IllegalArgumentException("field '" + field + "' is dropped twice, or after take!");
                 dropped.add(field);
             }
         }
+        List<String> assigned = new ArrayList<>(computed.keySet());
+        assigned.addAll(arrays.keySet());
         var migration = new dev.oreslang.ast.ActorMigration(index, block.reverse(), block.header(),
-                List.copyOf(computed.keySet()), dropped);
+                assigned, dropped, arrays);
         migration.requireDisposed(ownFields, read, block.from());
         migration.requireSourced(ownFields, dev.oreslang.ast.ActorMigration.literals(fields, sealed, own));
         computed.forEach((field, value) -> functions.add(dev.oreslang.ast.ActorMigration.function(
@@ -8636,7 +8644,9 @@ public final class Parser {
                     throw error(peek(), "E_TRY_VALUE: 'try " + peek().lexeme() + "' is one attempt that does not wait; "
                             + "begin a try body with 'do " + peek().lexeme() + "'");
                 }
-                return parseTry();
+                Ast.TryStmt attempted = parseTry();
+                match(SEMICOLON);
+                return attempted;
             }
             // Explicitly discard a channel read result (or write's unit result)
             // without changing the operation's cooperative suspension mode.
@@ -8654,8 +8664,7 @@ public final class Parser {
                 return new Ast.ExprStmt(channelOp);
             }
             if (check(NB) && (checkNext(READCH) || checkNext(WRITECH))) {
-                throw error(peek(),
-                        "do nb readch/writech would discard a pending Future; bind or await it");
+                throw error(peek(), TWO_CHANNEL_WORDS + "; 'do nb' would discard a pending Future, so bind or await it");
             }
             if (isContextualIdentifier("task") && (checkNext(LBRACE) || checkNext(LT))) {
                 // `do task { ... };` explicitly detaches a task: the
@@ -8688,7 +8697,10 @@ public final class Parser {
             boolean braced = check(LBRACE);
             Ast.TryStmt attempted = parseTry();
             // Programs still use 'try … end' as a statement. At the end of a value body it is a value.
-            if (!braced) keywordTries.add(attempted);
+            if (!braced) {
+                keywordTries.add(attempted);
+                match(SEMICOLON);
+            }
             return attempted;
         }
         if (check(LOOP) && (checkNext(LBRACE) || checkNext(DO))) {
@@ -9488,9 +9500,20 @@ public final class Parser {
             case Ast.ConditionalExpr chosen -> isFreshUpdateValue(chosen.whenTrue())
                     && isFreshUpdateValue(chosen.whenFalse());
             case Ast.MatchExpr matched -> matched.arms().stream().allMatch(arm -> isFreshUpdateValue(arm.value()));
+            case Ast.TryExpr tried -> tried.results().stream().allMatch(result -> isFreshUpdateValue(result.expression())
+                    || result.expression() instanceof Ast.NameExpr name
+                            && (bindsLocal(tried.attempt().body(), name.name())
+                                    || bindsLocal(tried.attempt().catchBody(), name.name())));
             case Ast.SelectExpr selected -> selected.armValues().stream().allMatch(Parser::isFreshUpdateValue);
             default -> false;
         };
+    }
+
+    /** Whether a body of a try value has a local of this name, which ends with the body. */
+    private static boolean bindsLocal(List<Ast.Stmt> body, String name) {
+        return body.stream().anyMatch(stmt -> stmt instanceof Ast.BindingStmt local && local.name().equals(name)
+                || stmt instanceof Ast.IfStmt caught && (bindsLocal(caught.elseBody(), name)
+                        || caught.branches().stream().anyMatch(branch -> bindsLocal(branch.body(), name))));
     }
 
     private static final java.util.Set<String> ELEMENT_READS = java.util.Set.of(
@@ -12386,8 +12409,13 @@ public final class Parser {
         return tryValueBody(body);
     }
 
+    /** do waits, nb gives a Future and try is one attempt (atto-spec decisions/2027-01-02-channel-words.md). */
+    private static final String TWO_CHANNEL_WORDS =
+            "E_CHANNEL_WORD: only one of do, nb and try can stand before a channel operation";
+
     private Ast.TryStmt parseTry(boolean value) {
         boolean braced = check(LBRACE);
+        if (check(NB) && (checkNext(READCH) || checkNext(WRITECH))) throw error(peek(), TWO_CHANNEL_WORDS);
         List<Ast.Stmt> body = braced ? parseBlock() : parseTryKeywordBody(CATCH, FINALLY, END);
         if (value) body = tryValueBody(body);
         if (!check(CATCH) && !check(FINALLY)) {
@@ -13631,6 +13659,7 @@ public final class Parser {
             if (match(READCH)) return parseChannelOperation(Ast.ChannelOperation.READ, Ast.WaitMode.NONBLOCKING);
             if (match(WRITECH)) return parseChannelOperation(Ast.ChannelOperation.WRITE, Ast.WaitMode.NONBLOCKING);
             if (match(SELECT)) return parseDynamicSelect(Ast.WaitMode.NONBLOCKING);
+            if ((check(TRY) || check(DO)) && (checkNext(READCH) || checkNext(WRITECH))) throw error(peek(), TWO_CHANNEL_WORDS);
             throw error(previous(), "'nb' must prefix readch, writech, select, or cb writech");
         }
 

@@ -3110,10 +3110,14 @@ public final class TypeChecker {
                 }
                 continue;
             }
-            if (!Set.of("int", "bool", "String").contains(field.type())
-                    && (nominalEnums == null || !nominalEnums.enums().containsKey(field.type()))) {
+            boolean array = dev.oreslang.ast.ActorMigration.isArray(field.type());
+            String type = array ? dev.oreslang.ast.ActorMigration.element(field.type()) : field.type();
+            Ast.ClassDecl rows = array ? findClass(type) : null;
+            if (rows != null && isInverted(rows)) continue;
+            if (!Set.of("int", "bool", "double", "String").contains(type)
+                    && (nominalEnums == null || !nominalEnums.enums().containsKey(type))) {
                 throw new IllegalArgumentException("actor field '" + field.name()
-                        + "': a migration block moves only int, bool, String, enum and ActorRef fields");
+                        + "': a migration block moves only int, bool, double, String, enum and ActorRef fields, and arrays");
             }
         }
     }

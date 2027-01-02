@@ -22,10 +22,16 @@ import java.util.function.Function;
 /**
  * Compiler-private, deterministic source-actor persistent-state codec v1.
  *
- * V1 intentionally supports only int, bool and string fields, enums of them,
- * and, inside one live upgrade, actor references. Unsupported graphs fail closed
- * rather than silently serializing JVM identities, capabilities, closures or
- * native handles. The bytes never identify an actor ({@link ActorUpgradeReferences}).
+ * V1 intentionally supports only int, bool, double and string fields, enums of
+ * them, arrays, and, inside one live upgrade, actor references. Unsupported graphs
+ * fail closed rather than silently serializing JVM identities, capabilities,
+ * closures or native handles. The bytes never identify an actor ({@link
+ * ActorUpgradeReferences}).
+ *
+ * An {@code Array} is a list of its elements here, and an {@code InvertedArray} a
+ * map from each column's name to the list of its elements. Elements are scalars, or
+ * enums whose cases hold nothing. The bytes are those of atto-source.llvm
+ * (AttoSavedActorStateV1.hpp).
  *
  * An enum value is written by the name of its case, so two versions of a
  * program can exchange it. The caller compares their definitions.
@@ -33,19 +39,52 @@ import java.util.function.Function;
 public final class SourceActorCheckpointCodecV1 {
     private static final byte[] MAGIC = "ATTOAS01".getBytes(StandardCharsets.US_ASCII);
     private static final int MAX_BYTES = 1_048_576;
+    /** The state of a running actor moves inside one process and is not stored. */
+    private static final int MAX_LIVE_BYTES = ActorRuntime.MAX_SOURCE_CHECKPOINT_BYTES;
 
-    /** @param shape the cases of an {@code enum} field; null for a scalar */
-    public record Field(String name, String type, EnumShape shape) {
+    /**
+     * @param shape   the cases of an {@code enum} field; null for another type
+     * @param columns the one column of an {@code Array}, or those of an {@code InvertedArray}
+     *                sorted by name; null for another type
+     */
+    public record Field(String name, String type, EnumShape shape, List<Field> columns) {
         public Field {
             if (name == null || name.isBlank()) throw new IllegalArgumentException("blank field name");
-            if (shape == null ? !List.of("int", "bool", "string").contains(type) && !type.startsWith("ActorRef<")
+            if (columns != null) {
+                columns = List.copyOf(columns);
+                if (shape != null || columns.isEmpty() || !type.equals("Array") && !type.startsWith("InvertedArray<")
+                        || type.equals("Array") && columns.size() != 1 || !columns.stream().allMatch(Field::isElement))
+                    throw new IllegalArgumentException("unsupported actor checkpoint array: " + name);
+            } else if (shape == null ? !List.of("int", "bool", "double", "string").contains(type) && !type.startsWith("ActorRef<")
                     : !type.equals("enum"))
                 throw new IllegalArgumentException("unsupported actor checkpoint field type: " + type);
         }
-        public Field(String name, String type) { this(name, type, null); }
-        public Field(String name, EnumShape shape) { this(name, "enum", Objects.requireNonNull(shape, "shape")); }
+        public Field(String name, String type) { this(name, type, null, null); }
+        public Field(String name, EnumShape shape) { this(name, "enum", Objects.requireNonNull(shape, "shape"), null); }
 
-        String kind() { return type.startsWith("ActorRef<") ? "ref" : type; }
+        public static Field array(String name, Field element) { return new Field(name, "Array", null, List.of(element)); }
+
+        public static Field inverted(String name, String className, List<Field> columns) {
+            return new Field(name, "InvertedArray<" + className + ">", null,
+                    columns.stream().sorted(java.util.Comparator.comparing(Field::name)).toList());
+        }
+
+        private boolean isElement() {
+            return columns == null && !kind().equals("ref")
+                    && (shape == null || shape.cases().values().stream().allMatch(each -> each.fields().isEmpty()));
+        }
+
+        /** The value of an array without elements. */
+        public Object empty() {
+            if (type.equals("Array")) return List.of();
+            Map<String, Object> none = new LinkedHashMap<>();
+            for (Field column : columns) none.put(column.name(), List.of());
+            return none;
+        }
+
+        String kind() {
+            return columns != null ? type.equals("Array") ? "array" : "inverted" : type.startsWith("ActorRef<") ? "ref" : type;
+        }
 
         /** Whether any value of this field, also inside an enum, can name an actor. */
         public boolean mayHoldReference() { return mayHoldReference(new java.util.HashSet<>()); }
@@ -101,6 +140,7 @@ public final class SourceActorCheckpointCodecV1 {
             if (!values.containsKey(field.name()))
                 throw new SecurityException("source actor state missing field: " + field.name());
         }
+        int most = references == null ? MAX_BYTES : MAX_LIVE_BYTES;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.writeBytes(MAGIC);
         writeU32(out, fields.size());
@@ -111,8 +151,8 @@ public final class SourceActorCheckpointCodecV1 {
             out.writeBytes(name);
             Object value = values.get(field.name());
             writeValue(out, field, value, references);
-            if (out.size() > MAX_BYTES)
-                throw new IllegalArgumentException("actor checkpoint state exceeds 1 MiB");
+            if (out.size() > most)
+                throw tooLarge(most);
         }
         return out.toByteArray();
     }
@@ -136,15 +176,18 @@ public final class SourceActorCheckpointCodecV1 {
                 int tag = in.get();
                 if (tag == 4) throw new IllegalArgumentException("field " + strictUtf8(name)
                         + " is an enum, and a checkpoint does not hold the enum's definition");
-                fields.add(new Field(strictUtf8(name), switch (tag) {
-                    case 1 -> "int";
-                    case 2 -> "bool";
-                    case 3 -> "string";
-                    default -> throw new IllegalArgumentException("unknown actor field type tag " + tag);
-                }));
-                int size = tag == 1 ? 8 : tag == 2 ? 1 : in.getInt();
-                if (size < 0 || size > in.remaining()) throw new BufferUnderflowException();
-                in.position(in.position() + size);
+                if (tag == 7) throw new IllegalArgumentException("field " + strictUtf8(name)
+                        + " is an InvertedArray, and a checkpoint does not hold the definition of its class");
+                if (tag == 6) {
+                    Field element = new Field("element", scalarOf(in.get()));
+                    int count = in.getInt();
+                    if (count < 0 || count > in.remaining()) throw new BufferUnderflowException();
+                    for (int i = 0; i < count; i++) skipScalar(in, element.type());
+                    fields.add(Field.array(strictUtf8(name), element));
+                    continue;
+                }
+                fields.add(new Field(strictUtf8(name), scalarOf(tag)));
+                skipScalar(in, scalarOf(tag));
             }
         } catch (BufferUnderflowException truncated) {
             throw new IllegalArgumentException("truncated actor checkpoint", truncated);
@@ -152,12 +195,28 @@ public final class SourceActorCheckpointCodecV1 {
         return fields;
     }
 
+    private static String scalarOf(int tag) {
+        return switch (tag) {
+            case 1 -> "int";
+            case 2 -> "bool";
+            case 3 -> "string";
+            case 8 -> "double";
+            default -> throw new IllegalArgumentException("unknown actor field type tag " + tag);
+        };
+    }
+
+    private static void skipScalar(ByteBuffer in, String type) {
+        int size = type.equals("bool") ? 1 : type.equals("string") ? in.getInt() : 8;
+        if (size < 0 || size > in.remaining()) throw new BufferUnderflowException();
+        in.position(in.position() + size);
+    }
+
     public static LinkedHashMap<String, Object> decode(List<Field> expected, byte[] bytes) { return decode(expected, bytes, null); }
 
     public static LinkedHashMap<String, Object> decode(List<Field> expected, byte[] bytes, ActorUpgradeReferences references) {
         Objects.requireNonNull(expected, "expected");
         Objects.requireNonNull(bytes, "bytes");
-        if (bytes.length > MAX_BYTES || bytes.length < MAGIC.length + 4)
+        if (bytes.length > (references == null ? MAX_BYTES : MAX_LIVE_BYTES) || bytes.length < MAGIC.length + 4)
             throw new IllegalArgumentException("invalid actor checkpoint state size");
         ByteBuffer in = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
         for (byte wanted : MAGIC) {
@@ -184,8 +243,166 @@ public final class SourceActorCheckpointCodecV1 {
         return restored;
     }
 
+    private static IllegalArgumentException tooLarge(int most) {
+        return new IllegalArgumentException("actor checkpoint state exceeds " + (most >> 20) + " MiB");
+    }
+
+    /** The number before a value or a column. */
+    private static int tag(Field field) {
+        return switch (field.kind()) {
+            case "int" -> 1;
+            case "bool" -> 2;
+            case "string" -> 3;
+            case "enum" -> 4;
+            case "ref" -> 5;
+            case "array" -> 6;
+            case "inverted" -> 7;
+            case "double" -> 8;
+            default -> throw new AssertionError(field.type());
+        };
+    }
+
+    /** The bytes of one element, or the least of a text, which has its length before it. */
+    private static int width(Field element) {
+        return switch (element.kind()) {
+            case "bool" -> 1;
+            case "enum" -> 2;
+            case "string" -> 4;
+            default -> 8;
+        };
+    }
+
+    private static void writeName(ByteArrayOutputStream out, String text) {
+        byte[] name = text.getBytes(StandardCharsets.UTF_8);
+        if (name.length > 65_535) throw new IllegalArgumentException("name too long: " + text);
+        writeU16(out, name.length);
+        out.writeBytes(name);
+    }
+
+    private static String readName(ByteBuffer in) {
+        byte[] name = new byte[Short.toUnsignedInt(readI16(in))];
+        if (name.length > in.remaining()) throw new IllegalArgumentException("truncated name in an actor checkpoint");
+        in.get(name);
+        return strictUtf8(name);
+    }
+
+    private static void writeArray(ByteArrayOutputStream out, Field field, Object value, int most) {
+        boolean inverted = field.kind().equals("inverted");
+        out.write(tag(field));
+        if (inverted) writeU16(out, field.columns().size());
+        int rows = -1;
+        for (Field column : field.columns()) {
+            Object held = !inverted ? value : value instanceof Map<?, ?> columns ? columns.get(column.name()) : null;
+            if (!(held instanceof List<?> items) || rows >= 0 && items.size() != rows)
+                throw new SecurityException("actor array field has invalid runtime value: " + field.name());
+            rows = items.size();
+            if (inverted) writeName(out, column.name());
+            out.write(tag(column));
+            if (out.size() + (long) rows * width(column) > most)
+                throw tooLarge(most);
+            writeU32(out, rows);
+            List<String> cases = column.shape() == null ? null : List.copyOf(column.shape().cases().keySet());
+            if (cases != null) {
+                writeU16(out, cases.size());
+                for (String name : cases) writeName(out, name);
+            }
+            for (Object item : items) {
+                switch (column.kind()) {
+                    case "int" -> writeI64(out, exactInt64(item, field.name()));
+                    case "double" -> writeI64(out, realBits(item, field.name()));
+                    case "bool" -> {
+                        if (!(item instanceof Boolean flag))
+                            throw new SecurityException("actor bool array has invalid runtime value: " + field.name());
+                        out.write(flag ? 1 : 0);
+                    }
+                    case "string" -> {
+                        if (!(item instanceof String text))
+                            throw new SecurityException("actor String array has invalid runtime value: " + field.name());
+                        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                        if (out.size() + 4L + bytes.length > most)
+                            throw tooLarge(most);
+                        writeU32(out, bytes.length);
+                        out.writeBytes(bytes);
+                    }
+                    default -> {
+                        if (!(item instanceof NominalEnumValue nominal) || !nominal.ownerUnitId().equals(column.shape().unitId())
+                                || !nominal.enumName().equals(column.shape().name()) || !cases.contains(nominal.variant()))
+                            throw new SecurityException("actor enum array has invalid runtime value: " + field.name());
+                        writeU16(out, cases.indexOf(nominal.variant()));
+                    }
+                }
+            }
+        }
+    }
+
+    private static Object readArray(ByteBuffer in, Field field) {
+        boolean inverted = field.kind().equals("inverted");
+        if (inverted && Short.toUnsignedInt(readI16(in)) != field.columns().size())
+            throw new SecurityException("source actor InvertedArray has other columns");
+        Map<String, Object> columns = new LinkedHashMap<>();
+        int rows = -1;
+        for (Field column : field.columns()) {
+            if (inverted && !readName(in).equals(column.name()))
+                throw new SecurityException("source actor InvertedArray has other columns");
+            if (in.remaining() < 5 || in.get() != tag(column))
+                throw new SecurityException("source actor array tag mismatch");
+            long count = Integer.toUnsignedLong(in.getInt());
+            if (rows >= 0 && count != rows) throw new SecurityException("columns of an InvertedArray differ in length");
+            List<NominalEnumValue> cases = new ArrayList<>();
+            if (column.shape() != null) {
+                if (Short.toUnsignedInt(readI16(in)) != column.shape().cases().size())
+                    throw new SecurityException("source actor enum array has other cases");
+                for (Map.Entry<String, Case> each : column.shape().cases().entrySet()) {
+                    if (!readName(in).equals(each.getKey())) throw new SecurityException("source actor enum array has other cases");
+                    cases.add(new NominalEnumValue(column.shape().unitId(), column.shape().name(), each.getKey(), each.getValue().tag(), null));
+                }
+            }
+            if (count > in.remaining() / width(column)) throw new IllegalArgumentException("truncated source actor array");
+            rows = (int) count;
+            List<Object> items = new ArrayList<>(rows);
+            for (int i = 0; i < rows; i++) {
+                if (in.remaining() < width(column)) throw new IllegalArgumentException("truncated source actor array");
+                items.add(switch (column.kind()) {
+                    case "int" -> in.getLong();
+                    case "double" -> Double.longBitsToDouble(in.getLong());
+                    case "bool" -> {
+                        int bit = in.get();
+                        if (bit != 0 && bit != 1) throw new SecurityException("invalid source actor bool encoding");
+                        yield bit == 1;
+                    }
+                    case "string" -> {
+                        int length = in.getInt();
+                        if (length < 0 || length > in.remaining()) throw new IllegalArgumentException("truncated source actor string");
+                        byte[] text = new byte[length];
+                        in.get(text);
+                        yield strictUtf8(text);
+                    }
+                    default -> {
+                        int at = Short.toUnsignedInt(in.getShort());
+                        if (at >= cases.size()) throw new SecurityException("source actor enum array has an unknown case");
+                        yield cases.get(at);
+                    }
+                });
+            }
+            if (!inverted) return items;
+            columns.put(column.name(), items);
+        }
+        return columns;
+    }
+
+    private static long realBits(Object value, String field) {
+        if (value instanceof Double real) return Double.doubleToRawLongBits(real);
+        throw new SecurityException("actor double field has invalid runtime value: " + field);
+    }
+
     private static void writeValue(ByteArrayOutputStream out, Field field, Object value, ActorUpgradeReferences references) {
+        int most = references == null ? MAX_BYTES : MAX_LIVE_BYTES;
         switch (field.kind()) {
+            case "array", "inverted" -> writeArray(out, field, value, most);
+            case "double" -> {
+                out.write(8);
+                writeI64(out, realBits(value, field.name()));
+            }
             case "int" -> {
                 out.write(1);
                 writeI64(out, exactInt64(value, field.name()));
@@ -199,13 +416,13 @@ public final class SourceActorCheckpointCodecV1 {
             case "string" -> {
                 if (!(value instanceof String text))
                     throw new SecurityException("actor string field has invalid runtime value: " + field.name());
-                if (text.length() > MAX_BYTES)
+                if (text.length() > most)
                     throw new IllegalArgumentException(
                             "actor string field exceeds checkpoint byte budget: "
                                     + field.name());
                 byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-                if (bytes.length > MAX_BYTES
-                        || out.size() + 5L + bytes.length > MAX_BYTES)
+                if (bytes.length > most
+                        || out.size() + 5L + bytes.length > most)
                     throw new IllegalArgumentException(
                             "actor string field exceeds checkpoint byte budget: "
                                     + field.name());
@@ -230,8 +447,8 @@ public final class SourceActorCheckpointCodecV1 {
                             : nominal.payload() instanceof Map<?, ?> parts ? parts.get(part.name()) : null;
                     writeValue(out, part, held, references);
                     // One value may hold another many times, so stop inside the field.
-                    if (out.size() > MAX_BYTES)
-                        throw new IllegalArgumentException("actor checkpoint state exceeds 1 MiB");
+                    if (out.size() > most)
+                        throw tooLarge(most);
                 }
             }
             case "ref" -> {
@@ -251,6 +468,15 @@ public final class SourceActorCheckpointCodecV1 {
         if (!in.hasRemaining()) throw new IllegalArgumentException("missing actor field type tag");
         int tag = Byte.toUnsignedInt(in.get());
         return switch (field.kind()) {
+            case "array", "inverted" -> {
+                if (tag != tag(field)) throw new SecurityException("source actor array field tag mismatch");
+                yield readArray(in, field);
+            }
+            case "double" -> {
+                if (tag != 8 || in.remaining() < 8)
+                    throw new SecurityException("source actor double field tag/size mismatch");
+                yield Double.longBitsToDouble(in.getLong());
+            }
             case "int" -> {
                 if (tag != 1 || in.remaining() < 8)
                     throw new SecurityException("source actor int field tag/size mismatch");
