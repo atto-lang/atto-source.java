@@ -1,6 +1,5 @@
 # Oreslang pinned compiler syntax matrix v1
-# authority: ores-truffle-oreslang/oreslang-source.java @ ea43452cc563f5af463ba1a11fcbdd1cce7646ef
-# blob (lexer): a01f4cd90fecee17139a952a1325ceb16b11dac5
+# The recorded Lexer.java and grammar.ebnf blobs live in .github/workflows/editor-lexer-contract.yml.
 # fields: id TAB utf8-hex(source) TAB comma-separated lexer Token.Type names (or !error-fragment or blank) TAB parser P|N|S TAB note
 # Lexical success is not parser or typechecker or runnable guest evidence.
 reserved-define	646566696e65	DEFINE	S	reserved lexer token
@@ -72,3 +71,41 @@ parse-legacy-isoactor	646566696e65206d6f64756c6520617070206173207075622069736f61
 parse-future-isolated-actor	646566696e652069736f6c61746564206163746f7220576f726b657220617320656e64		N	isolated is not recognized as actor marker in pinned parser
 parse-symbol-expression	70756220666e63206d61696e28293a20766f6964207b20636f6e73742073796d626f6c203d202372656164793b2072657475726e3b207d		P	parser symbol literal
 parse-template-expression	70756220666e63206d61696e28293a20766f6964207b20636f6e73742073203d206068656c6c6f603b2072657475726e3b207d		P	parser template literal
+reserved-susp	73757370	SUSPENDS	S	short spelling of suspends
+sign-susp	e2a796	SUSPENDS	S	suspends sign U+29D6
+sign-partial-susp	e28882	SUSPENDS	S	suspends sign U+2202
+sign-not	c2ac62	UNICODE_NOT,IDENT	S	logical not sign U+00AC
+reserved-ifnot-unless	69666e6f7420756e6c657373	IFNOT,UNLESS	S	negated conditionals
+reserved-export-guard-unsafe	6578706f727420677561726420756e73616665	EXPORT,GUARD,UNSAFE	S	compiler reserved
+stop-bare	73746f70	IDENT	S	only stop! is reserved
+stop-bang	73746f70212077	STOP,BANG,IDENT	S	bang keyword
+stop-not-equal	73746f7020213d2077	IDENT,BANG_EQUAL,IDENT	S	!= wins over stop!
+stop-not-eq-word	73746f70202165712077	IDENT,NEQ,IDENT	S	!eq wins over stop!
+not-eq-word	61202165712062	IDENT,NEQ,IDENT	S	!eq is one inequality token
+not-eq-word-prefix	21657178	BANG,IDENT	S	!eq needs a word boundary
+bang-controls	74726170212066	TRAP,IDENT	S	bang belongs to the keyword token
+bang-trap-option	74726170213f2066	TRAP,IDENT	S	trap!? is one token
+bang-nb-readch	6e6221207265616463682063	NB,READCH,IDENT	S	nb! before a channel word
+bang-nb-other	6e62212066	NB,BANG,IDENT	S	elsewhere the bang stays a token
+member-keyword	782e6e65772e656e64	IDENT,DOT,NEW,DOT,END	S	keyword tokens after a dot are member names to the parser
+assign-declare	61203a3d2031	IDENT,COLON_ASSIGN,INT	S	declaration operator
+assign-fallible	61203f3d2062	IDENT,FALLIBLE_BIND,IDENT	S	fallible binding operator
+numeric-octal-binary	306f3137203042315f30	INT,INT	S	octal and binary integers
+numeric-imaginary	3269	IMAG	S	imaginary literal
+numeric-duration	36306d73	INT,IDENT	S	parser joins an adjacent unit
+raw-own-quote	3d207c227361792022686922227c	EQUAL,STRING	S	raw string closes only on quote plus its pipes
+raw-backslash	3d207c22433a5c227c	EQUAL,STRING	S	no escapes in a raw string
+raw-two-pipes	3d207c7c2761277c2062277c7c	EQUAL,STRING	S	closing pipes must match the opener
+raw-not-in-union	78207c2261227c226222	IDENT,PIPE,STRING,PIPE,STRING	S	raw strings start only where a value starts
+lex-unterminated-raw	3d207c226122	!E_UNTERMINATED_RAW_STRING	S	unterminated raw string
+pipe-template-static	407c646f6e27747c	STRING	S	pipe template without holes
+pipe-template-escape	407c61205c7c20627c	STRING	S	escaped pipe
+pipe-template-hole	407c6120247b206628227c2229207d7c	TEMPLATE_LITERAL	S	a hole holds code
+pipe-template-tagged	404053514c7c6120227c2053514c7c	STRING	S	tagged template closes on its tag
+lex-unterminated-pipe-template	407c61	!E_PIPE_TEMPLATE_UNTERMINATED	S	unterminated pipe template
+template-nested	606120247b20662860626029207d60	TEMPLATE_LITERAL	S	a hole may hold another template
+parse-raw-string	70756220666e63206d61696e28293a20696e74207b206c65742073203d207c2261202262222063227c3b2072657475726e20303b207d		P	raw string expression
+parse-pipe-template	70756220666e63206d61696e28293a20696e74207b206c65742073203d20407c646f6e27747c3b2072657475726e20303b207d		P	pipe template expression
+parse-stop-name	70756220666e63206d61696e28293a20696e74207b206c65742073746f70203d20313b2072657475726e2073746f703b207d		P	stop as an ordinary name
+parse-ifnot	70756220666e63206d61696e28293a20696e74207b2069666e6f742066616c7365207468656e2072657475726e20313b2066692072657475726e20303b207d		P	ifnot statement
+parse-function-as-end	666e63206628293a20696e742061732072657475726e20303b20656e64		N	functions need braces; editors must not offer as/end

@@ -1,6 +1,6 @@
 # Oreslang editor syntax contract: compiler observations
 
-This focused regression verifies 69 compiler lexer/parser cases against
+This focused regression verifies compiler lexer/parser cases against
 `src/main/java/dev/oreslang/parser/Lexer.java` and `Parser.java` at the **PR's
 exact source head**, rather than testing a guessed editor grammar or merely
 scanning files for keywords.
