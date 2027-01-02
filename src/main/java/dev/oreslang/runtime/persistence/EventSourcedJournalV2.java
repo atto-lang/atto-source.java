@@ -19,9 +19,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -129,7 +128,7 @@ public class EventSourcedJournalV2 implements AutoCloseable {
 
     private final String tenant;
     private final Connection db;
-    private final ExecutorService worker;
+    private final ScheduledThreadPoolExecutor worker;
 
     /** The path and the tenant must come from the host, never from a guest. */
     public EventSourcedJournalV2(Path file, String tenant) {
@@ -157,7 +156,7 @@ public class EventSourcedJournalV2 implements AutoCloseable {
             try { db.close(); } catch (SQLException second) { error.addSuppressed(second); }
             throw error instanceof JournalError known ? known : new JournalError("SQLITE_FAILURE", error);
         }
-        worker = Executors.newSingleThreadExecutor(task -> {
+        worker = new ScheduledThreadPoolExecutor(1, task -> {
             Thread thread = new Thread(task, "atto-journal");
             thread.setDaemon(true);
             return thread;
@@ -177,12 +176,17 @@ public class EventSourcedJournalV2 implements AutoCloseable {
     }
 
     /** Runs work on the store's thread. Each actor asks for one thing at a time, so the queue stays short. */
-    <T> CompletionStage<T> async(Callable<T> work) {
+    <T> CompletionStage<T> async(Callable<T> work) { return async(work, 0); }
+
+    /** The same after a pause, so nothing else needs a thread to wait. */
+    void later(long milliseconds, Runnable work) { async(() -> { work.run(); return null; }, milliseconds); }
+
+    private <T> CompletionStage<T> async(Callable<T> work, long milliseconds) {
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try { return work.call(); }
                 catch (Exception error) { throw new CompletionException(error); }
-            }, worker);
+            }, milliseconds == 0 ? worker : task -> worker.schedule(task, milliseconds, TimeUnit.MILLISECONDS));
         } catch (RejectedExecutionException closed) { return CompletableFuture.failedFuture(new JournalError("CLOSED")); }
     }
 

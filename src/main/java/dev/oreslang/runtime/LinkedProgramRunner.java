@@ -577,12 +577,25 @@ public final class LinkedProgramRunner {
             Set<String> allowedHostClasses, Map<String, String> environment,
             InputStream input, OutputStream out, OutputStream err, boolean strictStandaloneAtto,
             List<String> guestArguments, Path actorControl) throws IOException {
+        return runWithGuestArguments(entryFile, policy, permissions, permissionCheckMode, executionProfile,
+                allowedHostClasses, environment, input, out, err, strictStandaloneAtto, guestArguments, actorControl, null);
+    }
+
+    /** With {@code journal}, a file that keeps the program's event-sourced actors. */
+    public static RunResult runWithGuestArguments(
+            Path entryFile, IsolatePolicy policy, RuntimePermissions permissions,
+            PermissionCheckMode permissionCheckMode, ExecutionProfile executionProfile,
+            Set<String> allowedHostClasses, Map<String, String> environment,
+            InputStream input, OutputStream out, OutputStream err, boolean strictStandaloneAtto,
+            List<String> guestArguments, Path actorControl, Path journal) throws IOException {
+        if (journal != null && policy.adversarial())
+            throw new SecurityException("an adversarial isolate takes no journal");
         if (actorControl != null && policy.adversarial())
             throw new SecurityException("an adversarial isolate takes no actor control socket");
         if (input != null) policy.require(IsolatePolicy.Capability.STDIN, "host stdin admission");
         return runWithExitStatusInternal(entryFile, policy, permissions, permissionCheckMode,
                 executionProfile, allowedHostClasses, environment, out, err, null, input,
-                strictStandaloneAtto, List.copyOf(guestArguments), actorControl);
+                strictStandaloneAtto, List.copyOf(guestArguments), actorControl, journal);
     }
 
     private static RunResult runWithExitStatusInternal(
@@ -593,7 +606,7 @@ public final class LinkedProgramRunner {
             InputStream input, boolean strictStandaloneAtto) throws IOException {
         return runWithExitStatusInternal(entryFile, policy, permissions, permissionCheckMode,
                 executionProfile, allowedHostClasses, environment, out, err, trustedWorkflowService,
-                input, strictStandaloneAtto, List.of(), null);
+                input, strictStandaloneAtto, List.of(), null, null);
     }
 
     private static RunResult runWithExitStatusInternal(
@@ -607,7 +620,8 @@ public final class LinkedProgramRunner {
             OutputStream out,
             OutputStream err,
             WorkflowHostServiceRegistry.Service trustedWorkflowService,
-            InputStream input, boolean strictStandaloneAtto, List<String> guestArguments, Path actorControl) throws IOException {
+            InputStream input, boolean strictStandaloneAtto, List<String> guestArguments, Path actorControl,
+            Path journal) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -688,6 +702,7 @@ public final class LinkedProgramRunner {
                 });
 
                 try (ProgramStop.Running running = ProgramStop.enter();
+                     dev.oreslang.runtime.persistence.EventSourcedCallsV1 eventSourced = openJournal(journal, sources);
                      GuestProcessArguments.Scope guestScope = guestArguments.isEmpty()
                             ? () -> {} : GuestProcessArguments.provision(guestArguments);
                      Context context = builder.build()) {
@@ -708,6 +723,12 @@ public final class LinkedProgramRunner {
                         context.initialize(OresLanguage.ID);
                         context.enter();
                         try { OresContext.get(null).sourceStdin().bind(input); }
+                        finally { context.leave(); }
+                    }
+                    if (eventSourced != null) {
+                        context.initialize(OresLanguage.ID);
+                        context.enter();
+                        try { OresContext.get(null).eventSourced(eventSourced); }
                         finally { context.leave(); }
                     }
                     Map<String, Value> parsedUnits = linkUnits(context, build, units, importResolutions, Set.of());
@@ -763,6 +784,24 @@ public final class LinkedProgramRunner {
             }
         }
         return new RunResult(build, exitStatus);
+    }
+
+    /** The program's event-sourced actors, or null if it has none. */
+    private static dev.oreslang.runtime.persistence.EventSourcedCallsV1 openJournal(Path journal, Map<String, String> sources)
+            throws IOException {
+        List<dev.oreslang.runtime.persistence.EventSourcedProgramV1> actors = new ArrayList<>();
+        for (String source : sources.values())
+            if (dev.oreslang.compiler.EventSourcedActorSourceV1.has(source))
+                actors.add(dev.oreslang.compiler.EventSourcedActorSourceV1.compile(source));
+        if (journal == null && actors.isEmpty()) return null;
+        if (journal == null) throw new IllegalArgumentException(
+                "this program has event-sourced actors: start it with --journal PATH, which keeps them");
+        try {
+            if (Files.isDirectory(journal)) throw new IllegalArgumentException("it is a folder, and this compiler knows only journals that are files");
+            return new dev.oreslang.runtime.persistence.EventSourcedCallsV1(journal.toAbsolutePath(), actors);
+        } catch (RuntimeException error) {
+            throw new IllegalArgumentException("cannot open the journal " + journal + ": " + error.getMessage(), error);
+        }
     }
 
     private static boolean permitsLinkedBufferedStdio(Path entry,

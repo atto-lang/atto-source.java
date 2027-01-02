@@ -53,6 +53,14 @@ public final class OresContext implements AutoCloseable {
     private final AsyncNativeIo nativeIo = new AsyncNativeIo();
     private final HostFiles hostFiles = new HostFiles(this);
     public HostFiles hostFiles() { return hostFiles; }
+    private volatile dev.oreslang.runtime.persistence.EventSourcedCallsV1 eventSourced;
+    /** The journal of the program's event-sourced actors. The host opens it before main and closes it after. */
+    void eventSourced(dev.oreslang.runtime.persistence.EventSourcedCallsV1 calls) { eventSourced = calls; }
+    /** Sends a request of std.distributed.transaction. */
+    public OresFuture<String> callEventSourced(String request) {
+        if (eventSourced == null) throw new IllegalStateException("start the program with --journal PATH, which keeps its actors");
+        return OresFuture.from(eventSourced.call(actors, request));
+    }
     private final SourceSqlite sourceSqlite = new SourceSqlite(this);
     public SourceSqlite sourceSqlite() { return sourceSqlite; }
     private final SourceStdin sourceStdin = new SourceStdin();

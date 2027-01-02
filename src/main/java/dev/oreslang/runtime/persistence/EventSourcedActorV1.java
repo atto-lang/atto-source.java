@@ -120,6 +120,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private final ArrayDeque<Request> waiting = new ArrayDeque<>(); // Guards the next three fields too.
     private boolean pumping = true; // A turn is queued or a command is in flight.
     private boolean closing;
+    private final int mostWaiting;
     private Request inFlight;
 
     private volatile long epoch;
@@ -132,7 +133,8 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private ActorRuntime.ActorRef<String> actor;
 
     private EventSourcedActorV1(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
-                                EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe) {
+                                EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
+        this.mostWaiting = mostWaiting;
         this.runtime = Objects.requireNonNull(runtime);
         this.journal = Objects.requireNonNull(journal);
         this.program = Objects.requireNonNull(program);
@@ -171,7 +173,18 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
             EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe) {
-        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, key, program, receiver, probe);
+        return open(runtime, journal, key, program, receiver, probe, MAX_WAITING);
+    }
+
+    /** Any number of commands can wait: each one is a call in the program, and it waits for the answer. */
+    static EventSourcedActorV1 openForProgram(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
+            EventSourcedProgramV1 program) {
+        return open(runtime, journal, key, program, null, new Probe() {}, Integer.MAX_VALUE);
+    }
+
+    private static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
+            EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
+        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, key, program, receiver, probe, mostWaiting);
         owner.actor = runtime.spawnPrivateTrusted(context -> (step, turn) ->
             owner.guarded(step.equals("recover") ? owner::recover : owner::next));
         owner.actor.send("recover");
@@ -240,7 +253,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         boolean wake;
         synchronized (waiting) {
             if (closing) return done(request, Status.UNAVAILABLE, "CLOSED");
-            if (waiting.size() >= MAX_WAITING) return done(request, Status.FULL, "QUEUE_FULL");
+            if (waiting.size() >= mostWaiting) return done(request, Status.FULL, "QUEUE_FULL");
             waiting.add(request);
             wake = !pumping;
             pumping = true;
@@ -249,8 +262,8 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         return request.reply().minimalCompletionStage();
     }
 
-    /** Finishes the command in flight and refuses the ones still waiting. Do not call it on an actor's turn. */
-    @Override public void close() {
+    /** As close(), but does not wait for the command in flight. */
+    void stop() {
         boolean wake;
         synchronized (waiting) {
             closing = true;
@@ -258,6 +271,13 @@ public final class EventSourcedActorV1 implements AutoCloseable {
             pumping = true;
         }
         if (wake) wake();
+    }
+    /** It answers no more commands, and can be opened again. */
+    boolean stopped() { synchronized (waiting) { return closing; } }
+
+    /** Finishes the command in flight and refuses the ones still waiting. Do not call it on an actor's turn. */
+    @Override public void close() {
+        stop();
         try { stopped.get(30, TimeUnit.SECONDS); }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); abandon("INTERRUPTED"); }
         catch (Exception error) { abandon("CLOSE_TIMEOUT"); }
