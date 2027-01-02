@@ -172,7 +172,7 @@ public final class OresEvalRootNode extends RootNode {
             // CompletionException. Source-call diagnostics add stackless
             // SourceBoundaryTrace markers. Neither is a host fault by itself.
             // Do not traverse arbitrary cause chains or discard cleanup errors.
-            SequenceIndexDenial denial = classifiedSequenceDenial(failure);
+            RuntimeException denial = classifiedSequenceDenial(failure);
             if (denial == null) throw failure;
             throw sequenceIndexGuestFailure(denial);
         }
@@ -182,28 +182,30 @@ public final class OresEvalRootNode extends RootNode {
     // trace copy must stay out of the partially evaluated root.
     @TruffleBoundary
     private static SequenceIndexGuestException sequenceIndexGuestFailure(
-            SequenceIndexDenial denial) {
+            RuntimeException denial) {
         var guest = new SequenceIndexGuestException(denial.getMessage());
         for (Throwable trace : denial.getSuppressed()) guest.addSuppressed(trace);
         return guest;
     }
 
-    private static SequenceIndexDenial classifiedSequenceDenial(RuntimeException failure) {
+    private static RuntimeException classifiedSequenceDenial(RuntimeException failure) {
         Throwable candidate = failure;
         if (failure.getClass() == java.util.concurrent.CompletionException.class) {
             if (failure.getSuppressed().length != 0) return null;
             candidate = failure.getCause();
         }
-        if (!(candidate instanceof SequenceIndexDenial denial) || denial.getCause() != null) {
+        if (!(candidate instanceof SequenceIndexDenial || candidate instanceof SequenceIndexPanic)
+                || candidate.getCause() != null) {
             return null;
         }
+        RuntimeException denial = (RuntimeException) candidate;
         for (Throwable trace : denial.getSuppressed()) {
             if (!(trace instanceof dev.oreslang.runtime.SourceBoundaryTrace)) return null;
         }
         return denial;
     }
 
-    /** Ordinary internal range denial; existing evaluator catch/trap policy is preserved. */
+    /** A bad index in a method such as {@code get}: an ordinary failure that catch and trap handle. */
     private static final class SequenceIndexDenial extends IllegalArgumentException {
         private SequenceIndexDenial(String message) { super(message); }
     }
@@ -9655,7 +9657,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (ActorRuntime.currentActorExecutionDomain() != domain
                         || !ActorRuntime.currentActorId().filter(actor::equals).isPresent())
                     throw new SecurityException("guarded source call left its owning actor turn");
-                if (--remaining < 0) throw new OresPanic("guarded source call work budget exceeded");
+                if (--remaining < 0) throw new GuestPanic("guarded source call work budget exceeded");
             }
         }
 
@@ -11288,6 +11290,15 @@ public final class OresEvalRootNode extends RootNode {
             return index;
         }
 
+        /** The index of {@code a[i]}. Outside the sequence it is a panic (atto-spec chapter 17), so no catch sees it. */
+        private static int elementIndex(Object value, int length) {
+            try {
+                return checkedSequenceIndex(value, length);
+            } catch (SequenceIndexDenial denial) {
+                throw new SequenceIndexPanic(denial.getMessage());
+            }
+        }
+
         private Object indexValue(
                 Object receiver,
                 Object index,
@@ -11438,10 +11449,10 @@ public final class OresEvalRootNode extends RootNode {
                 return value;
             }
             if (receiver instanceof List<?> list) {
-                return list.get(checkedSequenceIndex(index, list.size()));
+                return list.get(elementIndex(index, list.size()));
             }
             if (receiver instanceof Object[] array) {
-                return array[checkedSequenceIndex(index, array.length)];
+                return array[elementIndex(index, array.length)];
             }
             throw new IllegalArgumentException(
                     "value is not indexable");
@@ -11518,7 +11529,7 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof List<?> raw) {
                 @SuppressWarnings("unchecked")
                 List<Object> list = (List<Object>) raw;
-                list.set(checkedSequenceIndex(key, list.size()), value);
+                list.set(elementIndex(key, list.size()), value);
                 return value;
             }
             throw new IllegalArgumentException(
@@ -12089,7 +12100,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private static OresPanic secondErrorPanic(Throwable pending, Throwable second) {
-            OresPanic panic = new OresPanic(dev.oreslang.runtime.GuestFinally.SECOND_ERROR + second.getMessage());
+            OresPanic panic = new GuestPanic(dev.oreslang.runtime.GuestFinally.SECOND_ERROR + second.getMessage());
             suppressCleanupFailure(panic, pending);
             suppressCleanupFailure(panic, second);
             return panic;
@@ -14739,7 +14750,7 @@ public final class OresEvalRootNode extends RootNode {
                     throw new GuestThrow(value);
                 }
                 case "raise" -> throw new GuestRaise(value);
-                case "panic" -> throw new OresPanic(guestErrorMessage(value));
+                case "panic" -> throw new GuestPanic(guestErrorMessage(value));
                 case "fail" -> {
                     if (!(value instanceof String message)) {
                         throw new IllegalArgumentException("rt fail message must be a String");
@@ -18196,7 +18207,7 @@ public final class OresEvalRootNode extends RootNode {
                             "Option.unwrap_all runtime value violates checked nesting depth");
                 }
                 if (!layer.present()) {
-                    throw new OresPanic("called Option::unwrap_all() on a None value");
+                    throw new GuestPanic("called Option::unwrap_all() on a None value");
                 }
                 current = layer.value();
             }
@@ -18237,7 +18248,7 @@ public final class OresEvalRootNode extends RootNode {
                 };
                 case "expect" -> (Invokable) args -> {
                     String message = requireStringArg(args, "Option.expect");
-                    if (!option.present()) throw new OresPanic(message);
+                    if (!option.present()) throw new GuestPanic(message);
                     return option.value();
                 };
                 case "unwrap_or" -> (Invokable) args -> {
@@ -18326,7 +18337,7 @@ public final class OresEvalRootNode extends RootNode {
                 };
                 case "expect" -> (Invokable) args -> {
                     String message = requireStringArg(args, "Result.expect");
-                    if (!result.ok()) throw new OresPanic(message + ": " + display(result.value()));
+                    if (!result.ok()) throw new GuestPanic(message + ": " + display(result.value()));
                     return result.value();
                 };
                 case "unwrap_or" -> (Invokable) args -> {
@@ -22139,9 +22150,16 @@ public final class OresEvalRootNode extends RootNode {
     private record OptionUnwrapError(String reason) {
         @Override public String toString(){return "OptionUnwrapError(" + reason + ")";}
     }
-    private static final class OresPanic extends RuntimeException
-            implements dev.oreslang.runtime.UntrappableTaskFailure, dev.oreslang.runtime.GuestErrorCause {
+    private static class OresPanic extends RuntimeException implements dev.oreslang.runtime.UntrappableTaskFailure {
         private OresPanic(String message) { super(message, null, true, false); }
+    }
+    /** A panic whose message may be read by whoever awaits the failed actor. */
+    private static final class GuestPanic extends OresPanic implements dev.oreslang.runtime.GuestErrorCause {
+        private GuestPanic(String message) { super(message); }
+    }
+    /** {@code a[i]} with an index outside the sequence. Its text is not the program's own, so it stays with the host. */
+    private static final class SequenceIndexPanic extends OresPanic {
+        private SequenceIndexPanic(String message) { super(message); }
     }
 
     /** The message of a guest Error payload (its `message` field), for diagnostics. */

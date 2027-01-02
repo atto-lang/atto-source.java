@@ -12,8 +12,11 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Guest execution and dynamic bounds, complementing host helper differential. */
 final class SequenceIndexArrayGuestTest {
     private static String execute(String source) throws Exception {
+        return execute(source, new ByteArrayOutputStream());
+    }
+
+    private static String execute(String source, ByteArrayOutputStream output) throws Exception {
         OresCompiler.parseAndTypeCheckNumericProfile(source, true);
-        var output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false).out(output).build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, source,
@@ -118,12 +121,21 @@ final class SequenceIndexArrayGuestTest {
         return actual;
     }
 
+    /**
+     * The corpus files still expect "caught", but a bad {@code a[i]} is a panic (atto-spec chapter 17):
+     * no catch sees it, and only the finally block runs. The Rust compiler's probe reads them the same way.
+     */
     @Test
-    void caughtRejectedWritePreservesGuestStorageAndAllowsRecovery() throws Exception {
-        for (String index : new String[]{"-1", "3", "2147483648", "4294967296", "-4294967296"}) {
-            assertEquals("caught\nfinally\n11\n22\n33\n11\n99\n33\n", recoverWrite(index), index);
+    void rejectedWriteIsNotCaught() throws Exception {
+        for (String name : new String[]{"negative", "upper-bound", "above-i32", "wrap-positive", "wrap-negative"}) {
+            String source = java.nio.file.Files.readString(
+                    java.nio.file.Path.of("contracts/sequence-write-recovery-v1", name + ".atto"));
+            var output = new ByteArrayOutputStream();
+            var failure = assertThrows(PolyglotException.class, () -> execute(source, output), name);
+            assertTrue(failure.getMessage().contains("array/list"), failure::getMessage);
+            assertEquals("finally\n", output.toString(StandardCharsets.UTF_8), name);
         }
-        System.out.println("SEQUENCE_GUEST_REJECTED_WRITE_RECOVERY_PASS cases=5");
+        System.out.println("SEQUENCE_GUEST_REJECTED_WRITE_PANIC_PASS cases=5");
     }
 
     @Test

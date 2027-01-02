@@ -62,9 +62,9 @@ final class SequenceWriteObservationTest {
             for (Object key : new Object[]{-1L, (long) length, Long.MIN_VALUE,
                     Long.MAX_VALUE, 2147483648L, 4294967296L, -4294967296L,
                     0.0, Double.NaN, "0", null}) {
-                var writeFailure = assertThrows(IllegalArgumentException.class,
+                var writeFailure = assertThrows(RuntimeException.class,
                         () -> d.set(list, key, 42L));
-                var readFailure = assertThrows(IllegalArgumentException.class,
+                var readFailure = assertThrows(RuntimeException.class,
                         () -> d.get(list, key));
                 assertEquals(readFailure.getMessage(), writeFailure.getMessage());
                 assertEquals(before, list);

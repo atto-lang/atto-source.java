@@ -78,8 +78,9 @@ final class SequenceWriteFrameTest {
             expected.set(wide.intValueExact(), replacement);
             assertSame(replacement, fixture.write(actual, raw, replacement));
         } else {
-            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            RuntimeException failure = assertThrows(RuntimeException.class,
                     () -> fixture.write(actual, raw, replacement));
+            assertInstanceOf(dev.oreslang.runtime.UntrappableTaskFailure.class, failure);
             boolean representable = wide.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) >= 0
                     && wide.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) <= 0;
             String diagnostic = representable ? "array/list/tuple index " + raw + " outside length " + length
@@ -155,8 +156,9 @@ final class SequenceWriteFrameTest {
                             assertSame(value, fixture.write(actual, index, value));
                             accepted++;
                         } else {
-                            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                            RuntimeException failure = assertThrows(RuntimeException.class,
                                     () -> fixture.write(actual, index, value));
+                            assertInstanceOf(dev.oreslang.runtime.UntrappableTaskFailure.class, failure);
                             boolean representable = wide.compareTo(BigInteger.valueOf(Integer.MIN_VALUE)) >= 0
                                     && wide.compareTo(BigInteger.valueOf(Integer.MAX_VALUE)) <= 0;
                             String diagnostic = representable ? "array/list/tuple index " + index + " outside length " + length

@@ -55,12 +55,24 @@ final class SuspendingCallerErrorTest {
         run("""
                 susp fnc index(): int { defer || -> { stdio.println("cleanup"); }; return await 9; }
                 pub susp fnc main(): void {
+                  try { stdio.println(9223372036854775807 + index()); } catch (Error e) { stdio.println("caught"); }
+                  return;
+                }
+                """);
+        assertEquals("cleanup\ncaught", out.toString(StandardCharsets.UTF_8).trim());
+    }
+
+    /** {@code a[i]} outside the array is a panic, which no catch handles (atto-spec chapter 17). */
+    @Test void aBadElementIndexInTheCallerIsNotCaught() {
+        failure("""
+                susp fnc index(): int { defer || -> { stdio.println("cleanup"); }; return await 9; }
+                pub susp fnc main(): void {
                   val a = [1];
                   try { stdio.println(a[index()]); } catch (Error e) { stdio.println("caught"); }
                   return;
                 }
                 """);
-        assertEquals("cleanup\ncaught", out.toString(StandardCharsets.UTF_8).trim());
+        assertEquals("cleanup", out.toString(StandardCharsets.UTF_8).trim());
     }
 
     @Test void theCalleeCleansUpOnceWhenNothingCatches() {
