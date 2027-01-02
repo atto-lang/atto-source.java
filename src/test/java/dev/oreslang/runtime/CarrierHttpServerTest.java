@@ -112,6 +112,35 @@ final class CarrierHttpServerTest {
     }
 
     @Test
+    void drainWaitsForAdmissionTimerPublicationOrCancellation() throws Exception {
+        for (boolean cancel : new boolean[]{false, true}) {
+            try (OresVM vm = vm()) {
+                var timer = new OresFuture<Void>();
+                var registered = new CountDownLatch(1);
+                var expired = new AtomicInteger();
+                CarrierHttpServer server = server(vm, 1024, 5000, exchange -> {
+                    exchange.watchAdmission(timer, expired::incrementAndGet);
+                    registered.countDown();
+                });
+                try (Socket peer = connect(server)) {
+                    send(peer, GET);
+                    assertTrue(registered.await(5, TimeUnit.SECONDS));
+                    var drained = server.stop(0);
+                    assertEquals(-1, peer.getInputStream().read());
+                    assertFalse(drained.isDone());
+                    if (cancel) timer.cancel(false);
+                    else timer.completeFromRuntime(null);
+                    drained.get(5, TimeUnit.SECONDS);
+                    assertEquals(cancel ? 0 : 1, expired.get());
+                } finally {
+                    timer.cancel(false);
+                    server.stop(0).get(5, TimeUnit.SECONDS);
+                }
+            }
+        }
+    }
+
+    @Test
     void stopDoesNotPublishDrainBeforeTheAcceptedCarrierTurnLeaves() throws Exception {
         try (OresVM vm = vm()) {
             CountDownLatch entered = new CountDownLatch(1);
