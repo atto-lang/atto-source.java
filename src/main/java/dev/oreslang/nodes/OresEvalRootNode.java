@@ -9711,7 +9711,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private static boolean sourceRequestCall(Ast.CallExpr call) {
-            return call.callee() instanceof Ast.MemberExpr member && member.member().equals("request")
+            return call.callee() instanceof Ast.MemberExpr member && (member.member().equals("request") || member.member().equals("ask"))
                     && member.receiver() instanceof Ast.NameExpr;
         }
 
@@ -16854,7 +16854,7 @@ public final class OresEvalRootNode extends RootNode {
                         return context.actors().ownCurrentActorFuture(
                                 typedRef.sendAsync(args.getFirst()));
                     };
-                    case "request" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
+                    case "request", "ask" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
                         actorRef.stop();
@@ -16895,7 +16895,7 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof ActorRuntime.ActorInboxMail<?> mail) {
                 return switch (name) {
                     case "value" -> mail.value();
-                    case "respond_with" -> (Invokable) args -> {
+                    case "respond_with", "reply" -> (Invokable) args -> {
                         requireOne(args, "ActorMail.respond_with");
                         if (mail.sourceReply() == null || !(mail.value() instanceof OresObject request))
                             throw new IllegalArgumentException("E_TYPED_REQUEST: reply layout mismatch");

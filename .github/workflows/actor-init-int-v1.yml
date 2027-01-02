@@ -10,6 +10,8 @@ on:
       - 'src/main/java/dev/oreslang/types/**'
       - 'src/test/java/dev/oreslang/**/ActorInit*'
       - 'src/test/resources/actor-init/**'
+      - 'src/test/resources/actor-api-v1/**'
+      - 'src/test/java/dev/oreslang/runtime/SourceTypedActorRequestGuestTest.java'
       - 'src/main/java/dev/oreslang/runtime/CapabilityChecker.java'
       - 'src/main/java/dev/oreslang/runtime/DeclarativeSupervisor.java'
       - 'src/main/java/dev/oreslang/runtime/SupervisorStrategy.java'
@@ -51,4 +53,4 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          mvn -B -ntp -DfailIfNoTests=true -Dtest=ActorCloseWithQueuedTurnTest,ActorShutdownAccountingPhaseTest,SupervisorRetryClockTest,NativeSupervisorTest,ActorInitTest,ActorInitRestartTest,DeclarativeSupervisorTest,SupervisorStrategyTest,SupervisorRestartWindowTest test
+          mvn -B -ntp -DfailIfNoTests=true -Dtest=SourceTypedActorRequestGuestTest,ActorCloseWithQueuedTurnTest,ActorShutdownAccountingPhaseTest,SupervisorRetryClockTest,NativeSupervisorTest,ActorInitTest,ActorInitRestartTest,DeclarativeSupervisorTest,SupervisorStrategyTest,SupervisorRestartWindowTest test

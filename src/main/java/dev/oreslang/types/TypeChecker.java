@@ -384,7 +384,7 @@ public final class TypeChecker {
             if (klass != null) return methodRequestEffect(klass, method, arity);
         }
         if (receiver instanceof Named nominal) {
-            if (nominal.name().equals("ActorMail") && method.equals("respond_with") && checkedReplySites.contains(call))
+            if (nominal.name().equals("ActorMail") && isReplyMethod(method) && checkedReplySites.contains(call))
                 return safeRequestEffect("checked correlated reply stage");
             Ast.ClassDecl klass = findClass(nominal.name());
             if (klass != null) return methodRequestEffect(klass, method, arity);
@@ -2947,11 +2947,11 @@ public final class TypeChecker {
             boolean stdio = member.receiver() instanceof Ast.NameExpr owner && owner.name().equals("stdio")
                     || member.receiver() instanceof Ast.MemberExpr stream
                         && stream.receiver() instanceof Ast.NameExpr root && root.name().equals("stdio");
-            boolean reply = requestMail != null && member.member().equals("respond_with")
+            boolean reply = requestMail != null && isReplyMethod(member.member())
                     && member.receiver() instanceof Ast.NameExpr name && name.name().equals(requestMail);
             boolean settlement = requestMail != null && member.member().equals("unwrap")
                     && member.receiver() instanceof Ast.CallExpr inner
-                    && inner.callee() instanceof Ast.MemberExpr stage && stage.member().equals("respond_with")
+                    && inner.callee() instanceof Ast.MemberExpr stage && isReplyMethod(stage.member())
                     && stage.receiver() instanceof Ast.NameExpr name && name.name().equals(requestMail);
             if (!stdio && !reply && !settlement) return false;
         }
@@ -4031,11 +4031,27 @@ public final class TypeChecker {
             currentMaySuspend = method.async() || method.suspends();
             boolean previousTaskHandoff = currentTaskHandoff;
             currentTaskHandoff = handsBackTasks(returns);
+            Type previousRequestReply = narrowedRequestReply;
+            String previousRequestMail = narrowedRequestMail;
+            String previousEnvelope = replyEnvelope;
             Set<Ast.CallExpr> previousReplySites = checkedReplySites;
             try {
                 checkedReplySites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-                if (actorReceiveHook && method.parameters().size() == 1 && containsReplyStage(method.body()))
-                    countReplyStages(method.body(), method.parameters().getFirst().name(), checkedReplySites);
+                replyEnvelope = actorReceiveHook && method.parameters().size() == 1
+                        ? method.parameters().getFirst().name() : null;
+                if (replyEnvelope != null && containsReplyStage(method.body())) {
+                    var parameter = method.parameters().getFirst();
+                    countReplyStages(method.body(), parameter.name(), checkedReplySites);
+                    // A single nominal message already fixes its response type.
+                    // Union mail still needs a checked match arm.
+                    if (!checkedReplySites.isEmpty() && parameter.type().arguments().size() == 1
+                            && !parameter.type().arguments().getFirst().isUnion()) {
+                        var request = resolve(parameter.type().arguments().getFirst(), generics, callableSelf);
+                        var ref = new Named("ActorRef", List.of(nominalClassType(klass)));
+                        narrowedRequestReply = checkedUnaryRequestActorReply(ref, request);
+                        narrowedRequestMail = parameter.name();
+                    }
+                }
                 List<Ast.Stmt> body = method.body();
                 if (actorStartupHook && !klass.actorMessageContract().initInts().isEmpty()) {
                     Ast.BindingStmt take = Ast.ActorMessageContract.startupBinding(method);
@@ -4059,6 +4075,9 @@ public final class TypeChecker {
                     currentGenericCaller = null;
                 }
             } finally {
+                narrowedRequestReply = previousRequestReply;
+                narrowedRequestMail = previousRequestMail;
+                replyEnvelope = previousEnvelope;
                 checkedReplySites = previousReplySites;
                 strictCallableReturnSource = previousStrictReturnSource;
                 receiverReturningMethod = previousReceiverReturn;
@@ -8465,7 +8484,7 @@ public final class TypeChecker {
                 }
 
                 if (receiver instanceof Named mail && mail.name().equals("ActorMail")
-                        && member.member().equals("respond_with")) {
+                        && isReplyMethod(member.member())) {
                     if (!(member.receiver() instanceof Ast.NameExpr variable) || call.typeArgumentsPresent()
                             || call.arguments().size() != 1 || narrowedRequestReply == null
                             || !variable.name().equals(narrowedRequestMail) || !checkedReplySites.contains(call)) {
@@ -8485,7 +8504,7 @@ public final class TypeChecker {
                     }
                     conditionalCalls.effect(call, "an actor operation");
                     return switch (member.member()) {
-                        case "request" -> {
+                        case "request", "ask" -> {
                             if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr)
                                     || call.arguments().size() != 1)
                                 throw new IllegalArgumentException("E_TYPED_REQUEST: request requires a suspending source function, named ActorRef and one owned message");
@@ -9482,7 +9501,7 @@ public final class TypeChecker {
                             List.of(checkedActorOutputType(targetActor)));
                     case "id" -> new Named("ActorId", List.of());
                     case "kind" -> new Named("ActorKind", List.of());
-                    case "send", "try_send", "send_async", "request", "stop", "cancel", "kill" ->
+                    case "send", "try_send", "send_async", "request", "ask", "stop", "cancel", "kill" ->
                             throw new IllegalArgumentException(
                                     "ActorRef." + member.member()
                                             + " is direct-call-only; invoke it with (...)");
@@ -13103,6 +13122,7 @@ public final class TypeChecker {
         return result;
     }
 
+    private String replyEnvelope;
     private Type narrowedRequestReply;
     private String narrowedRequestMail;
     private Set<Ast.CallExpr> checkedReplySites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
@@ -13115,7 +13135,7 @@ public final class TypeChecker {
             if (statement instanceof Ast.ExprStmt expression && expression.expression() instanceof Ast.CallExpr unwrap
                     && unwrap.callee() instanceof Ast.MemberExpr outer && outer.member().equals("unwrap")
                     && outer.receiver() instanceof Ast.CallExpr reply && reply.callee() instanceof Ast.MemberExpr stage
-                    && stage.member().equals("respond_with") && stage.receiver() instanceof Ast.NameExpr name
+                    && isReplyMethod(stage.member()) && stage.receiver() instanceof Ast.NameExpr name
                     && name.name().equals(mail) && unwrap.arguments().isEmpty() && reply.arguments().size() == 1) {
                 if (containsReplyStage(reply.arguments())) throw new IllegalArgumentException("E_TYPED_REQUEST: nested response stage");
                 sites.add(reply);
@@ -13143,9 +13163,14 @@ public final class TypeChecker {
         return count;
     }
 
+    private static boolean isReplyMethod(String name) {
+        return name.equals("respond_with") || name.equals("reply");
+    }
+
     private boolean containsReplyStage(Object node) {
         if (node instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
-                && member.member().equals("respond_with")) return true;
+                && isReplyMethod(member.member()) && member.receiver() instanceof Ast.NameExpr receiver
+                && receiver.name().equals(replyEnvelope)) return true;
         if (node instanceof java.util.Collection<?> values) return values.stream().anyMatch(this::containsReplyStage);
         if (node instanceof java.lang.Record record) {
             for (var component : record.getClass().getRecordComponents()) {
