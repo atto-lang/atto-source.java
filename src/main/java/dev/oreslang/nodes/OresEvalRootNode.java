@@ -14677,6 +14677,24 @@ public final class OresEvalRootNode extends RootNode {
             };
         }
 
+        /** A new object. With {@code made}, the objects inside it are copied too; without, there may be none. */
+        private OresObject copyOf(OresObject object, IdentityHashMap<OresObject, OresObject> made) {
+            if (!object.inAllocationDomain(context))
+                throw new SecurityException("E_COPY_DOMAIN: an object of another actor cannot be copied");
+            OresObject known = made == null ? null : made.get(object);
+            if (known != null) return known;
+            LinkedHashMap<String, Object> fields = new LinkedHashMap<>();
+            OresObject copy = new OresObject(object.owner, object.klass, fields);
+            if (made != null) made.put(object, copy);
+            object.fields.forEach((name, value) -> {
+                if (made != null && value instanceof OresObject inner) value = copyOf(inner, made);
+                else if (value == UNINITIALIZED_FIELD || value instanceof StepUndo.Part || value instanceof OresKeyedMap<?, ?>)
+                    throw new IllegalStateException("E_COPY_GRAPH_UNPROVEN: field '" + name + "' cannot be copied");
+                fields.put(name, value);
+            });
+            return copy;
+        }
+
         /** Never copy foreign-arena, uninitialized or ill-typed class slots. */
         private LinkedHashMap<String, Object> checkedCopyClassFields(OresObject object) {
             if (!withCopyEligibleClass(object.klass)) {
@@ -14757,6 +14775,7 @@ public final class OresEvalRootNode extends RootNode {
                 // Borrow/take alter compiler ownership state, not the JVM handle.
                 case "borrow", "take" -> value;
                 case "copy!!" -> {
+                    if (value instanceof OresObject object) yield copyOf(object, new IdentityHashMap<>());
                     if (!(value instanceof Long || value instanceof Boolean || value instanceof String)) {
                         throw new IllegalStateException(
                                 "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
@@ -14806,10 +14825,7 @@ public final class OresEvalRootNode extends RootNode {
                         }
                     }
                     if (operation.equals("copy") && value instanceof OresObject object) {
-                        if (!withCopyEligibleClass(object.klass)) {
-                            throw new IllegalStateException(
-                                    "rt copy class requires an immutable scalar-field copy contract");
-                        }
+                        if (!withCopyEligibleClass(object.klass)) yield copyOf(object, null);
                         // Explicit class copy must allocate a NEW owned object.
                         // Returning the JVM handle here would manufacture a
                         // second owner of the same mutable class instance.

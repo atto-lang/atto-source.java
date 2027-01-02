@@ -380,6 +380,7 @@ public final class TypeChecker {
         int arity = call.arguments().size();
         if (call.arguments().stream().anyMatch(a -> a instanceof Ast.SpreadExpr)) return unknownRequestEffect("spread call");
         if (freeVariant(call.callee(), env) != null) return safeRequestEffect("enum value");
+        if (integerIntrinsicName(call, env) != null) return safeRequestEffect("integer arithmetic");
         if (call.callee() instanceof Ast.NameExpr name) {
             if (env.lookup(name.name()) != null) return unknownRequestEffect("callable value " + name.name());
             if (lexicalMethodOwnsCallName(call, env, name.name()))
@@ -7086,10 +7087,12 @@ public final class TypeChecker {
                     yield operand;
                 }
                 case "copy!!" -> {
+                    // OwnershipChecker decides which objects can be copied.
+                    if (deref(operand) instanceof Named object && findClass(object.name()) != null) yield object;
                     if (operand != Primitive.INT && operand != Primitive.BOOL
                             && !isStringLike(operand) && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an object, int, bool or immutable string");
                     }
                     yield operand;
                 }
@@ -7131,6 +7134,10 @@ public final class TypeChecker {
                             && borrow.target() instanceof Primitive primitive
                             && primitive != Primitive.VOID) {
                         yield primitive;
+                    }
+                    if (runtime.operation().equals("copy") && operand instanceof Borrow borrow
+                            && borrow.target() instanceof Named object && findClass(object.name()) != null) {
+                        yield object;
                     }
                     // copy! of a borrowed scalar array builds a new owned array.
                     if (runtime.operation().equals("copy")

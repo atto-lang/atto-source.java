@@ -5696,6 +5696,12 @@ public final class OwnershipChecker {
                             yield new ValueInfo(target, ValueKind.MOVE_ONLY, null);
                         }
                     }
+                    // `copy! point`: a new object, also from a loan. What the arrow does is decided below.
+                    if (!runtime.operation().equals("$binding_transfer") && !scope.hasLiveMutexGuard()
+                            && copiesObject(source, runtime.operation().equals("copy!!"))) {
+                        yield new ValueInfo(source.type.isBorrow() ? source.type.borrowedTarget() : source.type,
+                                ValueKind.MOVE_ONLY, null);
+                    }
                     if (containsBorrowType(source.type)) {
                         throw error(E_LIFETIME, "rt copy cannot duplicate a borrowed capability without explicit lifetime proof");
                     }
@@ -5746,8 +5752,8 @@ public final class OwnershipChecker {
                     }
                     if (copied == null) {
                         throw error(E_COPY_SHALLOW_ALIAS, "rt copy of move-only values needs a checked copy contract; "
-                                + "only immutable scalar-field product classes, arrays of Copy elements "
-                                + "and own generic fields are enabled");
+                                + "only objects whose fields are all values, arrays of Copy elements "
+                                + "and own generic fields are enabled; copy!! also copies the objects inside an object");
                     }
                     if (projected != null && projected.warnOnCopy()) {
                         copyWarnings.add("W_COPY_DISCOURAGED: rt copy of @"
@@ -14529,6 +14535,33 @@ public final class OwnershipChecker {
                 && type.name().equals("Shared") && type.arguments().size() == 1
                 && findClass("Shared") == null && !hasLocalTypeAliasNamed("Shared")
                 && withCopyEligibleClass(type.arguments().getFirst());
+    }
+
+    /** Whether {@code source} is, or lends, an object that {@code copy!} or, with {@code deep}, {@code copy!!} may copy. */
+    private boolean copiesObject(ValueInfo source, boolean deep) {
+        if (source.type == null || source.type.isBorrow() && source.borrowSource == null) return false;
+        return copiesObject(source.type.isBorrow() ? source.type.borrowedTarget() : source.type, deep, new HashSet<>());
+    }
+
+    /**
+     * An ordinary class whose fields are all values: the new object shares nothing that can change.
+     * {@code copy!!} also copies an object in a field, when that class qualifies too.
+     */
+    private boolean copiesObject(Ast.TypeRef type, boolean deep, Set<String> outer) {
+        if (type == null || type.isBorrow() || type.inferArguments() || type.isClosedAggregateType()
+                || !type.arguments().isEmpty() || hasLocalTypeAliasNamed(type.name())) return false;
+        Ast.ClassDecl klass = findClass(type.name());
+        if (klass == null || klass.actorKind() != Ast.ActorKind.NONE || klass.isAbstract() || klass.fields().isEmpty()
+                || !klass.parents().isEmpty() || !klass.genericParameters().isEmpty()
+                || hasCopyPolicy(klass.annotations(), "NoCopy")
+                || klass.methods().stream().anyMatch(method -> Set.of("copy", "copy_deep").contains(method.name()))
+                || !outer.add(type.name())) return false;
+        try {
+            return klass.fields().stream().allMatch(field -> !hasCopyPolicy(field.annotations(), "NoCopy")
+                    && (isCopyType(field.type()) || deep && copiesObject(field.type(), true, outer)));
+        } finally {
+            outer.remove(type.name());
+        }
     }
 
     /** Explicit-only nominal copy contract; classes never become implicit Copy. */

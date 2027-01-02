@@ -81,6 +81,7 @@ class ActorGuardCallsGuestTest {
             "WRITE { raise_it(borrow! mut s.rows[0]); }); self.show(READ amount_of(s.rows[0]) + doubled(s.n))); # 16",
             "WRITE { val r = borrow! mut s.rows[0]; r.grow(); raise_it(r); }); self.show(READ s.rows[0].amount)); # 15",
             "WRITE { for val r of s.rows do r.grow(); done }); self.show(READ s.rows[0].amount)); # 5",
+            "WRITE { s.n = Integer.div_trunc(s.rows[0].amount * 7, doubled(2)); }); self.show(READ s.n)); # 7",
             "self.show(READ { val r = borrow! s.rows[0]; return r.twice() + amount_of(r); })); # 12",
             "self.show(READ { let int sum = 0; for val r of s.rows do set sum <- sum + r.twice(); done return sum; })); # 8",
             "WRITE { s.totals.set(\"a\", doubled(5)); s.n = s.totals.get_optional(\"a\").unwrap_or(0) + s.totals.size; }); self.show(READ s.n)); # 11",

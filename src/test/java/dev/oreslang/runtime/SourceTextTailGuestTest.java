@@ -138,7 +138,7 @@ final class SourceTextTailGuestTest {
                 "val wrong = fs.open_text_tail(\"ignored\", false);", "BOOL but expected INT",
                 open + "val handle = tail.handle;", "private field 'TextTail.handle'",
                 open + "val alias = copy! tail;", "E_COPY_FORBIDDEN",
-                open + "val alias = copy!! tail;", "E_COPY_GRAPH_UNPROVEN",
+                open + "val alias = copy!! tail;", "E_COPY_FORBIDDEN",
                 open + "val alias = share! tail;", "E_SHARE_ALIAS",
                 open + "val owned = take! tail; tail.initial_count();", "E_MOVED").entrySet()) {
             Files.writeString(entry, "import namespace fs from std.fs; pub susp fnc main(): int { "
