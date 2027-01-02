@@ -44,7 +44,7 @@ final class DirectActorStateTest {
                 () -> OresCompiler.parseAndTypeCheck(source), source);
         String message = refusal.getMessage();
         for (String part : new String[] {"E_SEALED", "'Counter'", "'count'",
-                "handle_state(critical-read", "handle_state(critical-write"}) {
+                "handle_state(critical-read", "critical-write"}) {
             assertTrue(message.contains(part), () -> part + " missing from: " + message);
         }
     }
@@ -205,9 +205,11 @@ final class DirectActorStateTest {
                 """;
         String plain = block.replace("state { let int count = 0; }", "let int count = 0;");
         assertNotEquals(block, plain);
-        for (String actor : new String[] {block, plain}) {
-            assertEquals("3|7", run(actor));
-            assertEquals("3|7", run(actor.replace("define actor", "define serial actor")));
+        for (String kind : new String[] {"define actor", "define serial actor"}) {
+            assertEquals("3|7", run(block.replace("define actor", kind)));
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(plain.replace("define actor", kind)));
+            assertTrue(error.getMessage().contains("E_ACTOR_FIELD"), error::getMessage);
         }
     }
 

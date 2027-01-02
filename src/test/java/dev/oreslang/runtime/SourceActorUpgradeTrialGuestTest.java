@@ -45,7 +45,7 @@ final class SourceActorUpgradeTrialGuestTest {
     private final List<String> told = new CopyOnWriteArrayList<>();
     private volatile boolean failed;
 
-    private final class Code extends AttoDelegatingActorExecutorV1 {
+    private class Code extends AttoDelegatingActorExecutorV1 {
         private final String name;
 
         Code(String name, ActorRuntime.ActorCodeExecutor code) {
@@ -239,6 +239,58 @@ final class SourceActorUpgradeTrialGuestTest {
         ref.send("b");
         awaitTold("v2 lost mail 2");
         assertEquals(6, answer(1L));
+    }
+
+    @Test void whatAStartHookHasSentGoesWithItsFailure() throws Exception {
+        context.close();
+        var printed = new java.io.ByteArrayOutputStream();
+        context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).out(printed).build();
+        String hook = "receive(ActorMail<int>";
+        start(V1, V2.replace(hook, "on_start(): void { val sink = spawn Sink(); sink.send(7); throw! new Error(\"start\"); }\n\n  " + hook)
+                + """
+
+                define serial actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); return; }
+                end
+                """);
+        assertEquals(5, answer(5L));
+        toV2();
+        ref.send(3L);
+        assertEquals(6, answer(1L));
+        assertEquals(7, answer(1L));
+        Thread.sleep(200); // it must not arrive later either
+        assertEquals("", printed.toString());
+    }
+
+    @Test void mailOfAnUnfinishedStepThatTheEarlierCodeCannotReadIsCounted() throws Exception {
+        start(V1, V2.replace("ActorMail<int>", "ActorMail<String>").replace("mail.value == 3", "mail.value == \"3\"")
+                .replace("s.count + mail.value", "s.count + 1"));
+        assertEquals(5, answer(5L));
+        toV2();
+        var sent = new java.util.concurrent.CountDownLatch(1);
+        var commit = new java.util.concurrent.CountDownLatch(1);
+        var sender = actors.spawnProgramActor(ActorRuntime.ActorKind.SHARED, new Code("sender", v1) {
+            @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                    ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> on) throws Exception {
+                ref.send("late");
+                sent.countDown();
+                assertTrue(commit.await(10, TimeUnit.SECONDS));
+            }
+        }, "Counter", List.of(), Map.of());
+        try {
+            sender.send(1L);
+            assertTrue(sent.await(10, TimeUnit.SECONDS));
+            fail("3");
+            awaitTold("v2 back to v1, lost 0");
+            assertFalse(told.contains("v2 lost mail 1"), "its sender may still fail");
+            commit.countDown();
+            awaitTold("v2 lost mail 1");
+            assertEquals(6, answer(1L));
+        } finally {
+            commit.countDown();
+            sender.stop();
+            assertTrue(sender.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test void theTrialEndsAfterReceivesAndTime() throws Exception {

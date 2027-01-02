@@ -1,4 +1,100 @@
 {
+  "foreign": {
+    "downcalls": [
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int",
+          "void*",
+          "int",
+          "int"
+        ],
+        "options": {
+          "captureCallState": true,
+          "firstVariadicArg": 3
+        }
+      },
+      {
+        "returnType": "long long",
+        "parameterTypes": [
+          "long long",
+          "long long",
+          "void*",
+          "void*",
+          "long long"
+        ],
+        "options": {
+          "captureCallState": true,
+          "firstVariadicArg": 1
+        }
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int",
+          "void*"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int",
+          "void*",
+          "void*",
+          "int"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      },
+      {
+        "returnType": "long long",
+        "parameterTypes": [
+          "int",
+          "void*",
+          "long long"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int",
+          "void*",
+          "int",
+          "void*"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      },
+      {
+        "returnType": "int",
+        "parameterTypes": [
+          "int",
+          "void*",
+          "int"
+        ],
+        "options": {
+          "captureCallState": true
+        }
+      }
+    ]
+  },
   "jni": [
     {
       "type": "java.lang.IllegalStateException",

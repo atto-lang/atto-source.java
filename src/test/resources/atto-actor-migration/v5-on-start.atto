@@ -21,9 +21,10 @@ define serial actor Counter as
     return;
   }
 
-  receive(ActorMail<int> mail): void {
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int amount = mail.value;
     self.handle_state(critical-write |s| -> {
-      s.total = s.total + mail.value;
+      s.total = s.total + amount;
       s.count = s.count + 1;
     });
     self.send(self.handle_state(critical-read |s| -> s.total * 1000 + s.count * 10 + s.origin));

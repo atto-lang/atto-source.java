@@ -22,9 +22,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.FilterInputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -159,8 +161,16 @@ public final class LinkedProgramRunner {
     public static IncrementalCompiler.BuildResult validate(
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto) throws IOException {
+        return validate(entryFile, environment, policy, permissionCheckMode, strictStandaloneAtto, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static IncrementalCompiler.BuildResult validate(
+            Path entryFile, Map<String, String> environment, IsolatePolicy policy,
+            PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto,
+            OutputStream err) throws IOException {
         return validateGraph(entryFile, environment, policy, permissionCheckMode,
-                strictStandaloneAtto, false, true).build();
+                strictStandaloneAtto, false, true, err).build();
     }
 
     /** The checked source graph and exact package edges used by offline emitters. */
@@ -169,7 +179,13 @@ public final class LinkedProgramRunner {
 
     public static StaticSourceGraph validateStaticSourceGraph(Path entryFile,
                                                               Map<String, String> environment) throws IOException {
-        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, true);
+        return validateStaticSourceGraph(entryFile, environment, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static StaticSourceGraph validateStaticSourceGraph(
+            Path entryFile, Map<String, String> environment, OutputStream err) throws IOException {
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, true, err);
     }
 
     /**
@@ -180,13 +196,19 @@ public final class LinkedProgramRunner {
      */
     public static StaticSourceGraph validateCheckedSourceGraph(Path entryFile,
                                                                Map<String, String> environment) throws IOException {
-        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false);
+        return validateCheckedSourceGraph(entryFile, environment, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static StaticSourceGraph validateCheckedSourceGraph(
+            Path entryFile, Map<String, String> environment, OutputStream err) throws IOException {
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false, err);
     }
 
     private static StaticSourceGraph validateGraph(
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto,
-            boolean staticSourceOnly, boolean strictStatic) throws IOException {
+            boolean staticSourceOnly, boolean strictStatic, OutputStream err) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -203,6 +225,7 @@ public final class LinkedProgramRunner {
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
             else {
                 PackageGraph packages = PackageGraph.load(projectConfig);
+                printWarnings(packages, err);
                 collectImportClosure(entry, units, projectConfig, packages,
                         packages == null ? null : packages.root(), importResolutions,
                         new SourceAdmissionBudget(), 0);
@@ -480,6 +503,7 @@ public final class LinkedProgramRunner {
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
             else {
                 PackageGraph packages = PackageGraph.load(projectConfig);
+                printWarnings(packages, err);
                 collectImportClosure(entry, units, projectConfig, packages,
                         packages == null ? null : packages.root(), importResolutions,
                         new SourceAdmissionBudget(), 0);
@@ -657,6 +681,14 @@ public final class LinkedProgramRunner {
             throw new IllegalArgumentException("Oreslang process exit status must be in 0..255: " + code);
         }
         return code;
+    }
+
+    /** The embedder's error stream, and the host process's only when none was given. */
+    private static void printWarnings(PackageGraph packages, OutputStream err) {
+        if (packages == null) return;
+        PrintStream warnings = err == null ? System.err
+                : new PrintStream(forwardingStream(err), true, StandardCharsets.UTF_8);
+        packages.warnings().forEach(warnings::println);
     }
 
     /**

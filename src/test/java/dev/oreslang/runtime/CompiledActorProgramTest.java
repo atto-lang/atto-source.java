@@ -721,6 +721,59 @@ final class CompiledActorProgramTest {
         assertEquals("actor Worker restarted after a failure: after the wait\n", result.errors());
     }
 
+    /** State and the messages of a step commit together (atto-spec chapter 18, "Commit"). */
+    @Test
+    void messagesOfAFailedStepAreNotDelivered() throws Exception {
+        Result result = run("""
+                define actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); }
+                end
+                define actor Relay as
+                  state { let int seen = 0; }
+                  susp receive(ActorMail<int> mail): void using state.write {
+                    val int n = mail.value;
+                    val sink = spawn Sink();
+                    self.handle_state(critical-write |s| -> { set s.seen <- n; });
+                    sink.send(n * 10);
+                    if n eq 2 do throw! new Error("two"); fi
+                    await sleep(1ms);
+                    sink.send(n * 10 + 1);
+                    if n eq 3 do throw! new Error("three"); fi
+                  }
+                end
+                pub susp fnc main(): int {
+                  val r = spawn Relay();
+                  for (let int i = 1; i < 4; set i <- i + 1) { r.send(i); await sleep(100ms); }
+                  return 0;
+                }
+                """);
+        assertEquals(List.of("sink 10", "sink 11", "sink 30"), result.lines());
+        assertEquals("actor Relay restarted after a failure: two\nactor Relay restarted after a failure: three\n", result.errors());
+        assertEquals(0, result.status());
+    }
+
+    /** main has ended, and the restart is the last thing that happens. */
+    @Test
+    void aRestartedActorCanSendAfterMain() throws Exception {
+        Result result = run("""
+                define actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); }
+                end
+                define actor Relay as
+                  state { let int starts = 0; }
+                  on_start(): void using state.write {
+                    val int n = self.handle_state(critical-write |s| -> { set s.starts <- s.starts + 1; return s.starts; });
+                    val sink = spawn Sink();
+                    sink.send(n);
+                  }
+                  receive(ActorMail<int> mail): void { throw! new Error("always"); }
+                end
+                pub fnc main(): int { val r = spawn Relay(); r.send(1); return 0; }
+                """);
+        assertEquals(List.of("sink 1", "sink 2"), result.lines());
+        assertEquals(0, result.status());
+    }
+
     @Test
     void failureOfACalledFunctionReachesMain() throws Exception {
         Result result = run("""

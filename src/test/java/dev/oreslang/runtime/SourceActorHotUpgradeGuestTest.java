@@ -116,8 +116,13 @@ final class SourceActorHotUpgradeGuestTest {
             {"non-constant initializer", """
                     define serial actor Counter as
                       state {
-                        let int count;
-                        let List<int> bonus = new List<int>();
+                        let int count = 0;
+                        let int bonus;
+                      }
+                      on_start(): void {
+                        val int computed = 500 + 500;
+                        self.handle_state(critical-write |s| -> { s.bonus = computed; });
+                        return;
                       }
                       receive(ActorMail<int> mail): void {
                         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
@@ -493,7 +498,7 @@ final class SourceActorHotUpgradeGuestTest {
     /** Golden case 2: a let -> val flip changes the descriptor but still carries. */
     private static final String V2_FLIPPED_MUTABILITY = """
             define serial actor Counter as
-              state { val int count; }
+              state { val int count = 0; }
 
               receive(ActorMail<int> mail): void {
                 self.send(self.handle_state(critical-read |s| -> s.count) + mail.value);

@@ -4031,7 +4031,7 @@ public final class TypeChecker {
                             for (Type option : cases) checkedUnaryRequestActorReply(actorRef, option);
                         } else if (klass.actorMessageContract().emits() != null) {
                             verifyPipeActor(klass);
-                        } else validateActorCallableBoundaryType(received, klass.actorKind(), false,
+                        } else validateMailPayload(received, klass,
                                 "mailbox payload of actor '" + klass.name() + ".receive'");
                     }
                 }
@@ -7319,10 +7319,15 @@ public final class TypeChecker {
             // generic, actor-turn, loan and suspension requirements.
             if (call.callee() instanceof Ast.NameExpr implicit
                     && lexicalMethodOwnsCallName(call, env, implicit.name())) {
-                return typeOfRewritten(call, call.rewrite(
-                                new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
-                                call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
-                        env, generics, self);
+                Ast.CallExpr qualified = call.rewrite(
+                        new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
+                        call.typeArguments(), call.typeArgumentsPresent(), call.arguments());
+                Type result = typeOfRewritten(call, qualified, env, generics, self);
+                // Strict assignment checks visit the original syntax. Only carry
+                // a width already proved for this exact qualified call.
+                String width = checkedFreshMethodWidths.get(qualified);
+                if (width != null) recordMethodWidth(call, width);
+                return result;
             }
             // A lexical value shadows all method overloads. A non-callable
             // shadow is an error, not a reason to search another namespace.
@@ -8586,10 +8591,7 @@ public final class TypeChecker {
                                 expectedPayload = actorMailboxPayloadType(actorRef);
                                 if (assignable(payload, expectedPayload)) payload = expectedPayload;
                             }
-                            validateActorCallableBoundaryType(
-                                    payload,
-                                    actorClass.actorKind(),
-                                    false,
+                            validateMailPayload(payload, actorClass,
                                     "ActorRef." + member.member() + " mailbox value");
                             if (expectedPayload == null) expectedPayload = actorMailboxPayloadType(actorRef);
                             requireAssignable(
@@ -9069,11 +9071,7 @@ public final class TypeChecker {
                                     && !method.returnType().inferArguments()
                                     && Set.of("int","i8","i16","i32","i64","u8","u16","u32","u64","uint",
                                             "float","f32","f64").contains(method.returnType().name())) {
-                                String width = method.returnType().name();
-                                String previous = checkedFreshMethodWidths.putIfAbsent(call, width);
-                                if (previous != null && !previous.equals(width)) {
-                                    throw new IllegalStateException("checked fresh method width changed");
-                                }
+                                recordMethodWidth(call, method.returnType().name());
                             }
                         }
                         return result;
@@ -11227,6 +11225,13 @@ public final class TypeChecker {
         requireAssignable(typeOfAgainstExpected(param.defaultValue(), expected, none, generics, self), expected, where);
         if (strictNumericName(param.type()) != null) {
             requireStrictNumericSourceAssignment(param.type(), param.defaultValue(), none, where);
+        }
+    }
+
+    private void recordMethodWidth(Ast.CallExpr call, String width) {
+        String previous = checkedFreshMethodWidths.putIfAbsent(call, width);
+        if (previous != null && !previous.equals(width)) {
+            throw new IllegalStateException("checked fresh method width changed");
         }
     }
 
@@ -14021,6 +14026,24 @@ public final class TypeChecker {
         }
     }
 
+    /** The classes of the message that is being checked, or null where an object may not cross. */
+    private Set<Type> mailedClasses;
+
+    /**
+     * A message may also be an object, or hold one: it moves to the receiver, so at no
+     * time can two actors reach it. A message to an untrusted or saved actor stays data.
+     */
+    private void validateMailPayload(Type type, Ast.ClassDecl receiver, String where) {
+        Set<Type> outer = mailedClasses;
+        mailedClasses = receiver.actorKind() == Ast.ActorKind.UNTRUSTED || isDurable(receiver)
+                ? null : new java.util.HashSet<>();
+        try {
+            validateActorCallableBoundaryType(type, receiver.actorKind(), false, where);
+        } finally {
+            mailedClasses = outer;
+        }
+    }
+
     private void validateActorCallableBoundaryType(
             Type type,
             Ast.ActorKind actorKind,
@@ -14218,15 +14241,21 @@ public final class TypeChecker {
                     where + " cannot transport an actor instance by value; pass an actor capability/reference");
         }
 
-        /*
-         * Ordinary class instances are mutable identity-bearing objects. The
-         * runtime transport deliberately rejects OresObject/unknown host
-         * objects instead of sharing their identity or inventing an implicit
-         * deep copy. Keep the compiler aligned with that fail-closed runtime
-         * rule. A future explicit serializer/copy trait may opt a class in;
-         * until then actor mail/output must use data-only records/tuples/lists,
-         * scalars or explicit capabilities.
-         */
+        // A request waits for its answer, so it is sent with request(...) only.
+        if (mailedClasses != null && !klass.isAbstract() && unaryRequestReply(named) == null) {
+            // A class that holds itself, as in a list, is checked once.
+            if (!mailedClasses.add(named)) return;
+            for (ResolvedField field : effectiveFieldTargets(klass, named, new LinkedHashSet<>())) {
+                validateActorCallableBoundaryType(
+                        substituteGenerics(classFieldType(field.owner(), field.field()),
+                                classGenericBindings(field.owner(), field.ownerType())),
+                        actorKind, false, where + " field '" + klass.name() + "." + field.field().name() + "'",
+                        depth + 1, budget);
+            }
+            return;
+        }
+
+        // Anywhere else an object would be shared or silently copied.
         throw new IllegalArgumentException(
                 where + " cannot transport class instance '" + klass.name()
                         + "' by value; actor boundaries require data-only values "

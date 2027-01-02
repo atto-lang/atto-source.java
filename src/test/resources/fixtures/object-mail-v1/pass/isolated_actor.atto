@@ -1,0 +1,6 @@
+// say: 2
+import class Node from "../types.atto";
+define isolated actor A as
+  receive(ActorMail<Node> mail): void { let mut n = take! mail.value; n.add(4); stdio.println(to_string(n.n)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); a.send(new Node(1, [1], None)); return 0; }

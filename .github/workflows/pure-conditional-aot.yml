@@ -30,5 +30,6 @@ jobs:
           persist-credentials: false
       - run: |
           set -eu
-          export PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           python3 scripts/pure-conditional-aot.py

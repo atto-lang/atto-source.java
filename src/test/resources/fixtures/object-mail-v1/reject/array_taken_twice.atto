@@ -1,0 +1,5 @@
+// expect: E_MOVED: use of moved value 'mail.value'
+define actor A as
+  receive(ActorMail<Array<int>> mail): void { val b = take! mail.value; val c = take! mail.value; stdio.println(to_string(b.size + c.size)); }
+end
+pub susp fnc main(): int { return 0; }

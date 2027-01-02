@@ -1,0 +1,6 @@
+// say: 7
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Cell<int>> mail): void { stdio.println(to_string(mail.value.item + 1)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); a.send(new Cell<int>(6)); return 0; }

@@ -721,7 +721,12 @@ class NativeHttpTest {
                 define serial %s Worker as
                   state {
                     let bool receiving = false;
-                    val String identity = process.unique_id();
+                    let String identity = "";
+                  }
+                  on_start(): void {
+                    val id = process.unique_id();
+                    self.handle_state(critical-write |s| -> { set s.identity <- id; });
+                    return;
                   }
                   susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
