@@ -19,10 +19,10 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 /**
  * The journal of atto-eventlog.rs in one SQLite file on a local disk. Every Atto
@@ -37,12 +37,15 @@ public class EventSourcedJournalV2 implements AutoCloseable {
     static final int MAX_BYTES = 1 << 20, MAX_ITEM = 64 << 10;
     /** Events, or effects, in one append. */
     static final int MAX_EVENTS = 256;
+    /** Actors in one transaction. */
+    static final int MAX_STREAMS = 64;
     /** One read returns no more than this, and the event that reaches the limit. */
     static final int MAX_PAGE_EVENTS = 1024, MAX_PAGE_BYTES = 8 << 20;
     /** The form of a saved state. */
     static final int SNAPSHOT_SCHEMA = 1;
     private static final int COMMIT_ATTEMPTS = 3;
     private static final int MAX_NAME_BYTES = 128;
+    private static final int SQLITE_BUSY = 5;
 
     private static final String SNAPSHOTS =
         "CREATE TABLE IF NOT EXISTS snapshots( stream BLOB PRIMARY KEY REFERENCES streams(id), sequence INTEGER NOT NULL, epoch INTEGER NOT NULL, schema INTEGER NOT NULL, state BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID";
@@ -62,9 +65,13 @@ public class EventSourcedJournalV2 implements AutoCloseable {
         private static final long serialVersionUID = 1L;
         /** True if the command can be on disk although there is an error. */
         final boolean unknown;
-        JournalError(String code, boolean unknown, Throwable cause) {
+        /** Which part of appendAll() has the problem, or -1 if it is not one of them. */
+        final int part;
+        JournalError(String code, boolean unknown, Throwable cause) { this(code, unknown, cause, -1); }
+        private JournalError(String code, boolean unknown, Throwable cause, int part) {
             super(code, cause);
             this.unknown = unknown;
+            this.part = part;
         }
         JournalError(String code) { this(code, false, null); }
         JournalError(String code, Throwable cause) { this(code, false, cause); }
@@ -98,12 +105,30 @@ public class EventSourcedJournalV2 implements AutoCloseable {
         }
     }
 
+    /** What a transaction stores for one of its actors. */
+    record Part(byte[] stream, long epoch, Append append) {
+        /** The limits of one append hold for all parts together. */
+        static boolean fit(List<Part> parts) {
+            long events = 0, effects = 0, bytes = parts.get(0).append().request().length;
+            for (Part part : parts) {
+                Append append = part.append();
+                if (!append.fits()) return false;
+                events += append.events().size();
+                effects += append.outbox().size();
+                bytes += append.reply().length;
+                for (Event event : append.events()) bytes += event.payload().length;
+                for (byte[] item : append.outbox()) bytes += item.length;
+            }
+            return events <= MAX_EVENTS && effects <= MAX_EVENTS && bytes <= MAX_BYTES;
+        }
+    }
+
     private interface Work<T> { T run() throws SQLException; }
     private record Head(long epoch, long version, byte[] digest) {}
 
     private final String tenant;
     private final Connection db;
-    private final ExecutorService worker;
+    private final ScheduledThreadPoolExecutor worker;
 
     /** The path and the tenant must come from the host, never from a guest. */
     public EventSourcedJournalV2(Path file, String tenant) {
@@ -113,8 +138,9 @@ public class EventSourcedJournalV2 implements AutoCloseable {
         catch (SQLException error) { throw new JournalError("SQLITE_OPEN_FAILED", error); }
         try {
             // On macOS, only fullfsync makes the drive write out its own cache.
-            for (String sql : List.of("PRAGMA busy_timeout=5000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL",
+            for (String sql : List.of("PRAGMA busy_timeout=5000", "PRAGMA synchronous=FULL",
                     "PRAGMA fullfsync=ON", "PRAGMA foreign_keys=ON")) execute(sql);
+            useLog();
             if (number("SELECT journal_mode='wal' FROM pragma_journal_mode") != 1 || number("PRAGMA synchronous") != 2
                     || number("PRAGMA fullfsync") != 1) throw new JournalError("SQLITE_NOT_DURABLE");
             write(() -> {
@@ -130,20 +156,37 @@ public class EventSourcedJournalV2 implements AutoCloseable {
             try { db.close(); } catch (SQLException second) { error.addSuppressed(second); }
             throw error instanceof JournalError known ? known : new JournalError("SQLITE_FAILURE", error);
         }
-        worker = Executors.newSingleThreadExecutor(task -> {
+        worker = new ScheduledThreadPoolExecutor(1, task -> {
             Thread thread = new Thread(task, "atto-journal");
             thread.setDaemon(true);
             return thread;
         });
     }
 
+    /** SQLite does not wait here while another program switches the same new file, whatever the timeout says. */
+    private void useLog() throws SQLException {
+        for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);;) {
+            try { execute("PRAGMA journal_mode=WAL"); return; }
+            catch (SQLException error) {
+                if ((error.getErrorCode() & 0xFF) != SQLITE_BUSY || System.nanoTime() > end) throw error;
+                try { Thread.sleep(5); }
+                catch (InterruptedException stop) { Thread.currentThread().interrupt(); throw error; }
+            }
+        }
+    }
+
     /** Runs work on the store's thread. Each actor asks for one thing at a time, so the queue stays short. */
-    <T> CompletionStage<T> async(Callable<T> work) {
+    <T> CompletionStage<T> async(Callable<T> work) { return async(work, 0); }
+
+    /** The same after a pause, so nothing else needs a thread to wait. */
+    void later(long milliseconds, Runnable work) { async(() -> { work.run(); return null; }, milliseconds); }
+
+    private <T> CompletionStage<T> async(Callable<T> work, long milliseconds) {
         try {
             return CompletableFuture.supplyAsync(() -> {
                 try { return work.call(); }
                 catch (Exception error) { throw new CompletionException(error); }
-            }, worker);
+            }, milliseconds == 0 ? worker : task -> worker.schedule(task, milliseconds, TimeUnit.MILLISECONDS));
         } catch (RejectedExecutionException closed) { return CompletableFuture.failedFuture(new JournalError("CLOSED")); }
     }
 
@@ -229,7 +272,16 @@ public class EventSourcedJournalV2 implements AutoCloseable {
     Receipt find(byte[] stream, long epoch, String operation, byte[] request) {
         return write(() -> {
             owned(stream, epoch);
-            return lookup(stream, operation, request);
+            return lookup(stream, operation, requestDigest(request));
+        });
+    }
+
+    /** The stored answers of a transaction, one for each part, or null if it is new. */
+    List<Receipt> findAll(List<Part> parts) {
+        byte[] request = requestToAll(parts);
+        return write(() -> {
+            for (int i = 0; i < parts.size(); i++) ownedPart(parts, i);
+            return lookupAll(parts, request);
         });
     }
 
@@ -242,14 +294,40 @@ public class EventSourcedJournalV2 implements AutoCloseable {
      */
     Receipt append(byte[] stream, long epoch, Append append) {
         if (!append.fits()) throw new JournalError("TOO_LARGE");
+        return settled(List.of(append), () -> List.of(appendOnce(stream, epoch, append))).get(0);
+    }
+
+    /**
+     * The same for several actors at once: all of them change or none does, and no reader
+     * sees only some of it. All parts have the same operation and the same request.
+     */
+    List<Receipt> appendAll(List<Part> parts) {
+        byte[] request = requestToAll(parts);
+        if (!Part.fit(parts)) throw new JournalError("TOO_LARGE");
+        return settled(parts.stream().map(Part::append).toList(), () -> write(() -> {
+            List<Head> now = new ArrayList<>();
+            for (int i = 0; i < parts.size(); i++) now.add(ownedPart(parts, i));
+            List<Receipt> old = lookupAll(parts, request);
+            if (old != null) return old;
+            for (int i = 0; i < parts.size(); i++)
+                if (now.get(i).version() != parts.get(i).append().expected()) throw new JournalError("VERSION_CONFLICT", false, null, i);
+            List<Receipt> out = new ArrayList<>();
+            for (int i = 0; i < parts.size(); i++) out.add(insert(parts.get(i).stream(), now.get(i), parts.get(i).append(), request));
+            return out;
+        }));
+    }
+
+    private static List<Receipt> settled(List<Append> appends, Supplier<List<Receipt>> once) {
         boolean unknown = false;
         for (int attempt = 1;; attempt++) {
             try {
-                Receipt receipt = appendOnce(stream, epoch, append);
+                List<Receipt> receipts = once.get();
                 // What an earlier attempt stored is new to the caller. A command that was
                 // stored before this one cannot end at this version, unless it has no events.
-                boolean mine = unknown && receipt.version() == append.expected() + append.events().size();
-                return mine ? new Receipt(receipt.version(), receipt.reply(), false) : receipt;
+                boolean mine = unknown;
+                for (int i = 0; i < appends.size(); i++)
+                    mine &= receipts.get(i).version() == appends.get(i).expected() + appends.get(i).events().size();
+                return mine ? receipts.stream().map(one -> new Receipt(one.version(), one.reply(), false)).toList() : receipts;
             } catch (JournalError error) {
                 unknown |= error.unknown;
                 if (!unknown) throw error;
@@ -259,28 +337,34 @@ public class EventSourcedJournalV2 implements AutoCloseable {
     }
 
     private Receipt appendOnce(byte[] stream, long epoch, Append append) {
+        byte[] request = requestDigest(append.request());
         return write(() -> {
             Head now = owned(stream, epoch);
-            Receipt old = lookup(stream, append.operation(), append.request());
+            Receipt old = lookup(stream, append.operation(), request);
             if (old != null) return old;
             if (now.version() != append.expected()) throw new JournalError("VERSION_CONFLICT");
-            long version = now.version();
-            byte[] chain = now.digest();
-            for (Event event : append.events()) {
-                chain = digest("atto-journal-event-v1", chain, ++version, epoch, append.operation(),
-                    event.kind(), event.schema(), event.payload());
-                change("INSERT INTO events VALUES(?,?,?,?,?,?,?,?)", stream, version, epoch, append.operation(),
-                    event.kind(), event.schema(), event.payload(), chain);
-            }
-            change("INSERT INTO operations VALUES(?,?,?,?,?,?)", stream, append.operation(),
-                requestDigest(append.request()), version, append.events().size(), append.reply());
-            for (int i = 0; i < append.outbox().size(); i++)
-                change("INSERT INTO outbox(stream,operation,position,payload) VALUES(?,?,?,?)",
-                    stream, append.operation(), i, append.outbox().get(i));
-            change("UPDATE streams SET head=?,digest=? WHERE id=?", version, chain, stream);
-            if (append.snapshot() != null) save(stream, epoch, version, chain, append.snapshot());
-            return new Receipt(version, append.reply(), false);
+            return insert(stream, now, append, request);
         });
+    }
+
+    /** Writes all rows of one command. */
+    private Receipt insert(byte[] stream, Head now, Append append, byte[] request) throws SQLException {
+        long version = now.version();
+        byte[] chain = now.digest();
+        for (Event event : append.events()) {
+            chain = digest("atto-journal-event-v1", chain, ++version, now.epoch(), append.operation(),
+                event.kind(), event.schema(), event.payload());
+            change("INSERT INTO events VALUES(?,?,?,?,?,?,?,?)", stream, version, now.epoch(), append.operation(),
+                event.kind(), event.schema(), event.payload(), chain);
+        }
+        change("INSERT INTO operations VALUES(?,?,?,?,?,?)", stream, append.operation(), request,
+            version, append.events().size(), append.reply());
+        for (int i = 0; i < append.outbox().size(); i++)
+            change("INSERT INTO outbox(stream,operation,position,payload) VALUES(?,?,?,?)",
+                stream, append.operation(), i, append.outbox().get(i));
+        change("UPDATE streams SET head=?,digest=? WHERE id=?", version, chain, stream);
+        if (append.snapshot() != null) save(stream, now.epoch(), version, chain, append.snapshot());
+        return new Receipt(version, append.reply(), false);
     }
 
     /** Saves the state at the newest version, so that the next owner reads fewer events. */
@@ -333,11 +417,32 @@ public class EventSourcedJournalV2 implements AutoCloseable {
             return rows.next() ? blob(rows, 1) : null;
         }
     }
+    private Head ownedPart(List<Part> parts, int i) throws SQLException {
+        try { return owned(parts.get(i).stream(), parts.get(i).epoch()); }
+        catch (JournalError error) { throw new JournalError(error.getMessage(), false, error, i); }
+    }
+    /** All receipts, or null if there is none. */
+    private List<Receipt> lookupAll(List<Part> parts, byte[] request) throws SQLException {
+        List<Receipt> out = new ArrayList<>();
+        int missing = -1;
+        for (int i = 0; i < parts.size(); i++) {
+            Receipt found;
+            try { found = lookup(parts.get(i).stream(), parts.get(i).append().operation(), request); }
+            catch (JournalError error) { throw new JournalError(error.getMessage(), false, error, i); }
+            if (found != null) out.add(found);
+            else if (missing < 0) missing = i;
+        }
+        // They were stored together, and the digest names all streams. So one that is
+        // missing was lost.
+        if (!out.isEmpty() && missing >= 0) throw new JournalError("CORRUPT_JOURNAL", false, null, missing);
+        return out.isEmpty() ? null : out;
+    }
+    /** The request is already the digest to compare. */
     private Receipt lookup(byte[] stream, String operation, byte[] request) throws SQLException {
         try (PreparedStatement query = prepare("SELECT request,head,reply FROM operations WHERE stream=? AND operation=?", stream, operation);
              ResultSet rows = query.executeQuery()) {
             if (!rows.next()) return null;
-            if (!Arrays.equals(blob(rows, 1), requestDigest(request))) throw new JournalError("OPERATION_CONFLICT");
+            if (!Arrays.equals(blob(rows, 1), request)) throw new JournalError("OPERATION_CONFLICT");
             return new Receipt(number(rows, 2), blob(rows, 3), true);
         }
     }
@@ -361,6 +466,29 @@ public class EventSourcedJournalV2 implements AutoCloseable {
 
     private static byte[] genesis(byte[] stream) { return digest("atto-journal-genesis-v1", (Object) stream); }
     private static byte[] requestDigest(byte[] request) { return digest("atto-journal-request-v1", (Object) request); }
+
+    /** What a transaction asks of whom, in any order. Each actor gives its stream and the digest of its command. */
+    static byte[] transactionRequest(List<byte[]> streams, List<byte[]> commands) {
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < streams.size(); i++) order.add(i);
+        order.sort((a, b) -> Arrays.compareUnsigned(streams.get(a), streams.get(b)));
+        List<Object> parts = new ArrayList<>();
+        for (int i : order) parts.addAll(List.of(streams.get(i), commands.get(i)));
+        return digest("atto-transaction-v1", parts.toArray());
+    }
+    /** A digest of the request that covers all streams, in any order. */
+    private static byte[] requestToAll(List<Part> parts) {
+        if (parts.isEmpty() || parts.size() > MAX_STREAMS) throw new JournalError("INVALID_PARTS");
+        Append first = parts.get(0).append();
+        List<Object> all = new ArrayList<>(parts.stream().map(Part::stream).sorted(Arrays::compareUnsigned).toList());
+        for (int i = 0; i < parts.size(); i++) {
+            Append append = parts.get(i).append();
+            if (!append.operation().equals(first.operation()) || !Arrays.equals(append.request(), first.request())
+                    || i > 0 && Arrays.equals((byte[]) all.get(i - 1), (byte[]) all.get(i))) throw new JournalError("INVALID_PARTS");
+        }
+        all.add(0, requestDigest(first.request()));
+        return digest("atto-journal-request-to-all-v1", all.toArray());
+    }
 
     /** Parts cannot run into each other, because each one has its length in front. An Integer has 4 bytes. */
     private static byte[] digest(String name, Object... parts) {

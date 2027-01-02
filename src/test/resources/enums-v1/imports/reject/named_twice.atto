@@ -1,0 +1,4 @@
+// expect: duplicate nominal enum Color
+import enum Color from "../shapes/lib.atto";
+define enum Color as Blue end
+pub fnc main(): int { return 0; }

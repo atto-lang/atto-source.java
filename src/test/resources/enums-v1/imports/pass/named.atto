@@ -1,0 +1,12 @@
+// exit: 31
+import enum Color, Poll from "../shapes/lib.atto";
+import fnc is_green, green from "../shapes/lib.atto";
+fnc value(Color c): int { return match c over on Color.Red -> 1, on Green -> 2 end; }
+fnc held(Poll<int> p): int { return match p over on Poll.Ready { value } -> value, on Pending -> 0 end; }
+pub fnc main(): int {
+  let Color c = Color.Red;
+  set c <- Color.Green;
+  val a = is_green(Poll.Ready { value: c }) ? 10 : 0;
+  val b = green() eq Poll.Ready { value: Color.Green } ? 10 : 0;
+  return a + b + value(c) + held(Poll<int>.Ready { value: 9 }) + held(Poll<int>.Pending);
+}

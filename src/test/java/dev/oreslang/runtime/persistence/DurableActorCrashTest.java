@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
-import org.sqlite.util.LibraryLoaderUtil;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -40,12 +39,7 @@ final class DurableActorCrashTest {
     @BeforeAll
     static void compileGuests() throws Exception {
         EventSourcedActorSourceV1.compile(EventSourcedTestKit.resource("bank_account.atto"), guests);
-        // Every owner loads this copy. By default the driver unpacks a new one at
-        // each start, and macOS can take 15 seconds to check a new library.
-        try (var library = DurableActorCrashTest.class.getResourceAsStream(
-                LibraryLoaderUtil.getNativeLibResourcePath() + "/" + LibraryLoaderUtil.getNativeLibName())) {
-            Files.copy(library, guests.resolve(LibraryLoaderUtil.getNativeLibName()));
-        }
+        EventSourcedTestKit.copySqlite(guests);
     }
 
     @AfterEach
@@ -60,13 +54,8 @@ final class DurableActorCrashTest {
         private final LinkedBlockingQueue<String> output = new LinkedBlockingQueue<>();
 
         Owner() throws IOException {
-            String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
             errors = folder.resolve("owner-" + owners.size() + ".err");
-            process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC",
-                "-Dorg.sqlite.lib.path=" + guests, "-Dorg.sqlite.lib.name=" + LibraryLoaderUtil.getNativeLibName(),
-                "-cp", classpath,
-                DurableBankOwnerMain.class.getName(), database().toString(), guests.toString())
+            process = EventSourcedTestKit.java(guests, DurableBankOwnerMain.class, database().toString(), guests.toString())
                 .redirectError(errors.toFile()).start();
             owners.add(this);
             input = process.outputWriter(StandardCharsets.UTF_8);

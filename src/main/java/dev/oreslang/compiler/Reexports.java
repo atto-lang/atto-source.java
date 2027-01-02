@@ -47,6 +47,7 @@ final class Reexports {
             case Ast.FunctionDecl fn when fn.visibility() == Ast.Visibility.PUBLIC -> fn.name();
             case Ast.ClassDecl klass when klass.visibility() == Ast.Visibility.PUBLIC -> klass.name();
             case Ast.InterfaceDecl iface when iface.visibility() == Ast.Visibility.PUBLIC -> iface.name();
+            case Ast.EnumDecl enumeration when enumeration.visibility() == Ast.Visibility.PUBLIC -> enumeration.name();
             case Ast.TypeAliasDecl alias when alias.visibility() == Ast.Visibility.PUBLIC -> alias.name();
             default -> null;
         };
