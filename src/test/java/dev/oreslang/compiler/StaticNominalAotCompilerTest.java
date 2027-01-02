@@ -56,6 +56,22 @@ final class StaticNominalAotCompilerTest {
     }
 
     @Test
+    void localParameterReplacementNeedsRebind() throws Exception {
+        String source = """
+                define class Item as pub let int x; end
+                fnc inspect(rebind Item p): int { set p <- new Item(42); return p.x; }
+                pub fnc main(): int {
+                  let mut Item a = new Item(41);
+                  return inspect(take! a);
+                }
+                """;
+        assertEquals(42L, run("replace", source));
+        assertEquals(42L, run("replaceWritable", source.replace("rebind Item", "rebind mut Item")));
+        assertEquals(41L, run("replaceLoan", source.replace("return inspect(take! a);",
+                "val n = inspect(borrow! a); return a.x;")));
+    }
+
+    @Test
     void transferPreservesWritePermissionThroughLocalConstructor() throws Exception {
         String source = """
                 define class Cell as pub let int value; end

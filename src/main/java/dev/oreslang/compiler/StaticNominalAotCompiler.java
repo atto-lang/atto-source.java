@@ -895,11 +895,12 @@ public final class StaticNominalAotCompiler {
             Type type = params.get(i);
             String name = "argument" + i;
             declarations.add(javaType(type) + " " + name);
-            boolean slot = type.reference() && param.consuming();
+            boolean rebind = param.rebindable();
+            boolean slot = type.reference() && (param.consuming() || rebind);
             if (slot) frame.line("Slot<" + javaType(type) + "> owned" + i + " = new Slot<>(" + name + ");");
             if (frame.locals.putIfAbsent(param.name(), new Local(type, slot ? "owned" + i : name,
                     slot, param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
-                            || slot && param.receives() != null && param.receives().writes(), false)) != null) throw unsupported("duplicate formal");
+                            || slot && param.receives() != null && param.receives().writes(), rebind)) != null) throw unsupported("duplicate formal");
         }
         if (probes != null) frame.cover(probes.function(callable.body()));
         boolean fallsOff = frame.block(callable.body(), 0);
