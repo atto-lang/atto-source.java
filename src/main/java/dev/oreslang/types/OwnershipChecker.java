@@ -7507,15 +7507,14 @@ public final class OwnershipChecker {
                         VarState owner = requireState(scope, receiverName.name());
                         requireUsable(owner, receiverName.name(), false);
                         VarState root = ownershipRoot(owner);
-                        boolean reserved = receiverReadReservations.containsKey(root);
-                        if (!reserved) beginPersistentBorrow(owner, false);
+                        beginPersistentBorrow(owner, false);
                         try {
                             ValueInfo index = checkExpr(call.arguments().getFirst(), scope, false);
                             if (isBorrowValue(index) || containsMutexGuardType(index.type))
                                 throw error(E_BORROW, "get index cannot carry a borrowed capability");
                             return new ValueInfo(element, ValueKind.COPY, null);
                         } finally {
-                            if (!reserved) root.immutableBorrows--;
+                            root.immutableBorrows--;
                         }
                     }
                 }
@@ -8126,52 +8125,23 @@ public final class OwnershipChecker {
                 }
                 // In b.add(1).add(2) the second call lends b as well.
                 Ast.Expr lent = receiverPlace(member.receiver(), scope);
-                if (method.explicitReceiverType() != null
-                        && method.explicitReceiverType().isBorrow()
-                        && method.explicitReceiverType().mutableBorrow()
-                        && lent instanceof Ast.NameExpr receiverName
+                // The loan of the object starts before the arguments, and lasts until the
+                // call ends (atto-spec language/implicit-argument-borrow-v1.md). So no
+                // argument may read an object that the method writes.
+                boolean exclusive = declaresWritableReceiver(method)
+                        || target.owner().actorKind() == Ast.ActorKind.NONE && writesReceiver(method);
+                if (lent instanceof Ast.NameExpr receiverName
                         && scope.lookup(receiverName.name()) != null) {
-                    // The implicit mutable receiver is the first live exclusive
-                    // argument, even though it is not in call.arguments().
-                    // Otherwise q.method(rt mut borrow q) aliases a writable
-                    // receiver within one invocation.
                     VarState receiver = requireState(scope, receiverName.name());
-                    beginPersistentBorrow(receiver, true);
+                    beginPersistentBorrow(receiver, exclusive);
                     VarState root = ownershipRoot(receiver);
-                    receiverReadReservations.merge(root, 1, Integer::sum);
                     try {
                         checkArguments(call.arguments(), signature.parameters(), scope, "method " + method.name(), method.suspends());
                     } finally {
-                        int left = receiverReadReservations.get(root) - 1;
-                        if (left == 0) receiverReadReservations.remove(root);
-                        else receiverReadReservations.put(root, left);
-                        if (!root.mutableBorrowed)
-                            throw new IllegalStateException("missing mutable method receiver loan");
-                        root.mutableBorrowed = false;
-                    }
-                } else if (lent instanceof Ast.NameExpr receiverName
-                        && scope.lookup(receiverName.name()) != null) {
-                    // A read-only method has an implicit &self loan. That
-                    // shared loan must remain live while later arguments
-                    // are evaluated: q.inspect(&mut q) and q.read(q.bump())
-                    // must not alias/mutate the receiver.
-                    VarState receiver = requireState(scope, receiverName.name());
-                    VarState root = ownershipRoot(receiver);
-                    if (receiverReadReservations.containsKey(root)) {
-                        // A two-phase mutable receiver already reserves this
-                        // root. Nested read-only receiver calls are permitted
-                        // while building an argument, but no write or new
-                        // exclusive loan may occur before outer activation.
-                        checkArguments(call.arguments(), signature.parameters(), scope, "method " + method.name(), method.suspends());
-                    } else {
-                        beginPersistentBorrow(receiver, false);
-                        try {
-                            checkArguments(call.arguments(), signature.parameters(), scope, "method " + method.name(), method.suspends());
-                        } finally {
-                            if (root.immutableBorrows <= 0)
-                                throw new IllegalStateException("missing shared method receiver loan");
-                            root.immutableBorrows--;
-                        }
+                        if (exclusive ? !root.mutableBorrowed : root.immutableBorrows <= 0)
+                            throw new IllegalStateException("missing method receiver loan");
+                        if (exclusive) root.mutableBorrowed = false;
+                        else root.immutableBorrows--;
                     }
                 } else if (lent instanceof Ast.MemberExpr
                         || lent instanceof Ast.IndexExpr) {
@@ -8180,9 +8150,6 @@ public final class OwnershipChecker {
                     // argument evaluation; root tracking conservatively prevents
                     // sibling writes too, until path-exclusive loans are proven.
                     BorrowPlace place = borrowPlace(lent, scope);
-                    boolean exclusive = method.explicitReceiverType() != null
-                            && method.explicitReceiverType().isBorrow()
-                            && method.explicitReceiverType().mutableBorrow();
                     beginPersistentBorrow(place.owner(), exclusive);
                     VarState root = ownershipRoot(place.owner());
                     try {
@@ -8923,7 +8890,6 @@ public final class OwnershipChecker {
     }
 
     /** Roots whose mutable method receiver is reserved until argument evaluation ends. */
-    private final Map<VarState, Integer> receiverReadReservations = new IdentityHashMap<>();
 
     // A borrow argument becomes live as soon as its expression is evaluated
     // and remains live until the complete invocation has been validated.
@@ -12548,7 +12514,7 @@ public final class OwnershipChecker {
             receiver = borrowPlace(member.receiver(), scope).owner();
         }
         VarState root = receiver == null ? null : ownershipRoot(receiver);
-        if (root == null || !exclusive && receiverReadReservations.containsKey(root)) {
+        if (root == null) {
             checkArguments(call.arguments(), parameters, scope, label, method.suspends());
         } else {
             beginPersistentBorrow(receiver, exclusive);
@@ -12692,16 +12658,12 @@ public final class OwnershipChecker {
         // through its original owner. An incoming &mut parameter *is* its own
         // root, and forwarding it into another call must freeze that root.
         boolean throughExclusiveView = state.kind == ValueKind.MUT_BORROW && state != root;
-        // Method-call receivers use two-phase borrowing: reading a primitive
-        // field for an argument (self.remove(self.head)) is safe before the
-        // mutating method executes, but writes/new loans/moves are not.
-        boolean reservedReceiverRead = receiverReadReservations.containsKey(root);
         if (write) {
             if (root.mutableBorrowed && !throughExclusiveView)
                 throw error(E_BORROW, "cannot mutate '" + name + "' while mutably borrowed");
             if (root.immutableBorrows > 0)
                 throw error(E_BORROW, "cannot mutate '" + name + "' while immutably borrowed");
-        } else if (root.mutableBorrowed && !throughExclusiveView && !reservedReceiverRead) {
+        } else if (root.mutableBorrowed && !throughExclusiveView) {
             throw error(E_BORROW, "cannot read '" + name + "' while it is mutably borrowed");
         }
     }
