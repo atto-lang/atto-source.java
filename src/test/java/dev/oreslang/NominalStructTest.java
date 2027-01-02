@@ -85,6 +85,22 @@ class NominalStructTest {
                 """);
     }
 
+    @Test void everyTypeArgumentOfAnInvertedStructFitsAColumn() {
+        String declared = """
+                define inverted struct Entry<K> as pub let K key; pub let int n; end
+                define inverted class Row<K> as pub let K key; end
+                define class Obj as pub let int a; end
+                define enum Kind as Plain, Named: String end
+                """;
+        for (String argument : new String[] {"Obj", "Kind", "Array<int>"}) {
+            refused("E_INVERTED_FIELD: field 'Entry.key'",
+                    main(declared, "const mut es = new InvertedArray<Entry<" + argument + ">>(); return es.size;"));
+            refused("E_INVERTED_FIELD: field 'Row.key'",
+                    main(declared, "const mut rs = new InvertedArray<Row<" + argument + ">>(); return rs.size;"));
+        }
+        check(main(declared, "const mut es = new InvertedArray<Entry<double>>(); return es.size;"));
+    }
+
     @Test void theTypeArgumentsOfALiteralAreWritten() {
         String two = "define struct Two<A, B> as pub let A a; pub let B b; end";
         refused("E_GENERIC: write the type arguments, as in Two<A, B> { field: value }",

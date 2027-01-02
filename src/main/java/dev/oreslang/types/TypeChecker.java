@@ -19144,8 +19144,7 @@ public final class TypeChecker {
         if (Set.of("int", "float", "bool", "string", "String").contains(type.name())
                 || klass.genericParameters().contains(type.name())) return true;
         NominalEnumRegistry.EnumType nominal = nominalEnums == null ? null : nominalEnums.enums().get(type.name());
-        return nominal != null && nominal.cases().stream().allMatch(each ->
-                each.payload() == null || each.payload().name().equals("void"));
+        return nominal != null && hasNoPayloads(nominal);
     }
 
     /** Compiler-reserved class markers recorded by the parser as annotations. */
@@ -20057,7 +20056,35 @@ public final class TypeChecker {
                         "Channel payload '" + parameter + "' of class " + klass.name());
             }
         }
+        if (isInverted(klass)) {
+            for (Ast.FieldDecl field : klass.fields()) {
+                int given = field.type() == null ? -1 : klass.genericParameters().indexOf(field.type().name());
+                if (given >= 0 && given < arguments.size() && !isColumnType(arguments.get(given))) {
+                    throw new IllegalArgumentException("E_INVERTED_FIELD: field '" + klass.name() + "." + field.name()
+                            + "' cannot be a column with this type argument; use int, double, bool, String or an enum "
+                            + "without payloads");
+                }
+            }
+        }
         return new Named(qualifiedClassName(klass), arguments);
+    }
+
+    /** A type parameter is checked where its type argument is written. */
+    private boolean isColumnType(Type type) {
+        if (type instanceof Primitive) {
+            return Set.of(Primitive.INT, Primitive.FLOAT, Primitive.BOOL, Primitive.STRING).contains(type);
+        }
+        if (type instanceof Named named) {
+            NominalEnumRegistry.EnumType nominal = nominalEnums == null ? null : nominalEnums.enums().get(named.name());
+            return nominal != null && hasNoPayloads(nominal);
+        }
+        return !(type instanceof ListType || type instanceof Tuple || type instanceof Record || type instanceof Function
+                || type instanceof Borrow || type instanceof DiscardFunction);
+    }
+
+    private static boolean hasNoPayloads(NominalEnumRegistry.EnumType nominal) {
+        return nominal.cases().stream().allMatch(each ->
+                each.payload() == null || each.payload().name().equals("void"));
     }
 
     private Type checkGenericCallable(
