@@ -395,6 +395,62 @@ final class InvertedClassGuestTest {
         return out.toString(StandardCharsets.UTF_8) + err.toString(StandardCharsets.UTF_8);
     }
 
+    /** A table that names its rows by number, whichever class they have. */
+    private static final String TABLE = """
+            define struct Ticket<T> as pub val int at; end
+            define class Table<T> as
+              pub let mut InvertedArray<T> rows = new InvertedArray<T>();
+              pub add(mut self)(rebind T row): Ticket<T> {
+                const int at = self.rows.size;
+                self.rows.push(take! row);
+                return Ticket<T> { at: at };
+              }
+              pub index(Ticket<T> ticket): int { return ticket.at; }
+              pub holds(Ticket<T> ticket): bool { return self.index(ticket) < self.rows.size; }
+            end
+            """;
+
+    @Test void aGenericClassKeepsRowsOfAnyInvertedClass() throws Exception {
+        assertEquals(1_317, run(PARTICLE + TABLE + """
+                define inverted struct Name as pub let String text; end
+                pub fnc main(): int {
+                  const mut ps = new Table<Particle>();
+                  const first = ps.add(new Particle(1, 2, 7));
+                  const second = ps.add(new Particle(10, 3, 8));
+                  for (borrow! mut p of ps.rows) { p.step(1); }
+                  const mut names = new Table<Name>();
+                  const name = names.add(Name { text: "abc" });
+                  if (!ps.holds(first) || !names.holds(name)) { return 0; }
+                  ps.rows.erase_swap(0);
+                  if (ps.holds(second)) { return 0; }
+                  return ps.rows[0].x * 100 + ps.rows.size * 10 + ps.index(second) * 4 + names.rows[names.index(name)].text.length;
+                }
+                """));
+        String main = "pub fnc main(): int { const mut t = new Table<%s>(); return t.rows.size; }";
+        refused("E_INVERTED_ELEMENT: Table keeps its elements in an InvertedArray; write 'define inverted class Plain'",
+                "define class Plain as pub let int n; end\n" + TABLE + main.formatted("Plain"));
+        refused("E_INVERTED_ELEMENT", TABLE + main.formatted("int"));
+        refused("E_INVERTED_ELEMENT", "fnc f<T>(InvertedArray<T> rows): int { return rows.size; } pub fnc main(): int { return 0; }");
+    }
+
+    @Test void aMethodOfTheClassLendsWhatItGetsToAnother() throws Exception {
+        String held = """
+                define struct Ticket<T> as pub val int at; end
+                define class Box<T> as
+                  pub let mut Array<Ticket<T>> kept = new Array<Ticket<T>>();
+                  pub at(Ticket<T> ticket): int { return ticket.at; }
+                  pub twice(Ticket<T> ticket): int { return self.at(ticket) + self.at(ticket); }
+                  pub keep(mut self)(rebind Ticket<T> ticket): int { self.kept.add(take! ticket); return self.kept.size; }
+                end
+                pub fnc main(): int {
+                  const mut box = new Box<int>(); const ticket = Ticket<int> { at: 4 };
+                  return box.twice(ticket) + CALL + ticket.at;
+                }
+                """;
+        assertEquals(20, run(held.replace("CALL", "box.twice(ticket)")));
+        refused("E_MOVED", held.replace("CALL", "box.keep(take! ticket)"));
+    }
+
     @Test void aStructWithTypeParametersIsImported() throws Exception {
         for (String kind : new String[] {"struct", "class"}) {
             Files.writeString(temp.resolve("duo.atto"),
