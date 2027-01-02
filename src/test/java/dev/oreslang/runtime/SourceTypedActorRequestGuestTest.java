@@ -96,7 +96,6 @@ final class SourceTypedActorRequestGuestTest {
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "val escaped = take! request; mail.respond_with(escaped.n).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(true).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(request.n).unwrap(); mail.respond_with(42).unwrap();"),
-                SOURCE.replace("mail.respond_with(request.n).unwrap();", "val staged = mail.respond_with(request.n); staged.unwrap();"),
                 SOURCE.replace("reader.request(new Ping(42))", "reader.request(42)"),
                 SOURCE.replace("reader.request(new Ping(42))", "reader.send_async(new Ping(42))"),
                 SOURCE.replace("pub val int n;", "pub let int n;")
@@ -160,6 +159,19 @@ final class SourceTypedActorRequestGuestTest {
         assertEquals(42, run(halves("mail.respond_with(new Answer(7)).unwrap();", 7777)));
     }
 
+    /** Only the run can tell how often a loop goes round. It refuses a second reply, and the first one counts. */
+    @Test @Timeout(15)
+    void theResultOfAReplyMayBeKeptAndInspected() throws Exception {
+        assertEquals(42, run(SOURCE.replace("mail.respond_with(request.n).unwrap();",
+                "val staged = mail.respond_with(request.n); staged.unwrap();")));
+        assertEquals(42, run(halves("""
+                for (let int i = 0; i < 3; set i <- i + 1) {
+                  val told = mail.respond_with(new Answer(i + 7));
+                  if told.is_ok() != (i == 0) { return; }
+                }
+                """, 7777)));
+    }
+
     @Test void aPathThatRepliesTwiceIsRefused() throws Exception {
         for (String receive : new String[]{
                 "mail.respond_with(new Answer(1)).unwrap(); mail.respond_with(new Answer(2)).unwrap();",
@@ -173,11 +185,8 @@ final class SourceTypedActorRequestGuestTest {
                     () -> LinkedProgramRunner.validate(write(halves(receive, 0)), Map.of()), receive);
             assertTrue(refused.getMessage().contains("more than one reply"), refused::getMessage);
         }
-        for (String receive : new String[]{
-                "for (let int i = 0; i < n; set i <- i + 1) { mail.respond_with(new Answer(i)).unwrap(); }",
-                "mail.respond_with(n).unwrap();",
-        }) assertThrows(IllegalArgumentException.class,
-                () -> LinkedProgramRunner.validate(write(halves(receive, 0)), Map.of()), receive);
+        assertThrows(IllegalArgumentException.class,
+                () -> LinkedProgramRunner.validate(write(halves("mail.respond_with(n).unwrap();", 0)), Map.of()));
     }
 
     private static final String DATA = """

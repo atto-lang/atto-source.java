@@ -72,10 +72,14 @@ final class SourceActorUpgradeRequestGuestTest {
         final ActorRuntime runtime;
         final ActorRuntime.ActorCodeExecutor v2;
         final Held v1;
+        final ActorRuntime.ActorCodeExecutor started;
         final ActorRuntime.ActorRef<Object> ref;
         final OresFuture<ActorRuntime.SourceRequestOutcome> first;
 
-        Fixture(String v1Source, String v2Source) throws Exception {
+        Fixture(String v1Source, String v2Source) throws Exception { this(v1Source, v2Source, true); }
+
+        /** @param held whether the host holds the first receive, or that receive waits by itself */
+        Fixture(String v1Source, String v2Source, boolean held) throws Exception {
             context.eval(Source.newBuilder(OresLanguage.ID, v1Source, "desk-v1.atto").buildLiteral());
             context.eval(Source.newBuilder(OresLanguage.ID, v2Source, "desk-v2.atto").buildLiteral());
             context.enter();
@@ -84,13 +88,15 @@ final class SourceActorUpgradeRequestGuestTest {
                 runtime = guest.actors();
                 v1 = new Held(guest.sourceActorExecutor("desk-v1.atto"));
                 v2 = guest.sourceActorExecutor("desk-v2.atto");
-                ref = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), v1, "Desk");
+                started = held ? v1 : guest.sourceActorExecutor("desk-v1.atto");
+                ref = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), started, "Desk");
             } finally {
                 context.leave();
             }
             ref.ready().get(10, TimeUnit.SECONDS);
             first = ping(1, 1);
-            assertTrue(v1.entered.await(10, TimeUnit.SECONDS));
+            if (held) assertTrue(v1.entered.await(10, TimeUnit.SECONDS));
+            else Thread.sleep(150); // it waits for longer
         }
 
         /** What a caller compiled with this version sends for {@code desk.request(new Ping(n))}. */
@@ -136,6 +142,72 @@ final class SourceActorUpgradeRequestGuestTest {
             assertEquals(1002L, answer(queued));
             assertRefused(f.ping(1, 4));
             assertEquals("text", answer(f.ping(2, 5)));
+        }
+    }
+
+    private static String waits(String kind, String value) {
+        return """
+                define class Ping implements UnaryRequest<int> as
+                  pub val int n;
+                end
+
+                define %s Desk receives Ping sends int as
+                  state { let int count = 0; }
+                  susp receive(ActorMail<Ping> mail): void using state.read {
+                    val prior = self.handle_state(critical-read |s| -> s.count);
+                    val n = mail.value.n;
+                    if n < 3 { await process.sleep_async(600); }
+                    if n == 9 { panic! new Error("asked"); }
+                    mail.respond_with(%s + n).unwrap();
+                  }
+                end
+
+                pub routine main(): void { return; }
+                """.formatted(kind, value);
+    }
+
+    /** A receive that waits keeps its caller over the upgrade, and answers with the code that it began with. */
+    @Test
+    void aReceiveThatWaitsAnswersWithTheOldCode() throws Exception {
+        for (String kind : List.of("serial actor", "actor")) {
+            try (Fixture f = new Fixture(waits(kind, "1000"), waits(kind, "2000"), false)) {
+                var second = f.ping(1, 2); // an ordinary actor begins this one too
+                Thread.sleep(100);
+                var upgrade = f.ref.upgrade(ActorUpgrade.source_checkpoint(f.v2));
+                var during = f.ping(1, 3);
+                assertEquals(Outcome.COMMITTED, upgrade.get(10, TimeUnit.SECONDS).outcome(), kind);
+                assertEquals(1001L, answer(f.first), kind);
+                assertEquals(kind.equals("actor") ? 1002L : 2002L, answer(second), kind);
+                assertEquals(2003L, answer(during), kind);
+                assertEquals(2004L, answer(f.ping(2, 4)), kind);
+            }
+        }
+    }
+
+    /** Every caller of a receive that waits hears of a failure or a stop, and hears it once. */
+    @Test
+    void everyOpenRequestIsToldWhenTheActorFailsOrStops() throws Exception {
+        try (Fixture f = new Fixture(waits("actor", "1000"), waits("actor", "2000"), false)) {
+            var second = f.ping(1, 2);
+            Thread.sleep(100);
+            assertFalse(f.ping(1, 9).get(10, TimeUnit.SECONDS).ok());
+            assertFalse(f.first.get(10, TimeUnit.SECONDS).ok());
+            assertFalse(second.get(10, TimeUnit.SECONDS).ok());
+        }
+        try (Fixture f = new Fixture(waits("actor", "1000"), waits("actor", "2000"), false)) {
+            var second = f.ping(1, 2);
+            Thread.sleep(100);
+            f.ref.cancel();
+            assertFalse(f.first.get(10, TimeUnit.SECONDS).ok());
+            assertFalse(second.get(10, TimeUnit.SECONDS).ok());
+        }
+        // A graceful stop answers every message that was sent before it.
+        for (String kind : List.of("serial actor", "actor"))
+        try (Fixture f = new Fixture(waits(kind, "1000"), waits(kind, "2000"), false)) {
+            var second = f.ping(1, 2);
+            f.ref.gracefulStop();
+            assertEquals(1001L, answer(f.first));
+            assertEquals(1002L, answer(second));
         }
     }
 
