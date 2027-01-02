@@ -16906,7 +16906,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "request", "ask" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
-                        actorRef.stop();
+                        context.actors().requestSourceStop(actorRef);
                         return null;
                     };
                     case "cancel" -> (Invokable) args -> {

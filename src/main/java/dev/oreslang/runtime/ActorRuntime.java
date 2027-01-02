@@ -10930,6 +10930,16 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public void stop(ActorRef<?> ref) {
+        stop(ref, true);
+    }
+
+    /** Source programs observe retirement through get_done(). A resumed
+     * source task can be running outside an actor turn on a bounded lane. */
+    public void requestSourceStop(ActorRef<?> ref) {
+        stop(ref, false);
+    }
+
+    private void stop(ActorRef<?> ref, boolean waitForHost) {
         requireCallerRuntimeAffinity("stop actors");
         Objects.requireNonNull(ref);
         if (!ref.ownedBy(this)) {
@@ -10944,7 +10954,7 @@ public final class ActorRuntime implements AutoCloseable {
         }
         ActorCell<?> cell = actors.get(ref.id());
         if (cell == null) {
-            if (currentActor.get() == null && finalizingActor.get() == null) {
+            if (waitForHost && currentActor.get() == null && finalizingActor.get() == null) {
                 try {
                     if (!ref.retirementBarrier.await(CLOSE_WAIT_NANOS, TimeUnit.NANOSECONDS)) {
                         throw new IllegalStateException("actor retirement notification did not finish within the stop deadline");
@@ -10962,7 +10972,7 @@ public final class ActorRuntime implements AutoCloseable {
         // Only a host/supervisor stop is a synchronization point. Actor turns
         // may stop self/descendants but must never park a bounded carrier while
         // waiting for another actor to finalize.
-        if (currentActor.get() != null || finalizingActor.get() != null) return;
+        if (!waitForHost || currentActor.get() != null || finalizingActor.get() != null) return;
 
         try {
             cell.awaitFinalized(CLOSE_WAIT_NANOS);
