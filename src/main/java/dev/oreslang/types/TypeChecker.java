@@ -10720,7 +10720,8 @@ public final class TypeChecker {
                         throw new IllegalArgumentException("E_LIST_ITERABLE");
                     Type element = list.element();
                     if (element == Unknown.INSTANCE && generator.source() instanceof Ast.ListExpr lit
-                            && lit.elements().isEmpty()) element = Primitive.INT;
+                            && lit.elements().isEmpty())
+                        throw new IllegalArgumentException("E_LIST_EMPTY_SOURCE");
                     if (element != Primitive.INT && element != Primitive.BOOL)
                         throw new IllegalArgumentException("E_LIST_ELEMENT");
                     current = new Env(current);

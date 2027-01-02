@@ -10,6 +10,7 @@ mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$dir/classpath"
 classes="target/classes:target/test-classes:$(cat "$dir/classpath")"
 java -cp "$classes" dev.oreslang.parser.ListComprehensionParserV1Test
 java -cp "$classes" dev.oreslang.parser.ListAotTest ci/list-aot/cases "$dir"
+bash ci/list-aot/test-jar.sh "$classes"
 expect_rejection() {
     local source=$1 target=$2 diagnostic=$3
     if java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \

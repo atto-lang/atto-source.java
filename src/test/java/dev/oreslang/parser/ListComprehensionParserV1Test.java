@@ -78,6 +78,12 @@ public final class ListComprehensionParserV1Test {
         check("for x in xs, -> x", "expected expression");
         check("other.comp(for x in xs, -> x)", "expected expression");
         check("f(list! for x in xs, -> x, 1)", "expected ')'");
+        check("f((list! for x in xs, -> x), 1)", "expected ')'");
+        check("f(std.comprehension(for x in xs, -> x), 1)", pending);
+        check("list! for x in xs, -> f(1, x), other", "E_COMP_FINAL");
+        check("list! for x in xs, when true, -> x, for y in ys", "E_COMP_FINAL");
+        check("list! for x in xs, -> (x + 1)", pending);
+        check("list! for x in [1, 2], when f(1, 2), -> g(x, 3)", pending);
         check("other.comp(1, -> 2)", null);
         check("comp(1, 2)", null);
         check("[]", null);
