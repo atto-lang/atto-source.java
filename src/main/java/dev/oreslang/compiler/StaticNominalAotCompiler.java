@@ -132,8 +132,17 @@ public final class StaticNominalAotCompiler {
         List<Ast.Param> parameters() {
             List<Ast.Param> written = function != null ? function.parameters()
                     : method != null ? method.parameters() : constructor.parameters();
-            return written.stream().map(p -> p.consuming() || p.mutable() || p.type() == null || p.type().isBorrow() || !dev.oreslang.types.OwnershipChecker.givesAway(body(), p) ? p
-                    : new Ast.Param(p.type(), p.name(), p.structural(), p.mutable(), true, p.receives())).toList();
+            // A suspended frame owns an explicitly transferred parameter even
+            // when its body only mutates it and never passes it on. An actual
+            // loan stays a loan. The receives marker controls write access.
+            boolean suspends = function != null ? function.suspends() : method != null && method.suspends();
+            return written.stream().map(p -> {
+                if (p.consuming() || p.mutable() || p.type() == null || p.type().isBorrow()) return p;
+                if (!(suspends && p.receives() != null)
+                        && !dev.oreslang.types.OwnershipChecker.givesAway(body(), p)) return p;
+                return new Ast.Param(p.type(), p.name(), p.structural(), p.mutable(), true,
+                        p.receives(), p.defaultValue());
+            }).toList();
         }
         boolean instance() { return method != null && !method.isStatic(); }
         String name() {
@@ -973,13 +982,14 @@ public final class StaticNominalAotCompiler {
             Ast.Param param = callable.parameters().get(i);
             Type type = params.get(i);
             String name = "argument" + i;
-            boolean slot = type.reference() && param.consuming();
+            boolean rebind = param.rebindable();
+            boolean slot = type.reference() && (param.consuming() || rebind);
             formals.add(javaType(type) + " " + name);
             frame.fields.add((slot ? "Slot<" + javaType(type) + ">" : javaType(type)) + " " + name);
             sets.append("            this.").append(name).append(" = ").append(slot ? "new Slot<>(" + name + ")" : name).append(";\n");
             if (frame.locals.putIfAbsent(param.name(), new Local(type, name, slot,
-                    slot && param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
-                            || param.mutable() && !param.consuming(), false)) != null) throw unsupported("duplicate formal");
+                    param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
+                            || slot && param.receives() != null && param.receives().writes(), rebind)) != null) throw unsupported("duplicate formal");
         }
         // The last of these is the code of the function; calls inside it are complete by now.
         boolean ends = frame.waiting(callable.body(), null, 0);
