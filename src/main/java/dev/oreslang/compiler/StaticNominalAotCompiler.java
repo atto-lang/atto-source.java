@@ -132,8 +132,17 @@ public final class StaticNominalAotCompiler {
         List<Ast.Param> parameters() {
             List<Ast.Param> written = function != null ? function.parameters()
                     : method != null ? method.parameters() : constructor.parameters();
-            return written.stream().map(p -> p.consuming() || p.mutable() || p.type() == null || p.type().isBorrow() || !dev.oreslang.types.OwnershipChecker.givesAway(body(), p) ? p
-                    : new Ast.Param(p.type(), p.name(), p.structural(), p.mutable(), true, p.receives())).toList();
+            // A suspended frame owns an explicitly transferred parameter even
+            // when its body only mutates it and never passes it on. An actual
+            // loan stays a loan. The receives marker controls write access.
+            boolean suspends = function != null ? function.suspends() : method != null && method.suspends();
+            return written.stream().map(p -> {
+                if (p.consuming() || p.mutable() || p.type() == null || p.type().isBorrow()) return p;
+                if (!(suspends && p.receives() != null)
+                        && !dev.oreslang.types.OwnershipChecker.givesAway(body(), p)) return p;
+                return new Ast.Param(p.type(), p.name(), p.structural(), p.mutable(), true,
+                        p.receives(), p.defaultValue());
+            }).toList();
         }
         boolean instance() { return method != null && !method.isStatic(); }
         String name() {
