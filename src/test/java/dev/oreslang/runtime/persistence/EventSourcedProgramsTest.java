@@ -24,7 +24,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -166,29 +165,32 @@ class EventSourcedProgramsTest {
     void killedAtRandomMomentsItNeverLosesRepeatsOrHalvesATransfer() throws Exception {
         Path program = program("transfers.atto", Map.of());
         long seed = System.nanoTime();
-        var killed = new AtomicInteger();
         rounds(seed, random -> {
-            Path file = fresh(".db");
-            long most = 0;
-            for (int seen = 0, runs = 0; seen < LINES.size(); runs++) {
-                // While it starts and repeats old steps, or in the middle of new ones.
-                Kill kill = runs % 4 == 0 ? new Kill(0, 200 + random.nextInt(1500)) : new Kill(seen + 1 + random.nextInt(8), random.nextInt(8));
-                Result result = start(program, kill, "--journal", file.toString());
-                if (result.code() == KILLED) killed.incrementAndGet();
-                else assertEquals(0, result.code(), result.errors());
-                int got = result.lines().size();
-                assertEquals(LINES.subList(0, got), result.lines(), "every answer stays the same, seed " + seed);
-                seen = Math.max(seen, got);
-                Stored now = stored(file);
-                if (now == null) continue;
-                assertTrue(now.operations() >= most, "an operation is lost, seed " + seed);
-                most = now.operations();
-                whole(now, seed);
+            int kills = 0;
+            // A fast computer finishes after a few kills, and then starts over with a new journal.
+            for (int journals = 0; kills < 3; journals++) {
+                assertTrue(journals < 20, "only " + kills + " kills");
+                Path file = fresh(".db");
+                long most = 0;
+                for (int seen = 0, runs = 0; seen < LINES.size(); runs++) {
+                    // While it starts and repeats old steps, or in the middle of new ones.
+                    Kill kill = runs % 4 == 3 ? new Kill(0, 200 + random.nextInt(1500)) : new Kill(seen + 1 + random.nextInt(8), random.nextInt(4));
+                    Result result = start(program, kill, "--journal", file.toString());
+                    if (result.code() == KILLED) kills++;
+                    else assertEquals(0, result.code(), result.errors());
+                    int got = result.lines().size();
+                    assertEquals(LINES.subList(0, got), result.lines(), "every answer stays the same, seed " + seed);
+                    seen = Math.max(seen, got);
+                    Stored now = stored(file);
+                    if (now == null) continue;
+                    assertTrue(now.operations() >= most, "an operation is lost, seed " + seed);
+                    most = now.operations();
+                    whole(now, seed);
+                }
+                assertEquals(new Result(0, LINES, ""), start(program, null, "--journal", file.toString()));
+                assertEquals(new Stored(BALANCES, 88, 0), stored(file));
             }
-            assertEquals(new Result(0, LINES, ""), start(program, null, "--journal", file.toString()));
-            assertEquals(new Stored(BALANCES, 88, 0), stored(file));
         });
-        assertTrue(killed.get() >= 8, "only " + killed + " kills");
     }
 
     private static void whole(Stored now, long seed) {
