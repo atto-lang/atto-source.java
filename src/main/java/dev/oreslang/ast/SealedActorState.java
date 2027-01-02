@@ -27,6 +27,8 @@ import java.util.stream.Collectors;
  */
 public final class SealedActorState {
     private static final String PREFIX = "$state_";
+    /** Marks an actor whose state block became private fields when it was parsed: it holds more than the sealed region can. */
+    public static final String BLOCK = "$StateBlock";
     /** Marks a collection method a guard calls, until {@link #lower} has checked the field's type. */
     private static final String GUARDED_CALL = "$guarded_";
     private static final Set<String> COLLECTIONS = Set.of("Map", "List", "Array");
@@ -54,6 +56,17 @@ public final class SealedActorState {
     /** Whether {@code field} is part of the sealed state of a lowered {@code actor}. */
     public static boolean seals(Ast.ClassDecl actor, String field) {
         return actor != null && actor.fields().stream().anyMatch(f -> f.name().equals(hiddenField(field)));
+    }
+
+    /** Whether the fields of {@code actor} come from its {@code state { ... }} block. */
+    public static boolean holdsBlock(Ast.ClassDecl actor) {
+        return actor.annotations().stream().anyMatch(annotation -> annotation.name().equals(BLOCK));
+    }
+
+    /** Whether the actor takes its next message while a receive waits. */
+    public static boolean overlapsReceives(Ast.ClassDecl actor) {
+        return !actor.actorConcurrency().serialReceive() && actor.parents().isEmpty()
+                && (actor.fields().isEmpty() || holdsBlock(actor));
     }
 
     private static IllegalArgumentException refused(String reason) {
@@ -113,7 +126,11 @@ public final class SealedActorState {
         }
 
         private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
-            Ast.Expr value = expression(assign.value(), locals);
+            // The arrow of `set s.field <- value`. OwnershipChecker decides what it may take or lend.
+            Ast.Expr value = assign.value() instanceof Ast.RuntimeCallExpr arrow
+                    && arrow.operation().equals("$binding_transfer") && arrow.arguments().size() == 1
+                    ? new Ast.RuntimeCallExpr(arrow.operation(), List.of(expression(arrow.arguments().getFirst(), locals)))
+                    : expression(assign.value(), locals);
             if (assign.target() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder)) {
                 if (!writable) throw refused("critical-read cannot assign state field '" + member.member() + "'");
