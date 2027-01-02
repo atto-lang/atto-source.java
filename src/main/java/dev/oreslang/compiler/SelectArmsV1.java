@@ -511,20 +511,42 @@ public final class SelectArmsV1 {
         return e;
     }
 
+    /** A {@code do if} on one line, which opens its body with {@code then}. */
+    private boolean prefixed() {
+        return is("do") && nextIs(1, "if") && token().line == tokens.get(at + 1).line;
+    }
+    /** Opens the body of an {@code if}. True for {@code do}, false for the older {@code then}. */
+    private boolean opener(boolean prefixed) {
+        if (prefixed) need("then");
+        else if (eat("do")) return true;
+        else if (!eat("then")) throw fail("SYNTAX", "expected do or then");
+        return false;
+    }
+    /** The optional {@code do} of {@code else do}, which belongs to {@code if ... do} only. */
+    private void elseDo(boolean marked) {
+        if (!is("do") || prefixed()) return;
+        if (!marked) throw fail("SYNTAX", "else do needs if ... do");
+        if (token().line != tokens.get(at - 1).line) throw fail("SYNTAX", "do after else belongs on the same line");
+        at++;
+    }
+
     private Expr block() {
         enter();
         Expr e;
         if (eat("return") || eat("^")) {
             e = expr();
             need(";");
-        } else if (eat("if")) {
+        } else if (is("if") || prefixed()) {
+            boolean prefixed = eat("do");
+            at++;
             Expr c = condition();
-            need("then");
+            boolean marked = opener(prefixed);
             Set<Integer> saved = assume(c, true);
             Expr a = block();
             restore(saved);
             boolean hasElse = eat("else");
-            if (!hasElse) need("fi");
+            if (hasElse) elseDo(marked);
+            else need("fi");
             saved = assume(c, false);
             int from = at;
             Expr b = block();
@@ -1207,11 +1229,11 @@ public final class SelectArmsV1 {
         }
         if (any("break", "continue")) return leave(true);
         if (is("if") || (is("do") && nextIs(1, "if"))) {
-            eat("do");
+            boolean prefixed = eat("do");
             int from = ++at;
             Expr c = condition();
             String close = eat("{") ? "}" : "fi";
-            if (close.equals("fi")) need("then");
+            if (close.equals("fi")) opener(prefixed);
             if (!any("break", "continue")) {
                 throw fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
             }
