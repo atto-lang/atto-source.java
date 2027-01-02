@@ -46,10 +46,12 @@ class OutsideMethodTest {
     private static final String USE = """
             pub fnc main(): int {
               let mut two = new %sTwo<int, int>(1, 20);
-              two.put(two.left() + 1);
+              val before = two.left();
+              two.put(before + 1);
               val old = two.right();
               two.put_right(300);
-              return two.both(two.left() * 1000) + old + two.right();
+              val now = two.left();
+              return two.both(now * 1000) + old + two.right();
             }
             """;
 

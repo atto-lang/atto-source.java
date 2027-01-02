@@ -465,7 +465,6 @@ public final class OresEvalRootNode extends RootNode {
             return ((OresObject) item).fields;
         }
 
-        /** An object of its own with the values the row has now. */
         /** The elements as a checkpoint writes them: a list, or the columns of rows. */
         private Object elements(SourceActorCheckpointCodecV1.Field field) {
             if (isEmpty()) return field.empty();
@@ -475,6 +474,7 @@ public final class OresEvalRootNode extends RootNode {
             return columns;
         }
 
+        /** An object of its own with the values the row has now. */
         private OresObject snapshot(int index) {
             return new OresObject(rowOwner.owner, rowOwner.klass, new LinkedHashMap<>(rows.row(index)));
         }
@@ -17857,6 +17857,18 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "InvertedArray.erase_swap");
                         int index = checkedSequenceIndex(args.getFirst(), rawList.size());
                         ((NativeAttoSequence) rawList).eraseSwap(index);
+                        return null;
+                    };
+                    case "insert" -> (Invokable) args -> {
+                        requireTwo(args, "InvertedArray.insert");
+                        int index = sequenceIndex(args.getFirst());
+                        if (index != rawList.size()) checkedSequenceIndex(args.getFirst(), rawList.size());
+                        ((NativeAttoSequence) rawList).add(index, args.get(1));
+                        return null;
+                    };
+                    case "remove_at" -> (Invokable) args -> {
+                        requireOne(args, "InvertedArray.remove_at");
+                        rawList.remove(checkedSequenceIndex(args.getFirst(), rawList.size()));
                         return null;
                     };
                     case "snapshot" -> (Invokable) args -> {
