@@ -29,7 +29,7 @@ final class BareInvocationRootGuestTest {
         }
     }
 
-    @Test void namedActorCallsRespectIsolation() {
+    @Test void namedActorCallsRespectLexicalScope() {
         String actor = """
             define actor Counter as
                 pub combine(int a, int b): bool { return a>b; }
@@ -52,9 +52,9 @@ final class BareInvocationRootGuestTest {
             end
             pub fnc main(): int { return 42; }
             """;
-        var isolated = assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheckStrictAtto(external));
-        assertTrue(isolated.getMessage().contains("cannot implicitly access"));
+        // Actors may now call ordinary functions in their own source file.
+        OresCompiler.parseAndTypeCheckStrictAtto(external);
+        OresCompiler.parseAndTypeCheckStrictAtto(external.replace("combine b=2 :a", "combine(b=2, :a);"));
     }
 
     @Test void genericAndConstructorBindings() {
