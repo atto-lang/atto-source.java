@@ -94,7 +94,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  defer result = new Box();
+                  defer { set result <- new Box(); }
                   return result;
                 }
                 """, "defer cannot reassign returned binding 'result'");
@@ -105,7 +105,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  defer || -> { result = new Box(); };
+                  defer || -> { set result <- new Box(); };
                   return result;
                 }
                 """, "defer cannot reassign returned binding 'result'");
@@ -118,7 +118,7 @@ final class CleanupReturnFinalityTest {
                   let mut Box result = new Box();
                   if (true) {
                     let mut int result = 0;
-                    defer result = 1;
+                    defer { set result <- 1; }
                   }
                   return result;
                 }
@@ -131,7 +131,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   let mut int cleanupCount = 0;
-                  defer cleanupCount = 1;
+                  defer { set cleanupCount <- 1; }
                   return result;
                 }
                 """);
@@ -142,7 +142,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  const cleanup = || -> { result = new Box(); };
+                  const cleanup = || -> { set result <- new Box(); };
                   defer cleanup();
                   return result;
                 }
@@ -156,7 +156,7 @@ final class CleanupReturnFinalityTest {
                   let mut Box result = new Box();
                   const cleanup = || -> {
                     let mut Box result = new Box();
-                    result = new Box();
+                    set result <- new Box();
                   };
                   defer cleanup();
                   return result;
@@ -169,7 +169,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  const cleanup = || -> { result = new Box(); };
+                  const cleanup = || -> { set result <- new Box(); };
                   const alias = cleanup;
                   defer alias();
                   return result;
@@ -234,7 +234,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  const cleanup = || -> { result = new Box(); };
+                  const cleanup = || -> { set result <- new Box(); };
                   const alias = cleanup;
                   try { return result; }
                   catch (err) { return result; }
@@ -255,7 +255,7 @@ final class CleanupReturnFinalityTest {
                   let mut Box result = new Box();
                   const cleanup = || -> {
                     let mut Box result = new Box();
-                    result = new Box();
+                    set result <- new Box();
                   };
                   try { return result; }
                   catch (err) { return result; }
@@ -273,7 +273,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   defer || -> {
-                    const dormant = || -> { result = new Box(); };
+                    const dormant = || -> { set result <- new Box(); };
                   };
                   return result;
                 }
@@ -287,7 +287,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   defer || -> {
-                    const invoked = || -> { result = new Box(); };
+                    const invoked = || -> { set result <- new Box(); };
                     invoked();
                   };
                   return result;
@@ -305,7 +305,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   let mut callback = || -> {};
-                  callback = || -> { result = new Box(); };
+                  set callback <- || -> { set result <- new Box(); };
                   defer callback();
                   return result;
                 }
@@ -322,7 +322,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   let mut callback = || -> {};
-                  callback = || -> { result = new Box(); };
+                  set callback <- || -> { set result <- new Box(); };
                   const alias = callback;
                   defer alias();
                   return result;
@@ -344,7 +344,7 @@ final class CleanupReturnFinalityTest {
                   let mut Box result = new Box();
                   let mut callback = || -> {};
                   defer callback();
-                  callback = || -> { result = new Box(); };
+                  set callback <- || -> { set result <- new Box(); };
                   return result;
                 }
                 """;
@@ -363,7 +363,7 @@ final class CleanupReturnFinalityTest {
                   const original = || -> {};
                   let mut alias = original;
                   defer alias();
-                  alias = || -> { result = new Box(); };
+                  set alias <- || -> { set result <- new Box(); };
                   return result;
                 }
                 """;
@@ -382,7 +382,7 @@ final class CleanupReturnFinalityTest {
                   let mut original = || -> {};
                   const alias = original;
                   defer alias();
-                  original = || -> { result = new Box(); };
+                  set original <- || -> { set result <- new Box(); };
                   return result;
                 }
                 """;

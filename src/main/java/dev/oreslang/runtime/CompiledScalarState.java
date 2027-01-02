@@ -31,6 +31,10 @@ public final class CompiledScalarState implements AutoCloseable {
             return values;
         });
     }
+    /** See {@link AttoSealedStateCells#trackSteps}. */
+    public void trackSteps() { region.trackSteps(); }
+    public void commitStep() { region.commitStep(); }
+    public void rollbackStep() { region.rollbackStep(); }
     @Override public void close() { region.close(); }
 
     public <T> T read(Function<Loan, T> block) { return region.read(view -> run(view, false, block)); }

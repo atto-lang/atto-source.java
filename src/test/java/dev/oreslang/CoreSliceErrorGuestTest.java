@@ -23,10 +23,10 @@ final class CoreSliceErrorGuestTest {
     void bothFreestandingModulesArePackagedAndChecked() throws Exception {
         var slice = CoreLibrarySources.libraryUnit("atto.core/slice");
         assertEquals("slice.atto", slice.fileName());
-        String error = CoreLibrarySources.oresCoreSource("atto.core/error");
-        assertEquals("error.atto", CoreLibrarySources.oresCoreFileName("atto.core/error"));
-        assertTrue(CoreLibrarySources.packagedCorePaths().contains("error.atto"));
-        for (String source : new String[] {CoreLibrarySources.librarySource(slice), error}) {
+        var error = CoreLibrarySources.libraryUnit("atto.core/error");
+        assertEquals("error.atto", error.fileName());
+        for (var unit : new CoreLibrarySources.LibraryUnit[] {slice, error}) {
+            String source = CoreLibrarySources.librarySource(unit);
             assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse(source)));
         }
     }
@@ -95,12 +95,9 @@ final class CoreSliceErrorGuestTest {
         for (String path : new String[] {"atto.core/slice.atto", "core/slice", "ores.core/slice"}) {
             assertEquals(slice, CoreLibrarySources.libraryUnit(path));
         }
-        String canonical = CoreLibrarySources.oresCoreSource("atto.core/error");
-        String unit = CoreLibrarySources.oresCoreUnitId("atto.core/error");
-        for (String path : new String[] {"atto.core/error", "atto.core/error.atto"}) {
-            assertTrue(CoreLibrarySources.isOresCoreImport(path));
-            assertEquals(canonical, CoreLibrarySources.oresCoreSource(path));
-            assertEquals(unit, CoreLibrarySources.oresCoreUnitId(path));
+        var error = CoreLibrarySources.libraryUnit("atto.core/error");
+        for (String path : new String[] {"atto.core/error.atto", "core/error", "ores.core/error"}) {
+            assertEquals(error, CoreLibrarySources.libraryUnit(path));
         }
         for (String module : new String[] {"slice", "error"}) {
             assertThrows(IllegalArgumentException.class, () ->

@@ -74,7 +74,7 @@ final class CaptureExpressionAuditTest {
                 pub fnc main():void {
                   let n=3;
                   while ready(n as let value) {
-                    n=n-1;
+                    set n <- n-1;
                     if value eq 2 {continue;}
                     stdio.stdout.write(value);
                     if value eq 1 {break;}
@@ -125,7 +125,7 @@ final class CaptureExpressionAuditTest {
     void capturesCanBeReboundWithoutGrantingReferentMutability() {
         assertEquals("6", run("""
                 pub fnc main():void {
-                  if (5 as let value)>0 {value=6;stdio.stdout.write(value);}
+                  if (5 as let value)>0 {set value <- 6;stdio.stdout.write(value);}
                   return;
                 }
                 """));
@@ -232,7 +232,7 @@ final class CaptureExpressionAuditTest {
                   if let Some(n)=Some(1) && await ready(n) {stdio.stdout.write(n);}
                   let n=2;
                   while let Some(value)=(n<4 ? Some(n) : None) {
-                    stdio.stdout.write(value);n=n+1;
+                    stdio.stdout.write(value);set n <- n+1;
                   }
                   return;
                 }

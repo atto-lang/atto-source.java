@@ -1,11 +1,13 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 
@@ -26,23 +28,46 @@ import java.util.function.BiFunction;
 final class ForeignModuleQualifier {
     private final String alias;
     private final Set<String> nominals;
+    /**
+     * Types for which the importer has another name: an enum imported with {@code as}, or the built-in pair.
+     * A key that ends with a dot is a namespace of the source, as in {@code http.} for {@code http.Status}.
+     */
+    private final Map<String, String> renamed;
 
     private ForeignModuleQualifier(String alias, Set<String> nominals) {
-        this.alias = alias;
-        this.nominals = nominals;
+        this(alias, nominals, Map.of());
     }
 
-    /** Names of the nominal declarations a module owns. */
+    private ForeignModuleQualifier(String alias, Set<String> nominals, Map<String, String> renamed) {
+        this.alias = alias;
+        this.nominals = nominals;
+        this.renamed = renamed;
+    }
+
+    private static ForeignModuleQualifier of(String alias, Ast.ModuleDecl module, Map<String, String> renamed) {
+        return new ForeignModuleQualifier(alias, qualifiedNames(module), renamed);
+    }
+
+    /** Names of the classes and interfaces a module owns. A file cannot re-export an enum yet. */
     static Set<String> nominalNames(Ast.ModuleDecl module) {
         LinkedHashSet<String> names = new LinkedHashSet<>();
         for (Ast.Decl declaration : module.declarations()) {
             // Type aliases stay short: linked classes resolve their field
             // aliases privately, and a public signature naming a module alias
             // is not linkable (the importer keeps it opaque).
+            if (BuiltInPairs.is(declaration)) continue; // one type in every file
             if (declaration instanceof Ast.ClassDecl klass) names.add(klass.name());
             else if (declaration instanceof Ast.InterfaceDecl iface) names.add(iface.name());
         }
         return Set.copyOf(names);
+    }
+
+    private static Set<String> qualifiedNames(Ast.ModuleDecl module) {
+        LinkedHashSet<String> names = new LinkedHashSet<>(nominalNames(module));
+        for (Ast.Decl declaration : module.declarations()) {
+            if (declaration instanceof Ast.EnumDecl enumeration) names.add(enumeration.name());
+        }
+        return names;
     }
 
     /** True when a signature of {@code module} names one of {@code nominals}. */
@@ -54,8 +79,8 @@ final class ForeignModuleQualifier {
         return false;
     }
 
-    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module) {
-        ForeignModuleQualifier qualifier = new ForeignModuleQualifier(alias, nominalNames(module));
+    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module, Map<String, String> renamed) {
+        ForeignModuleQualifier qualifier = of(alias, module, renamed);
         List<Ast.Decl> declarations = new ArrayList<>(module.declarations().size());
         for (Ast.Decl declaration : module.declarations()) {
             declarations.add(qualifier.rewriteDecl(declaration, Set.of()));
@@ -64,9 +89,14 @@ final class ForeignModuleQualifier {
                 declarations, module.visibility());
     }
 
-    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass) {
-        return new ForeignModuleQualifier(alias, nominalNames(owner))
-                .rewriteClassDecl(klass, Set.of());
+    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass, Map<String, String> renamed) {
+        return of(alias, owner, renamed).rewriteClassDecl(klass, Set.of());
+    }
+
+    /** A declaration imported by its own name keeps its type names, except those that the importer calls otherwise. */
+    static Ast.Decl withNames(Ast.Decl declaration, Map<String, String> renamed) {
+        return renamed.isEmpty() ? declaration
+                : new ForeignModuleQualifier("", Set.of(), renamed).rewriteDecl(declaration, Set.of());
     }
 
     private Ast.TypeRef qualifyType(Ast.TypeRef ref, Set<String> generics) {
@@ -80,8 +110,19 @@ final class ForeignModuleQualifier {
         }
         String name = ref.name();
         if (nominals.contains(name) && !generics.contains(name)) {
-            name = alias + "." + name;
+            // An enum of a module has its full name there, such as `paint.Color`.
+            name = alias + "." + name.substring(name.lastIndexOf('.') + 1);
             changed = true;
+        } else if (renamed.containsKey(name) && !generics.contains(name)) {
+            name = renamed.get(name);
+            changed = true;
+        } else if (name.indexOf('.') > 0 && !renamed.isEmpty()) {
+            int end = name.lastIndexOf('.') + 1;
+            String namespace = renamed.get(name.substring(0, end));
+            if (namespace != null) {
+                name = namespace + name.substring(end);
+                changed = true;
+            }
         }
         return changed ? new Ast.TypeRef(name, arguments, ref.inferArguments()) : ref;
     }
@@ -332,6 +373,10 @@ final class ForeignModuleQualifier {
     /** Enum case payload types are qualified like any other declared type. */
     private Ast.EnumDecl rewriteEnumDecl(Ast.EnumDecl node, Set<String> scope) {
         List<Ast.EnumCase> cases = new ArrayList<>(node.cases().size());
+        if (!node.genericParameters().isEmpty()) {
+            scope = new java.util.HashSet<>(scope);
+            for (Ast.EnumParameter parameter : node.genericParameters()) scope.add(parameter.name());
+        }
         boolean changed = false;
         for (Ast.EnumCase enumCase : node.cases()) {
             Ast.TypeRef payload = enumCase.payload() == null ? null : qualifyType(enumCase.payload(), scope);
@@ -339,7 +384,7 @@ final class ForeignModuleQualifier {
             cases.add(payload == enumCase.payload() ? enumCase
                     : new Ast.EnumCase(enumCase.name(), payload, enumCase.tag()));
         }
-        return changed ? new Ast.EnumDecl(node.name(), cases) : node;
+        return changed ? new Ast.EnumDecl(node.name(), node.visibility(), node.genericParameters(), cases, node.origin()) : node;
     }
 
     private Ast.TypeAliasDecl rewriteTypeAliasDecl(Ast.TypeAliasDecl node, Set<String> outer) {
@@ -464,7 +509,7 @@ final class ForeignModuleQualifier {
                 parameters,
                 returnType,
                 effects,
-                node.mutableReceiver());
+                node.mutableReceiver(), node.suspends());
     }
 
     private Ast.InterfaceFieldDecl rewriteInterfaceFieldDecl(Ast.InterfaceFieldDecl node, Set<String> scope) {

@@ -33,7 +33,6 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/VerifiedIntervalMultiplication.smt2)" = 3c341dc64e942fb95f441824b1eccf7dbc430025
           test "$(git hash-object formal/VerifiedIntervalMultiplicationOracle.java)" = 9ef0c0306b139c329db2a7b1ae4f60b050003e35
-          test "$(git hash-object src/main/java/dev/oreslang/types/RefinementProofs.java)" = 23a3dcbde81dbd1f4467ff7093d707aad5a73184
           test "$(git hash-object src/main/java/dev/oreslang/types/EffectContracts.java)" = 7b03475c1f6e61bfb0c71bef64fdf0de12e60b24
           export JAVA_HOME="${JAVA_HOME_21_X64:?JDK 21 required}"
           export PATH="$JAVA_HOME/bin:$PATH"

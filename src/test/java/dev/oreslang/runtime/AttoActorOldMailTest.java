@@ -24,7 +24,7 @@ final class AttoActorOldMailTest {
                 %s
                 end
                 define serial actor Counter receives Step as
-                  let int count = 0;
+                  state { let int count = 0; }
 
                   async receive(ActorMail<Step> mail): void {
                     val Step step = mail.value;
@@ -99,27 +99,45 @@ final class AttoActorOldMailTest {
             var two = host.link("v2.atto", V2);
             Random random = new Random(27);
             for (int round = 0; round < 30; round++) {
-                var ref = spawn(host, one);
                 int length = random.nextInt(9);
-                List<String> expected = new ArrayList<>(List.of("v1 wait 1"));
                 List<Integer> old = new ArrayList<>();
-                startWaiting(ref, 60);
                 for (int i = 0; i < length; i++) if (random.nextInt(4) == 0) old.add(i);
-                int last = old.isEmpty() ? -1 : old.getLast();
-                for (int i = 0; i < length; i++) {
-                    boolean isOld = old.contains(i);
-                    ref.send(isOld ? v1("Old", "x" + i) : v1("Add", (long) i));
-                    expected.add((i <= last ? "v1 " : "v2 ") + (isOld ? "old-x" + i : "add" + i) + " " + (i + 2));
+                // On a busy machine v1 may read all mail before the upgrade is asked for. Then wait longer.
+                long wait = 60;
+                while (!oldMailRound(host, one, two, length, old, wait)) {
+                    wait *= 2;
+                    assertTrue(wait < 20_000, "the upgrade was never asked for in time");
                 }
-                var upgrade = ref.upgrade(to(two));
-                assertEquals(expected, answers(ref, length + 1));
-                assertEquals(new ActorUpgrade.Result(ActorUpgrade.Outcome.COMMITTED, 2, 0, false, ""),
-                        upgrade.get(30, TimeUnit.SECONDS));
-                ref.send(v2("Note", "n"));
-                assertEquals(List.of("v2 note-n " + (length + 2)), answers(ref, 1));
-                ref.stop();
             }
         }
+    }
+
+    /** False if the upgrade may have been asked for after v1 had read the mail. Such a round shows nothing. */
+    private static boolean oldMailRound(AttoActorCohortGuestTest.Host host, ActorRuntime.ActorCodeExecutor one,
+                                        ActorRuntime.ActorCodeExecutor two, int length, List<Integer> old,
+                                        long wait) throws Exception {
+        var ref = spawn(host, one);
+        List<String> expected = new ArrayList<>(List.of("v1 wait 1"));
+        int last = old.isEmpty() ? -1 : old.getLast();
+        long begun = System.nanoTime();
+        startWaiting(ref, wait);
+        for (int i = 0; i < length; i++) {
+            boolean isOld = old.contains(i);
+            ref.send(isOld ? v1("Old", "x" + i) : v1("Add", (long) i));
+            expected.add((i <= last ? "v1 " : "v2 ") + (isOld ? "old-x" + i : "add" + i) + " " + (i + 2));
+        }
+        var upgrade = ref.upgrade(to(two));
+        boolean inTime = System.nanoTime() - begun < TimeUnit.MILLISECONDS.toNanos(wait);
+        List<String> said = answers(ref, length + 1);
+        var result = upgrade.get(30, TimeUnit.SECONDS);
+        if (inTime) {
+            assertEquals(expected, said);
+            assertEquals(new ActorUpgrade.Result(ActorUpgrade.Outcome.COMMITTED, 2, 0, false, ""), result);
+            ref.send(v2("Note", "n"));
+            assertEquals(List.of("v2 note-n " + (length + 2)), answers(ref, 1));
+        }
+        ref.stop();
+        return inTime;
     }
 
     @Test

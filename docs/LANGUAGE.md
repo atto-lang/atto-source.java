@@ -44,6 +44,7 @@ import types ServiceApi, UserId from "../xyz";
 import types (ServiceApi, UserId) from "../xyz";
 import trait Retryable from "../xyz";
 import struct Point from "../xyz";
+import enum Status from "../xyz";
 ```
 
 Comma-separated and parenthesized named selections are equivalent, so
@@ -60,7 +61,9 @@ Wildcard imports always require a namespace alias. A single named import may use
 resolution. `import fnc` specifically imports a **reifiable non-generic,
 non-actor `fnc` value**. Generic `fnc<T>` declarations require direct-call
 specialization and therefore are not valid `import fnc` targets until Oreslang
-gains polymorphic function values. `class` and `actor` are deliberately
+gains polymorphic function values. An enum comes with its methods. If a variant
+holds another type of that file, import that type too, because the variant keeps
+its name. `class` and `actor` are deliberately
 distinct selectors: an actor class does not satisfy an `import class`, and an
 ordinary class does not satisfy an `import actor`. Import paths are part of the
 AST/compiler contract; filesystem/package resolution is a host build/bundling
@@ -1211,7 +1214,7 @@ pub actor fnc worker(int value): int {
 }
 
 define shared serial actor Account {
-  let int balance = 100;
+  state { let int balance = 100; }
 
   pub fnc withdraw(int amount): void {
     self.handle_state(critical-write |s| -> { s.balance = s.balance - amount; });
@@ -1333,12 +1336,12 @@ define class Worker as
   }
 end
 
-fnc useCallbacks(Worker worker): void {
-  doWork(|int value| -> {
+fnc use_callbacks(Worker worker): void {
+  do_work(|int value| -> {
     rebuild(value);
   });
 
-  doWork(|int value| -> {
+  do_work(|int value| -> {
     worker.process(value);
   });
 }
@@ -1591,7 +1594,7 @@ for const [key, value] of entries do
 done
 
 for let [key, value] of mutable_entries {
-  value = normalize(value);
+  set value <- normalize(value);
   consume(key, value);
 }
 
@@ -1816,7 +1819,7 @@ Methods may also be used as first-class callbacks:
 
 ```ores
 val Fnc<int> callback = box.get;
-doWork(self.get);
+do_work(self.get);
 ```
 
 A method value is a small bound-method/fat-pointer value: receiver identity plus shared method identity/slot information. It never contains a copied method body. Calling `callback()` always uses the receiver captured at extraction time; there is no JavaScript-style dynamic `this` rebinding.
@@ -1826,7 +1829,7 @@ Direct calls allocate no bound-method carrier. First-class extraction logically 
 If a method name is overloaded by arity, an expected function type may select the slot:
 
 ```ores
-fnc doWork(Fnc<int> callback): int {
+fnc do_work(Fnc<int> callback): int {
   return callback();
 }
 
@@ -1835,7 +1838,7 @@ define class Box as
   pub get(int fallback): int { return fallback; }
 
   pub run(): int {
-    return doWork(self.get); // selects get/0
+    return do_work(self.get); // selects get/0
   }
 end
 ```
@@ -1980,11 +1983,11 @@ the lambda body is laid out across multiple lines.
 Closures are lexical. A lambda resolves free variables from the scope where the lambda is created, not from the scope where it is called.
 
 ```ores
-fnc makeCounter(): (() => int) {
+fnc make_counter(): (() => int) {
   let int count = 0;
 
   return || -> {
-    count = count + 1;
+    set count <- count + 1;
     return count;
   };
 }

@@ -113,7 +113,7 @@ final class ToStringContractTest {
     @Test
     void rejectsInvalidArityAndUnsupportedImplicitConversions() {
         for (String expr : new String[] {
-                "to_string()", "to_string(1, 2)", "to_string(1.5)",
+                "to_string()", "to_string(1, 2)", "to_string(1.5, 2)",
                 "(-1).to_string(10)", "to_string(true, false)"
         }) {
             assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(

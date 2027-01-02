@@ -1,0 +1,10 @@
+// expect: return statement should end with ';'
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+fnc or_else<T>(Poll<T> poll, T other): T { return match poll over on Ready { value } -> value, on Pending -> other end; }
+fnc identity<T>(T value): T { return value; }
+fnc total(Tree<int> t): int { return match t over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end; }
+fnc two(Poll<int> a, int b): int { return or_else(a, b); }
+pub fnc main(): int { return identity(42) with <T=int>; }

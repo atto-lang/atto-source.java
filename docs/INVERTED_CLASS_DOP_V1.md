@@ -1,6 +1,6 @@
 # Inverted classes and columnar DOP — stage-one contract (2026-10-18)
 
-Status (2027-01-01): **`define inverted class` and `InvertedArray<T>` run on this backend**; the section "What runs today" says exactly what. The rest of this document is the staging contract from 2026-10-18. It describes more than is implemented: handles, `columns`, `to_aos()` and everything under P1 and P2 do not exist here. `define inverted struct` is refused.
+Status (2027-01-01): **`define inverted class`, `define inverted struct` and `InvertedArray<T>` run on this backend**; the section "What runs today" says exactly what. The rest of this document is the staging contract from 2026-10-18. It describes more than is implemented: handles, `columns`, `to_aos()` and everything under P1 and P2 do not exist here.
 
 ## What runs today
 
@@ -33,8 +33,34 @@ for (const mut p of ps) {
 - A loop lends each row. A row that is used after rows were removed, replaced or moved gives `E_INVERTED_ROW`.
 - An ordinary class of the same file may be used with `InvertedArray<T>` too. Within one file a class has one kind of array: `Array<T>` of an inverted class gives `E_INVERTED_COLLECTION`.
 - Parents, `abstract` and actors are refused (`E_INVERTED_PARENT`, `E_INVERTED_SYNTAX`, `E_INVERTED_ACTOR`). An actor can hold an object with an `InvertedArray` in its state.
+- `push` and `add` also take the field values of a new row, as in `ps.push(1, 2)`, when the class has no constructor or the element is a struct.
 
-Tests: `InvertedClassGuestTest`, `InvertedRowsTest` and `InvertedAggregateAdmissionTest`.
+### Structs and impl blocks
+
+```text
+define inverted struct Point as
+    let x: int;
+    let y: int;
+end
+
+impl Point as
+    pub mtd total(): int { return self.x + self.y; }
+    pub mtd shift(int by): void { self.x = self.x + by; return; }
+end
+
+const mut ps = new InvertedArray<Point>();
+ps.push(Point{y: 2, x: 1});
+ps.push(3, 4);
+ps[0].shift(10);
+```
+
+- A literal gives every field once, in any order, and its values are computed in the order in which they are written. `new Point(...)` and a missing, unknown or repeated field give `E_STRUCT`.
+- The file that declares a struct uses all its fields. Another file uses only `pub` fields, so it can write a literal only if every field is `pub`. Such a literal needs the struct imported by name: `import struct Point from "./lib.atto";`. Structs with the earlier rules cannot be imported, and two of them with the same fields are still interchangeable.
+- `impl Owner as ... end` adds `mtd` methods to a class or struct of the same file, before or after it, in one or more blocks. The block of a generic class repeats its type parameters: `impl Pair<T, U> as`. Anything else gives `E_IMPL`.
+- A struct that is inverted, used with `InvertedArray`, has an `impl` block or `implements`, or has a field with `pub`, `let` or `val`, is checked as a class that only has fields: a field without `let` cannot be assigned, and a field that owns something cannot be moved out alone. Other structs keep their earlier rules, where a writable struct has writable fields.
+- Generic structs are refused.
+
+Tests: `NominalStructTest`, `InvertedClassGuestTest`, `InvertedRowsTest` and `InvertedAggregateAdmissionTest`.
 
 Related: [Java DOP issue #211](https://github.com/ores-truffle-oreslang/oreslang-source.java/issues/211), existing native `DopLayout.hpp` (AoS/SoA/AoSoA) and `DopKernelIR.hpp` (typed CPU + generated GPU kernels).
 

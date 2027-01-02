@@ -1,0 +1,3 @@
+// expect: module 'a.b' does not export 'Hidden'
+import module a.b as z from "../shapes/modules.atto";
+pub fnc main(): int { val h = z.Hidden.One; return 0; }

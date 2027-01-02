@@ -7,6 +7,7 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -29,8 +30,14 @@ final class Http1Input {
     private static final int MAX_BODY_LIMIT = 64 * 1024 * 1024;
     private static final byte[] EMPTY_BODY = new byte[0];
 
-    record Request(String method, URI uri, String protocol, Headers headers,
-                   byte[] body, boolean keepAlive) {}
+    /** {@code fields} holds every header as name, value pairs in wire order. */
+    record Request(String method, String target, URI uri, String protocol, Headers headers,
+                   List<String> fields, byte[] body, boolean keepAlive) {}
+
+    /** Bounds the request bytes that all connections of one listener hold together. */
+    interface Budget {
+        boolean reserve(int bytes);
+    }
 
     static final class Failure extends IOException {
         private static final long serialVersionUID = 1L;
@@ -52,6 +59,9 @@ final class Http1Input {
     }
 
     private final int bodyLimit;
+    private final boolean proxy;
+    private final Budget budget;
+    private final List<String> fields = new ArrayList<>(24);
     private final Headers headers = new Headers();
     private Phase phase = Phase.REQUEST_LINE;
     private Failure failure;
@@ -66,6 +76,7 @@ final class Http1Input {
     private int trailerFields;
 
     private String method;
+    private String target;
     private URI uri;
     private String protocol;
     private boolean keepAlive;
@@ -76,11 +87,16 @@ final class Http1Input {
     private int fixedLength;
     private int chunkRemaining;
 
-    Http1Input(int bodyLimit) {
+    Http1Input(int bodyLimit) { this(bodyLimit, false, bytes -> true); }
+
+    /** A proxy listener also admits absolute-form targets, and authority-form for CONNECT. */
+    Http1Input(int bodyLimit, boolean proxy, Budget budget) {
         if (bodyLimit < 1 || bodyLimit > MAX_BODY_LIMIT) {
             throw new IllegalArgumentException("invalid HTTP request body limit");
         }
         this.bodyLimit = bodyLimit;
+        this.proxy = proxy;
+        this.budget = budget;
     }
 
     boolean empty() {
@@ -134,6 +150,8 @@ final class Http1Input {
                         String name = fieldName(field);
                         String value = fieldValue(field, name.length());
                         headers.add(name, value);
+                        fields.add(name);
+                        fields.add(value);
                     }
                 }
                 case FIXED_BODY -> {
@@ -181,7 +199,7 @@ final class Http1Input {
                 // buffer. No interim response is then needed.
                 continuePending = false;
                 byte[] exactBody = bodySize == body.length ? body : Arrays.copyOf(body, bodySize);
-                return new Request(method, uri, protocol, headers, exactBody, keepAlive);
+                return new Request(method, target, uri, protocol, headers, fields, exactBody, keepAlive);
             }
         }
         return null;
@@ -224,9 +242,11 @@ final class Http1Input {
         }
         String parsedMethod = requestLine.substring(0, first);
         if (!token(parsedMethod)) throw bad("invalid HTTP method");
-        String target = requestLine.substring(first + 1, last);
-        if (!target.startsWith("/") || target.startsWith("//")
-                || target.length() > MAX_TARGET_BYTES) {
+        String rawTarget = requestLine.substring(first + 1, last);
+        if (rawTarget.length() > MAX_TARGET_BYTES) throw bad("HTTP request target too long");
+        // The part that a proxy target adds in front of an ordinary origin-form target.
+        String target = proxy ? proxyOriginForm(parsedMethod, rawTarget) : rawTarget;
+        if (!target.startsWith("/") || target.startsWith("//")) {
             throw bad("only origin-form request targets are supported");
         }
         for (int i = 0; i < target.length(); i++) {
@@ -254,8 +274,24 @@ final class Http1Input {
             throw fail(400, "invalid HTTP request target", invalid);
         }
         method = parsedMethod;
+        this.target = rawTarget;
         uri = parsed;
         protocol = parsedProtocol;
+    }
+
+    private String proxyOriginForm(String parsedMethod, String rawTarget) throws Failure {
+        if (parsedMethod.equals("CONNECT")) {
+            int colon = rawTarget.lastIndexOf(':');
+            if (colon <= 0 || rawTarget.indexOf('/') >= 0 || !NativeHttp.validHostValue(rawTarget)
+                    || colon == rawTarget.length() - 1) throw bad("CONNECT requires an authority-form target");
+            return "/";
+        }
+        if (!rawTarget.regionMatches(true, 0, "http://", 0, 7)) return rawTarget;
+        int end = 7;
+        while (end < rawTarget.length() && rawTarget.charAt(end) != '/' && rawTarget.charAt(end) != '?') end++;
+        if (!NativeHttp.validHostValue(rawTarget.substring(7, end))) throw bad("invalid HTTP absolute-form authority");
+        String path = rawTarget.substring(end);
+        return path.startsWith("/") ? path : "/" + path;
     }
 
     private String fieldName(String field) throws Failure {
@@ -296,6 +332,8 @@ final class Http1Input {
         validateConnectionHeaders();
 
         boolean chunked = headers.containsKey("Transfer-Encoding");
+        if (method.equals("CONNECT") && proxy && (chunked || headers.containsKey("Content-Length")))
+            throw bad("CONNECT carries no body");
         if (!chunked) {
             String length = headers.getFirst("Content-Length");
             fixedLength = length == null ? 0 : Integer.parseInt(length);
@@ -319,6 +357,9 @@ final class Http1Input {
         boolean persistenceSpecified = false;
         boolean upgradeOption = false;
         boolean settingsOption = false;
+        // Any other option names a header for this connection only. A server has
+        // no use for it, and a proxy does not pass it on.
+        java.util.Set<String> named = new java.util.HashSet<>();
         List<String> connections = headers.get("Connection");
         if (connections != null) {
             if (connections.size() != 1) throw bad("ambiguous Connection header");
@@ -332,14 +373,15 @@ final class Http1Input {
                     upgradeOption = true;
                 } else if (value.equalsIgnoreCase("HTTP2-Settings") && !settingsOption) {
                     settingsOption = true;
-                } else {
+                } else if (!token(value) || framingField(value) || !named.add(value.toLowerCase(java.util.Locale.ROOT))) {
                     throw bad("unsupported or repeated Connection option");
                 }
             }
         }
         List<String> upgrades = headers.get("Upgrade");
         List<String> settings = headers.get("HTTP2-Settings");
-        if (!upgradeOption && !settingsOption && upgrades == null && settings == null) return;
+        // Without the Connection option this connection was not offered an upgrade.
+        if (!upgradeOption && !settingsOption) return;
 
         // An HTTP/1.1 client may offer h2c while sending a complete ordinary
         // request. Decline that offer by serving HTTP/1.1 normally. Admit only
@@ -351,6 +393,12 @@ final class Http1Input {
                 || !validHttp2Settings(settings.getFirst())) {
             throw bad("unsupported or malformed HTTP protocol upgrade offer");
         }
+    }
+
+    private static boolean framingField(String name) {
+        return name.equalsIgnoreCase("Content-Length") || name.equalsIgnoreCase("Transfer-Encoding")
+                || name.equalsIgnoreCase("Host") || name.equalsIgnoreCase("Upgrade")
+                || name.equalsIgnoreCase("HTTP2-Settings");
     }
 
     private static boolean validHttp2Settings(String value) {
@@ -428,10 +476,11 @@ final class Http1Input {
         throw bad("unterminated HTTP chunk extension");
     }
 
-    private void appendBody(ByteBuffer source, int amount, int limit) {
+    private void appendBody(ByteBuffer source, int amount, int limit) throws Failure {
         int required = bodySize + amount;
         if (required > body.length) {
             int capacity = Math.min(limit, Math.max(required, Math.max(256, body.length * 2)));
+            if (!budget.reserve(capacity - body.length)) throw fail(503, "HTTP request body capacity exhausted", null);
             body = Arrays.copyOf(body, capacity);
         }
         source.get(body, bodySize, amount);
@@ -446,7 +495,7 @@ final class Http1Input {
                 || name.equalsIgnoreCase("HTTP2-Settings");
     }
 
-    private static boolean token(String value) {
+    static boolean token(String value) {
         if (value.isEmpty()) return false;
         for (int i = 0; i < value.length(); i++) {
             if (!tokenChar(value.charAt(i))) return false;

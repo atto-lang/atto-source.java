@@ -43,8 +43,11 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     private final ThreadPoolExecutor workers;
     private final ThreadPoolExecutor controlWorkers;
+    /** One thread, so files are read and written in the order of the requests. */
+    private final ThreadPoolExecutor fileWorker;
     private final Set<Operation<?>> pending = new HashSet<>();
     private final Set<Operation<?>> controls = new HashSet<>();
+    private final Set<Operation<?>> files = new HashSet<>();
     private final Set<AutoCloseable> resources =
             java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Identity, not equals/hashCode: each registered native handle is unique. */
@@ -60,7 +63,7 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     synchronized void bindActorPhysicalReceipts(ActorRuntime runtime) {
         Objects.requireNonNull(runtime);
-        if (closed || physicalReceiptRuntime != null || !pending.isEmpty() || !controls.isEmpty())
+        if (closed || physicalReceiptRuntime != null || !operationsRetiredLocked())
             throw new IllegalStateException("native receipt runtime already active");
         physicalReceiptRuntime = runtime;
     }
@@ -276,6 +279,21 @@ public final class AsyncNativeIo implements AutoCloseable {
                 TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(CONTROL_CAPACITY),
                 Thread.ofVirtual().name("ores-native-io-control-", 0).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
+        // A call into the kernel holds its thread, so this is not a virtual one.
+        fileWorker = new ThreadPoolExecutor(1, 1, 1L, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(),
+                Thread.ofPlatform().daemon().name("atto-files").factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        fileWorker.allowCoreThreadTimeOut(true);
+    }
+
+    private boolean operationsRetiredLocked() {
+        return pending.isEmpty() && controls.isEmpty() && files.isEmpty();
+    }
+
+    /** The caller has checked the permission. Each waiting task has at most one of these. */
+    <T> OresFuture<T> submitFile(String operation, Callable<T> work) {
+        return admit(operation, work, files, Integer.MAX_VALUE, fileWorker, null, null);
     }
 
     public <T> OresFuture<T> submit(OresContext context,
@@ -350,7 +368,7 @@ public final class AsyncNativeIo implements AutoCloseable {
         Consumer<Throwable> physicalReceipt = null;
         // Actor lifecycle monitor must never be acquired under the I/O monitor.
         ActorRuntime runtime = physicalReceiptRuntime;
-        if (admitted == pending && runtime != null && ActorRuntime.currentActorRuntime() == runtime) {
+        if (admitted != controls && runtime != null && ActorRuntime.currentActorRuntime() == runtime) {
             try { physicalReceipt = runtime.enrollCurrentNativePhysicalOperation(); }
             catch (RuntimeException denied) { rejected = denied; }
         }
@@ -577,7 +595,7 @@ public final class AsyncNativeIo implements AutoCloseable {
     private void retireDeferredUnregisterLocked() {
         // Existing socket close/unregister may race another active read.
         // Keep the resource strongly reachable until every context loan ends.
-        if (pending.isEmpty() && controls.isEmpty()) {
+        if (operationsRetiredLocked()) {
             deferredUnregister.removeIf(resource -> {
                 ResourceLeaseState state = resourceLoans.get(resource);
                 return state == null || state.active == 0;
@@ -696,6 +714,7 @@ public final class AsyncNativeIo implements AutoCloseable {
             if (!first) return;
             reportDiscarded(workers.shutdownNow());
             reportDiscarded(controlWorkers.shutdownNow());
+            reportDiscarded(fileWorker.shutdownNow());
             for (AutoCloseable transport : transportWakeups) {
                 try {
                     // Wake blocking read/accept only. Resource loans and the
@@ -735,20 +754,22 @@ public final class AsyncNativeIo implements AutoCloseable {
                 boolean dataDone = workers.awaitTermination(wait, TimeUnit.NANOSECONDS);
                 wait = Math.max(0L, deadline - System.nanoTime());
                 boolean controlDone = controlWorkers.awaitTermination(wait, TimeUnit.NANOSECONDS);
-                if (dataDone && controlDone) {
+                wait = Math.max(0L, deadline - System.nanoTime());
+                boolean filesDone = fileWorker.awaitTermination(wait, TimeUnit.NANOSECONDS);
+                if (dataDone && controlDone && filesDone) {
                     synchronized (this) {
                         // shutdownNow() may have produced bounded independent
                         // never-started notification tasks. Those also own
                         // physical callback receipts until their last terminal
                         // subscriber has returned. Wait only to the deadline.
-                        while ((!pending.isEmpty() || !controls.isEmpty()
+                        while ((!operationsRetiredLocked()
                                 || resourceLoans.values().stream().anyMatch(x -> x.active != 0))
                                 && incompleteReceipt == null) {
                             wait = deadline - System.nanoTime();
                             if (wait <= 0) break;
                             TimeUnit.NANOSECONDS.timedWait(this, wait);
                         }
-                        joined = pending.isEmpty() && controls.isEmpty()
+                        joined = operationsRetiredLocked()
                                 && resourceLoans.values().stream().noneMatch(x -> x.active != 0)
                                 && incompleteReceipt == null;
                     }

@@ -35,12 +35,53 @@ move an actor between generations.
    The candidate then restores it; it does **not** run `on_start` or field
    initializers. Executor, code image and state are published together.
    The messages that are still queued run on the candidate, in order.
-4. **Rollback.** A snapshot or restore failure, or a checkpoint over 1 MiB,
+4. **Rollback.** A snapshot or restore failure, or a checkpoint over 64 MiB,
    returns `ROLLED_BACK_MIGRATION_FAILED`, and generation N keeps serving
    with its state untouched.
 
 The commit point is the per-actor publication in step 3 (CBC21, atto-spec
-#680). The old state is not held after commit.
+#680). After that, an actor that a program started itself keeps its old state for a
+while: see [Trial of new code](#trial-of-new-code). Any other actor does not.
+
+## Trial of new code
+
+The rules are atto-spec chapter 27, section 3.5. They hold for the actors that a program
+starts with `spawn`, which are also the ones that restart after a failure.
+
+After a switch the actor keeps the last state of its old code, with that code. A trial
+begins.
+
+- **New code that fails for good:** the actor goes back to the old code and starts again,
+  with a new restart count. Without a trial it would end. "For good" means the fourth
+  failure within ten seconds, or a start of the next incarnation that fails.
+- **Which state it gets:** if the new code has changed nothing, exactly the kept one.
+  Otherwise its present state is carried back, as in any upgrade. If there is no way back,
+  it gets the kept state, and the number of lost changes is reported.
+- **If the old code then fails for good too:** the actor gets the kept state once. After
+  that the trial is over, and the next such failure ends the actor.
+- **Messages:** the message that failed is lost, as in any restart. So are waiting messages
+  that only the new code can read, and they are counted.
+- **Going back on request:** while nothing has changed, the kept state is installed. No way
+  back has to be declared. Later, `ActorUpgrade.orKeptState(n)` takes the kept state if the
+  present one cannot be carried back and at most `n` changes are lost. `toKeptState(n)` takes
+  it in any case, unless more than `n` changes would be lost.
+- **Another upgrade during a trial:** the actor still keeps its oldest state.
+- **A third version that waits while the new code fails for good:** it comes before the old
+  code. The actor starts again on it, with its last committed state, and the trial goes on.
+  Waiting messages that it cannot read are counted as rejected by that upgrade. If the state
+  does not get there, or the third version does not start, the actor goes back as above.
+- **End of the trial:** 100 finished messages and 60 seconds without a failure, or the
+  version is promoted.
+
+The kept state is charged to the actor. Before an allocation fails because memory is short,
+kept states are given up, and each one is reported:
+
+- **The actor has reached its own limit:** its own kept state goes.
+- **All actors together have reached the limit of the runtime:** kept states of any actor go,
+  the oldest first. If all of them would not be enough, none goes and the allocation fails.
+  The state that another upgrade keeps is such an allocation too.
+
+An actor that is already on its way back to its kept state still gets it.
 
 ## Changed messages
 
@@ -94,11 +135,26 @@ The format is `SourceActorCheckpointCodecV1`:
 - header: `ATTOAS01`, then a u32 field count;
 - for each field, in effective declaration order:
   - u16 name length, then the UTF-8 name;
-  - a tag and its value: 1 = `int` (i64 big-endian), 2 = `bool` (one
-    byte), 3 = `string` (u32 length, then UTF-8).
+  - a tag and its value:
 
-Only these three scalar types are supported in v1. Any other field type is
-refused, with no silent serialization of refs, capabilities or handles.
+| Tag | Type | Value |
+| --- | --- | --- |
+| 1 | `int` | i64 big-endian |
+| 2 | `bool` | one byte |
+| 3 | `string` | u32 length, then UTF-8 |
+| 4 | an enum of the types above | u16 length and UTF-8 name of the case, then a tag and value for each part of its payload |
+| 5 | `ActorRef` | u32 position in a table that exists during this one upgrade |
+| 6 | `Array` of `int`, `bool`, `double`, `String` or an enum without values | one column, as below |
+| 7 | `InvertedArray` of a class with such fields | u16 number of columns, then for each, sorted by name, u16 length and UTF-8 name, and the column |
+| 8 | `double` | its 64 bits, big-endian |
+
+A column is the tag of its elements, a u32 count and the elements. For an enum, a u16
+number of cases and their names come before the elements, and each element is a u16
+position among those. The bytes are the same on LLVM and .NET.
+
+Any other field type is refused, with no silent serialization of capabilities or
+handles. A checkpoint that is stored or moved to another shard cannot hold an
+`ActorRef`.
 
 ## Directly compiled actors
 
@@ -164,6 +220,24 @@ same actor are `Counter-2` and so on. `--actor-control-socket=PATH` uses one
 socket path instead. The thread that prints the program's output serves the
 socket, so there is no extra thread. Without either option nothing listens.
 
+A program that runs from source with the evaluator takes
+`--actor-control-socket=PATH` too. The image is then an `.atto` file with a name
+of its own that defines the same actor, and the SHA-256 is that of the file:
+
+```sh
+java ... dev.oreslang.launcher.OresMain --allow-net=127.0.0.1:8080 --actor-control-socket=/run/shop/ctl shop.atto
+
+atto-deploy stage --socket /run/shop/ctl --cohort Counter --image shop-2.atto --sha256 HEX
+```
+
+- The file is checked and linked into the running program. Only its actor is
+  used, so its `main` never runs.
+- It may import the standard library and unchanged files of the program, but no
+  other file, because the SHA-256 covers only the version itself.
+- A linked version stays in memory until the program ends.
+- One extra host thread serves the socket. `--actor-control-service` and
+  `--actor-control-store` need a compiled program.
+
 A host program in Java offers a pool itself, and polls from a thread that runs
 no actors:
 
@@ -172,9 +246,10 @@ endpoint.add("counters", "Counter", new AttoPoolDeployTargetV1(http, pool, store
 while (running) endpoint.poll(100);
 ```
 
-For a group of ordinary actors, `AttoCohortDeployTargetV1` offers an
-`AttoActorCohortV1` in the same way. There the share is a share of the actors,
-chosen by their keys. The rest of this section is about worker pools.
+A host program in Java can offer a group of ordinary actors in the same way, with
+`AttoCohortDeployTargetV1` over an `AttoActorCohortV1`. A compiled program does it by
+itself, see [Programs with ordinary actors](#programs-with-ordinary-actors). The rest
+of this section is about worker pools.
 
 - **Share:** each listener gives the new version that share of its workers, at
   least one if it is above 0. Requests go to the workers in turn.
@@ -189,6 +264,86 @@ chosen by their keys. The rest of this section is about worker pools.
   all traffic or none, and cannot be a canary.
 - **Afterwards:** the target owns the pool's code, and `Handler.upgrade` is
   refused.
+
+#### Programs with ordinary actors
+
+`ActorProgramAotCli ENTRY.atto OUTPUT_DIRECTORY` compiles a program whose `main` starts
+actors with `spawn`, and prints the name of its class. `ActorImageCli` makes images of
+such actors too.
+
+```sh
+java ... dev.oreslang.generated.ActorProgram_HEX --actor-control-service=shop
+
+atto-deploy inspect --service shop          # arguments  customer:String,number:int
+atto-deploy stage   --service shop --cohort Cart --image cart.image --sha256 HEX --key-argument customer
+atto-deploy canary  --service shop --cohort Cart --steps 1,10,100 --samples 500 --step-timeout 60
+```
+
+`scripts/atto-java` starts the same compilers for `atto-deploy`, which then builds the images
+itself and finds out what has changed:
+
+```sh
+export ATTO_JAVA=.../scripts/atto-java ATTO_JAVA_CLASSPATH=target/classes:...
+atto-deploy changed --service shop --source shop.atto --compiler atto-java
+atto-deploy release --service shop --from old/shop.atto --source shop.atto --compiler atto-java
+```
+
+- `atto-java print-actor-code-v1 SOURCE` prints a SHA-256 for the code of each actor type and
+  for the code outside the actors, and who sends what to whom. Comments and the place of the
+  file do not count.
+- `inspect` shows the same digests: `main_code`, and `stable_code` and `candidate_code` for
+  each type.
+- `inspect` also shows `runtime_code`, a SHA-256 of the class files of the Atto runtime that
+  the process has. No image changes that. `atto-deploy changed --runtime "$(atto-java
+  print-runtime-code-v1)"` says whether the processes have the runtime of this compiler. It
+  does not cover the JVM, and a native image has no such line.
+- An `ActorRef<T>` says which messages it takes, not which actor it is. So a send counts for
+  every type that takes those messages, and `release` can be stricter than needed.
+
+- **Cohorts:** each type of actor in the program is one. It covers all its actors, now
+  and later.
+- **Share:** a share of the actors. With `--key-argument` it is a share of the values of
+  that start argument, so all carts of a customer run the same version, in every process.
+  The next version is tried with other ones.
+- **State and messages:** an actor keeps its state, its references and its queued
+  messages. It switches once the messages it has begun are finished.
+- **Other state fields:** a new field starts from its literal. `upgrade from` and
+  `downgrade to` blocks say how to rename, retype or compute fields of type `int`, `bool`
+  and `String`. If a block fails, the actor keeps its version and its state.
+- **Old work that takes too long:** after `--actor-drain-ms=30000` the actor stays on its
+  version and is tried again. With `--actor-drain-policy=cancel`, or
+  `stage --drain-policy cancel` for one deploy, the old work is cancelled instead.
+  `inspect` counts it.
+- **Canary:** a good sample is a message that was finished on the new version. A failure
+  is a message that failed on it, or an actor whose state could not be moved.
+- **A version that fails at once:** each actor on it goes back by itself before it would end,
+  and writes that to standard error ([trial of new code](#trial-of-new-code)). It tries the
+  version again only when the traffic changes, and counts as `candidate_unhealthy` until
+  then. `--actor-trial-receives=100` and `--actor-trial-ms=60000` say when a version has
+  proven itself. With both 0 there is no trial, and such an actor ends.
+- **Back to the state from before the upgrade:** `atto-deploy rollback --lose-changes N` gives
+  every actor exactly that state, also if the version declares no way back. If one of them has
+  changed its state more than `N` times since, or is switching at that moment, nothing
+  changes. It also works after a plain `rollback`, until the old version has proven itself.
+  Ordinary actors of compiled programs only; saved actors and HTTP workers refuse it.
+- **Actors that started on the new version:** they have no earlier code to go back to, unless
+  the operator moves them. Then they keep their present state.
+- **Refused by `stage`:** an actor with other start values, a state that cannot be carried
+  over, and a version that uses an actor which the program does not have or has with other
+  messages or start values.
+
+The thread that started the program serves the socket. `--actor-control-store` and
+`--actor-control-trust` work as described below.
+
+These programs may use `int`, `bool`, `String` and references to actors as start values,
+and the first three as messages. Everything the compiler does not know is refused before
+it writes a file. After `main` has returned, the program runs until its actors have
+nothing left to do.
+
+A `finally` runs when a receive is cancelled too, and may wait itself. In an actor it does
+not run after a `panic!`. `await` can stand inside an expression. It is refused on the right
+of `&&` and `||`, in the guard of a `match`, in an arm of a `match` that gives a value, and
+next to an object that has no name.
 
 #### After a restart
 
@@ -210,6 +365,11 @@ endpoint.keepPromoted(Path.of("/var/lib/shop/deploy"), BUILD_COMMIT, 10_000, log
 - **What is kept:** `stage` copies the image, and `promote` (or a canary that
   succeeds) records its SHA-256. Versions that were only staged are not kept, and
   neither is the state of actors. The files are the same as on LLVM and .NET.
+- **One receipt is kept:** that of the `promote` or `canary-start` behind the
+  recorded version. After a restart `receipt` still answers for its ID, with
+  `before_restart 1`, and the same `promote` sent again runs nothing. All other
+  old IDs are `OUTCOME_UNKNOWN`. A runtime built before this existed reports such
+  a record as damaged and runs the version that it was built with.
 - **Good starts:** each start with a stored version is counted before its code is
   loaded. Ten seconds later, or when the program returns 0, the count goes back to
   zero. After three starts without that, the program uses the version it was built
@@ -224,6 +384,8 @@ endpoint.keepPromoted(Path.of("/var/lib/shop/deploy"), BUILD_COMMIT, 10_000, log
   of one service need one directory each.
 - **Saved actors** (`AttoDurableDeployTargetV1`) take part too. What they saved
   survives anyway, see [DURABLE_KEYED_ACTORS_V1](runtime/DURABLE_KEYED_ACTORS_V1.md).
+  So for them `stage` also records the version that is being tried, as
+  `COHORT+SHA256.record`, until it has left or its promotion is recorded.
 
 The path has not been run in a Native Image.
 
@@ -278,13 +440,13 @@ incarnations using the committed image and the normal actor initializer.
 
 ## Follow-up scope
 
-- **Schema-changing upgrades.** These need the shared field migrator
-  (Carry / Initialize / Drop / NeedsHandler, atto-borrow-checker #106, status
-  codes 0–6) between snapshot and restore. Until it lands, a schema change
-  is refused.
-- **Canary routing and rollout controls.** The current source slot tracks the
-  committed executor within one Director incarnation. A traffic rollout needs
-  per-key assignments and committed operation receipts.
+- **Schema changes of directly compiled HTTP workers** beyond a new field. They
+  do not run `upgrade from` and `downgrade to` blocks yet, and the compiler refuses
+  such an actor. Ordinary actors of compiled programs do, and so do other compiled
+  actors, see [ACTOR_STATE_MIGRATION_BLOCKS_V1](ACTOR_STATE_MIGRATION_BLOCKS_V1.md).
+- **Canary rollouts of actors under a Director.** `AttoActorCohortV1` has
+  traffic shares and operation receipts, but only for the actors it started
+  itself. A Director source slot has one committed version per incarnation.
 - **Moving an actor between `HotReloadManager` generations.** These run in
   separate contexts, so this needs an authenticated cross-context transfer.
 

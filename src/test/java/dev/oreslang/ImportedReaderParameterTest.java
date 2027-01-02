@@ -78,6 +78,37 @@ final class ImportedReaderParameterTest {
                 + "val int a = lib.n_of(x); return a + x.n; }\n", "lib.atto", LIB);
     }
 
+    private static final String TABLE = """
+            define pub module lib as
+            pub define class Handle<T> as
+              pub let int slot;
+              pub constructor(int slot) { self.slot = slot; }
+            end
+            pub define class Table<T> as
+              pub let mut Array<Handle<T>> kept = new Array<Handle<T>>();
+              pub constructor() {}
+              pub slot_of(Handle<T> h): int { return h.slot; }
+              pub through(Handle<T> h): int { return self.slot_of(h); }
+              pub count_with(mut self)(Handle<T> h, int by): int { self.more = self.more + by; return h.slot; }
+              pub keep(mut self)(Handle<T> h): void { self.kept.add(take! h); }
+              pub let int more = 0;
+            end
+            end
+            """;
+
+    private static String table(String body) {
+        return IMPORT + "pub fnc main(): int { const mut t = new lib.Table<String>(); "
+                + "const h = new lib.Handle<String>(3); " + body + " }\n";
+    }
+
+    /** A method of a generic class lends like one of a class without type parameters. */
+    @Test void aGenericClassOnlyReadsAnArgumentToo() {
+        for (String call : new String[] {"t.slot_of(h)", "t.through(h)", "t.count_with(h, 1)"}) {
+            links("main.atto", table("val a = " + call + "; return a + " + call + ";"), "lib.atto", TABLE);
+        }
+        moves("main.atto", table("t.keep(h); return t.slot_of(h);"), "lib.atto", TABLE);
+    }
+
     private static final String MIDDLE = IMPORT + """
             define pub module mid as
             pub fnc check(Array<int> xs) -> int { return lib.size_of(xs); }

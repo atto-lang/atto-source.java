@@ -189,10 +189,39 @@ public interface DurableActorStore {
         throw new UnsupportedOperationException("durable actor summaries are not supported");
     }
 
+    /** What waits for all actors with one address prefix: messages to run, and outputs to deliver. */
+    record Backlog(long messages, long outputs) { }
+
+    /** Only reads. */
+    default Backlog backlog(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
     /** Up to {@code limit} node IDs after {@code after}, in order, that another code generation saved. Only reads. */
     default List<String> savedByOthers(String tenantId, String workflowId, String runId, String codeGeneration,
                                        String after, int limit) {
         throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** A pass over old messages: it goes on after one message number, up to the last one. */
+    record ReceiptPass(long after, long last) { }
+
+    /**
+     * Note the time, in Unix milliseconds, and begin a pass over the messages accepted until
+     * {@code acceptedUntil}. Their age is only known between two notes. Null if this store
+     * keeps receipts for ever.
+     */
+    default ReceiptPass beginReceiptPass(long now, long acceptedUntil) {
+        return null;
+    }
+
+    /**
+     * Look at the next {@code limit} messages. Remove the receipts of those that have run and whose
+     * outputs were acknowledged, with these outputs. Outputs are found by the intent IDs
+     * {@code {delivery ID}/...}. Returns the rest of the pass, or null at its end.
+     */
+    default ReceiptPass forgetReceipts(String tenantId, String workflowId, String runId, ReceiptPass pass, int limit) {
+        return null;
     }
 
     /**

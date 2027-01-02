@@ -106,6 +106,7 @@ public final class AttoCohortDeployTargetV1 implements AttoRestartDeployTargetV1
     }
 
     @Override public Outcome run(Change change, long expectedEpoch) {
+        if (change instanceof Change.Restore) return Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, Change.Restore.UNKNOWN);
         int before = onCandidate();
         int status = switch (change) {
             case Change.CancelCanary ignored -> cohort.cancelCanary().status();
@@ -115,6 +116,7 @@ public final class AttoCohortDeployTargetV1 implements AttoRestartDeployTargetV1
             case Change.SetTraffic traffic -> cohort.setTraffic(traffic.bps(), expectedEpoch);
             case Change.Promote ignored -> cohort.promote(expectedEpoch);
             case Change.Abort ignored -> cohort.abort(expectedEpoch);
+            case Change.Restore ignored -> AttoDeployRouteV1.INVALID_ARGUMENT;
         };
         notice();
         String reason = switch (status) {

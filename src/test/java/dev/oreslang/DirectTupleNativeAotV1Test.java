@@ -120,8 +120,8 @@ final class DirectTupleNativeAotV1Test {
 
     @Test void boundedStatementsRejectUnsupportedMutation() {
         for (String source : List.of(
-                "pub fnc main():int { let mut int n = 0; n = 1; return n; }",
-                "pub fnc main():int { let n: int = 0; n = 1; return n; }",
+                "pub fnc main():int { let mut int n = 0; set n <- 1; return n; }",
+                "pub fnc main():int { let n: int = 0; set n <- 1; return n; }",
                 "pub fnc main():int { if true { return 1; } }"))
             assertThrows(IllegalArgumentException.class, () -> DirectTupleNativeAotV1.emitC(source), source);
     }

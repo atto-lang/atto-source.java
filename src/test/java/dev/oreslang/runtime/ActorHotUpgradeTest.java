@@ -87,7 +87,7 @@ final class ActorHotUpgradeTest {
     }
 
     private static ActorUpgrade<String> toV2(List<Seen> seen) {
-        return ActorUpgrade.<String>sameSchema((previous, context) -> new V2(seen, ((V1) previous).counter));
+        return ActorUpgrade.<String>same_schema((previous, context) -> new V2(seen, ((V1) previous).counter));
     }
 
     private static List<String> versionsOf(List<Seen> seen) {
@@ -150,7 +150,7 @@ final class ActorHotUpgradeTest {
             });
             ref.send("capture");
             await(() -> stale.get() != null, "target captured");
-            assertEquals(Outcome.COMMITTED, ref.upgrade(ActorUpgrade.<String>sameSchema(
+            assertEquals(Outcome.COMMITTED, ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> (message, turn) -> seen.add(new Seen("v2", message, null, 0))))
                     .get(5, TimeUnit.SECONDS).outcome());
             runtime.enqueueOnCompletion(OresFuture.completed("late"), stale.get(),
@@ -402,7 +402,7 @@ final class ActorHotUpgradeTest {
                     (message, turn) -> seen.add("v1:" + message));
             ref.send("first");
             await(() -> seen.size() == 1, "initial behavior");
-            var first = ref.upgrade(ActorUpgrade.<String>sameSchema((previous, context) -> {
+            var first = ref.upgrade(ActorUpgrade.<String>same_schema((previous, context) -> {
                 entered.countDown();
                 if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
                 return (message, turn) -> seen.add("v2:" + message);
@@ -410,7 +410,7 @@ final class ActorHotUpgradeTest {
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 assertThrows(IllegalStateException.class, () -> ref.upgrade(
-                        ActorUpgrade.<String>sameSchema((previous, context) -> previous)));
+                        ActorUpgrade.<String>same_schema((previous, context) -> previous)));
                 ref.send("queued");
                 assertFalse(first.isDone());
             } finally {
@@ -521,7 +521,7 @@ final class ActorHotUpgradeTest {
             assertNotSame(firstHeap.get(), secondHeap.get());
             assertThrows(IllegalStateException.class, () -> expanded.get().region.readLong(8));
             var finalValue = new CompletableFuture<Long>();
-            var inspect = ref.upgrade(ActorUpgrade.<Long>sameSchema((previous, context) -> {
+            var inspect = ref.upgrade(ActorUpgrade.<Long>same_schema((previous, context) -> {
                 var old = (Version) previous;
                 assertSame(restored.get(), old);
                 assertEquals(150L, old.value());
@@ -583,7 +583,7 @@ final class ActorHotUpgradeTest {
             }
             for (int u = 2; u <= upgrades + 1; u++) {
                 int version = u;
-                ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<Integer>sameSchema(
+                ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<Integer>same_schema(
                         (previous, context) -> new Versioned(version, log))).get(10, TimeUnit.SECONDS);
                 assertEquals(Outcome.COMMITTED, result.outcome());
                 assertEquals(version, result.codeGeneration());
@@ -625,11 +625,11 @@ final class ActorHotUpgradeTest {
         try (ActorRuntime runtime = new ActorRuntime()) {
             var ref = runtime.<String>spawnPrivate(ActorHotUpgradeTest::privateWorker);
             ref.send("start");
-            ActorUpgrade.Result leaky = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result leaky = ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> new LeakyBehavior())).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_MIGRATION_FAILED, leaky.outcome(),
                     "a mutable JVM object cannot become private actor state through an upgrade");
-            ActorUpgrade.Result clean = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result clean = ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> privateWorker(context))).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, clean.outcome());
             assertTrue(ref.isAlive());
@@ -654,7 +654,7 @@ final class ActorHotUpgradeTest {
             });
             ref.send("hold");
             await(() -> held.get() != null, "parked");
-            ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<String>same_schema(
                             (previous, context) -> (message, turn) -> seen.add(new Seen("v2", message, null, 0)))
                     .drain_deadline(Duration.ofMillis(100))
                     .on_drain_deadline(ActorUpgrade.DeadlinePolicy.CANCEL)).get(5, TimeUnit.SECONDS);

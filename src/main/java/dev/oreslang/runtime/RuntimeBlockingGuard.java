@@ -26,8 +26,8 @@ final class RuntimeBlockingGuard {
         if (depth <= 0) {
             throw new IllegalStateException("actor carrier guard underflow");
         }
-        if (depth == 1) ACTOR_CARRIER_DEPTH.remove();
-        else ACTOR_CARRIER_DEPTH.set(depth - 1);
+        // Keep the slot: removing it makes every later turn create it again.
+        ACTOR_CARRIER_DEPTH.set(depth - 1);
     }
 
     static void requireBlockingHostThread(String operation) {

@@ -190,7 +190,7 @@ final class ExtensionMethodsTest {
     void callsWorkInLoopsLambdasAndConditionals() throws Exception {
         assertEquals(5, result(INC + main("""
                 let i = 0;
-                while i.inc() < 5 { i = i.inc(); }
+                while i.inc() < 5 { set i <- i.inc(); }
                 val f = |int x| -> x.inc();
                 return f(i) == 5 ? i.inc() : 0;""")));
     }
@@ -221,7 +221,7 @@ final class ExtensionMethodsTest {
     @Test
     void selfCannotBeAssigned() throws Exception {
         rejects("E_IMMUTABLE_REBIND",
-                "extension mtd (int self) reset(): int { self = 0; return self; }\n" + main("return 0;"));
+                "extension mtd (int self) reset(): int { set self <- 0; return self; }\n" + main("return 0;"));
     }
 
     // Imports
@@ -303,7 +303,7 @@ final class ExtensionMethodsTest {
         String worker = """
                 import extension add_twice from "./ints.atto";
                 define actor Worker as
-                    let int n = 1;
+                    state { let int n = 1; }
                     receive(ActorMail<int> mail): void { %s }
                 end
                 pub susp fnc main(): int {

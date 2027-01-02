@@ -1,0 +1,6 @@
+// expect: non-exhaustive match
+define module paint as
+  define pub enum Color { Red, Green }
+  pub fnc f(Color c): int { return match c over on Red -> 1 end; }
+end
+pub fnc main(): int { return paint.f(paint.Color.Green); }

@@ -1,0 +1,6 @@
+// expect: module 'paint' does not export 'Color'
+define module paint as
+  define enum Color { Red, Green }
+  pub fnc code(Color c): int { return 1; }
+end
+pub fnc main(): int { return paint.code(paint.Color.Red); }

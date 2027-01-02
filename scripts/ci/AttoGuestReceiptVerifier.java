@@ -18,7 +18,7 @@ public final class AttoGuestReceiptVerifier {
     private record Suite(String name, List<String> methods) { int count() { return methods.size(); } }
     private static final List<Suite> REQUIRED = List.of(
             new Suite("dev.oreslang.AttoCanonicalFixtureGuestTest", List.of("canonicalAttoFixtureParsesTypechecksAndResolvesExtensionlessImport", "canonicalAttoFixtureLinksAndExecutesGuestWithExpectedOutput", "absentCanonicalAttoHelperFailsClosedBeforeGuestExecution")),
-            new Suite("dev.oreslang.AttoImportedModuleClassGuestTest", List.of("canonicalAttoPublicFileRootClassImportsAndRuns", "canonicalAttoPublicClassInsideImportedModuleResolvesAtExecution", "qualifiedConstructorCannotBindToUnrelatedLocalHomonym", "privateClassInImportedModuleIsNotConstructible", "unknownModuleAliasNeverResolvesLocalClass")));
+            new Suite("dev.oreslang.AttoImportedModuleClassGuestTest", List.of("canonicalAttoPublicFileRootClassImportsAndRuns", "canonicalAttoPublicClassInsideImportedModuleResolvesAtExecution", "qualifiedConstructorCannotBindToUnrelatedLocalHomonym", "privateClassInImportedModuleIsNotConstructible", "unknownModuleAliasNeverResolvesLocalClass", "importedReadParametersPreserveOwnerAndInvalidateStaleCalls", "importedArrayReaderAllowsRepeatUseButNeverReborrowsForAWriter", "intrinsicStringChainsAndArrayReadsKeepTheirCopyProof")));
 
     private static void require(boolean ok, String diagnostic) {
         if (!ok) throw new IllegalStateException(diagnostic);
@@ -89,7 +89,7 @@ public final class AttoGuestReceiptVerifier {
             require(names.containsAll(suite.methods()), "missing required testcase methods: " + suite.name());
             total += suite.count();
         }
-        require(total == 8, "wrong aggregate test count");
+        require(total == 11, "wrong aggregate test count");
         return total;
     }
 
@@ -147,12 +147,12 @@ public final class AttoGuestReceiptVerifier {
             for (Suite suite : REQUIRED) {
                 writeReport(dir, suite, suite.count(), 0, 0, 0, false, false, false);
             }
-            require(verify(head, dir) == 8, "valid receipt rejected");
-            System.out.println("PASS valid-eight-test-receipt");
+            require(verify(head, dir) == 11, "valid receipt rejected");
+            System.out.println("PASS valid-eleven-test-receipt");
             shouldDeny("invalid-head", "not-a-sha", dir);
             Files.delete(dir.resolve("TEST-" + two.name() + ".xml"));
             shouldDeny("missing-suite", head, dir);
-            writeReport(dir, two, 5, 0, 0, 0, false, false, false);
+            writeReport(dir, two, two.count(), 0, 0, 0, false, false, false);
             writeReport(dir, one, 2, 0, 0, 0, false, false, false);
             shouldDeny("short-suite", head, dir);
             writeReport(dir, one, 3, 1, 0, 0, false, false, false);

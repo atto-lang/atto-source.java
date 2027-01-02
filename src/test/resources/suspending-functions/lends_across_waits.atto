@@ -1,0 +1,62 @@
+// A function that waits borrows its function, its array that it only reads, and the
+// object that it passes on. The caller uses each of them again afterwards.
+define pub class Box as pub val int n; end
+susp fnc twice((fnc(int) => int) f): int { await process.sleep_async(1); return f(f(1)); }
+susp fnc total(Array<int> all): int {
+  let int sum = 0;
+  for (let int i = 0; i < all.size; set i <- i + 1) { val x = all[i]; await process.sleep_async(1); set sum <- sum + x; }
+  return sum;
+}
+susp fnc passes_on(Array<int> all): int { val a = await total(all); return a + await total(all); }
+susp fnc apply((susp fnc(Box) => int) f, Box box): int { val a = await f(box); return a + await f(box); }
+susp fnc measure((susp fnc(Array<int>) => int) f, Array<int> all): int { val a = await f(all); return a + all.size; }
+susp fnc head<T: Sendable>(Array<T> all): T { await process.sleep_async(1); return all.get(0); }
+susp fnc held(Option<Box> o): int {
+  match o over
+    on Some(b) -> { await process.sleep_async(1); return b.n; }
+    on None -> { return 0; }
+  end
+}
+susp fnc nested(Option<Option<Box>> o): int {
+  match o over
+    on Some(inner) -> {
+      await process.sleep_async(1);
+      match inner over
+        on Some(b) -> { await process.sleep_async(1); return b.n + 1; }
+        on None -> { return 0; }
+      end
+    }
+    on None -> { return 0; }
+  end
+}
+pub susp fnc main(): int {
+  val n = 1;
+  val add = |int x| : int -> x + n;
+  val a = await twice(add);
+  val b = await twice(add);
+  stdio.println(to_string(a) + " " + to_string(b) + " " + to_string(add(1)));
+  val Array<int> all = [1, 2, 3];
+  val c = await passes_on(all);
+  val d = await measure(susp |v| -> { await process.sleep_async(1); return v.size; }, all);
+  stdio.println(to_string(c) + " " + to_string(d) + " " + to_string(all.size));
+  val box = new Box(4);
+  val e = await apply(susp |v| -> { await process.sleep_async(1); return v.n; }, box);
+  stdio.println(to_string(e) + " " + to_string(box.n));
+  let mut Array<susp fnc(int) => int> steps = new Array<susp fnc(int) => int>();
+  steps.add(susp |x| -> x + n);
+  steps.add(susp |int x| : int -> { await process.sleep_async(1); return x * 2; });
+  val first = await steps[0](4);
+  val second = await steps[1](first);
+  stdio.println(to_string(second));
+  val k = await head(all);
+  val l = await head(all);
+  stdio.println(to_string(k + l + all.size));
+  val Option<Box> maybe = Some(new Box(4));
+  val g = await held(maybe);
+  val h = await held(maybe);
+  val Option<Option<Box>> deep = Some(Some(new Box(6)));
+  val i = await nested(deep);
+  val j = await nested(deep);
+  stdio.println(to_string(g + h) + " " + to_string(i + j));
+  return 0;
+}

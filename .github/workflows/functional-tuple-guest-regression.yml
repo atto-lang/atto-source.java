@@ -7,7 +7,7 @@ on:
     paths:
       - src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java
       - src/test/resources/atto/functional-tuple/**
-      - scripts/functional_tuple_native_host.py
+      - tools/guest-host-checks/**
       - pom.xml
       - .github/workflows/functional-tuple-guest-regression.yml
       - src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java
@@ -17,7 +17,7 @@ on:
     paths:
       - src/test/java/dev/oreslang/FunctionalTupleSharedGuestTest.java
       - src/test/resources/atto/functional-tuple/**
-      - scripts/functional_tuple_native_host.py
+      - tools/guest-host-checks/**
       - pom.xml
       - .github/workflows/functional-tuple-guest-regression.yml
       - src/test/java/dev/oreslang/AttoCheckedI64ProfileTest.java
@@ -73,6 +73,7 @@ jobs:
           mvn -B -ntp -DskipTests -Pnative-aot package
           binary="$(realpath target/ores-aot)"
           pin="$(sha256sum "$binary" | cut -d' ' -f1)"
-          python3 scripts/functional_tuple_native_host.py "$binary" "$pin" | tee "$RUNNER_TEMP/native-host-tuple.txt"
+          cargo test -q --manifest-path tools/guest-host-checks/Cargo.toml
+          cargo run -q --manifest-path tools/guest-host-checks/Cargo.toml --bin functional-tuple-native-host -- "$binary" "$pin" | tee "$RUNNER_TEMP/native-host-tuple.txt"
           test "$(grep -Ec '^NATIVE_HOST_TUPLE_PASS (positive|negative|overflow) [a-z0-9-]+ [a-f0-9]{64}$' "$RUNNER_TEMP/native-host-tuple.txt")" -eq 23
           grep -Fx 'NATIVE_HOST_TUPLE_CORPUS_PASS positive=13 negative=8 overflow=2' "$RUNNER_TEMP/native-host-tuple.txt"

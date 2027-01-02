@@ -334,4 +334,151 @@ final class NioReadinessGroupTest {
             assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
         }
     }
+
+    private interface Pair { void run(NioReadinessGroup group, SocketChannel client, SocketChannel server) throws Exception; }
+
+    private static void withPair(Pair body) throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup();
+        try (group; ServerSocketChannel listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress("127.0.0.1", 0));
+            try (SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                    SocketChannel server = listener.accept()) {
+                body.run(group, client, server);
+            }
+        } finally {
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static long in(long millis) { return System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis); }
+
+    @Test
+    void keptChannelRearmsWithoutLosingReadiness() throws Exception {
+        withPair((group, client, server) -> {
+            ByteBuffer one = ByteBuffer.allocate(1);
+            for (int i = 0; i < 600; i++) {
+                // Every third byte arrives before its watch, which disarms the lingering interest.
+                boolean early = i % 3 == 0;
+                if (early) client.write(ByteBuffer.wrap(new byte[] { (byte) i }));
+                if (i % 100 == 0) Thread.sleep(2);
+                OresFuture<Integer> read = group.watchKept(server, SelectionKey.OP_READ, in(10_000));
+                if (!early) client.write(ByteBuffer.wrap(new byte[] { (byte) i }));
+                assertEquals(SelectionKey.OP_READ, read.get(5, TimeUnit.SECONDS));
+                // A late report of the previous byte is allowed; its reader just waits again.
+                while (server.read(one.clear()) == 0)
+                    group.watchKept(server, SelectionKey.OP_READ, in(10_000)).get(5, TimeUnit.SECONDS);
+                assertEquals((byte) i, one.get(0));
+            }
+            assertEquals(0, group.pendingCount());
+            assertEquals(1, group.channelCount());
+            OresFuture<Integer> write = group.watchKept(server, SelectionKey.OP_WRITE, 0);
+            assertEquals(SelectionKey.OP_WRITE, write.get(5, TimeUnit.SECONDS));
+        });
+    }
+
+    @Test
+    void unwatchedReadinessOfAKeptChannelDoesNotSpin() throws Exception {
+        withPair((group, client, server) -> {
+            client.write(ByteBuffer.wrap(new byte[] { 1 }));
+            group.watchKept(server, SelectionKey.OP_READ, 0).get(5, TimeUnit.SECONDS);
+            // The byte stays unread. A timer keeps the reactor polling meanwhile.
+            OresFuture<Void> timer = group.afterNanos(TimeUnit.MILLISECONDS.toNanos(300));
+            long before = group.polls();
+            timer.get(5, TimeUnit.SECONDS);
+            long polls = group.polls() - before;
+            assertTrue(polls < 2_000, "reactor polled " + polls + " times for readiness nobody wants");
+            group.watchKept(server, SelectionKey.OP_READ, 0).get(5, TimeUnit.SECONDS);
+        });
+    }
+
+    @Test
+    void aRetiredDeadlineNeverExpiresALaterWatch() throws Exception {
+        withPair((group, client, server) -> {
+            client.write(ByteBuffer.wrap(new byte[] { 1 }));
+            group.watchKept(server, SelectionKey.OP_READ, in(1_000)).get(5, TimeUnit.SECONDS);
+            assertEquals(1, server.read(ByteBuffer.allocate(8)));
+            OresFuture<Integer> later = group.watchKept(server, SelectionKey.OP_READ, in(30_000));
+            Thread.sleep(1_200);
+            assertFalse(later.isDone(), "the deadline of an earlier watch expired this one");
+            assertTrue(later.cancelFromRuntime());
+            assertTrue(later.isCancelled());
+            // An earlier deadline than the queued one must still be met.
+            OresFuture<Integer> sooner = group.watchKept(server, SelectionKey.OP_READ, in(20));
+            var expired = assertThrows(ExecutionException.class, () -> sooner.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedByTimeoutException.class, expired.getCause());
+        });
+    }
+
+    @Test
+    void closingAKeptChannelForgetsItAndRetiresItsKey() throws Exception {
+        withPair((group, client, server) -> {
+            OresFuture<Integer> read = group.watchKept(server, SelectionKey.OP_READ, in(30_000));
+            client.write(ByteBuffer.wrap(new byte[] { 1 }));
+            read.get(5, TimeUnit.SECONDS);
+            OresFuture<Integer> open = group.watchKept(server, SelectionKey.OP_READ, in(30_000));
+            open.cancelFromRuntime();
+            server.close();
+            group.closed(server);
+            assertEquals(0, group.channelCount());
+            long end = in(5_000);
+            while (group.hasWork() && System.nanoTime() < end) Thread.sleep(1);
+            assertFalse(group.hasWork(), "a closed channel must not keep the reactor busy");
+            // The poll that clears the flag gives up the key in the select right after.
+            while (server.isRegistered() && System.nanoTime() < end) Thread.sleep(1);
+            assertFalse(server.isRegistered(), "a closed channel must give up its key");
+            group.closed(server);
+        });
+    }
+
+    @Test
+    void aBlockedContinuationDoesNotStopPolling() throws Exception {
+        LocalityCarrierPool pool = new LocalityCarrierPool(2, 64,
+                work -> Thread.ofPlatform().daemon(true).name("kept-poll-carrier").unstarted(work));
+        NioReadinessGroup group = new NioReadinessGroup(pool);
+        pool.prestartAll();
+        Pipe a = Pipe.open();
+        Pipe b = Pipe.open();
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            CountDownLatch blocked = new CountDownLatch(1);
+            group.watch(a.source(), SelectionKey.OP_READ).whenCompleteRuntime((mask, failure) -> pool.execute(() -> {
+                blocked.countDown();
+                try { release.await(); } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+            }));
+            OresFuture<Integer> other = group.watch(b.source(), SelectionKey.OP_READ);
+            a.sink().write(ByteBuffer.wrap(new byte[] { 1 }));
+            assertTrue(blocked.await(5, TimeUnit.SECONDS));
+            b.sink().write(ByteBuffer.wrap(new byte[] { 1 }));
+            assertEquals(SelectionKey.OP_READ, other.get(5, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+            pool.shutdownNow();
+            for (var end : new java.nio.channels.Channel[] { a.source(), a.sink(), b.source(), b.sink() }) end.close();
+        }
+    }
+
+    @Test
+    void transportTurnsOfOnePollAllRun() throws Exception {
+        LocalityCarrierPool pool = new LocalityCarrierPool(3, 1024,
+                work -> Thread.ofPlatform().daemon(true).name("transport-carrier").unstarted(work));
+        NioReadinessGroup group = new NioReadinessGroup(pool);
+        pool.prestartAll();
+        try {
+            for (int round = 0; round < 50; round++) {
+                CountDownLatch ran = new CountDownLatch(200);
+                for (int i = 0; i < 200; i++) group.afterNanos(1_000_000).whenCompleteRuntime((ignored, failure) ->
+                        pool.execute(new LocalityCarrierPool.TransportTurn() {
+                            @Override public void run() { ran.countDown(); }
+                            @Override public void discard() { }
+                        }));
+                assertTrue(ran.await(5, TimeUnit.SECONDS), "round " + round);
+            }
+        } finally {
+            group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+            pool.shutdownNow();
+        }
+    }
 }

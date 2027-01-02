@@ -35,6 +35,40 @@ final class AttoSealedStateCellsTest {
     }
 
     @Test
+    void aFailedStepIsUndoneAndItsRegionsAreReused() {
+        try (var arena = arena(1 << 20)) {
+            var cells = new AttoSealedStateCells(arena, new Object[] {1L, "", "ab"});
+            cells.trackSteps();
+            String longer = "x".repeat(300);
+            cells.writeInt(0, 2);
+            store(cells, 1, "first");
+            store(cells, 2, longer);
+            store(cells, 2, "");
+            cells.rollbackStep();
+            assertEquals(1L, cells.readInt(0));
+            assertEquals("", cells.readText(1));
+            assertEquals("ab", cells.readText(2));
+
+            cells.writeInt(0, 3);
+            store(cells, 2, longer);
+            cells.commitStep();
+            cells.rollbackStep();
+            assertEquals(3L, cells.readInt(0), "a commit is final");
+            assertEquals(longer, cells.readText(2));
+
+            for (int i = 0; i < 3; i++) { store(cells, 2, "y".repeat(300)); cells.commitStep(); }
+            long settled = charged.get();
+            for (int i = 0; i < 1_000; i++) {
+                store(cells, 2, (i % 2 == 0 ? "a" : "b").repeat(300));
+                if (i % 3 == 0) cells.rollbackStep(); else cells.commitStep();
+            }
+            assertEquals(settled, charged.get(), "steps reuse two regions per field");
+            cells.close();
+            assertEquals(0, charged.get());
+        }
+    }
+
+    @Test
     void valuesAreExactChargedAndReadableOnlyOnTheOwnTurn() {
         try (var arena = arena(1 << 20)) {
             var cells = new AttoSealedStateCells(arena, new Object[] {Long.MIN_VALUE, true, "", "ab"});

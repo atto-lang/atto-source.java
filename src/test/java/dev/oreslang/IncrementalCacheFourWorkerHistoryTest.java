@@ -14,7 +14,7 @@ final class IncrementalCacheFourWorkerHistoryTest {
     private static final Map<String,String> GOOD =
             Map.of(ID, "pub fnc main(): int { return 7; }");
     private static final Map<String,String> BAD =
-            Map.of(ID, "pub fnc main(): bool { return 7 eq 7.0; }");
+            Map.of(ID, "pub fnc main(): bool { return 9007199254740993 eq 7.0; }");
     private enum Op { STRICT, LEGACY, CLEAR, REJECT }
     private record Event(Op op, int start, int end, IncrementalCompiler.BuildResult result) {}
     private static IncrementalCompiler.CompiledUnit unit(IncrementalCompiler.BuildResult r) {

@@ -36,7 +36,7 @@ public final class AnnotationExpander {
         for (Ast.ModuleDecl module : program.modules()) modules.add(expandModule(module));
         // Preserve the file export ledger across all annotation rewrites.
         // Dropping it would silently alter cross-unit visibility and ABI.
-        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
+        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants());
     }
 
     public static boolean isGeneratedFromJsonSetter(Ast.MethodDecl method) {

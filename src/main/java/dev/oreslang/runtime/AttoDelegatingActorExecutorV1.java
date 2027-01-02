@@ -114,4 +114,54 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
             ActorRuntime.ActorContext<Object> context) throws Exception {
         return delegate.downgradeActorState(type, toStateDescriptor, snapshot, context);
     }
+
+    @Override public Object committedState(String type, ActorRuntime.ActorOwnedGuestState state) {
+        return delegate.committedState(type, state);
+    }
+
+    @Override public ActorRuntime.ActorOwnedGuestState restartActor(
+            String type, Object committed, ActorRuntime.ActorContext<Object> context) throws Exception {
+        return delegate.restartActor(type, committed, context);
+    }
+
+    @Override public void reportFailure(String type, Throwable failure, boolean restarts) {
+        delegate.reportFailure(type, failure, restarts);
+    }
+
+    @Override public void reportCleanupFailure(String type, Throwable failure) {
+        delegate.reportCleanupFailure(type, failure);
+    }
+
+    @Override public OresFuture<?> startHook(String type, ActorRuntime.ActorOwnedGuestState state) {
+        return delegate.startHook(type, state);
+    }
+
+    @Override public void startHookDone(String type, ActorRuntime.ActorOwnedGuestState state) {
+        delegate.startHookDone(type, state);
+    }
+
+    @Override public boolean tearDownWaits(String type) { return delegate.tearDownWaits(type); }
+
+    @Override public boolean hasTearDown(String type) { return delegate.hasTearDown(type); }
+
+    @Override public OresFuture<?> startTearDown(
+            String type, ActorRuntime.ActorOwnedGuestState state, ActorRuntime.ActorContext<Object> context) {
+        return delegate.startTearDown(type, state, context);
+    }
+
+    @Override public void trialKeeps(String type, ActorRuntime.ActorCodeExecutor earlier) {
+        delegate.trialKeeps(type, earlier);
+    }
+
+    @Override public void wentBack(String type, ActorRuntime.ActorCodeExecutor earlier, Throwable cause, long lostChanges) {
+        delegate.wentBack(type, earlier, cause, lostChanges);
+    }
+
+    @Override public void keepsNoState(String type) { delegate.keepsNoState(type); }
+
+    @Override public void lostMail(String type, long messages) { delegate.lostMail(type, messages); }
+
+    @Override public boolean isPanic(Throwable failure) {
+        return delegate.isPanic(failure);
+    }
 }

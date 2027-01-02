@@ -26,7 +26,7 @@ final class SourceTaskCancelRaceTest {
               let Future<void> child = task {
                 defer stdio.stdout.write("cleanup|");
                 let mut int n = 0;
-                loop { n = n + 1; }
+                loop { set n <- n + 1; }
                 return;
               };
               rt cooperate;

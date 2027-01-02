@@ -26,8 +26,8 @@ final class SourceLoopSoftPreemptionTest {
         String output = run("""
                 async fnc count(): int {
                   let total = 0;
-                  for (let i = 0; i < 10000; i = i + 1) {
-                    total = total + 1;
+                  for (let i = 0; i < 10000; set i <- i + 1) {
+                    set total <- total + 1;
                   }
                   return total;
                 }
@@ -52,11 +52,11 @@ final class SourceLoopSoftPreemptionTest {
                   let i = 0;
                   if true; do
                     loop do
-                      i = i + 1;
+                      set i <- i + 1;
                       if Integer.rem(i, 3) == 0; do
                         continue;
                       fi
-                      count = count + 1;
+                      set count <- count + 1;
                       if i == 1000; do
                         break;
                       fi
@@ -72,14 +72,56 @@ final class SourceLoopSoftPreemptionTest {
                 """));
     }
 
+    /** A task may hand over its carrier in a loop while an outer loop lends it rows or objects. */
+    @Test
+    void borrowsStayValidWhenALoopHandsOver() throws Exception {
+        String output = run("""
+                define inverted class Row as pub let int a; pub let String name; end
+                define class Plain as pub let int a; constructor(int a) { self.a = a; } end
+
+                susp fnc sum(Array<Plain> xs): int {
+                  let int s = 0;
+                  for (const x of xs) { for (let int i = 0; i < 100; i++) { set s <- s + x.a; } }
+                  return s;
+                }
+
+                susp fnc work(int base): int {
+                  const mut rows = new InvertedArray<Row>();
+                  for (let int i = 0; i < 300; i++) { rows.push(base, "r"); }
+                  for (borrow! mut r of rows) { r.a = r.a + 1; }
+                  let int s = 0;
+                  for (const r of rows) { for (let int i = 0; i < 20; i++) { set s <- s + r.a; } }
+                  const mut xs = new Array<Plain>();
+                  for (let int i = 0; i < 30; i++) { xs.add(new Plain(base)); }
+                  return s + await sum(xs);
+                }
+
+                pub susp fnc main(): void {
+                  val one = task { return await work(1); };
+                  val two = task { return await work(10); };
+                  const int a = await one;
+                  const int b = await two;
+                  stdio.stdout.write(a);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(b);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        // 300 rows * 20 * (base + 1), 30 objects * 100 * base
+        assertTrue(output.startsWith("15000|96000|"), output);
+        assertTrue(Long.parseLong(output.substring("15000|96000|".length())) > 0, output);
+    }
+
     @Test
     void nestedForOfDoesNotRepeatConsumedIteratorElementsAfterCooperate() throws Exception {
         assertEquals("2400", run("""
                 async fnc count(): int {
                   let total = 0;
-                  for (let i = 0; i < 600; i = i + 1) do
+                  for (let i = 0; i < 600; set i <- i + 1) do
                     for const item of arr[1, 2, 3, 4] do
-                      total = total + 1;
+                      set total <- total + 1;
                     done
                   done
                   return total;
@@ -97,7 +139,7 @@ final class SourceLoopSoftPreemptionTest {
             throws Exception {
         String output = run("""
                 define serial actor Worker as
-                  let int count;
+                  state { let int count; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.count = 0; });
@@ -106,7 +148,7 @@ final class SourceLoopSoftPreemptionTest {
 
                   receive(ActorMail<String> mail): void {
                     if mail.value == "first"; do
-                      for (let i = 0; i < 4000; i = i + 1) do
+                      for (let i = 0; i < 4000; set i <- i + 1) do
                         self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
                       done
                       self.send(self.handle_state(critical-read |s| -> s.count));
@@ -150,7 +192,7 @@ final class SourceLoopSoftPreemptionTest {
                 pub async routine main(): void {
                   val mutex = Mutex.new(new Counter());
                   val lock_guard = mutex.lock();
-                  for (let i = 0; i < 2000; i = i + 1) do
+                  for (let i = 0; i < 2000; set i <- i + 1) do
                     lock_guard.value = lock_guard.value + 1;
                   done
                   stdio.stdout.write(lock_guard.value);
@@ -367,7 +409,7 @@ final class SourceLoopSoftPreemptionTest {
                   let i = 0;
                   while (i < 1024) do
                     lock_guard.value = lock_guard.value + 1;
-                    i = i + 1;
+                    set i <- i + 1;
                   done
                   stdio.stdout.write(lock_guard.value);
                   stdio.stdout.write("|");
@@ -379,7 +421,7 @@ final class SourceLoopSoftPreemptionTest {
                   // waiting for another full 64-backedge polling batch.
                   let resumed = 0;
                   while resumed < 1 do
-                    resumed = resumed + 1;
+                    set resumed <- resumed + 1;
                   done
                   stdio.stdout.write("|");
                   stdio.stdout.write(process.descriptor.source_loop_cooperates);
@@ -403,7 +445,7 @@ final class SourceLoopSoftPreemptionTest {
         try {
             String output = run("""
                     define serial actor Greedy as
-                      let int spins;
+                      state { let int spins; }
 
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.spins = 0; });
@@ -444,8 +486,8 @@ final class SourceLoopSoftPreemptionTest {
 
                       // Cancellation must release the actual executing actor;
                       // no forced thread stop or guest-stack unwinding.
-                      greedy.stop();
-                      await greedy.get_done();
+                      greedy.cancel();
+                      val greedy_end = trap! await greedy.get_done();
                       await peer.get_done();
                       return;
                     }
@@ -469,11 +511,11 @@ final class SourceLoopSoftPreemptionTest {
         // This tests a transitive loop, rather than a loop directly in receive.
         String output = run("""
                 define serial actor Worker as
-                  let int count;
+                  state { let int count; }
                   count_in_helper(n: int): int {
                     let result = 0;
-                    for (let i = 0; i < n; i = i + 1) do
-                      result = result + 1;
+                    for (let i = 0; i < n; set i <- i + 1) do
+                      set result <- result + 1;
                     done
                     return result;
                   }
@@ -528,7 +570,7 @@ final class SourceLoopSoftPreemptionTest {
                 pub fnc count_in_helper(n: int): int {
                   let value = 0;
                   while value < n do
-                    value = value + 1;
+                    set value <- value + 1;
                   done
                   return value;
                 }
@@ -621,10 +663,10 @@ final class SourceLoopSoftPreemptionTest {
                       stdio.stdout.write("|");
                       stdio.stdout.write(process.descriptor.source_loop_cooperates);
 
-                      first.stop();
-                      second.stop();
-                      await first.get_done();
-                      await second.get_done();
+                      first.cancel();
+                      second.cancel();
+                      val first_end = trap! await first.get_done();
+                      val second_end = trap! await second.get_done();
                       await peer.get_done();
                       return;
                     }
@@ -657,7 +699,7 @@ final class SourceLoopSoftPreemptionTest {
                     end
 
                     define serial actor Peer as
-                      let int count;
+                      state { let int count; }
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.count = 0; });
                         return;
@@ -691,11 +733,11 @@ final class SourceLoopSoftPreemptionTest {
                           stdio.stdout.write("replayed-or-reordered");
                           return;
                         fi
-                        i = i + 1;
+                        set i <- i + 1;
                       done
                       peer.send("stop");
-                      greedy.stop();
-                      await greedy.get_done();
+                      greedy.cancel();
+                      val greedy_end = trap! await greedy.get_done();
                       await peer.get_done();
                       stdio.stdout.write("64|");
                       stdio.stdout.write(process.descriptor.source_loop_cooperates);
@@ -719,7 +761,7 @@ final class SourceLoopSoftPreemptionTest {
                 async fnc count(): int {
                   let value = 0;
                   while value < 4000 do
-                    value = value + 1;
+                    set value <- value + 1;
                   done
                   return value;
                 }
@@ -820,7 +862,7 @@ final class SourceLoopSoftPreemptionTest {
                         end
 
                         define serial actor Peer as
-                          let int count;
+                          state { let int count; }
                           on_start(): void {
                             self.handle_state(critical-write |s| -> { s.count = 0; });
                             return;
@@ -858,14 +900,14 @@ final class SourceLoopSoftPreemptionTest {
                               stdio.stdout.write("replayed-or-reordered");
                               return;
                             fi
-                            i = i + 1;
+                            set i <- i + 1;
                           done
                           peer.send("stop");
                         """);
                 for (int i = 0; i < greedy; i++)
-                    source.append("  g").append(i).append(".stop();\n");
+                    source.append("  g").append(i).append(".cancel();\n");
                 for (int i = 0; i < greedy; i++)
-                    source.append("  await g").append(i).append(".get_done();\n");
+                    source.append("  val end").append(i).append(" = trap! await g").append(i).append(".get_done();\n");
                 source.append("""
                           await peer.get_done();
                           stdio.stdout.write("64|");
@@ -907,8 +949,8 @@ final class SourceLoopSoftPreemptionTest {
         String source = """
                 async fnc count(): int {
                   let total = 0;
-                  for (let i = 0; i < 4096; i = i + 1) {
-                    total = total + 1;
+                  for (let i = 0; i < 4096; set i <- i + 1) {
+                    set total <- total + 1;
                   }
                   return total;
                 }

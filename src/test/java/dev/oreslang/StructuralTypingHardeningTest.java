@@ -451,7 +451,7 @@ final class StructuralTypingHardeningTest {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define module app
                   define interface Bad
-                    async fnc load() => Future<int>;
+                    generator fnc load(): int;
                   end
                 end
                 """));

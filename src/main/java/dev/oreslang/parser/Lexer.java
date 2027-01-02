@@ -477,6 +477,12 @@ public final class Lexer {
             tokens.add(new Token(SELECT, "select", line, keywordColumn));
             return;
         }
+        // `nb! readch ch` is `nb readch ch`. Anywhere else the mark stays a token of its own.
+        if (text.equals("nb") && peek() == '!') {
+            int after = current + 1;
+            while (after < source.length() && Character.isWhitespace(source.charAt(after))) after++;
+            if (source.startsWith("readch", after) || source.startsWith("writech", after)) advance();
+        }
         Token.Type type = KEYWORDS.getOrDefault(text, IDENT);
         // Only `stop!` is reserved; bare `stop` is an ordinary name.
         if (type == STOP && (peek() != '!' || peekNext() == '='
@@ -495,6 +501,14 @@ public final class Lexer {
             advance();
             // trap!? keeps an Option instead of turning None into an Err.
             if (type == TRAP && peek() == '?') advance();
+        }
+        // A name after a dot is a member, never a type, and keeps its spelling. The dot of `end.` is a terminator.
+        int n = tokens.size();
+        if (type == IDENT && (n == 0 || tokens.get(n - 1).type() != DOT
+                || n > 1 && tokens.get(n - 2).type() == END)) {
+            tokens.add(new Token(IDENT, dev.oreslang.types.PrimitiveSpelling.canonical(text),
+                    line, startColumn, '\0', false, text.length()));
+            return;
         }
         add(type);
     }

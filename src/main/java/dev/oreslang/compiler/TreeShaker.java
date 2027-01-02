@@ -245,6 +245,7 @@ public final class TreeShaker {
                         || containsLambda(conditional.whenTrue())
                         || containsLambda(conditional.whenFalse());
             }
+            if (expression instanceof Ast.TryExpr) return true; // statements, as in a block arm below
             if (expression instanceof Ast.MatchExpr matched) {
                 // The constant-call inliner only substitutes expressions. A
                 // lexical value-arm block has statement-local declarations and
@@ -319,6 +320,9 @@ public final class TreeShaker {
                     return substitutions.get(name.name());
                 }
                 return expression;
+            }
+            if (expression instanceof Ast.TryExpr) {
+                throw new IllegalStateException("statement-aware substitution is required for a try value");
             }
             if (expression instanceof Ast.MatchExpr matched) {
                 Ast.Expr subject = substitute(matched.subject(), substitutions, shadowed);
@@ -428,7 +432,7 @@ public final class TreeShaker {
                 for (Ast.Expr argument : created.arguments()) {
                     arguments.add(substitute(argument, substitutions, shadowed));
                 }
-                return new Ast.NewExpr(created.type(), arguments);
+                return created.with(arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
                 Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
@@ -766,7 +770,7 @@ public final class TreeShaker {
             if (statement instanceof Ast.BlockStmt block) {
                 return List.of(new Ast.BlockStmt(
                         rewriteStatements(block.body(), module, new LinkedHashMap<>(locals)),
-                        block.localStreamTerminal()));
+                        block.localStreamTerminal(), block.stateGuard()));
             }
             if (statement instanceof Ast.TaskScopeStmt scope) {
                 // Preserve the structured-concurrency boundary exactly. It is
@@ -935,6 +939,10 @@ public final class TreeShaker {
             if (constant != UNKNOWN) return new Ast.LiteralExpr(constant);
 
             if (expression instanceof Ast.LiteralExpr || expression instanceof Ast.NameExpr) return expression;
+            if (expression instanceof Ast.TryExpr tried) {
+                return new Ast.TryExpr((Ast.TryStmt) rewriteStatement(
+                        tried.attempt(), module, new LinkedHashMap<>(locals)).getFirst());
+            }
             if (expression instanceof Ast.MatchExpr matched) {
                 Ast.Expr subject = rewriteExpression(matched.subject(), module, locals);
                 List<Ast.MatchValueArm> arms = new ArrayList<>();
@@ -1058,7 +1066,7 @@ public final class TreeShaker {
                 for (Ast.Expr argument : created.arguments()) {
                     arguments.add(rewriteExpression(argument, module, locals));
                 }
-                return new Ast.NewExpr(created.type(), arguments);
+                return created.with(arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
                 Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
@@ -1486,7 +1494,9 @@ public final class TreeShaker {
                 scanExpression(module, member.receiver(), locals);
                 return;
             }
-            if (expression instanceof Ast.MatchExpr matched) {
+            if (expression instanceof Ast.TryExpr tried) {
+                scanStatements(module, List.of(tried.attempt()), new LinkedHashSet<>(locals));
+            } else if (expression instanceof Ast.MatchExpr matched) {
                 scanExpression(module, matched.subject(), locals);
                 if (matched.resultType() != null) scanType(matched.resultType());
                 for (Ast.MatchValueArm arm : matched.arms()) {
@@ -1697,7 +1707,7 @@ public final class TreeShaker {
                     if (raw.equalsIgnoreCase("false")) return Boolean.FALSE;
                     throw new IllegalArgumentException("expected true or false");
                 }
-                if ("int".equals(type) || "uint".equals(type) || original instanceof Long) {
+                if ("int".equals(type) || "u64".equals(type) || original instanceof Long) {
                     return Long.parseLong(raw.replace("_", ""));
                 }
                 if ("float".equals(type) || "decimal".equals(type) || original instanceof Double) {

@@ -305,6 +305,7 @@ public final class StaticSafetyAnalyzer {
             else if (expr instanceof Ast.PatternTestExpr p) walk(p.value());
             else if (expr instanceof Ast.SpreadExpr s) walk(s.expression());
             else if (expr instanceof Ast.NamedArgExpr n) walk(n.value());
+            else if (expr instanceof Ast.TryExpr t) walkBody(List.of(t.attempt()));
             else if (expr instanceof Ast.MatchExpr m) {
                 walk(m.subject());
                 for (Ast.MatchValueArm arm : m.arms()) { walk(arm.guard()); walk(arm.value()); }

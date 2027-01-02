@@ -22,8 +22,10 @@ public final class ActorImageCli {
         Path scratch = Files.createTempDirectory("atto-actor-image-");
         try {
             Path classes = scratch.resolve("classes");
-            var generated = HttpReceiveAotCompiler.compile(entry, actor, environment, classes);
-            return ActorImageV1.write(classes, generated.binaryName(), actor, image);
+            var ordinary = ActorProgramAotCompiler.compileActor(entry, actor, environment, classes);
+            String code = ordinary != null ? ordinary.binaryName()
+                    : HttpReceiveAotCompiler.compile(entry, actor, environment, classes).binaryName();
+            return ActorImageV1.write(classes, code, actor, image);
         } finally {
             try (var files = Files.walk(scratch)) {
                 for (Path file : files.sorted(Comparator.reverseOrder()).toList()) Files.delete(file);

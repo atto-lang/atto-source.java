@@ -1,0 +1,4 @@
+// exit: 4
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+fnc size(lib.Mode m): int { return m.label().length; } pub fnc main(): int { val m = lib.Mode.Busy; return size(m); }

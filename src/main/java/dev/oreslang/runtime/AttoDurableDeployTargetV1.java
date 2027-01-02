@@ -38,7 +38,8 @@ import java.util.function.Consumer;
  * a saved state or a waiting message, or from which the actors could not come
  * back. <b>Traffic</b> moves shards once their running messages are saved, and
  * takes them back without waiting: what the new version was running runs again
- * on the old one. <b>Promote</b> needs every shard on the new version.</p>
+ * on the old one. <b>Promote</b> needs every shard on the new version.
+ * Then the keys that had stopped on the old one are tried again.</p>
  *
  * <p><b>Afterwards</b> the nodes of the version that lost leave the table and
  * are closed. If actors saved by it can only go on through its {@code downgrade
@@ -51,6 +52,10 @@ import java.util.function.Consumer;
  * what a promoted version saved, so build the promoted version into the next
  * program, or pass it to the table as {@code newer}. Actors that it cannot
  * continue stop, and what they saved stays.</p>
+ *
+ * <p><b>A crash</b> while a version is being tried leaves keys that it saved. With a
+ * store the next process loads that version too, only to go on from it: it gets no
+ * traffic, and its keys are converted back as after an abort.</p>
  *
  * <p>Only the thread that polls the endpoint may call this. {@code close} runs
  * there too. A polyglot context may only be closed by the thread that made it,
@@ -160,6 +165,7 @@ public final class AttoDurableDeployTargetV1 implements AttoRestartDeployTargetV
     }
 
     @Override public Outcome run(Change change, long expectedEpoch) {
+        if (change instanceof Change.Restore) return Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, "saved actors keep no state from before an upgrade");
         if (change instanceof Change.CancelCanary) {
             if (!canaryRuns()) return Outcome.of(AttoDeployRouteV1.NO_CANDIDATE);
             follow(canary.cancel());
@@ -226,6 +232,26 @@ public final class AttoDurableDeployTargetV1 implements AttoRestartDeployTargetV
         return Outcome.of(AttoDeployRouteV1.OK);
     }
 
+    /** What the actors save is in the table's store. */
+    @Override public boolean stateOutlivesProcess() { return true; }
+
+    /**
+     * As after an abort: the stable version goes on with what this one saved, through its
+     * {@code downgrade to} block if need be, and a few keys per tick are converted. Then the nodes leave.
+     */
+    @Override public Outcome takeBack(Object image) {
+        Version version = (Version) image;
+        try {
+            table.takeBack(version.nodes);
+        } catch (IllegalArgumentException refused) {
+            return incompatible(refused.getMessage());
+        }
+        version.joined.addAll(version.nodes);
+        leave(version);
+        for (Node node : stable().joined) table.retryStopped(node.name()); // if the table is in use already
+        return Outcome.of(AttoDeployRouteV1.OK);
+    }
+
     private long stops(Version version) {
         UpgradeCheck check = table.check(version.nodes.getFirst().executor());
         return check.states().stream().filter(state -> state.problem() != null).mapToLong(state -> state.actors()).sum()
@@ -285,6 +311,8 @@ public final class AttoDurableDeployTargetV1 implements AttoRestartDeployTargetV
             return Outcome.refused(AttoDeployRouteV1.BUSY, "some shards are still busy with messages of the old version");
         int status = routing.promote(routing.routingEpoch());
         if (status != AttoDeployRouteV1.OK) return Outcome.of(status);
+        // Not earlier: a message that no version can run would end a canary that is not at fault.
+        for (Node node : stable().joined) table.retryStopped(node.name());
         leave(stable());
         promoted = candidate;
         candidate = null;

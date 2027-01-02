@@ -112,7 +112,7 @@ final class IncrementalCleanBuildHistoryTest {
                 bad.put(UNRELATED, switch (step % 3) {
                     case 0 -> "pub fnc unrelated(: int {";
                     case 1 -> "pub fnc unrelated(): int { return \"bad\"; }";
-                    default -> "pub fnc unrelated(): bool { return 7 "
+                    default -> "pub fnc unrelated(): bool { return 9007199254740993 "
                             + (strict ? "eq 8.0" : "+ 8") + "; }";
                 });
                 rejection(compiler, bad, source, incremental, strict);

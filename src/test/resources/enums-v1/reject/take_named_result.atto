@@ -1,0 +1,6 @@
+// expect: E_BORROW: cannot take 'b' from a match that only reads 'r'; write `match take!`
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+pub fnc main(): int { let Result<Box, string> r = Ok(new Box(42)); do match r over on Ok(b) -> { let Box c = take! b; return c.n; } on Err(e) -> { return 0; } end }

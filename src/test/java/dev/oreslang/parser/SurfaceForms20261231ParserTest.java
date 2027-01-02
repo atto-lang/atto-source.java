@@ -33,7 +33,30 @@ final class SurfaceForms20261231ParserTest {
     private static Ast.Program parse(String source) { return Parser.parse(source); }
 
     private static void accepts(String... sources) {
-        for (String source : sources) assertDoesNotThrow(() -> parse(source), source);
+        for (String source : sources) {
+            Ast.Program program = assertDoesNotThrow(() -> parse(source), source);
+            if (source.endsWith(TAIL)) assertTailIntact(program, source);
+        }
+    }
+
+    /**
+     * The declaration after a form is still whole: the form did not consume
+     * its tokens or take it as its own body.
+     */
+    private static void assertTailIntact(Ast.Program program, String source) {
+        List<Ast.Decl> declarations = root(program);
+        var tail = assertInstanceOf(Ast.FunctionDecl.class, declarations.getLast(), source);
+        assertEquals("probe_tail", tail.name(), source);
+        assertEquals(List.of(new Ast.ReturnStmt(new Ast.LiteralExpr(0L))), tail.body(), source);
+        assertEquals(1, declarations.stream().filter(d -> d instanceof Ast.FunctionDecl f
+                && f.name().equals("probe_tail")).count(), source);
+    }
+
+    /** The statements of main in a parsed program. */
+    private static List<Ast.Stmt> mainBody(Ast.Program program) {
+        for (Ast.Decl decl : root(program))
+            if (decl instanceof Ast.FunctionDecl fn && fn.name().equals("main")) return fn.body();
+        throw new AssertionError("no main");
     }
 
     private static void rejects(String... sources) {
@@ -59,10 +82,11 @@ final class SurfaceForms20261231ParserTest {
         return all;
     }
 
-    private static Ast.FieldDecl rootBinding(Ast.Program program, String name) {
-        for (Ast.Decl decl : root(program))
-            if (decl instanceof Ast.FieldDecl field && field.name().equals(name)) return field;
-        throw new AssertionError("no root binding " + name);
+    /** A file constant: main's parser keeps `define const` in Program.constants. */
+    private static Ast.ConstDecl rootConst(Ast.Program program, String name) {
+        for (Ast.ConstDecl constant : program.constants())
+            if (constant.module() == null && constant.name().equals(name)) return constant;
+        throw new AssertionError("no file constant " + name);
     }
 
     /** The initializer of `val probe_x = ...` in main. */
@@ -78,22 +102,22 @@ final class SurfaceForms20261231ParserTest {
         accepts("define pub const MAX: int = 1000;", "define const C = add::curry $, $;",
                 "define pub const C: Fnc<int, int> = f::compose g;", "define const R = f::ref;",
                 "define const F = |int x| -> 1;", "define const int TYPED = 3;");
-        rejectsWith("ends with ';'", "define const MAX: int = 1000");
-        rejectsWith("expected const name", "define const = 1;");
-        rejectsWith("requires an initializer", "define const C = ;");
+        rejectsWith("expected ';' after the constant", "define const MAX: int = 1000");
+        rejectsWith("expected name", "define const = 1;");
+        rejects("define const C = ;");
 
-        Ast.FieldDecl max = rootBinding(parse("define pub const MAX: int = 1000;"), "MAX");
-        assertEquals(Ast.BindingKind.CONST, max.bindingKind());
+        Ast.ConstDecl max = rootConst(parse("define pub const MAX: int = 1000;"), "MAX");
         assertEquals(Ast.Visibility.PUBLIC, max.visibility());
         assertEquals("int", max.type().name());
+        assertEquals(new Ast.LiteralExpr(1000L), max.value());
 
-        Ast.FieldDecl curried = rootBinding(parse("define const C = add::curry $, $;"), "C");
-        var call = assertInstanceOf(Ast.CallExpr.class, curried.initializer());
+        Ast.ConstDecl curried = rootConst(parse("define const C = add::curry $, $;"), "C");
+        var call = assertInstanceOf(Ast.CallExpr.class, curried.value());
         assertEquals(new Ast.MemberExpr(new Ast.NameExpr("add"), "curry"), call.callee());
         assertEquals(List.of(new Ast.NameExpr(Parser.EXPLICIT_PLACEHOLDER), new Ast.NameExpr(Parser.EXPLICIT_PLACEHOLDER)),
                 call.arguments());
         // The bare call is the same call as its parenthesized spelling.
-        assertEquals(rootBinding(parse("define const C = add::curry($, $);"), "C").initializer(), curried.initializer());
+        assertEquals(rootConst(parse("define const C = add::curry($, $);"), "C").value(), curried.value());
         rejectsWith("E_PLACEHOLDER_POSITION", "define const D = $;");
 
         // A root const is an ordinary compile-time binding on this backend.
@@ -299,13 +323,15 @@ final class SurfaceForms20261231ParserTest {
     }
 
     @Test void osf08ComposeAndAndThenParseAsExplicitCalls() {
-        var compose = assertInstanceOf(Ast.CallExpr.class, rootBinding(parse(
-                "define pub const PULL_SIZE: Fnc<int, int> = clamp_pull::compose round_to_kib;"), "PULL_SIZE").initializer());
-        assertEquals(new Ast.MemberExpr(new Ast.NameExpr("clamp_pull"), "compose"), compose.callee());
-        assertEquals(List.of(new Ast.NameExpr("round_to_kib")), compose.arguments());
-        var andThen = assertInstanceOf(Ast.CallExpr.class, rootBinding(parse(
-                "define pub const PULL_SIZE_SAME: Fnc<int, int> = round_to_kib::and_then clamp_pull;"), "PULL_SIZE_SAME").initializer());
-        assertEquals(new Ast.MemberExpr(new Ast.NameExpr("round_to_kib"), "and_then"), andThen.callee());
+        var compose = assertInstanceOf(Ast.CallExpr.class, rootConst(parse(
+                "define pub const PULL_SIZE: Fnc<int, int> = clamp_pull::compose round_to_kib;"), "PULL_SIZE").value());
+        // main (99fb648b00) lowers `f::compose g` to compose(f, g) of the shared alloc/callable.
+        assertEquals(new Ast.MemberExpr(new Ast.NameExpr("$callable"), "compose"), compose.callee());
+        assertEquals(List.of(new Ast.NameExpr("clamp_pull"), new Ast.NameExpr("round_to_kib")), compose.arguments());
+        var andThen = assertInstanceOf(Ast.CallExpr.class, rootConst(parse(
+                "define pub const PULL_SIZE_SAME: Fnc<int, int> = round_to_kib::and_then clamp_pull;"), "PULL_SIZE_SAME").value());
+        assertEquals(new Ast.MemberExpr(new Ast.NameExpr("$callable"), "and_then"), andThen.callee());
+        assertEquals(List.of(new Ast.NameExpr("round_to_kib"), new Ast.NameExpr("clamp_pull")), andThen.arguments());
     }
 
     @Test void osf09UnaryActorModifier() {
@@ -329,5 +355,51 @@ final class SurfaceForms20261231ParserTest {
                 stmt("using state.write(critical |state| -> { 1; });"));
         accepts("use namespace network.http;" + TAIL);
         // `nb select { case ... }` is still a live Java form (NOT_EXECUTED here).
+    }
+
+    /** Forms with bodies, one after another: each keeps exactly its own tokens. */
+    @Test void nestedFormsKeepTheirOwnBodies() {
+        Ast.Program program = parse("#![deny(unsafe)]\n"
+                + "define pub capability T for durable.tenant.authenticate as revocable true scope \"a\" end\n"
+                + "define state container Q as pub val int cap = 1; state { let int n: 0; let int m: 1; } end\n"
+                + "define const C = add::curry $, $;" + TAIL);
+        assertEquals(List.of(Parser.INNER_ATTRIBUTE_PREFIX + "deny"),
+                program.modules().getFirst().annotations().stream().map(Ast.Annotation::name).toList());
+        List<Ast.Decl> declarations = root(program);
+        assertEquals(3, declarations.size());
+        var capability = assertInstanceOf(Ast.CapabilityDecl.class, declarations.get(0));
+        assertEquals("T", capability.name());
+        assertEquals(List.of("revocable", "scope"), capability.properties().stream().map(Ast.CapabilityProperty::name).toList());
+        assertEquals(new Ast.LiteralExpr("a"), capability.properties().get(1).value());
+        var container = assertInstanceOf(Ast.StateContainerDecl.class, declarations.get(1));
+        assertEquals("Q", container.name());
+        assertEquals(List.of("cap"), container.identityFields().stream().map(Ast.ProtectedStateField::name).toList());
+        assertEquals(List.of("n", "m"), container.stateFields().stream().map(Ast.ProtectedStateField::name).toList());
+        assertInstanceOf(Ast.CallExpr.class, rootConst(program, "C").value());
+        assertTailIntact(program, "nested forms");
+    }
+
+    /** Expression forms nested in each other, followed by a statement that must survive. */
+    @Test void nestedExpressionFormsKeepTheirFields() {
+        Ast.Program program = parse("pub fnc main(): int { "
+                + "val probe_x = make Particle {at: make {x: 1, y: 2}, tag: regex! digits, pair: t.0.1}; "
+                + "val after = self.spawn_actor(L()) with { init { a = make {b: 1}; } }; return 0; }");
+        List<Ast.Stmt> body = mainBody(program);
+        assertEquals(3, body.size());
+        var outer = assertInstanceOf(Ast.ContextualConstructExpr.class,
+                assertInstanceOf(Ast.BindingStmt.class, body.get(0)).initializer());
+        assertEquals(List.of("at", "tag", "pair"), outer.fields().stream().map(Ast.ObjectField::name).toList());
+        var inner = assertInstanceOf(Ast.ContextualConstructExpr.class, outer.fields().get(0).value());
+        assertNull(inner.owner());
+        assertEquals(List.of("x", "y"), inner.fields().stream().map(Ast.ObjectField::name).toList());
+        assertInstanceOf(Ast.PatternValueExpr.class, outer.fields().get(1).value());
+        var pair = assertInstanceOf(Ast.TupleSelectExpr.class, outer.fields().get(2).value());
+        assertEquals(1, pair.index());
+        assertEquals(0, assertInstanceOf(Ast.TupleSelectExpr.class, pair.tuple()).index());
+        var spawn = assertInstanceOf(Ast.SupervisorSpawnExpr.class,
+                assertInstanceOf(Ast.BindingStmt.class, body.get(1)).initializer());
+        assertEquals(List.of("init"), spawn.sections().stream().map(Ast.SpawnOptionSection::name).toList());
+        assertInstanceOf(Ast.ContextualConstructExpr.class, spawn.sections().getFirst().entries().getFirst().value());
+        assertEquals(new Ast.ReturnStmt(new Ast.LiteralExpr(0L)), body.get(2));
     }
 }

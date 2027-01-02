@@ -151,10 +151,19 @@ public final class NativeThreads {
         return result;
     }
 
-    /** A program ends after its threads. */
+    /** A program ends after its threads, unless the process was told to stop. */
     void awaitIdle() throws InterruptedException {
         synchronized (running) {
-            while (!running.isEmpty()) running.wait();
+            while (!running.isEmpty() && !stopping) running.wait();
+        }
+    }
+
+    private boolean stopping; // guarded by running
+
+    void stopWaiting() {
+        synchronized (running) {
+            stopping = true;
+            running.notifyAll();
         }
     }
 

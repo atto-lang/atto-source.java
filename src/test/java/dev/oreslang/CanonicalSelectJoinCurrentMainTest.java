@@ -83,7 +83,7 @@ final class CanonicalSelectJoinCurrentMainTest {
 
     @Test
     void numericSelectBindingCannotRetagPayloadWidth() {
-        for (String width : new String[] {"i32", "i64"}) {
+        for (String width : new String[] {"i32", "u64"}) {
             String source = """
                     fnc compute(): int {
                         val Channel<int> incoming = Channel.new<int>(1);

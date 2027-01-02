@@ -77,6 +77,32 @@ final class HttpPooledWorkerListenerSlots<L, W> {
         return new Selection<>(at, pool.at(at));
     }
 
+    /** A listener starts this many workers, then adds one only when all of them are busy. */
+    static final int WARM = 16;
+
+    /**
+     * The next idle worker in turn, so that every worker gets its share (a canary
+     * depends on that), and a long exchange such as a tunnel holds up only its own.
+     * {@code ready} also accepts a dead worker, for the caller to replace.
+     */
+    synchronized Selection<W> next(L listener, java.util.function.Predicate<W> ready) {
+        SlotSet<W> pool = listeners.computeIfAbsent(Objects.requireNonNull(listener, "listener"),
+                ignored -> new SlotSet<>(size));
+        int started = 0, empty = -1, idle = -1;
+        for (int step = 0; step < size; step++) {
+            int index = (pool.cursor + step) % size;
+            W worker = pool.at(index);
+            if (worker == null) { if (empty < 0) empty = index; }
+            else {
+                started++;
+                if (idle < 0 && ready.test(worker)) idle = index;
+            }
+        }
+        int at = empty >= 0 && (idle < 0 || started < WARM) ? empty : idle >= 0 ? idle : pool.cursor;
+        pool.cursor = (at + 1) % size;
+        return new Selection<>(at, pool.at(at));
+    }
+
     synchronized void replace(L listener, Selection<W> selected, W worker) {
         Objects.requireNonNull(listener, "listener");
         Objects.requireNonNull(selected, "selected");

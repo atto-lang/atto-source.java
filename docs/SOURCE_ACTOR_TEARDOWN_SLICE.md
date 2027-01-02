@@ -20,8 +20,8 @@ define actor Worker as
 end
 ```
 
-The parser recognizes a single, nonstatic, nongeneric, zero-argument,
-synchronous `void` `tear_down`. Actor-local `on_panic` remains permanently
+The parser recognizes a single, nonstatic, nongeneric, zero-argument
+`void` `tear_down`. Actor-local `on_panic` remains permanently
 forbidden; `on_throw` and `on_raise` remain fail-closed until typed dispatch
 is implemented. Ordinary calls such as `self.tear_down()` are rejected by
 the evaluator; only the runtime's lifecycle lane invokes the hook.
@@ -42,13 +42,10 @@ the evaluator; only the runtime's lifecycle lane invokes the hook.
 - Startup failure, unhandled failure, cancellation, runtime-wide close,
   force-kill, and suspended source-receive retirement **do not execute guest
   teardown** in this slice; trusted runtime finalization remains responsible.
-- `tear_down` with direct `await`, `suspend` or `rt cooperate` is
-  rejected at parser admission, before shutdown can execute guest code.
-  Suspension through indirect calls remains runtime-checked by the evaluator
-  until compiler-wide effect admission is implemented; it must not be
-  advertised as statically proven nonblocking. There is no claim that arbitrary
-  sync user operations can never block: compiler-enforced I/O effect
-  restrictions and nonblocking async teardown remain follow-ups.
+- A `tear_down` that waits is a `susp` method. It runs as a task of the
+  actor before the stop: the actor refuses new mail, keeps its state and its
+  children, and then stops as above. There is no claim that arbitrary sync user
+  operations can never block.
 - For Java heap objects, dropping actor roots only makes them eligible for GC.
   This does not provide deterministic physical JVM heap reclamation. Owned
   native arenas and actor memory accounting must still respect outstanding
@@ -67,7 +64,7 @@ and constructor failure does not silently leave a Future with no deadline.
 the `OresEvalRootNode` source method continuation scheduler, and the
 native/FFI resource registry. In particular, a timeout only terminates
 logical waiting and is **not** evidence that a live native loan, file descriptor
-or raw callback can be freed. Source `async tear_down` remains fail-closed.
+or raw callback can be freed. A source `tear_down` that waits does not use this gate.
 The next change must reserve a lifecycle continuation slot after user mail
 is sealed, reenter the actor's exclusive lane on completion, run the
 last guest cleanup callback exactly once, fence remaining resources, and

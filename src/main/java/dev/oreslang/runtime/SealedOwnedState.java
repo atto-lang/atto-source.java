@@ -23,6 +23,9 @@ public final class SealedOwnedState implements AutoCloseable {
     private final Map<String, Object> values = new LinkedHashMap<>();
     private boolean retired;
     private boolean guardedCallActive;
+    private StepUndo undo;
+    /** The slots before the running step first changed one, or null. */
+    private Map<String, Object> committed;
 
     private static IllegalArgumentException denied(String detail) {
         return new IllegalArgumentException("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED: " + detail);
@@ -284,7 +287,7 @@ public final class SealedOwnedState implements AutoCloseable {
         Ast.Expr result;
         if (body instanceof Ast.NewExpr created) {
             if (created.arguments().isEmpty()) throw denied("empty snapshot");
-            result = new Ast.NewExpr(created.type(), created.arguments().stream().map(copy).toList());
+            result = created.with(created.arguments().stream().map(copy).toList());
         } else {
             Ast.BinaryExpr binary = (Ast.BinaryExpr) body;
             if (!List.of("eq", "neq", "==", "!=").contains(binary.operator()))
@@ -347,8 +350,37 @@ public final class SealedOwnedState implements AutoCloseable {
         }
         Object result = plan.resultField() == null ? null : values.get(plan.resultField());
         if (plan.resultField() != null && result == null) throw new IllegalStateException("uninitialized owned state projection");
+        if (undo != null && !staged.isEmpty()) {
+            if (committed == null) committed = new LinkedHashMap<>(values);
+            staged.values().forEach(undo::adopt);
+        }
         values.putAll(staged);
         return result;
+    }
+
+    /** See {@link AttoActorStateSteps}. */
+    public synchronized void trackSteps(StepUndo undo) {
+        this.undo = undo;
+        values.values().forEach(undo::adopt);
+    }
+    public synchronized boolean stepChanged() { return committed != null; }
+    public synchronized void commitStep() { committed = null; }
+    public synchronized void rollbackStep() {
+        if (committed != null) values.putAll(committed);
+        committed = null;
+    }
+
+    public synchronized Map<String, Object> values() {
+        requireOwner();
+        return new LinkedHashMap<>(values);
+    }
+
+    /** The slots of a new incarnation, from {@link #values()} of the one it replaces. */
+    public static SealedOwnedState restore(Ast.ClassDecl actor, Object noneValue, Map<String, Object> values) {
+        SealedOwnedState state = new SealedOwnedState(actor, noneValue);
+        state.values.putAll(values);
+        state.requireInitialized();
+        return state;
     }
 
     /** Critical call uses a single ephemeral slot loan. The caller retains

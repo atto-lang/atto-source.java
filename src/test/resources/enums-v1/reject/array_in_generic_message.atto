@@ -1,0 +1,7 @@
+// expect: an enum in an actor must hold plain data
+define enum Poll<T> { Ready { value: T }, Pending }
+define actor K receives Poll<Array<int>> as
+  state { let int n = 0; }
+  receive(ActorMail<Poll<Array<int>>> mail): void { stdio.println("got"); }
+end
+pub susp fnc main(): int { val k = await spawn K(); k.send(Poll.Pending); await process.sleep_async(50); return 42; }

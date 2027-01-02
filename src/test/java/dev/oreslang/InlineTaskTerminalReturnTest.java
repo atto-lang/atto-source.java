@@ -67,7 +67,7 @@ final class InlineTaskTerminalReturnTest {
                 pub fnc main(): int {
                   let int count = 0;
                   val int value = sync task<int> {
-                    count = 2;
+                    set count <- 2;
                     rt cooperate;
                     return 40;
                   };
@@ -161,7 +161,7 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   val int result = sync task<int> {
                     loop {
-                      count = count + 1;
+                      set count <- count + 1;
                       do if count eq 2 then continue; fi
                       do if count eq 5 then break; fi
                     }
@@ -178,9 +178,9 @@ final class InlineTaskTerminalReturnTest {
                 pub fnc main(): int {
                   let int value = 1;
                   let int count = 0;
-                  value = sync task<int> {
-                    value = 100;
-                    count = 2;
+                  set value <- sync task<int> {
+                    set value <- 100;
+                    set count <- 2;
                     return 40;
                   };
                   return value + count;
@@ -202,7 +202,7 @@ final class InlineTaskTerminalReturnTest {
                 """
                 pub fnc main(): int {
                   val int count = 1;
-                  return sync task<int> { count = 42; return count; };
+                  return sync task<int> { set count <- 42; return count; };
                 }
                 """
         }) {
@@ -220,10 +220,10 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   val int result = sync task<int> {
                     do if first then
-                      count = 2;
+                      set count <- 2;
                       return 40;
                     fi
-                    count = 3;
+                    set count <- 3;
                     return 39;
                   };
                   return result + count;
@@ -285,13 +285,13 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   val int result = sync task<int> {
                     do if route_eq(route, 0) && count eq 0 then
-                      count = count + 2;
+                      set count <- count + 2;
                       return 40;
                     elif route_eq(route, 1) then
-                      count = count + 3;
+                      set count <- count + 3;
                       return 39;
                     fi
-                    count = count + 4;
+                    set count <- count + 4;
                     return 38;
                   };
                   return result + count;
@@ -319,7 +319,7 @@ final class InlineTaskTerminalReturnTest {
                 fnc choose(bool run): int {
                   let int count = 0;
                   val bool result = run && sync task<bool> {
-                    count = count + 2;
+                    set count <- count + 2;
                     return true;
                   };
                   do if run then
@@ -342,12 +342,12 @@ final class InlineTaskTerminalReturnTest {
                 pub fnc main(): int {
                   let int count = 0;
                   do sync task<void> {
-                    count = 20;
+                    set count <- 20;
                     rt cooperate;
                     return;
                   }
                   do sync task<void> {
-                    count = count + 22;
+                    set count <- count + 22;
                   };
                   return count;
                 }
@@ -360,11 +360,11 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   do sync task<void> {
                     loop {
-                      count = count + 1;
+                      set count <- count + 1;
                       do if count eq 2 then continue; fi
                       do if count eq 4 then break; fi
                     }
-                    do sync task<void> { count = count + 38; }
+                    do sync task<void> { set count <- count + 38; }
                   }
                   return count;
                 }
@@ -426,10 +426,10 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   do sync task<void> {
                     do if early then
-                      count = 42;
+                      set count <- 42;
                       return;
                     fi
-                    count = 42;
+                    set count <- 42;
                   }
                   return count;
                 }
@@ -438,10 +438,10 @@ final class InlineTaskTerminalReturnTest {
                   let int count = 0;
                   do sync task<void> {
                     do if true then
-                      count = 40;
+                      set count <- 40;
                       return;
                     fi
-                    count = 99;
+                    set count <- 99;
                   }
                   return count + 2;
                 }
@@ -456,13 +456,13 @@ final class InlineTaskTerminalReturnTest {
                     do if route neq 0 then
                       val int local = 40;
                       do if route eq 1 then
-                        count = 2;
+                        set count <- 2;
                         return local;
                       fi
-                      count = 3;
+                      set count <- 3;
                       return local - 1;
                     fi
-                    count = 4;
+                    set count <- 4;
                     return 38;
                   };
                   return result + count;
@@ -535,7 +535,7 @@ final class InlineTaskTerminalReturnTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                   child.cancel();

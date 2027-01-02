@@ -235,7 +235,11 @@ final class ImportGraph {
                     case CLASS -> decl instanceof Ast.ClassDecl klass
                             && klass.visibility() == Ast.Visibility.PUBLIC
                             && klass.actorKind() == Ast.ActorKind.NONE
+                            && !dev.oreslang.types.TypeChecker.isStruct(klass)
                             && klass.name().equals(name);
+                    case ENUM -> decl instanceof Ast.EnumDecl enumeration
+                            && enumeration.visibility() == Ast.Visibility.PUBLIC
+                            && enumeration.name().equals(name);
                     case INTERFACE -> decl instanceof Ast.InterfaceDecl iface
                             && iface.declarationKind() == Ast.InterfaceKind.INTERFACE
                             && iface.visibility() == Ast.Visibility.PUBLIC
@@ -264,14 +268,17 @@ final class ImportGraph {
                             && iface.declarationKind() == Ast.InterfaceKind.TRAIT
                             && iface.visibility() == Ast.Visibility.PUBLIC
                             && iface.name().equals(name);
-                    case STRUCT -> false;
+                    case STRUCT -> decl instanceof Ast.ClassDecl klass
+                            && klass.visibility() == Ast.Visibility.PUBLIC
+                            && dev.oreslang.types.TypeChecker.isStruct(klass)
+                            && klass.name().equals(name);
                     case ALL -> (decl instanceof Ast.FunctionDecl fn
                                     && fn.visibility() == Ast.Visibility.PUBLIC
                                     && fn.name().equals(name))
                             || (decl instanceof Ast.ClassDecl klass
                                     && klass.visibility() == Ast.Visibility.PUBLIC
                                     && klass.name().equals(name));
-                    case MODULE -> false;
+                    case MODULE, CONST -> false;
                 };
                 if (matched) matches++;
             }

@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object stdlib/replay_stream.atto)" = 86a042b83bf8897f506351c27515c6e4ddd41016
+          test "$(git hash-object stdlib/replay_stream.atto)" = 7d8283b3adf2d6970994747e47ec668ba765bf6e
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object formal/ReplayAffineAppendInduction.smt2)" = 038df92af9647854301d4b94e57d6006ff65ee1e
           test "$(git hash-object formal/ReplayAffineAppendReference.mjs)" = fb6f427e387c25f4fd62e6617e8b46a20bcbc98a

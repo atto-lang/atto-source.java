@@ -245,7 +245,7 @@ final class SourceActorHotUpgradeTest {
         try (Fixture f = Fixture.create()) {
             ActorRuntime.ActorRef<Object> source = f.spawn();
             assertThrows(IllegalArgumentException.class, () -> source.upgrade(
-                    ActorUpgrade.<Object>sameSchema((previous, context) -> previous)));
+                    ActorUpgrade.<Object>same_schema((previous, context) -> previous)));
             assertThrows(IllegalArgumentException.class,
                     () -> source.upgrade(ActorUpgrade.source_checkpoint(f.v1())),
                     "the installed executor is not a candidate");

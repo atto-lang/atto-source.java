@@ -140,19 +140,23 @@ public final class BoundedFP64 {
         while (!eat(RETURN)) {
             if (++steps > 1024) throw error("E_SOURCE_LIMIT");
             nodes = 0;
-            if (eat(IF)) {
+            boolean prefix = eat(DO);
+            if (prefix || eat(IF)) {
+                if (prefix) need(IF);
                 String left = expr(0,0);
                 String cmp;
                 if (eat(NEQ) || eat(BANG_EQUAL)) cmp = "!=";
                 else if (eat(EQ) || eat(EQUAL_EQUAL)) cmp = "==";
                 else throw error("E_LAYOUT_SYNTAX");
                 String right = expr(0,0);
-                need(THEN);
+                boolean braced = !prefix && eat(LBRACE);
+                // Bare THEN is kept for migration-compatible inputs.
+                if (prefix || (!braced && !eat(DO))) need(THEN);
                 need(RETURN);
                 out.append("if(").append(left).append(cmp).append(right)
                    .append(")return ").append(integer()).append("L;\n");
                 need(SEMICOLON);
-                need(FI);
+                need(braced ? RBRACE : FI);
             } else {
                 String target = cell(false);
                 need(EQUAL);

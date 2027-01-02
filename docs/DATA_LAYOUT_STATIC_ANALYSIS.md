@@ -33,7 +33,7 @@ No JUnit/CI execution has yet been observed on this draft PR.
 
 ## Oreslang-native rules (initial source, not yet self-hosted)
 
-The optional `stdlib/analysis/layout_advice.ores` defines pure, bounded
+The optional `stdlib/analysis/layout_advice.atto` defines pure, bounded
 semantic predicates for AoS field-selectivity, SoA whole-row access,
 AoSoA tile sizing, dense ECS iterations and archetype mutation churn.
 They return the same stable diagnostic codes as the host analyzer.

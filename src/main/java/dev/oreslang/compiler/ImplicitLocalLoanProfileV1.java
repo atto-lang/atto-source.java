@@ -144,7 +144,7 @@ final class ImplicitLocalLoanProfileV1 {
                 result.add(new Ast.BindingStmt(binding.kind(), emittedType, binding.name(),
                     init, binding.mutableReferent(), binding.inferredTypeName()));
             } else if (statement instanceof Ast.BlockStmt nested) {
-                result.add(new Ast.BlockStmt(block(nested.body(), locals, depth+1), nested.localStreamTerminal()));
+                result.add(new Ast.BlockStmt(block(nested.body(), locals, depth+1), nested.localStreamTerminal(), nested.stateGuard()));
             } else if (statement instanceof Ast.ReturnStmt returned) {
                 // Preserve owned-return checking for a direct class alias.
                 if (returned.value() instanceof Ast.NameExpr name && locals.containsKey(name.name())
@@ -165,7 +165,7 @@ final class ImplicitLocalLoanProfileV1 {
                 }
             } else if (statement instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                 scalarExpression(assign.target(), locals, depth+1);
-                scalarExpression(assign.value(), locals, depth+1);
+                scalarExpression(Ast.arrowSource(assign.value()), locals, depth+1);
                 result.add(statement);
             } else throw unsupported("unsupported statement");
         }

@@ -198,7 +198,7 @@ public final class CoreTypeRegistry {
         add(out, "Tuple", "core/tuple", Scope.CORE, Kind.TYPE, 0, 32,
                 Ownership.PAYLOAD_DEPENDENT, Allocation.NONE, DropPolicy.ALL_INITIALIZED_MEMBERS,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);
-        add(out, "Pair", "core/tuple", Scope.CORE, Kind.TYPE, 2, 2,
+        add(out, "Pair", "core/tuple", Scope.CORE, Kind.TYPE, 1, 1,
                 Ownership.PAYLOAD_DEPENDENT, Allocation.NONE, DropPolicy.ALL_INITIALIZED_MEMBERS,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);
         add(out, "Iterator", "core/iter", Scope.CORE, Kind.TRAIT, 1, 1,
@@ -334,6 +334,14 @@ public final class CoreTypeRegistry {
         if (info.kind() == Kind.CONSTRUCTOR) return true;
         if ("Option".equals(name) || "Result".equals(name)) return true;
         return info.canonicalIdentity().startsWith("core/primitive/");
+    }
+    /**
+     * A built-in scalar type such as {@code decimal}. A module may have the same
+     * name: a module name only stands before a dot, so it cannot replace the type.
+     */
+    public static boolean scalarType(String name) {
+        TypeInfo info = TYPES.get(name);
+        return info != null && info.canonicalIdentity().startsWith("core/primitive/");
     }
     public static boolean coreConstructor(String name) {
         TypeInfo info = TYPES.get(name);

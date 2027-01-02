@@ -1,0 +1,15 @@
+// exit: 8
+// An enum stays whole across a wait, and a task can return one.
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+fnc or_else<T>(Poll<T> poll, T other): T { return match poll over on Ready { value } -> value, on Pending -> other end; }
+fnc identity<T>(T value): T { return value; }
+fnc total(Tree<int> t): int { return match t over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end; }
+fnc two(Poll<int> a, int b): int { return or_else(a, b); }
+susp fnc grow(rebind Tree<int> t): Tree<int> { await process.sleep_async(1); return Tree<int>.Node { left: take! t, value: 6, right: Tree<int>.Leaf }; }
+susp fnc later(): Poll<int> { await process.sleep_async(1); return Poll.Ready { value: 2 }; }
+susp fnc whole(): int { val t = Tree<int>.Node { left: Tree.Leaf, value: 5, right: Tree.Leaf }; await process.sleep_async(1); val int a = total(t); val b = await grow(take! t); return a + match b over on Node { value } -> value - 5, on Leaf -> 0 end; }
+susp fnc made(): int { val p = await later(); return or_else(p, 1); }
+pub susp fnc main(): int { val a = await whole(); val b = await made(); return a + b; }

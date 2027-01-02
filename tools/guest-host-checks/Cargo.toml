@@ -1,0 +1,10 @@
+[package]
+name = "guest-host-checks"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Run shared Atto guests through the real Java compiler and check every result"
+
+[workspace]
+
+[dependencies]

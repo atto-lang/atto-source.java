@@ -1,7 +1,12 @@
 package dev.oreslang.parser;
 
 public record Token(Type type, String lexeme, int line, int column, char stringQuote,
-                    boolean asciiWhitespaceAfterBang) {
+                    boolean asciiWhitespaceAfterBang, int sourceLength) {
+    public Token(Type type, String lexeme, int line, int column, char stringQuote,
+                 boolean asciiWhitespaceAfterBang) {
+        this(type, lexeme, line, column, stringQuote, asciiWhitespaceAfterBang, lexeme.length());
+    }
+
     // Synthetic tokens have no provenance for immediate source trivia.
     public Token(Type type, String lexeme, int line, int column, char stringQuote) {
         this(type, lexeme, line, column, stringQuote, false);

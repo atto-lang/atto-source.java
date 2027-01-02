@@ -210,3 +210,34 @@ counters. Each listener gets its own workers, up to `size`, also when several
 listeners share one handler. Stopping a listener stops only its workers, and
 their actor fields end with them. Context shutdown cancels all pool workers.
 The existing unpooled API keeps its actor-per-request/self.end lifecycle.
+
+## Proxy operations
+
+A proxy worker moves bytes without seeing them. They stay in the runtime, which
+uses one buffer of at most 64 KiB in each direction and waits for the slower side.
+
+```atto
+import namespace http as client from std.http;
+
+val response = await client.forward(borrow! request, request.method, url, headers, max_body);
+await request.relay_response(take! response, max_bytes);
+```
+
+- `client.configure_pool(origin, connections, waiters, idle_ms, age_ms, timeout_ms)`
+  comes first, once per origin. The origin also needs a network grant.
+- `client.forward` sends the inbound request on. End-to-end headers are copied in
+  order. An entry of `headers` replaces a name, adds it, or removes it if empty.
+- `request.relay_response` sends the origin's status, headers and body.
+  `request.relay(status, media, take! body, max_bytes)` sends only a body.
+- `request.tunnel(authority, idle_ms)` answers a CONNECT request, which only a
+  server made with `http.listen_proxy` accepts.
+
+A failure before the first byte to the client can be caught with `trap!`, and the
+request can still be answered. After that the client connection is closed, so a
+cut response never looks complete. Nothing is ever sent twice.
+
+The inbound body is complete before `client.forward` starts to send it.
+
+A listener gives each request to the next idle worker in turn. It starts 16
+workers, or the size of the pool if that is smaller, and adds one only when all
+of them are busy.

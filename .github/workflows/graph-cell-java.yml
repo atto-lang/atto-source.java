@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object fixtures/graph-cell/graph-cell.atto)" = 232744f920dc94f9704a6e73186231ef60ba31f5
-          test "$(git hash-object fixtures/graph-cell/driver.atto)" = 81dc88d0e8c89a2316d50b7a4833f6a9a3e4b640
+          test "$(git hash-object fixtures/graph-cell/driver.atto)" = cf7af57c767f0150c332fdfc7d2420026c858ea1
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mvn -B -ntp -Dtest=GraphCellLinkedGuestTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/graph-java.log"
           grep -Fx 'JAVA_ATTO_GRAPH_GUEST_PASS inputs=65536 cells=2097152 rejected=16 profile=serverJit' "$RUNNER_TEMP/graph-java.log"

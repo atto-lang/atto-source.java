@@ -20,7 +20,7 @@ final class CheckedI32StridedLoopTest {
                 const i32 step = %d;
                 const i32 fallback = -1;
                 let i32 total = 0;
-                for (let i32 i = %d; i %s limit; set i = i %s step) {
+                for (let i32 i = %d; i %s limit; set i <- i %s step) {
                     %s
                 }
                 %s

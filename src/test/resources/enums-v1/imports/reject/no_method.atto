@@ -1,0 +1,4 @@
+// expect: enum lib.Mode has no method 'nothing'
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val m = lib.Mode.Busy; return m.nothing(); }

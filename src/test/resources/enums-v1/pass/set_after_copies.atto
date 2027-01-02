@@ -1,0 +1,4 @@
+// exit: 9
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+define enum Shape { Empty, One { n: int, box: Box } }
+pub fnc main(): int { let Shape s = Shape.One { n: 4, box: new Box(1) }; let int r = 0; do match s over on Shape.One { n } -> { set s <- Shape.One { n: 5, box: new Box(2) }; set r <- n; } on Shape.Empty -> { set r <- 0; } end do match s over on Shape.One { n } -> { set r <- r + n; } on Shape.Empty -> { set r <- 0; } end return r; }

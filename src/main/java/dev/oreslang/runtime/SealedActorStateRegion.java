@@ -33,6 +33,8 @@ final class SealedActorStateRegion
     private final boolean serialReceive;
     private final LinkedHashMap<String, Slot> slots = new LinkedHashMap<>();
     private final ActorReadWriteLoans loans = new ActorReadWriteLoans();
+    /** Loans of the tear_down turn. STOP ends every loan in {@link #loans} for good. */
+    private final ActorReadWriteLoans teardownLoans = new ActorReadWriteLoans();
     private long generation = 1;
     private boolean retired;
     private boolean physicalTasksQuiesced;
@@ -199,6 +201,12 @@ final class SealedActorStateRegion
         return serialReceive;
     }
 
+    /** See {@link AttoSealedStateCells#trackSteps}. These run on the owning actor's turn, outside every loan. */
+    @Override public boolean trackSteps() { synchronized (lock) { cells.trackSteps(); return true; } }
+    @Override public boolean stepChanged() { synchronized (lock) { return !reclaimed && cells.stepChanged(); } }
+    @Override public void commitStep() { synchronized (lock) { if (!reclaimed) cells.commitStep(); } }
+    @Override public void rollbackStep() { synchronized (lock) { if (!reclaimed) cells.rollbackStep(); } }
+
     private Object requireActorTurn() {
         if (ActorRuntime.currentActorRuntime() != runtime
                 || !ActorRuntime.currentActorId().filter(actorId::equals).isPresent()
@@ -232,7 +240,7 @@ final class SealedActorStateRegion
         private int index(String field, Class<?> requiredType, boolean mutation) {
             Objects.requireNonNull(field, "sealed field");
             synchronized (lock) {
-                if (released || retired || reclaimed || generation != issuedGeneration
+                if (released || fenced() || reclaimed || generation != issuedGeneration
                         || !ticket.heldBy(executionSegment)
                         || requireActorTurn() != executionSegment) {
                     throw new IllegalStateException("stale or unauthenticated sealed state loan");
@@ -319,19 +327,25 @@ final class SealedActorStateRegion
         return withLoan(true, block);
     }
 
+    /** STOP closes the state to every turn but the actor's own tear_down. */
+    private boolean fenced() {
+        return retired && !runtime.ownsGracefulTeardown(this);
+    }
+
     private <T> T withLoan(boolean mutable, Function<LoanView, T> block) {
         Objects.requireNonNull(block, "state loan callback");
         Object segment = requireActorTurn();
         ActorReadWriteLoans.Ticket ticket;
         long currentGeneration;
         synchronized (lock) {
-            if (retired || reclaimed) {
+            if (fenced() || reclaimed) {
                 throw new IllegalStateException("sealed actor state retired");
             }
             currentGeneration = generation;
             // A critical block cannot queue or suspend a carrier. Multiple
             // distinct logical handlers can read, but writes are exclusive.
-            ticket = mutable ? loans.tryWrite(segment) : loans.tryRead(segment);
+            ActorReadWriteLoans open = retired ? teardownLoans : loans;
+            ticket = mutable ? open.tryWrite(segment) : open.tryRead(segment);
             if (ticket == null) {
                 throw new IllegalStateException("critical state loan unavailable");
             }
@@ -406,7 +420,7 @@ final class SealedActorStateRegion
         // STOP and zero live loans are NOT sufficient. Physical task cleanup
         // must also be complete before this storage is retired.
         if (retired && physicalTasksQuiesced && !reclaimed
-                && loans.activeCount() == 0) {
+                && activeLoanCount() == 0) {
             if (!heapFreesCells) cells.close();
             slots.clear();
             reclaimed = true;
@@ -427,6 +441,6 @@ final class SealedActorStateRegion
     }
 
     int activeLoanCount() {
-        return loans.activeCount();
+        return loans.activeCount() + teardownLoans.activeCount();
     }
 }

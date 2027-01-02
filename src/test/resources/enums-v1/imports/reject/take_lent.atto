@@ -1,0 +1,5 @@
+// expect: cannot take 'value' from a match that only reads 'p'
+import namespace lib from "../shapes/lib.atto";
+define pub class Box as pub let int n; pub constructor(int n) { self.n = n; } end
+fnc keep(mut Box b): Box { return b; }
+pub fnc main(): int { val p = lib.Poll.Ready { value: new Box(42) }; return match p over on Ready { value } -> keep(take! value).n, on Pending -> 0 end; }

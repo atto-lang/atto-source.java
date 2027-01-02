@@ -1,0 +1,5 @@
+// exit: 42
+import namespace lib from "../shapes/lib.atto";
+define pub class Box as pub let int n; pub constructor(int n) { self.n = n; } end
+fnc keep(mut Box b): Box { return b; }
+pub fnc main(): int { val b = new Box(42); val p = lib.Poll.Ready { value: take! b }; return match take! p over on Ready { value } -> keep(take! value).n, on Pending -> 0 end; }

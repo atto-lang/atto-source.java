@@ -1,0 +1,4 @@
+// expect: enum 'Hidden' in '../shapes/lib.atto' is private
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+fnc f(base.Hidden<int> h): int { return 1; } pub fnc main(): int { return 0; }

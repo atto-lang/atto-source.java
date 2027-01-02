@@ -57,7 +57,10 @@ for klass in ImplicitSelfMethodCallTest ImportsQualifiedCallTest; do
   skipped="$(printf '%s\n' "$header" | sed -n 's/.* skipped="\([0-9][0-9]*\)".*/\1/p')"
   [[ "$tests" =~ ^[0-9]+$ && "$failures" == 0 && "$errors" == 0 && "$skipped" == 0 ]] \
     || die "incomplete or failing Surefire data for $klass"
-  expected=18
+  case "$klass" in
+    ImplicitSelfMethodCallTest) expected=18;;
+    ImportsQualifiedCallTest) expected=19;;
+  esac
   [[ "$tests" == "$expected" ]] || die "wrong test count for $klass"
   [[ "$(grep -c '<testcase ' "$report")" == "$expected" ]] || die "missing cases for $klass"
   (( total += tests ))
@@ -103,8 +106,8 @@ case "${CLASS_QUALIFIER_PROFILE:-jvm}" in
   *) die "unsupported CLASS_QUALIFIER_PROFILE, expected jvm, aot or hybrid" ;;
 esac
 
-# The count is pinned to the currently committed 18 + 18 regression tests.
+# The count is pinned to the currently committed 18 + 19 regression tests.
 # Any new head that adds/removes cases must independently update this gate.
-[[ "$total" -eq 36 ]] || die "regression count mismatch: expected 36, got $total"
+[[ "$total" -eq 37 ]] || die "regression count mismatch: expected 37, got $total"
 printf 'CLASS_QUALIFIER_PROOF=PASS SOURCE_COMMIT=%s EXACT_SOURCE_TREE=%s TESTS=%s\n' \
   "$EXPECTED_SOURCE_COMMIT" "$actual_tree" "$total"

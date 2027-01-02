@@ -123,16 +123,21 @@ final class QualifiedEnumCopyFieldGuestTest {
                 "on M.Run { id } -> id; on M.Run { name } -> 1; on M.Stop -> 0;")));
     }
 
-    @Test void borrowedOrMoveOnlyFieldsStayDenied() {
-        assertThrows(IllegalArgumentException.class, () -> check("""
+    @Test void anOwningFieldIsReadButNotTaken() {
+        String take = """
                 define enum B { Run { data: Bytes }, Stop }
+                fnc keep(rebind Bytes data): Bytes { return data; }
                 fnc value(B msg): int {
                     return match msg over
-                        on B.Run { data } -> 1;
+                        on B.Run { data } -> %s;
                         on B.Stop -> 0;
                     end
                 }
-                """));
+                """;
+        check(take.formatted("1"));
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> check(take.formatted("keep(take! data).size()")));
+        assertTrue(refused.getMessage().contains("match take!"), refused.getMessage());
     }
 
     @Test void armBindingCannotEscapeItsScope() {

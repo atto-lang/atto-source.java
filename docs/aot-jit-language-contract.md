@@ -250,7 +250,7 @@ A first-class method value is also supported:
 
 ```ores
 val Fnc<int> callback = box.pick;
-doWork(self.pick);
+do_work(self.pick);
 ```
 
 It is a small **bound method value**, conceptually a fat pointer containing
@@ -272,7 +272,7 @@ callback type supplies a unique arity, that arity selects the same slot as a
 direct call:
 
 ```ores
-fnc doWork(Fnc<int> callback): int {
+fnc do_work(Fnc<int> callback): int {
   return callback();
 }
 
@@ -281,7 +281,7 @@ define class Box as
   pub pick(int value): int { return value; }
 
   pub run(): int {
-    return doWork(self.pick); // selects instance$pick$arity0
+    return do_work(self.pick); // selects instance$pick$arity0
   }
 end
 ```
