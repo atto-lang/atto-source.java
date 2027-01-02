@@ -230,7 +230,7 @@ public final class ActorProtocolSourceCfgV1 {
                     emit(new ActorProtocolAffineCfgV1.Take(owner(from), into));
                 } else if (binding.initializer() instanceof Ast.CallExpr call
                         && call.callee() instanceof Ast.MemberExpr member
-                        && member.member().equals("request")
+                        && member.member().equals("send")
                         && member.receiver() instanceof Ast.NameExpr origin
                         && call.arguments().size() == 1 && !call.typeArgumentsPresent()) {
                     if (binding.declaredType() == null
@@ -239,10 +239,10 @@ public final class ActorProtocolSourceCfgV1 {
                             || binding.declaredType().arguments().getFirst().inferArguments()
                             || !binding.declaredType().arguments().getFirst().arguments().isEmpty())
                         throw error("E_PROTOCOL_SOURCE_TYPE",
-                                "request needs an exact non-generic nominal lease reply type");
+                                "send needs an exact non-generic nominal lease reply type");
                     String message = messages.get(name(call.arguments().getFirst()));
                     if (message == null)
-                        throw error("E_PROTOCOL_SOURCE_TYPE", "request payload must be a typed argument");
+                        throw error("E_PROTOCOL_SOURCE_TYPE", "send payload must be a typed argument");
                     var nominal = declarations.messages().get(message);
                     if (nominal == null)
                         throw error("E_PROTOCOL_UNVERIFIED_MESSAGE", message);

@@ -37,12 +37,14 @@ final class CheckedMetadataTransferInvariantTest {
         Ast.CheckedOptionDepth.record(source, 3);
         Ast.CheckedClassView.record(source, "Parent");
         Ast.CheckedStructuralFieldDomain.record(source, List.of("x", "y"));
+        Ast.CheckedActorRequest.record(source);
 
         Ast.copyCheckedMetadata(source, target);
 
         assertEquals(3, Ast.CheckedOptionDepth.require(target));
         assertEquals("Parent", Ast.CheckedClassView.lookup(target));
         assertEquals(Set.of("x", "y"), Ast.CheckedStructuralFieldDomain.lookup(target));
+        assertEquals(true, Ast.CheckedActorRequest.contains(target));
     }
 
     @Test
@@ -55,6 +57,7 @@ final class CheckedMetadataTransferInvariantTest {
         assertThrows(IllegalStateException.class, () -> Ast.CheckedOptionDepth.require(target));
         assertNull(Ast.CheckedClassView.lookup(target));
         assertNull(Ast.CheckedStructuralFieldDomain.lookup(target));
+        assertEquals(false, Ast.CheckedActorRequest.contains(target));
     }
 
     @Test

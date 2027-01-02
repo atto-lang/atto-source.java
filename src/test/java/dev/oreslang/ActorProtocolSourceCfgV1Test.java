@@ -57,7 +57,7 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void realNominalRequestAstConsumesHandleIntoCancelledLease() {
         var p = analyze("""
                 define fnc cancel_request(ProtocolHandle<Connection> handle, Connect msg): void {
-                  const UnaryLease<Ack> lease = handle.request(msg);
+                  const UnaryLease<Ack> lease = handle.send(msg);
                   lease.cancel();
                   return;
                 }
@@ -78,7 +78,7 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void realAstCannotReturnWithLiveUnsettledLease() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg): void {
-                  const UnaryLease<Ack> lease = handle.request(msg);
+                  const UnaryLease<Ack> lease = handle.send(msg);
                   return;
                 }
                 ""","invalid","E_PROTOCOL_LEASE_ESCAPE");
@@ -87,7 +87,7 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void realAstRejectsUnaryStreamKindSwap() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg): void {
-                  const StreamLease<Ack> lease = handle.request(msg);
+                  const StreamLease<Ack> lease = handle.send(msg);
                   lease.cancel();
                   return;
                 }
@@ -97,7 +97,7 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void nestedGenericLeaseReplyCannotImpersonateNominalAck() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg): void {
-                  const UnaryLease<Ack<int>> lease = handle.request(msg);
+                  const UnaryLease<Ack<int>> lease = handle.send(msg);
                   lease.cancel();
                   return;
                 }
@@ -129,7 +129,7 @@ final class ActorProtocolSourceCfgV1Test {
     @Test void sourceAwaitIsExplicitlyUnsupportedUntilCompleteOutcomeEdges() {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg): void {
-                  const UnaryLease<Ack> lease = handle.request(msg);
+                  const UnaryLease<Ack> lease = handle.send(msg);
                   await lease;
                   return;
                 }
@@ -183,10 +183,10 @@ final class ActorProtocolSourceCfgV1Test {
         var result = analyze("""
                 define fnc safe_branch(ProtocolHandle<Connection> handle, Connect msg, bool flag): void {
                   if flag; then
-                    const UnaryLease<Ack> first = handle.request(msg);
+                    const UnaryLease<Ack> first = handle.send(msg);
                     first.cancel();
                   else
-                    const UnaryLease<Ack> second = handle.request(msg);
+                    const UnaryLease<Ack> second = handle.send(msg);
                     second.cancel();
                   fi
                   return;
@@ -199,10 +199,10 @@ final class ActorProtocolSourceCfgV1Test {
         denied("""
                 define fnc invalid(ProtocolHandle<Connection> handle, Connect msg, bool flag): void {
                   if flag; then
-                    const UnaryLease<Ack> first = handle.request(msg);
+                    const UnaryLease<Ack> first = handle.send(msg);
                     first.cancel();
                   else
-                    const UnaryLease<Ack> second = handle.request(msg);
+                    const UnaryLease<Ack> second = handle.send(msg);
                   fi
                   return;
                 }

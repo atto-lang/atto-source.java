@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * An actor may wait before it answers a request. The programs are the same as on the other
  * compilers, with these differences on Java: an answer cannot be given inside {@code handle_state},
- * whose body takes only operations on scalars; an isolated actor cannot be asked; and
+ * whose body takes only operations on scalars; an isolated actor cannot answer; and
  * {@code on_start} takes no arguments, so they go to {@code init}.
  */
 @Timeout(120)
@@ -32,7 +32,7 @@ final class WaitingRequestsTest {
 
     @TestFactory
     Stream<DynamicTest> refused() throws Exception {
-        return tests("reject", 6, program -> {
+        return tests("reject", 8, program -> {
             String expected = said(Files.readAllLines(program), "// expect: ").findFirst().orElseThrow();
             var err = new ByteArrayOutputStream();
             Exception refused = assertThrows(Exception.class, () -> run(program, new ByteArrayOutputStream(), err));

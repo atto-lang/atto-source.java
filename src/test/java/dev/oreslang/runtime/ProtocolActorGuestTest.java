@@ -122,8 +122,8 @@ final class ProtocolActorGuestTest {
 
     private static final String PUSH_AND_SHUT = """
                   val closed = await spawn Door();
-                  val (force, open) = (await closed.call(new Push(42)))?;
-                  val (_, gone) = (await open.call(new Shut(0)))?;
+                  val (force, open) = (await closed.send(new Push(42)))?;
+                  val (_, gone) = (await open.send(new Shut(0)))?;
                   gone.complete_protocol();
                   return Ok(force);
             """;
@@ -168,14 +168,14 @@ final class ProtocolActorGuestTest {
                   val helper = new Helper(2);
                   val closed = await spawn Door();
                   val open = (await helper.push(take! closed))?;
-                  val (force, next) = (await open.call(new Push(2)))?;
+                  val (force, next) = (await open.send(new Push(2)))?;
                   helper.leave(take! next);
                   return Ok(force);
                 """, OPENING, MESSAGES, DOOR, """
                 define class Helper as
                   pub val int factor;
                   pub susp push(rebind ProtocolHandle<Door, Opening, Closed> door): Result<ProtocolHandle<Door, Opening, Open>, RequestError> {
-                    val (force, open) = (await door.call(new Push(20 * self.factor)))?;
+                    val (force, open) = (await door.send(new Push(20 * self.factor)))?;
                     return Ok(take! open);
                   }
                   pub leave(rebind ProtocolHandle<Door, Opening, Open> door): void { door.abort_protocol(); return; }
@@ -187,9 +187,9 @@ final class ProtocolActorGuestTest {
     void aStepKeepsItsActorWhenTheLocalGetsAnotherHandle() throws Exception {
         assertEquals(List.of("1", "10"), run(door("""
                   let door = await spawn Door();
-                  val first = door.call(new Push(1));
+                  val first = door.send(new Push(1));
                   set door <- await spawn Door();
-                  val second = door.call(new Push(10));
+                  val second = door.send(new Push(10));
                   val (small, one) = (await first).unwrap();
                   one.abort_protocol();
                   val (large, two) = (await second).unwrap();
@@ -198,6 +198,13 @@ final class ProtocolActorGuestTest {
                   stdio.println(large);
                   return Ok(42);
                 """, OPENING, MESSAGES, DOOR)).output());
+    }
+
+    @Test
+    void aHandleHasOnlySend() throws Exception {
+        for (String other : List.of("call", "request", "ask"))
+            assertRefused("E_PROTOCOL_HANDLE: a protocol handle has send(message), complete_protocol() and abort_protocol()",
+                    door(PUSH_AND_SHUT.replaceFirst("send", other), OPENING, MESSAGES, DOOR));
     }
 
     @Test

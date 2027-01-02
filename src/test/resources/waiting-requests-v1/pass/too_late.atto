@@ -12,13 +12,13 @@ define actor Slow receives Add sends int as
 end
 pub susp fnc main(): int {
   val slow = await spawn Slow();
-  val late = await slow.ask(new Add(1), timeout_ms = 20);
+  val late = await slow.send(new Add(1), timeout_ms = 20);
   stdio.println(late.is_err() ? "too late" : "in time");
-  val two = await slow.ask(new Add(2), timeout_ms = 20000);
+  val two = await slow.send(new Add(2), timeout_ms = 20000);
   stdio.println(to_string(two.unwrap()));
   stop! slow;
   await slow.get_done();
-  val ended = await slow.request(new Add(3));
+  val ended = await slow.send(new Add(3));
   stdio.println(ended.is_err() ? "ended" : "answered");
   return 42;
 }

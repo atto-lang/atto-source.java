@@ -81,7 +81,7 @@ final class QuestionMarkAfterAwaitGuestTest {
                   }
                 end
                 susp fnc ask(ActorRef<Counter> counter): Result<int, RequestError> {
-                  val sum = (await counter.request(new Add(40)))?;
+                  val sum = (await counter.send(new Add(40)))?;
                   return Ok(sum);
                 }
                 pub susp fnc main(): int {

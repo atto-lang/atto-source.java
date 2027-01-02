@@ -43,7 +43,7 @@ final class ProtocolSessions {
         WRAPPED,
         /** A call of a suspending function that takes or gives a handle, until it is awaited. */
         CALL,
-        /** {@code handle.call(message)}, until it is awaited. */
+        /** {@code handle.send(message)}, until it is awaited. */
         STEP,
         /** The {@code Result} of a step. */
         ANSWERED,
@@ -298,7 +298,7 @@ final class ProtocolSessions {
         String name = "$step_" + from.actor + "_" + step.message();
         steps.put(name, """
                 susp fnc step(ActorRef<%s> target, rebind %s message): Result<%s, RequestError> {
-                  val got = await target.request(take! message);
+                  val got = await target.send(take! message);
                   if got.is_err() do stop! target; fi
                   return take! got;
                 }
@@ -693,7 +693,7 @@ final class ProtocolSessions {
         if (pair.kind != Kind.PAIR) stays(pair);
         List<Ast.DestructureBinding> names = parts.bindings();
         if (names.size() != 2 || names.stream().anyMatch(Ast.DestructureBinding::rest))
-            throw error("REPLY_REQUIRED", "a step gives two values, as in `val (answer, next) = (await handle.call(message))?;`");
+            throw error("REPLY_REQUIRED", "a step gives two values, as in `val (answer, next) = (await handle.send(message))?;`");
         Ast.DestructureBinding answer = names.get(0), next = names.get(1);
         if (next.name() == null || next.name().equals("_"))
             throw error("TERMINAL_INCOMPLETE", "a conversation must be completed or aborted, and the next handle has no name");
@@ -1130,10 +1130,10 @@ final class ProtocolSessions {
         }
         if (held.kind != Kind.HANDLE)
             throw new IllegalArgumentException(held.missing() + "; write `(take! " + binding.name + ")." + member + "()` to take it");
-        if (!member.equals("call"))
-            throw error("HANDLE", "a protocol handle only has call, complete_protocol and abort_protocol, each as a statement or a step");
+        if (!member.equals("send"))
+            throw error("HANDLE", "a protocol handle has send(message), complete_protocol() and abort_protocol()");
         State state = held.state;
-        if (call.arguments().size() != 1) throw error("HANDLE", "call takes one message");
+        if (call.arguments().size() != 1) throw error("HANDLE", "send takes one message");
         Ast.Expr message = call.arguments().getFirst();
         List<ActorProtocolTypestateV1.Transition> possible = state.protocol.transitions().stream()
                 .filter(step -> step.from().equals(state.name)).toList();

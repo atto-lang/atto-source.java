@@ -36,8 +36,8 @@ final class SourceTypedActorRequestGuestTest {
             end
             pub susp fnc main() -> int {
               val reader = await spawn Reader();
-              val first_pending = reader.request(new Ping(42));
-              val second_pending = reader.request(new Probe(true));
+              val first_pending = reader.send(new Ping(42));
+              val second_pending = reader.send(new Probe(true));
               val second = await second_pending;
               val first = await first_pending;
               reader.stop();
@@ -73,7 +73,7 @@ final class SourceTypedActorRequestGuestTest {
     void failedTurnDiscardsAlreadyStagedReply() throws Exception {
         String source = SOURCE.replace("mail.respond_with(request.n).unwrap();",
                         "mail.respond_with(request.n).unwrap(); throw! new Error(\"fail after staging\");")
-                .replace("val second_pending = reader.request(new Probe(true));", "")
+                .replace("val second_pending = reader.send(new Probe(true));", "")
                 .replace("val second = await second_pending;", "")
                 .replace("reader.stop();", "").replace("await reader.get_done();", "")
                 .replace("if !second.unwrap() do return 1; fi", "if first.is_err() do return 42; fi")
@@ -83,8 +83,8 @@ final class SourceTypedActorRequestGuestTest {
 
     @Test @Timeout(15)
     void stoppedTargetSettlesSendError() throws Exception {
-        String source = SOURCE.replace("val first_pending = reader.request(new Ping(42));",
-                        "reader.stop(); await reader.get_done(); val first_pending = reader.request(new Ping(42));")
+        String source = SOURCE.replace("val first_pending = reader.send(new Ping(42));",
+                        "reader.stop(); await reader.get_done(); val first_pending = reader.send(new Ping(42));")
                 .replace("reader.stop();\n              await reader.get_done();", "")
                 .replace("if !second.unwrap() do return 1; fi", "if !second.is_err() do return 1; fi")
                 .replace("return first.unwrap();", "if !first.is_err() do return 2; fi return 42;");
@@ -96,12 +96,97 @@ final class SourceTypedActorRequestGuestTest {
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "val escaped = take! request; mail.respond_with(escaped.n).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(true).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(request.n).unwrap(); mail.respond_with(42).unwrap();"),
-                SOURCE.replace("reader.request(new Ping(42))", "reader.request(42)"),
-                SOURCE.replace("reader.request(new Ping(42))", "reader.send_async(new Ping(42))"),
+                SOURCE.replace("reader.send(new Ping(42))", "reader.send(42)"),
+                SOURCE.replace("reader.send(new Ping(42))", "reader.send_async(new Ping(42))"),
                 SOURCE.replace("pub val int n;", "pub let int n;")
         }) {
             assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(invalid), Map.of()), invalid);
         }
+    }
+
+    /** Mail goes to an actor with {@code send} only, whether or not it has an answer. */
+    @Test void onlySendReachesAnActor() throws Exception {
+        String only = "E_TYPE: actors have no request or ask; write await actor.send(message)";
+        assertRefused(only, SOURCE.replace("reader.send(new Ping(42))", "reader.request(new Ping(42))"));
+        assertRefused(only, SOURCE.replace("reader.send(new Ping(42))", "reader.ask(new Ping(42), timeout_ms = 5000)"));
+        assertRefused(only, plain("sink.request(1);"));
+        assertRefused(only, plain("sink.ask(1, timeout_ms = 5);"));
+        assertRefused(only, plain("val later = sink.request;"));
+        assertRefused("write await actor.send(message)", SOURCE.replace("reader.send(new Ping(42))", "reader.try_send(new Ping(42))"));
+        assertRefused("the answer of an actor must be awaited",
+                SOURCE.replace("val first_pending = reader.send(new Ping(42));", "reader.send(new Ping(42)); val first_pending = reader.send(new Ping(42));"));
+        assertRefused("and timeout_ms = n if it has an answer", SOURCE.replace("reader.send(new Ping(42))", "reader.send(new Ping(42), 5000)"));
+        assertRefused("timeout_ms", SOURCE.replace("reader.send(new Ping(42))", "reader.send(new Ping(42), timeout_ms = true)"));
+        assertRefused("a message without an answer takes no timeout_ms", plain("sink.send(1, timeout_ms = 5);"));
+        assertEquals(42, run(plain("sink.send(1);")));
+        assertEquals(42, run(SOURCE.replace("reader.send(new Ping(42))", "reader.send(new Ping(42), timeout_ms = 5000)")));
+    }
+
+    /** The names are only taken away from actors. */
+    @Test void otherObjectsKeepTheirRequestAskAndSend() throws Exception {
+        assertEquals(42, run("""
+                define class Ping implements UnaryRequest<int> as pub val int n; end
+                define class Desk as
+                  pub request(int n): int { return n; }
+                  pub ask(int n): int { return n + 1; }
+                  pub send(rebind Ping ping): int { return ping.n; }
+                end
+                pub fnc main(): int {
+                  val desk = new Desk();
+                  return desk.request(1) + desk.ask(2) + desk.send(new Ping(38));
+                }
+                """));
+    }
+
+    /** The type of the message decides, also for an actor of another file. */
+    @Test @Timeout(20) void anImportedActorAnswersASend() throws Exception {
+        Files.writeString(temporary.resolve("echo.atto"), """
+                define pub class Add implements UnaryRequest<int> as pub val int n; end
+                define pub serial actor Echo receives Add sends int as
+                  receive(ActorMail<Add> mail): void { mail.respond_with(mail.value.n + 1).unwrap(); }
+                end
+                """);
+        assertEquals(42, run("""
+                import class Add from "./echo.atto";
+                import actor Echo from "./echo.atto";
+                pub susp fnc main(): int {
+                  val echo = await spawn Echo();
+                  val first = await echo.send(new Add(1));
+                  val pending = echo.send(new Add(first.unwrap() + 38), timeout_ms = 5000);
+                  val got = await pending;
+                  stop! echo;
+                  await echo.get_done();
+                  return got.unwrap() + 1;
+                }
+                """));
+    }
+
+    /** A send without an answer needs no function that suspends, and the other kind does. */
+    @Test @Timeout(20) void aPlainSendWorksInAnOrdinaryFunction() throws Exception {
+        String tell = "fnc tell(ActorRef<Sink> sink): int { sink.send(1); return 1; }\n";
+        assertEquals(42, run(tell + plain("if tell(sink) neq 1 do return 1; fi")));
+        assertRefused("requires a suspending source function",
+                SOURCE + "fnc tell(ActorRef<Reader> reader): int { val lost = reader.send(new Ping(1)); return 1; }\n");
+    }
+
+    private static String plain(String statement) {
+        return """
+                define serial actor Sink receives int as
+                  receive(ActorMail<int> mail): void { return; }
+                end
+                pub susp fnc main(): int {
+                  val sink = await spawn Sink();
+                  %s
+                  stop! sink;
+                  await sink.get_done();
+                  return 42;
+                }
+                """.formatted(statement);
+    }
+
+    private void assertRefused(String why, String source) {
+        var refused = assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(source), Map.of()), source);
+        assertTrue(refused.getMessage().contains(why), refused::getMessage);
     }
 
     /** One request type, so the reply type is known without a match on the mail. */
@@ -121,10 +206,10 @@ final class SourceTypedActorRequestGuestTest {
                 end
                 pub susp fnc main(): int {
                   val halves = await spawn Halves();
-                  val a = (await halves.request(new Number(5))).unwrap();
-                  val b = (await halves.request(new Number(2))).unwrap();
-                  val c = (await halves.request(new Number(15))).unwrap();
-                  val d = (await halves.request(new Number(11))).unwrap();
+                  val a = (await halves.send(new Number(5))).unwrap();
+                  val b = (await halves.send(new Number(2))).unwrap();
+                  val c = (await halves.send(new Number(15))).unwrap();
+                  val d = (await halves.send(new Number(11))).unwrap();
                   if a.r * 1000 + b.r * 100 + c.r * 10 + d.r neq %d do return 1; fi
                   return 42;
                 }
@@ -228,8 +313,8 @@ final class SourceTypedActorRequestGuestTest {
               val reader = await spawn Reader();
               val ids = new Array<int>();
               ids.add(3);
-              val first_pending = reader.request(new Query(take! ids));
-              val second = await reader.request(new Probe(true));
+              val first_pending = reader.send(new Query(take! ids));
+              val second = await reader.send(new Probe(true));
               val first = await first_pending;
               reader.stop();
               await reader.get_done();
@@ -284,7 +369,7 @@ final class SourceTypedActorRequestGuestTest {
     @Test void pendingReplyCannotBeAliasedOrAwaitedTwice() throws Exception {
         Files.writeString(temporary.resolve("data.atto"), DATA);
         for (String code : new String[]{
-                GRAPH.replace("val second = await reader.request", "val alias = first_pending; val second = await reader.request"),
+                GRAPH.replace("val second = await reader.send", "val alias = first_pending; val second = await reader.send"),
                 GRAPH.replace("val first = await first_pending;", "val first = await first_pending; val duplicate = await first_pending;"),
                 GRAPH.replace("val response = data.rows(request.ids.get(0));", "val stolen = take! request.ids; val response = data.rows(stolen.get(0));")
         }) assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(code), Map.of()), code);

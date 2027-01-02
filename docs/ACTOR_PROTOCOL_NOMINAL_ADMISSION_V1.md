@@ -189,7 +189,7 @@ not admitted until package-aware nominal linkage supplies verified identity.
 The first source subset maps:
 
 - `const ProtocolHandle<P> dst = take! src` → affine `Take`
-- `const UnaryLease<R>/StreamLease<T> lease = owner.request(message)` →
+- `const UnaryLease<R>/StreamLease<T> lease = owner.send(message)` →
   `Begin`, with `message` an explicitly typed parameter and its mode
   checked from real nominal class/interface inheritance
 - `lease.cancel()` → `CancelLease`

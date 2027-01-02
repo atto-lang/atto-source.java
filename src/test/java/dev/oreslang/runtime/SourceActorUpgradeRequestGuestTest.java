@@ -99,7 +99,7 @@ final class SourceActorUpgradeRequestGuestTest {
             else Thread.sleep(150); // it waits for longer
         }
 
-        /** What a caller compiled with this version sends for {@code desk.request(new Ping(n))}. */
+        /** What a caller compiled with this version sends for {@code desk.send(new Ping(n))}. */
         OresFuture<ActorRuntime.SourceRequestOutcome> ping(int version, long n) { return ask(version, "Ping", n); }
 
         OresFuture<ActorRuntime.SourceRequestOutcome> ask(int version, String request, Object field) {

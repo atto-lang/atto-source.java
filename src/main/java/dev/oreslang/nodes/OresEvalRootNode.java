@@ -624,6 +624,8 @@ public final class OresEvalRootNode extends RootNode {
                 new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.concurrent.ConcurrentHashMap<NodeId, Boolean> expressionSuspensionCache =
                 new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.util.concurrent.ConcurrentHashMap<NodeId, Boolean> sourceRequestCache =
+                new java.util.concurrent.ConcurrentHashMap<>();
         private final java.util.concurrent.ConcurrentHashMap<NodeId, Boolean> callableSuspensionCache =
                 new java.util.concurrent.ConcurrentHashMap<>();
         private final Map<String, String> unqualifiedFunctionOwners = new HashMap<>();
@@ -2444,6 +2446,10 @@ public final class OresEvalRootNode extends RootNode {
          * again in its own domain. Any other message is returned as it is.
          */
         private Object packMail(Object message) {
+            // Only a checked send can take an answer, so any other one must not drop it.
+            if (message instanceof OresObject request && request.klass.interfaces().stream().anyMatch(each ->
+                    each.name().equals("UnaryRequest") && request.owner.findInterface("UnaryRequest") == null))
+                throw new IllegalStateException("E_TYPED_REQUEST: a message with an answer requires a checked await actor.send(message)");
             return mustPack(message, 0) ? packMailPart(message, new IdentityHashMap<>(), 0) : message;
         }
 
@@ -5773,7 +5779,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (linePlanConstructor(call)) return true;
                 // Flow request is immediate but must execute in the owning
                 // source frame for its exclusive subscription authority.
-                if (dev.oreslang.ast.ActorRequest.is(call)) return true;
+                if (call.callee() instanceof Ast.MemberExpr flow && flow.member().equals("request")) return true;
                 for (Ast.Expr argument : call.arguments()) {
                     if (expressionContainsPotentialSuspension(argument, seen)) return true;
                 }
@@ -10259,9 +10265,16 @@ public final class OresEvalRootNode extends RootNode {
                     && member.receiver() instanceof Ast.NameExpr root && root.name().equals("SelectPlan");
         }
 
-        private static boolean sourceRequestCall(Ast.CallExpr call) {
-            return dev.oreslang.ast.ActorRequest.is(call)
-                    && ((Ast.MemberExpr) call.callee()).receiver() instanceof Ast.NameExpr;
+        /** Cached: a send whose message has an answer, as the type checker proved. */
+        private boolean sourceRequestCall(Ast.CallExpr call) {
+            if (!(call.callee() instanceof Ast.MemberExpr member) || !member.member().equals("send")
+                    || !(member.receiver() instanceof Ast.NameExpr)) return false;
+            NodeId key = new NodeId(call);
+            Boolean cached = sourceRequestCache.get(key);
+            if (cached != null) return cached;
+            boolean request = dev.oreslang.ast.ActorRequest.is(call);
+            sourceRequestCache.put(key, request);
+            return request;
         }
 
         /** A source future result belongs to the creating source task. Only its
@@ -10404,7 +10417,7 @@ public final class OresEvalRootNode extends RootNode {
                         OresFuture<?> pending;
                         try {
                             if (args.size() != asked.size())
-                                throw new IllegalArgumentException("ActorRef.request expects its one message");
+                                throw new IllegalArgumentException("ActorRef.send expects its one message");
                             if (!(args.getFirst() instanceof OresObject request))
                                 throw new IllegalArgumentException("E_TYPED_REQUEST: owned nominal request required");
                             pending = new PendingSourceRequest(owner, env, ref, request,
@@ -17556,7 +17569,6 @@ public final class OresEvalRootNode extends RootNode {
                         return context.actors().ownCurrentActorFuture(
                                 typedRef.sendAsync(packMail(args.getFirst())));
                     };
-                    case "request", "ask" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
                         context.actors().gracefulStop(actorRef); // the same as stop! actor

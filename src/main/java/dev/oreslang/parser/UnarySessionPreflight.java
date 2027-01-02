@@ -113,7 +113,7 @@ final class UnarySessionPreflight {
                 continue;
             }
             String owner = name();
-            need(DOT); word("call"); need(LPAREN);
+            need(DOT); word("send"); need(LPAREN);
             String message = name();
             need(LPAREN, RPAREN, RPAREN, SEMICOLON);
             var state = live.remove(owner);

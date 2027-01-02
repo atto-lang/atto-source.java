@@ -8664,34 +8664,39 @@ public final class TypeChecker {
                     }
                     conditionalCalls.effect(call, "an actor operation");
                     return switch (member.member()) {
-                        case "request", "ask" -> {
-                            Ast.Expr limit = dev.oreslang.ast.ActorRequest.timeout(call);
-                            if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr)
-                                    || call.arguments().size() != (limit == null ? 1 : 2))
-                                throw new IllegalArgumentException("E_TYPED_REQUEST: " + member.member()
-                                        + " requires a suspending source function, named ActorRef and one owned message");
-                            if (limit != null) {
-                                bindNamedArguments(List.of("message", "timeout_ms"), call.arguments(), env);
-                                requireAssignable(typeOf(limit, env, generics, self), Primitive.INT, "timeout_ms");
-                            }
-                            Type message = typeOf(call.arguments().getFirst(), env, generics, self);
-                            Type response = checkedUnaryRequestActorReply(actorRef, message);
-                            yield new Named("Future", List.of(new Named("Result", List.of(response,
-                                    new Named("RequestError", List.of())))));
-                        }
+                        case "request", "ask" -> throw new IllegalArgumentException(NO_ACTOR_REQUEST);
                         case "send", "try_send", "send_async" -> {
                             if (currentActorKind == Ast.ActorKind.UNTRUSTED) {
                                 throw new IllegalArgumentException("untrusted actors cannot send actor messages through ActorRef");
                             }
-                            if (call.arguments().size() != 1) {
+                            Ast.Expr limit = dev.oreslang.ast.ActorRequest.timeout(call);
+                            if (call.arguments().size() != (limit == null ? 1 : 2)) {
                                 throw new IllegalArgumentException(
                                         "ActorRef." + member.member()
-                                                + " expects exactly one mailbox value");
+                                                + " expects exactly one mailbox value"
+                                                + (member.member().equals("send")
+                                                        ? ", and timeout_ms = n if it has an answer" : ""));
                             }
                             Type payload = typeOf(
                                     call.arguments().getFirst(), env, generics, self);
-                            if (unaryRequestReply(payload) != null)
-                                throw new IllegalArgumentException("E_TYPED_REQUEST: this actor answers every message, so use request or ask");
+                            if (unaryRequestReply(payload) != null) {
+                                if (!member.member().equals("send"))
+                                    throw new IllegalArgumentException("E_TYPED_REQUEST: this message has an answer, "
+                                            + "so write await actor.send(message)");
+                                if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr))
+                                    throw new IllegalArgumentException("E_TYPED_REQUEST: sending a message with an answer "
+                                            + "requires a suspending source function and a named ActorRef");
+                                if (limit != null) {
+                                    bindNamedArguments(List.of("message", "timeout_ms"), call.arguments(), env);
+                                    requireAssignable(typeOf(limit, env, generics, self), Primitive.INT, "timeout_ms");
+                                }
+                                Type response = checkedUnaryRequestActorReply(actorRef, payload);
+                                Ast.CheckedActorRequest.record(call);
+                                yield new Named("Future", List.of(new Named("Result", List.of(response,
+                                        new Named("RequestError", List.of())))));
+                            }
+                            if (limit != null)
+                                throw new IllegalArgumentException("E_TYPE: a message without an answer takes no timeout_ms");
                             Type expectedPayload = null;
                             // `send(Poll.Pending)`: what the actor receives says what T is.
                             if (hasUnknownEnumArgument(payload)) {
@@ -8706,6 +8711,11 @@ public final class TypeChecker {
                                     expectedPayload,
                                     "ActorRef." + member.member() + " mailbox value for actor '"
                                             + actorClass.name() + "'");
+                            // A union of requests, or a value whose type is not known here.
+                            if ((expectedPayload instanceof Union union ? union.options() : List.of(expectedPayload))
+                                    .stream().anyMatch(option -> unaryRequestReply(option) != null))
+                                throw new IllegalArgumentException("E_TYPED_REQUEST: actor '" + actorClass.name()
+                                        + "' answers every message, so send it one message of a known UnaryRequest<R> class");
                             yield switch (member.member()) {
                                 case "try_send" -> Primitive.BOOL;
                                 case "send_async" -> new Named("Future", List.of(Primitive.VOID));
@@ -9685,7 +9695,8 @@ public final class TypeChecker {
                             List.of(checkedActorOutputType(targetActor)));
                     case "id" -> new Named("ActorId", List.of());
                     case "kind" -> new Named("ActorKind", List.of());
-                    case "send", "try_send", "send_async", "request", "ask", "stop", "cancel", "kill" ->
+                    case "request", "ask" -> throw new IllegalArgumentException(NO_ACTOR_REQUEST);
+                    case "send", "try_send", "send_async", "stop", "cancel", "kill" ->
                             throw new IllegalArgumentException(
                                     "ActorRef." + member.member()
                                             + " is direct-call-only; invoke it with (...)");
@@ -13368,6 +13379,10 @@ public final class TypeChecker {
         return result;
     }
 
+    /** Mail goes to an actor in one way only, whether or not it has an answer. */
+    private static final String NO_ACTOR_REQUEST =
+            "E_TYPE: actors have no request or ask; write await actor.send(message)";
+
     private Type narrowedRequestReply;
     private String narrowedRequestMail;
     private Set<Ast.CallExpr> checkedReplySites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
@@ -14527,7 +14542,7 @@ public final class TypeChecker {
                     where + " cannot transport an actor instance by value; pass an actor capability/reference");
         }
 
-        // A request waits for its answer, so it is sent with request(...) only.
+        // A message with an answer has its own check, unaryRequestReply, and a send that gives the answer.
         if (mailedClasses != null && !klass.isAbstract() && unaryRequestReply(named) == null) {
             // A class that holds itself, as in a list, is checked once.
             if (!mailedClasses.add(named)) return;
