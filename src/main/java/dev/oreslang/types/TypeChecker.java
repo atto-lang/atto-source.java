@@ -3028,7 +3028,7 @@ public final class TypeChecker {
     private static boolean provablySendsNothing(Ast.ClassDecl klass) {
         if (!klass.parents().isEmpty()) return false;
         for (Ast.MethodDecl method : klass.methods()) {
-            String requestMail = klass.actorConcurrency().serialReceive() && method.name().equals("receive")
+            String requestMail = method.name().equals("receive")
                     && method.parameters().size() == 1 && klass.actorMessageContract().receives() != null
                     ? method.parameters().getFirst().name() : null;
             if (!sendsNothing(method.body(), requestMail)) return false;
@@ -3183,13 +3183,20 @@ public final class TypeChecker {
                 throw new IllegalArgumentException("E_ACTOR_EMITS: " + failure.getMessage(), failure);
             }
         }
+        // A receive that waits may ask others meanwhile, and its `sends` is what it answers. One
+        // that does not wait is proven to send nothing else, over all the files of the program.
+        boolean receiveWaits = klass.methods().stream().anyMatch(method ->
+                method.name().equals("receive") && (method.suspends() || method.async()));
         boolean linkedRequestActor = false;
-        if (linkedRequestEffects && !unaryHttp && protocol.receives() != null && protocol.sends() != null
-                && klass.actorKind() == Ast.ActorKind.SHARED && klass.actorConcurrency().serialReceive()) {
+        if ((linkedRequestEffects || receiveWaits) && !unaryHttp && protocol.receives() != null && protocol.sends() != null
+                && klass.actorKind() == Ast.ActorKind.SHARED) {
             Type received = resolve(protocol.receives(), Set.copyOf(klass.genericParameters()), nominalClassType(klass));
             List<Type> alternatives = received instanceof Union union ? union.options() : List.of(received);
             linkedRequestActor = alternatives.stream().allMatch(option -> unaryRequestReply(option) != null);
-            if (linkedRequestActor) requestEffectActors.add(klass);
+            if (linkedRequestActor && isDurable(klass))
+                throw new IllegalArgumentException("E_ACTOR_PERSISTENCE_MODIFIER: the durable actor '" + klass.name()
+                        + "' cannot answer requests yet");
+            if (linkedRequestActor && !receiveWaits) requestEffectActors.add(klass);
         }
         if (!unaryHttp && protocol.sends() != null && !linkedRequestActor && !provablySendsNothing(klass)) {
             // Direct calls are already checked against the receiver's
@@ -8638,10 +8645,16 @@ public final class TypeChecker {
                     }
                     conditionalCalls.effect(call, "an actor operation");
                     return switch (member.member()) {
-                        case "request" -> {
+                        case "request", "ask" -> {
+                            Ast.Expr limit = dev.oreslang.ast.ActorRequest.timeout(call);
                             if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr)
-                                    || call.arguments().size() != 1)
-                                throw new IllegalArgumentException("E_TYPED_REQUEST: request requires a suspending source function, named ActorRef and one owned message");
+                                    || call.arguments().size() != (limit == null ? 1 : 2))
+                                throw new IllegalArgumentException("E_TYPED_REQUEST: " + member.member()
+                                        + " requires a suspending source function, named ActorRef and one owned message");
+                            if (limit != null) {
+                                bindNamedArguments(List.of("message", "timeout_ms"), call.arguments(), env);
+                                requireAssignable(typeOf(limit, env, generics, self), Primitive.INT, "timeout_ms");
+                            }
                             Type message = typeOf(call.arguments().getFirst(), env, generics, self);
                             Type response = checkedUnaryRequestActorReply(actorRef, message);
                             yield new Named("Future", List.of(new Named("Result", List.of(response,
@@ -8658,6 +8671,8 @@ public final class TypeChecker {
                             }
                             Type payload = typeOf(
                                     call.arguments().getFirst(), env, generics, self);
+                            if (unaryRequestReply(payload) != null)
+                                throw new IllegalArgumentException("E_TYPED_REQUEST: this actor answers every message, so use request or ask");
                             Type expectedPayload = null;
                             // `send(Poll.Pending)`: what the actor receives says what T is.
                             if (hasUnknownEnumArgument(payload)) {
@@ -9639,7 +9654,7 @@ public final class TypeChecker {
                             List.of(checkedActorOutputType(targetActor)));
                     case "id" -> new Named("ActorId", List.of());
                     case "kind" -> new Named("ActorKind", List.of());
-                    case "send", "try_send", "send_async", "request", "stop", "cancel", "kill" ->
+                    case "send", "try_send", "send_async", "request", "ask", "stop", "cancel", "kill" ->
                             throw new IllegalArgumentException(
                                     "ActorRef." + member.member()
                                             + " is direct-call-only; invoke it with (...)");
@@ -13307,16 +13322,12 @@ public final class TypeChecker {
             if (findClass(errorType) != null || findInterface(errorType) != null || findTypeAlias(errorType) != null)
                 throw new IllegalArgumentException("E_TYPED_REQUEST: reserved runtime reply error type is shadowed");
         }
-        if (actor.actorKind() != Ast.ActorKind.SHARED || !actor.actorConcurrency().serialReceive()
+        if (actor.actorKind() != Ast.ActorKind.SHARED
                 || actor.actorConcurrency().transport() != Ast.ActorTransport.GENERIC
                 || actor.actorMessageContract().receives() == null || actor.actorMessageContract().sends() == null
                 || !actor.parents().isEmpty() || !actor.genericParameters().isEmpty()) {
-            throw new IllegalArgumentException("E_TYPED_REQUEST: requires a local trusted serial actor with explicit receives/sends");
+            throw new IllegalArgumentException("E_TYPED_REQUEST: requires a local trusted actor with explicit receives/sends");
         }
-        Ast.MethodDecl receive = actor.methods().stream().filter(m -> m.name().equals("receive")
-                && m.parameters().size() == 1).findFirst().orElseThrow();
-        if (receive.suspends() || receive.async())
-            throw new IllegalArgumentException("E_TYPED_REQUEST: suspending receive is not yet admitted by this request profile");
         Type result = unaryRequestReply(payload);
         if (result == null) throw new IllegalArgumentException("E_TYPED_REQUEST: message needs a checked UnaryRequest<R> marker");
         requireAssignable(payload, actorMailboxPayloadType(actorRef), "typed request message");
@@ -13332,46 +13343,51 @@ public final class TypeChecker {
     /** No path gets past this point. */
     private static final int NO_PATH = -1;
 
-    /** Only direct statement settlement is admitted: a reply inside a loop or callback
-     * is refused. Returns the most replies on any path that runs on after {@code body},
-     * or {@link #NO_PATH} when every path leaves the receive. {@code before} replies
-     * were staged on the way in. */
+    /** Returns the most replies on any path that runs on after {@code body}, or {@link #NO_PATH}
+     * when every path leaves the receive. {@code before} replies were staged on the way in.
+     * Two on one path are refused here. In a loop only the run can tell, and it refuses the second. */
     private int countReplyStages(List<Ast.Stmt> body, String mail, Set<Ast.CallExpr> sites, int before) {
         int count = before;
         for (Ast.Stmt statement : body) {
-            if (directReply(statement, mail) instanceof Ast.CallExpr reply) {
-                if (containsReplyStage(reply.arguments())) throw new IllegalArgumentException("E_TYPED_REQUEST: nested response stage");
-                sites.add(reply);
-                if (++count > 1) throw new IllegalArgumentException("E_TYPED_REQUEST: more than one reply on a possible receive path");
-            } else if (statement instanceof Ast.BlockStmt block) {
+            if (statement instanceof Ast.BlockStmt block && !block.localStreamTerminal()) {
                 count = countReplyStages(block.body(), mail, sites, count);
             } else if (statement instanceof Ast.IfStmt conditional) {
+                for (Ast.IfBranch arm : conditional.branches()) count = countReplies(arm.condition(), mail, sites, count);
                 int most = countReplyStages(conditional.elseBody(), mail, sites, count);
-                for (Ast.IfBranch arm : conditional.branches()) {
-                    if (containsReplyStage(arm.condition())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in condition");
+                for (Ast.IfBranch arm : conditional.branches())
                     most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
-                }
                 count = most;
             } else if (statement instanceof Ast.MatchStmt matched) {
-                if (containsReplyStage(matched.subject())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in match subject");
+                count = countReplies(matched.subject(), mail, sites, count);
                 int most = NO_PATH;
                 for (Ast.MatchArm arm : matched.arms()) {
-                    if (containsReplyStage(arm.guard())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in guard");
-                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
+                    int matching = countReplies(arm.guard(), mail, sites, count);
+                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, matching));
                 }
                 count = most;
             } else if (statement instanceof Ast.SwitchStmt switched) {
-                if (containsReplyStage(switched.subject())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in switch subject");
+                count = countReplies(switched.subject(), mail, sites, count);
                 int most = countReplyStages(switched.defaultBody(), mail, sites, count);
                 for (Ast.SwitchCase arm : switched.cases()) {
-                    if (containsReplyStage(arm.constants())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in switch case");
-                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
+                    int matching = countReplies(arm.constants(), mail, sites, count);
+                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, matching));
                 }
                 count = most;
-            } else if (containsReplyStage(statement)) {
-                throw new IllegalArgumentException("E_TYPED_REQUEST: reply must be a direct checked statement, outside loops/callbacks");
-            } else if (definitelyReturns(List.of(statement))) {
-                count = NO_PATH;
+            } else if (statement instanceof Ast.TryStmt tried) {
+                // The body may have answered before it failed.
+                int failed = count + (containsReplyStage(tried.body()) ? 1 : 0);
+                int most = Math.max(countReplyStages(tried.body(), mail, sites, count),
+                        tried.hasCatch() ? countReplyStages(tried.catchBody(), mail, sites, failed) : NO_PATH);
+                int last = countReplyStages(tried.finallyBody(), mail, sites,
+                        Math.max(most, failed + (containsReplyStage(tried.catchBody()) ? 1 : 0)));
+                count = most == NO_PATH ? NO_PATH : last;
+            } else if (statement instanceof Ast.ForStmt || statement instanceof Ast.DoWhileStmt || statement instanceof Ast.LoopStmt) {
+                // Each site is checked against what came before the loop, and not against its other rounds.
+                addReplies(statement, mail, sites, count);
+                if (definitelyReturns(List.of(statement))) count = NO_PATH;
+            } else {
+                count = countReplies(statement, mail, sites, count);
+                if (definitelyReturns(List.of(statement))) count = NO_PATH;
             }
             // What follows never runs; the reachability check reports it.
             if (count == NO_PATH) return NO_PATH;
@@ -13379,13 +13395,65 @@ public final class TypeChecker {
         return count;
     }
 
-    /** The reply in {@code mail.respond_with(value).unwrap();}, or null for any other statement. */
-    private static Ast.CallExpr directReply(Ast.Stmt statement, String mail) {
-        if (!(statement instanceof Ast.ExprStmt expression) || !(expression.expression() instanceof Ast.CallExpr call)) return null;
-        return call.arguments().isEmpty() && call.callee() instanceof Ast.MemberExpr outer && outer.member().equals("unwrap")
-                && outer.receiver() instanceof Ast.CallExpr reply && reply.callee() instanceof Ast.MemberExpr stage && stage.member().equals("respond_with")
-                && stage.receiver() instanceof Ast.NameExpr name && name.name().equals(mail)
-                && reply.arguments().size() == 1 ? reply : null;
+    private int countReplies(Object node, String mail, Set<Ast.CallExpr> sites, int before) {
+        int added = addReplies(node, mail, sites, before);
+        if (before + added > 1) throw twoReplies();
+        return before + added;
+    }
+
+    private static IllegalArgumentException twoReplies() {
+        return new IllegalArgumentException("E_TYPED_REQUEST: more than one reply on a possible receive path");
+    }
+
+    /** Finds the replies in {@code node}. None may follow one of the {@code before} replies. */
+    private int addReplies(Object node, String mail, Set<Ast.CallExpr> sites, int before) {
+        if (node == null) return 0;
+        if (node instanceof Ast.TaskExpr task) {
+            if (containsReplyStage(task)) throw new IllegalArgumentException(
+                    "E_TYPED_REQUEST: only the receive itself may answer, not a task that it starts");
+            return 0;
+        }
+        if (node instanceof Ast.RuntimeCallExpr guard && dev.oreslang.runtime.SealedScalarState.isGuard(guard.operation())) {
+            // The body of handle_state runs here and now.
+            int found = 0;
+            for (Ast.Expr argument : guard.arguments()) found += argument instanceof Ast.LambdaExpr body
+                    ? addReplies(body.blockBody() != null ? body.blockBody() : body.expressionBody(), mail, sites, before)
+                    : addReplies(argument, mail, sites, before);
+            return found;
+        }
+        if (node instanceof Ast.ConditionalExpr chosen) {
+            int found = addReplies(chosen.condition(), mail, sites, before);
+            return found + Math.max(addReplies(chosen.whenTrue(), mail, sites, before + found),
+                    addReplies(chosen.whenFalse(), mail, sites, before + found));
+        }
+        if (node instanceof Ast.MatchExpr matched) {
+            int found = addReplies(matched.subject(), mail, sites, before), most = 0;
+            for (Ast.MatchValueArm arm : matched.arms()) most = Math.max(most, addReplies(arm, mail, sites, before + found));
+            return found + most;
+        }
+        if (node instanceof Ast.LambdaExpr lambda) {
+            if (containsReplyStage(lambda)) throw new IllegalArgumentException(
+                    "E_TYPED_REQUEST: only the receive itself may answer, not a function value");
+            return 0;
+        }
+        int found = 0;
+        if (node instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("respond_with") && member.receiver() instanceof Ast.NameExpr name
+                && name.name().equals(mail)) {
+            if (before > 0) throw twoReplies();
+            sites.add(call);
+            found++;
+        }
+        if (node instanceof java.util.Collection<?> values) {
+            for (Object value : values) found += addReplies(value, mail, sites, before);
+        } else if (node instanceof java.lang.Record record) {
+            for (var component : record.getClass().getRecordComponents()) {
+                if (component.getType().isPrimitive() || component.getType().isEnum() || component.getType() == String.class) continue;
+                try { found += addReplies(component.getAccessor().invoke(record), mail, sites, before); }
+                catch (ReflectiveOperationException failure) { throw new IllegalStateException("cannot verify request stage", failure); }
+            }
+        }
+        return found;
     }
 
     private boolean containsReplyStage(Object node) {
