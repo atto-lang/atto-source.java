@@ -142,7 +142,7 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         } else {
             List<Command> commands = new ArrayList<>();
             for (int i = 0; i < actors.size(); i++) commands.add(new Command(actors.get(i), request.commands().get(i)));
-            result = EventSourcedTransactionV1.commit(journals, request.operation(), commands);
+            result = EventSourcedTransactionV1.commitInOrder(journals, request.operation(), commands);
         }
         result.whenComplete((done, error) -> onStore(request.answer(), () -> {
             for (int i = 0; i < taken.size(); i++) {

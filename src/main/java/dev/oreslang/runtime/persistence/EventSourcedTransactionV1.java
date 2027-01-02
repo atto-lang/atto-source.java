@@ -27,9 +27,8 @@ import java.util.function.Consumer;
  * </pre>
  *
  * The actors are taken one by one, in the order of their journals and streams. So two
- * transactions that want the same ones never wait for each other. A program starts all of its
- * transactions on one thread, and each of them waits for all of its actors at once. So no later
- * command overtakes it. This uses the threads of the actors and the store only.
+ * transactions that want the same ones never wait for each other. commitInOrder() waits for all
+ * actors at once instead. It uses the threads of the actors and the store only.
  */
 public final class EventSourcedTransactionV1 {
     /** One actor, and a command as for submit(). */
@@ -76,10 +75,15 @@ public final class EventSourcedTransactionV1 {
     public static CompletionStage<Result> commit(String operation, List<Command> commands) { return commit(null, operation, commands); }
 
     /**
-     * The actors can live in any of these journals, if they have no receiver for effects. Start
-     * all transactions over them on one thread.
+     * The actors can live in any of these journals, if they have no receiver for effects. No
+     * later command for one of them overtakes this transaction. Start all transactions over
+     * these actors with this, on one thread: otherwise two of them can wait for each other.
      */
-    static CompletionStage<Result> commit(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
+    static CompletionStage<Result> commitInOrder(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
+        return commit(journals, operation, commands);
+    }
+
+    private static CompletionStage<Result> commit(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
         EventSourcedTransactionV1 all = new EventSourcedTransactionV1(journals, operation, List.copyOf(commands));
         all.start();
         return all.result.minimalCompletionStage();
@@ -129,7 +133,7 @@ public final class EventSourcedTransactionV1 {
         Command mine = commands.get(i);
         boolean[] proposed = {false};
         CompletableFuture<Reply> reply = new CompletableFuture<>();
-        replies.set(i, reply); // Before it can be this command's turn.
+        replies.set(i, reply); // First: the actor and the store can be faster than this thread.
         reply.thenAccept(no -> { if (!proposed[0]) refused.accept(no); });
         mine.actor().join(operation, mine.command(), identities.get(i), inSeveral() && i != order.get(0), reply, (part, fault, mySettled) -> {
             proposed[0] = true;
@@ -146,7 +150,7 @@ public final class EventSourcedTransactionV1 {
     private void take(int at) {
         if (at == order.size()) { store(); return; }
         int i = order.get(at);
-        // Otherwise it has stopped, or too many commands wait.
+        // If it cannot take part, it has stopped, or too many commands wait.
         join(i, () -> take(at + 1), no -> release(no.status(), i, no.detail()));
     }
 

@@ -128,9 +128,18 @@ final class EventSourcedJournalV2Test {
              var found = db.createStatement().executeQuery("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name")) {
             List<Object> schema = new ArrayList<>();
             while (found.next()) schema.add(found.getString(1));
-            assertEquals(vectors.get("schema"), schema);
+            // Transactions between journals came later. They have a table and a trigger of their own.
+            List<Object> expected = new ArrayList<>((List<?>) vectors.get("schema"));
+            expected.addAll(PROMISES);
+            expected.sort(Comparator.comparing(Object::toString));
+            schema.sort(Comparator.comparing(Object::toString));
+            assertEquals(expected, schema);
         }
     }
+
+    private static final List<String> PROMISES = List.of(
+        "CREATE TABLE prepared( stream BLOB PRIMARY KEY REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, expected INTEGER NOT NULL, home BLOB NOT NULL, change BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+        "CREATE TRIGGER prepared_streams_wait BEFORE UPDATE OF head ON streams WHEN NEW.head<>OLD.head AND EXISTS(SELECT 1 FROM prepared WHERE stream=NEW.id) BEGIN SELECT RAISE(ABORT,'the stream waits for a transaction'); END");
 
     /** Writes the shared rows without the code under test. */
     private Path load(Map<String, Object> stream) throws SQLException {
