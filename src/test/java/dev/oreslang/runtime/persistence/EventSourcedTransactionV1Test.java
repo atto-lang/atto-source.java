@@ -227,6 +227,25 @@ final class EventSourcedTransactionV1Test {
         }
     }
 
+    /** As the commands of a program. The transfer waits for the first command of Ada, and the last command of Bob comes after it. */
+    @Test
+    void noLaterCommandOvertakesATransaction() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime(); var calls = new EventSourcedCallsV1(database(), List.of(bank))) {
+            List<CompletableFuture<String>> answers = new ArrayList<>();
+            List<String> expected = new ArrayList<>();
+            for (int i = 0; i < 50; i++) for (String[] each : new String[][] {
+                    {"submit", "open", "ada " + i, "1", "Ada"}, {"submit", "open", "bob " + i, "1", "Bob"}, {"submit", "first", "bob " + i, "2", "10"},
+                    {"submit", "money", "ada " + i, "2", "5"}, {"commit", "transfer", "ada " + i, "2", "10", "bob " + i, "3", "10"}, {"submit", "late", "bob " + i, "3", "10"}}) {
+                StringBuilder request = new StringBuilder(EventSourcedCallsV1.item(each[0]) + EventSourcedCallsV1.item(each[1]));
+                for (int at = 2; at < each.length; at += 3)
+                    request.append(EventSourcedCallsV1.item(String.join("", java.util.stream.Stream.of("demo.bank", "BankAccount.account", each[at], each[at + 1], each[at + 2]).map(EventSourcedCallsV1::item).toList())));
+                answers.add(calls.call(runtime, request.toString()).toCompletableFuture());
+                expected.add(each[1].equals("late") ? "7:refused0:1:018:insufficient funds" : "9:committed0:");
+            }
+            assertEquals(expected, answers.stream().map(CompletableFuture::join).toList());
+        }
+    }
+
     /** Transactions in both directions and single commands at once. With one thread, a wait for each other would show. */
     @Test
     void transactionsThatWantTheSameActorsDoNotWaitForEachOther() throws Exception {
@@ -274,9 +293,9 @@ final class EventSourcedTransactionV1Test {
                 get(ada.submit("in", publishing.commandType().value("Deposit", Map.of("amount", 100L))));
                 Result done = commit("t", count, 7L, ada, out);
                 assertEquals(List.of(Status.COMMITTED, 7L), List.of(done.status(), done.replies().get(0).state()));
-                assertEquals(List.of("t"), sent.stream().map(Effect::operation).toList());
                 assertEquals(Status.COMMITTED, commit("t", ada, out, count, 7L).status());
-                assertEquals(1, sent.size(), "a retry sends nothing");
+                // The actor replies and then sends, so only the next answer comes after that.
+                assertEquals(List.of("t"), sent.stream().map(Effect::operation).toList(), "a retry sends nothing");
                 Result no = commit("u", ada, publishing.commandType().value("Withdraw", Map.of("amount", 1000L)), count, 1L);
                 assertEquals(List.of(Status.REFUSED, 0), List.of(no.status(), no.part()));
                 assertEquals(1, sent.size(), "a refused transaction sends nothing");

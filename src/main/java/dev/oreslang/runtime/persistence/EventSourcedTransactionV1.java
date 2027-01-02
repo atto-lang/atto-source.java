@@ -10,6 +10,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * One command for each of several event-sourced actors, stored in one commit. Either all
@@ -22,8 +25,9 @@ import java.util.concurrent.CompletionStage;
  * let every actor take over its part, and reply
  * </pre>
  *
- * The actors are taken in the order of their streams. So two transactions that want the
- * same ones never wait for each other. It uses the threads of the actors and the store only.
+ * The actors are taken one by one, in the order of their streams. So two transactions that
+ * want the same ones never wait for each other. commitInOrder() waits for all actors at once
+ * instead. It uses the threads of the actors and the store only.
  */
 public final class EventSourcedTransactionV1 {
     /** One actor, and a command as for submit(). */
@@ -41,17 +45,20 @@ public final class EventSourcedTransactionV1 {
      */
     public record Result(Status status, int part, String detail, List<Reply> replies, List<Integer> refusals) {}
 
+    private final boolean inOrder;
     private final String operation;
     private final List<Command> commands;
     private final List<byte[]> identities = new ArrayList<>();
     private final List<Integer> order = new ArrayList<>();
+    /** One for each actor that was asked, otherwise null. */
     private final List<CompletableFuture<Reply>> replies = new ArrayList<>();
     private final Part[] parts;
     private final RuntimeException[] faults;
     private final List<CompletableFuture<Receipt>> settled = new ArrayList<>();
     private final CompletableFuture<Result> result = new CompletableFuture<>();
 
-    private EventSourcedTransactionV1(String operation, List<Command> commands) {
+    private EventSourcedTransactionV1(boolean inOrder, String operation, List<Command> commands) {
+        this.inOrder = inOrder;
         this.operation = operation;
         this.commands = commands;
         this.parts = new Part[commands.size()];
@@ -62,8 +69,16 @@ public final class EventSourcedTransactionV1 {
      * Retry with the same operation ID, the same actors and the same commands. The order does
      * not matter. The result can complete on an actor's turn, so dependent code must not block.
      */
-    public static CompletionStage<Result> commit(String operation, List<Command> commands) {
-        EventSourcedTransactionV1 all = new EventSourcedTransactionV1(operation, List.copyOf(commands));
+    public static CompletionStage<Result> commit(String operation, List<Command> commands) { return commit(false, operation, commands); }
+
+    /**
+     * No later command for one of the actors overtakes this transaction. Start all transactions
+     * over these actors with this, on one thread: otherwise two of them can wait for each other.
+     */
+    static CompletionStage<Result> commitInOrder(String operation, List<Command> commands) { return commit(true, operation, commands); }
+
+    private static CompletionStage<Result> commit(boolean inOrder, String operation, List<Command> commands) {
+        EventSourcedTransactionV1 all = new EventSourcedTransactionV1(inOrder, operation, List.copyOf(commands));
         all.start();
         return all.result.minimalCompletionStage();
     }
@@ -85,25 +100,46 @@ public final class EventSourcedTransactionV1 {
             settled.add(null);
         }
         order.sort((a, b) -> Arrays.compareUnsigned(commands.get(a).actor().stream(), commands.get(b).actor().stream()));
-        take(0);
+        if (inOrder) takeAll();
+        else take(0);
+    }
+
+    private void takeAll() {
+        AtomicInteger left = new AtomicInteger(order.size());
+        AtomicReference<Runnable> problem = new AtomicReference<>();
+        Runnable one = () -> {
+            if (left.decrementAndGet() > 0) return;
+            if (problem.get() == null) store();
+            else problem.get().run();
+        };
+        for (int i : order) join(i, one, no -> {
+            problem.compareAndSet(null, () -> release(no.status(), i, no.detail()));
+            one.run();
+        });
+    }
+
+    /** Calls one of them when it is this command's turn, or when the actor cannot take part. */
+    private void join(int i, Runnable taken, Consumer<Reply> refused) {
+        Command mine = commands.get(i);
+        boolean[] proposed = {false};
+        CompletableFuture<Reply> reply = new CompletableFuture<>();
+        replies.set(i, reply); // First: the actor and the store can be faster than this thread.
+        reply.thenAccept(no -> { if (!proposed[0]) refused.accept(no); });
+        mine.actor().join(operation, mine.command(), identities.get(i), reply, (part, fault, mySettled) -> {
+            proposed[0] = true;
+            parts[i] = part;
+            faults[i] = fault;
+            settled.set(i, mySettled);
+            taken.run();
+        });
     }
 
     /** Each step starts when the one before is done, so only one thread at a time is here. */
     private void take(int at) {
         if (at == order.size()) { store(); return; }
         int i = order.get(at);
-        Command mine = commands.get(i);
-        boolean[] proposed = {false};
-        CompletableFuture<Reply> reply = mine.actor().join(operation, mine.command(), identities.get(i), (part, fault, mySettled) -> {
-            proposed[0] = true;
-            parts[i] = part;
-            faults[i] = fault;
-            settled.set(i, mySettled);
-            take(at + 1);
-        }).toCompletableFuture();
-        replies.set(i, reply);
-        // It has stopped, or too many commands wait.
-        reply.thenAccept(no -> { if (!proposed[0]) release(no.status(), i, no.detail()); });
+        // If it cannot take part, it has stopped, or too many commands wait.
+        join(i, () -> take(at + 1), no -> release(no.status(), i, no.detail()));
     }
 
     private void store() {

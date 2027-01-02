@@ -209,9 +209,12 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         return enqueue(new Request(operation, command, identity, new CompletableFuture<>(), null));
     }
 
-    /** Takes part in a transaction when it is this command's turn. The identity comes from identity(). */
-    CompletionStage<Reply> join(String operation, Object command, byte[] identity, Joint joint) {
-        return enqueue(new Request(operation, command, identity, new CompletableFuture<>(), joint));
+    /**
+     * Takes part in a transaction when it is this command's turn. The identity comes from
+     * identity(). The reply comes even if the actor cannot take part.
+     */
+    void join(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply, Joint joint) {
+        enqueue(new Request(operation, command, identity, reply, joint));
     }
 
     /** A digest of the command, or an IllegalArgumentException for the caller. */
