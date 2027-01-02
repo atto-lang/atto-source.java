@@ -101,12 +101,23 @@ public final class Ast {
     public enum RestartStrategy { ONE_FOR_ONE, ONE_FOR_ALL, REST_FOR_ONE }
     public enum ChildRestart { PERMANENT, TRANSIENT, TEMPORARY }
     public enum PanicDecision { DEFAULT, STOP, ESCALATE }
-    public record SupervisedChild(String name, boolean supervisor, ChildRestart restart, List<Long> arguments) {
+    public record SupervisedChild(String name, boolean supervisor, ChildRestart restart, List<Object> arguments) {
         public SupervisedChild { arguments = List.copyOf(arguments); }
+    }
+    public record RetryPolicy(long initialMs, long maxMs, int jitterPct) {
+        public RetryPolicy {
+            if (initialMs <= 0 || initialMs > maxMs || maxMs > 86_400_000 || jitterPct < 0 || jitterPct > 100)
+                throw new IllegalArgumentException("invalid backoff bounds");
+        }
+    }
+    public record ShutdownPolicy(boolean reverse, boolean drain, long timeoutMs) {
+        public ShutdownPolicy {
+            if (timeoutMs < 1 || timeoutMs > 86_400_000) throw new IllegalArgumentException("invalid shutdown timeout");
+        }
     }
     public record SupervisorDecl(String name, RestartStrategy mode, int limit, long millis,
                                  List<SupervisedChild> children, PanicDecision failure,
-                                 PanicDecision quota) implements Decl {
+                                 PanicDecision quota, RetryPolicy backoff, ShutdownPolicy shutdown) implements Decl {
         public SupervisorDecl { children = List.copyOf(children); }
     }
 
