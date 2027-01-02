@@ -281,6 +281,7 @@ final class ActorMailboxModelPropertyTest {
         Map<Integer, Integer> lastSeq = new ConcurrentHashMap<>();
         List<String> violations = new CopyOnWriteArrayList<>();
         AtomicInteger deliveries = new AtomicInteger();
+        AtomicInteger admitted = new AtomicInteger();
         Set<Object> sentPayloads = Collections.newSetFromMap(new IdentityHashMap<>());
 
         try (ActorRuntime runtime = new ActorRuntime()) {
@@ -322,6 +323,7 @@ final class ActorMailboxModelPropertyTest {
                         sentPayloads.add(payload);
                     }
                     if (context.runtime().trySend(target, mail(sender, next[0], payload))) {
+                        admitted.incrementAndGet();
                         payload.set(2, -1); // mutate after admission
                         if (++next[0] == perSender) {
                             actorsDone.countDown();
@@ -350,8 +352,12 @@ final class ActorMailboxModelPropertyTest {
                             if ((s & 1) == 0) {
                                 target.sendAsync(message).get(30, TimeUnit.SECONDS);
                             } else {
-                                while (!target.trySend(message)) Thread.onSpinWait();
+                                while (!target.trySend(message)) {
+                                    if (Thread.interrupted()) throw new InterruptedException();
+                                    java.util.concurrent.locks.LockSupport.parkNanos(100_000L);
+                                }
                             }
+                            admitted.incrementAndGet();
                             payload.set(2, -1);
                         }
                     } catch (Throwable failure) {
@@ -361,9 +367,17 @@ final class ActorMailboxModelPropertyTest {
                 hosts.add(thread);
                 thread.start();
             }
-            for (Thread thread : hosts) thread.join(60_000);
+            // A drain snapshots accepted mail. A timed join could expire
+            // with a host still producing, leaving its last sends outside it.
+            // The enclosing JUnit timeout bounds the entire scenario.
+            try {
+                for (Thread thread : hosts) thread.join();
+            } finally {
+                for (Thread thread : hosts) if (thread.isAlive()) thread.interrupt();
+            }
             assertTrue(actorsDone.await(60, TimeUnit.SECONDS), "sender actors finished");
             assertEquals(List.of(), hostFailures);
+            assertEquals((hostSenders + actorSenders) * perSender, admitted.get(), "all producers admitted");
             target.drain().get(30, TimeUnit.SECONDS);
 
             assertEquals(List.of(), violations, "seed " + seed);
