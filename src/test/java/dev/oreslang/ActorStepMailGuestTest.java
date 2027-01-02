@@ -178,6 +178,7 @@ final class ActorStepMailGuestTest {
     }
 
     @Test void mailKeepsItsOrderOverSteps() throws Exception {
+        // Await the two actors in producer-to-consumer order before linked exit seals admission.
         check("""
                 define actor Sink as
                   state { let int next = 0; let int wrong = 0; }
@@ -188,7 +189,10 @@ final class ActorStepMailGuestTest {
                   }
                 end
                 define actor Relay as
-                  state { let ActorRef<Sink> sink = spawn Sink(); }
+                  state { let ActorRef<Sink> sink; }
+                  init(ActorRef<Sink> target): void using state.write {
+                    self.handle_state(critical-write |s| -> { s.sink = target; });
+                  }
                   susp receive(ActorMail<int> mail): void using state.read {
                     val int k = mail.value;
                     val sink = self.handle_state(critical-read |s| -> s.sink);
@@ -196,9 +200,13 @@ final class ActorStepMailGuestTest {
                   }
                 end
                 pub susp fnc main(): int {
-                  val r = spawn Relay();
+                  val sink = await spawn Sink();
+                  val r = await spawn Relay(sink);
                   for (let int i = 0; i < 1000; i++) { r.send(i); }
-                  await process.sleep_async(1500);
+                  stop! r;
+                  await r.get_done();
+                  stop! sink;
+                  await sink.get_done();
                   return 0;
                 }
                 """, 0, List.of("wrong 0"), List.of());
