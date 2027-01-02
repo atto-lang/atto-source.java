@@ -47,8 +47,8 @@ final class OreslangSyntaxMatrixTest {
         new Sample("interface/basic", "define interface Reader as fnc read() => string; end"),
         new Sample("interface/extends", "define interface Reader as fnc read()=>string; end define interface Child extends Reader as end"),
         new Sample("trait/fields", "define trait Named as id:string; fnc ping()=>void; end"),
-        new Sample("actor/shared", "shared actor Counter { let count=0; pub fnc read():int{return self.count;} }"),
-        new Sample("actor/plain", "actor Counter { let count=0; pub fnc read():int{return self.count;} }"),
+        new Sample("actor/shared", "shared actor Counter { state { let int count=0; } pub fnc read():int{return self.count;} }"),
+        new Sample("actor/plain", "actor Counter { state { let int count=0; } pub fnc read():int{return self.count;} }"),
         new Sample("actor/final-field", "actor Counter { final epoch:int=1; pub fnc read():int{return self.epoch;} }"),
         new Sample("binding/const-val-let", "fnc f():void{const n=1; val x=2; let y=3; set y <- y+n;return;}"),
         new Sample("binding/type-first", "fnc f():void{const int n=1;return;}"),
@@ -104,7 +104,7 @@ final class OreslangSyntaxMatrixTest {
         new Sample("ternary", "fnc f(bool cond):int{return cond?1:2;}"),
         new Sample("let reassignment", "fnc f():int{let n=1;set n <- n+1;return n;}"),
         new Sample("underscore destructure", "fnc f():int{[_,const v]=(1,2);return v;}"),
-        new Sample("shared actor", "define shared serial actor Counter {let balance=1; pub fnc value():int{return self.handle_state(critical-read |s| -> s.balance);}}")
+        new Sample("shared actor", "define shared serial actor Counter {state { let int balance=1; } pub fnc value():int{return self.handle_state(critical-read |s| -> s.balance);}}")
     );
     private static final List<Sample> TYPE_BAD = List.of(
         new Sample("readonly", "fnc bad():void{const T row=infer<T> struct{id:\"x\"};row.id=\"bad\";return;}"),

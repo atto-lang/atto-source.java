@@ -142,7 +142,7 @@ final class AttoMqGuardedActorAdmissionTest {
                   let int spoofed_mailbox_slot = 0;
                 end
                 """));
-        assertTrue(rejected.getMessage().contains("cannot mix ordinary actor fields"));
+        assertTrue(rejected.getMessage().contains("E_ACTOR_FIELD: actor 'GuardedPartitionOwner' has the plain field 'spoofed_mailbox_slot'"));
     }
 
     @Test

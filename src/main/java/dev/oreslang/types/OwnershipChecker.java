@@ -996,7 +996,7 @@ public final class OwnershipChecker {
             Object previousParkingCallable = currentParkingCallable;
             currentParkingCallable = method;
             try {
-                checkBlock(method.body(), scope, method.returnType());
+                checkBlock(receivedObject(klass, method, scope), scope, method.returnType());
             } finally {
                 currentInstanceMethodOwner = previousInstanceOwner;
                 currentParkingCallable = previousParkingCallable;
@@ -1004,6 +1004,39 @@ public final class OwnershipChecker {
             }
         }
     }
+
+    /**
+     * The body of {@code method}. If it is a receive whose message holds an object, or
+     * that takes its message, then the message is a local of its own in it.
+     */
+    private List<Ast.Stmt> receivedObject(Ast.ClassDecl klass, Ast.MethodDecl method, Scope scope) {
+        if (klass.actorKind() == Ast.ActorKind.NONE || method.isStatic() || !method.name().equals("receive")
+                || method.parameters().size() != 1 || klass.actorMessageContract().emits() != null) return method.body();
+        String mail = method.parameters().getFirst().name();
+        VarState envelope = scope.lookup(mail);
+        if (!isBuiltinActorEnvelopeValue(envelope) || !envelope.type.name().equals("ActorMail")) return method.body();
+        Ast.TypeRef payload = envelope.type.arguments().getFirst();
+        if (kindOfType(payload) != ValueKind.MOVE_ONLY || isRequestPayload(payload)
+                || !holdsClass(payload, 0) && !ReceivedMail.takes(method.body(), mail)) return method.body();
+        VarState owned = new VarState(payload, false, ValueKind.MOVE_ONLY, Origin.PARAM);
+        owned.readOnlyParameter = true;
+        scope.define(ReceivedMail.payloadOf(mail), owned);
+        return ReceivedMail.asLocal(method.body(), mail, (before, after) -> {
+            if (before instanceof Ast.CallExpr call && typedParkingSites != null && typedParkingSites.remove(call))
+                typedParkingSites.add((Ast.CallExpr) after);
+        });
+    }
+
+    private boolean holdsClass(Ast.TypeRef type, int depth) {
+        if (type == null || depth > 64) return false;
+        Ast.ClassDecl klass = findClass(type.name());
+        if (klass != null) return klass.actorKind() == Ast.ActorKind.NONE;
+        if (type.isClosedAggregateType())
+            return type.aggregateMembers().values().stream().anyMatch(member -> holdsClass(member, depth + 1));
+        return type.arguments().stream().anyMatch(argument -> holdsClass(argument, depth + 1));
+    }
+
+    static IllegalArgumentException unsupportedMailUse(String message) { return error(E_UNSUPPORTED, message); }
 
     /** No implicit lifetime parameters exist for class or actor storage. */
     private void rejectBorrowedFields(Ast.ClassDecl klass) {
@@ -3383,10 +3416,13 @@ public final class OwnershipChecker {
             loopScope.define(loop.bindingName(), item);
             LoopMoves moves = new LoopMoves(before);
             openLoops.push(moves);
+            LentPlace walked = walkedArray(loop, concreteIterable, elementType, scope);
+            if (walked != null) lentPlaces.add(walked);
             try {
                 checkLoopBody(loop.body(), loopScope, returnType);
             } finally {
                 openLoops.pop();
+                if (walked != null) lentPlaces.removeLast();
             }
             loopScope.close();
             rejectLoopMoves(before);
@@ -10728,8 +10764,11 @@ public final class OwnershipChecker {
                 && projectionBase(subject) instanceof Ast.NameExpr base ? scope.lookup(base.name()) : null;
     }
 
-    /** The place that an arm reads from, which nothing may replace or move until the arm ends. */
-    private record LentPlace(VarState root, String path) { }
+    /**
+     * The place that an arm reads from, which nothing may replace or move until
+     * the arm ends, or the array that a loop runs over ({@code walked} names its owner).
+     */
+    private record LentPlace(VarState root, String path, String walked) { }
     private final List<LentPlace> lentPlaces = new ArrayList<>();
     /** The fields that the guard of a taking match reads. A later arm may still need them. */
     private Set<VarState> guardedFields = Set.of();
@@ -10742,6 +10781,8 @@ public final class OwnershipChecker {
     private void requireNotLent(VarState root, String path, String action) {
         for (LentPlace lent : lentPlaces) {
             if (lent.root == root && ((lent.path + ".").startsWith(path + ".") || (path + ".").startsWith(lent.path + "."))) {
+                if (lent.walked != null) throw error(E_BORROW, "cannot " + action + " '" + lent.walked + path
+                        + "' while a loop runs over '" + lent.walked + lent.path + "'");
                 throw error(E_BORROW, "cannot " + action + " '" + root.debugName + path
                         + "' while a match reads its fields; use `match take!` to take them");
             }
@@ -10775,7 +10816,7 @@ public final class OwnershipChecker {
             field.kind = ValueKind.IMM_BORROW;
         }
         // A scalar or an ActorRef was copied out, so the arm no longer needs the value.
-        if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject)));
+        if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null));
         return reads;
     }
 
@@ -12178,6 +12219,18 @@ public final class OwnershipChecker {
         Set<VarState> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         while (current.aliasSource != null && seen.add(current)) current = current.aliasSource;
         return current;
+    }
+
+    /**
+     * The array that {@code loop} lends to its body, or null. Elements that are
+     * plain data are copied out, so a loop over them lends nothing.
+     */
+    private LentPlace walkedArray(Ast.ForOfStmt loop, Ast.TypeRef source, Ast.TypeRef element, Scope scope) {
+        if (loop.asyncIteration() || !Set.of("Array", "List").contains(source.name())
+                || kindOfType(element) == ValueKind.COPY
+                || !(projectionBase(loop.iterable()) instanceof Ast.NameExpr base)) return null;
+        VarState state = scope.lookup(base.name());
+        return state == null ? null : new LentPlace(ownershipRoot(state), placePath(loop.iterable()), base.name());
     }
 
     private void requireUsable(VarState state, String name, boolean write) {
@@ -14242,6 +14295,8 @@ public final class OwnershipChecker {
 
         private void define(String name, VarState state) {
             if (locals.putIfAbsent(name, state) != null) throw error(E_DUPLICATE, "duplicate binding '" + name + "'");
+            if (lookup(ReceivedMail.payloadOf(name)) != null)
+                throw error(E_DUPLICATE, "'" + name + "' is the name of the received message; choose another name");
             state.debugName = name;
         }
 

@@ -1,7 +1,7 @@
 // Executable Atto actor KV smoke using the currently supported actor
 // field model, with state behind handle_state. NOT WAL, disk storage or a TCP server.
 define serial actor KvShardSmoke as
-  let Map<string,int> values;
+  state { let Map<string,int> values; }
 
   on_start(): void {
     val next_values = Map.of<string,int>();

@@ -134,7 +134,7 @@ final class SelectValueFormsTest {
     void bothFormsWorkInsideAnActorTurn() throws Exception {
         assertEquals("11|22|", run("""
                 define serial actor Relay as
-                  let Channel<int> feed;
+                  state { let Channel<int> feed; }
 
                   on_start(): void {
                     val fresh = Channel.new<int>(4);

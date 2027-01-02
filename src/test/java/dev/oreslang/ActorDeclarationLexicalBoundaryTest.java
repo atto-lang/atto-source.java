@@ -578,7 +578,7 @@ final class ActorDeclarationLexicalBoundaryTest {
 
 
     @Test
-    void actorMailboxRejectsMutableClassInstancesBeforeRuntimeTransport() {
+    void anActorThatReceivesObjectTakesNoParticularClass() {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
@@ -600,7 +600,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                         }
                         """)));
         assertTrue(
-                failure.getMessage().contains("cannot transport class instance 'Payload' by value"),
+                failure.getMessage().contains("but expected Named[name=Object"),
                 failure.getMessage());
     }
 
@@ -679,10 +679,10 @@ final class ActorDeclarationLexicalBoundaryTest {
     @Test
     void actorFieldInitializersAndStaticFunctionsMayCallFunctionsOfTheFile() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                        fnc helper(): int { return 7; }
+                        fnc helper(): Array<int> { return [7]; }
 
                         define actor Worker as
-                          let int value = helper();
+                          state { let Array<int> value = helper(); }
 
                           receive(ActorMail<String> mail): void {
                             self.end();

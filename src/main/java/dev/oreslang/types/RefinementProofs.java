@@ -32,6 +32,18 @@ public final class RefinementProofs {
             return new Interval(Math.min(minimum,b.minimum),Math.max(maximum,b.maximum),
                 (!has(0)&&!b.has(0)?1:0)|(!has(-1)&&!b.has(-1)?2:0));
         }
+        /** On equality both bounds and both excluded values hold on either operand. */
+        public Interval whenEqual(Interval peer) {
+            long lo = Math.max(minimum, peer.minimum);
+            long hi = Math.min(maximum, peer.maximum);
+            int excluded = holes | peer.holes;
+            // The flow domain has no bottom. As in restrict(), keep existing
+            // facts when the branch is contradictory.
+            if (lo > hi) return this;
+            while (lo <= hi && (excluded & bit(lo)) != 0) lo++;
+            if (lo > hi) return this;
+            return new Interval(lo, hi, excluded);
+        }
         public Interval restrict(String op,long n) {
             try {
                 if(op.equals("!=")) {

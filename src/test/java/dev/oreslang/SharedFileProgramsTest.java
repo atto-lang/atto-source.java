@@ -18,6 +18,7 @@ import org.junit.jupiter.api.condition.OS;
 /**
  * The programs for std.fs that the other compilers run too, each in an empty folder.
  * The first lines of a program say how to run it and what it does.
+ * {@code -Datto.files.image=target/ores-aot} runs them with that native executable.
  */
 @DisabledOnOs(OS.WINDOWS)
 final class SharedFileProgramsTest {
@@ -76,12 +77,14 @@ final class SharedFileProgramsTest {
         Path errors = Files.createTempFile("atto-files-v1-", ".err");
         try {
             for (String command : header.before()) shell(folder, command);
-            List<String> command = new ArrayList<>(List.of(
+            String image = System.getProperty("atto.files.image");
+            List<String> command = new ArrayList<>(image != null ? List.of(Path.of(image).toAbsolutePath().toString()) : List.of(
                     Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                     "--enable-native-access=ALL-UNNAMED", "-Dpolyglot.engine.WarnInterpreterOnly=false",
-                    "-Djava.library.path=" + Path.of("target", "native").toAbsolutePath(),
                     "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                     "dev.oreslang.launcher.OresMain"));
+            // Both look for the thread library here, and a native executable takes -D options too.
+            command.add(1, "-Djava.library.path=" + Path.of("target", "native").toAbsolutePath());
             if (!flags.isEmpty()) command.addAll(List.of(flags.split(" ")));
             command.add(program.toString());
             Process process = new ProcessBuilder(command).directory(folder.toFile())

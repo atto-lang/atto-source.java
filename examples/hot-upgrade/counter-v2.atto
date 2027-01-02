@@ -1,6 +1,6 @@
 // Actual AttoLang guest source: complete v2 actor run, not an actor hot-swap.
 define serial actor Counter as
-  let int count;
+  state { let int count; }
 
   on_start(): void {
     self.handle_state(critical-write |s| -> { s.count = 0; });

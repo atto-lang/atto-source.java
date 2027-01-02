@@ -30,7 +30,7 @@ final class SourceActorUpgradeOldMailGuestTest {
                 end
 
                 define serial actor Desk receives Msg as
-                  let int handled = 0;
+                  state { let int handled = 0; }
                   receive(ActorMail<Msg> mail): void {
                     self.handle_state(critical-write |s| -> { s.handled = s.handled + 1; });
                     match mail.value over
@@ -206,7 +206,7 @@ final class SourceActorUpgradeOldMailGuestTest {
     private static String clerk(int version, String note) {
         return """
                 define serial actor Desk as
-                  let int handled = 0;
+                  state { let int handled = 0; }
                   receive(ActorMail<record{id: int, note: record{%s}}> mail): void {
                     self.send(%d000 + mail.value.id);
                     return;

@@ -159,7 +159,7 @@ final class ActorCapabilityIsolationTest {
                 type SharedInt = SharedMutex<int>;
 
                 isoactor PrivateWorker {
-                  let SharedInt hidden;
+                  state { let SharedInt hidden; }
                 }
                 """);
 
@@ -178,7 +178,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let SharedBox hidden;
+                  state { let SharedBox hidden; }
                 }
                 """);
 
@@ -253,7 +253,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let Helper helper;
+                  state { let Helper helper; }
                 }
                 """);
 
@@ -274,7 +274,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 shared actor SharedWorker {
-                  let SharedBox state;
+                  state { let SharedBox state; }
                 }
                 """);
 
@@ -294,7 +294,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let Node root;
+                  state { let Node root; }
                 }
                 """);
 
