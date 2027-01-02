@@ -11142,6 +11142,8 @@ public final class OwnershipChecker {
             field.borrowSource = owner;
             field.type = loanType(field.type, false);
             field.kind = ValueKind.IMM_BORROW;
+            // It is a part of what the caller lent until this call ends.
+            field.lentAcrossWaits = owner.lentAcrossWaits;
         }
         // A scalar or an ActorRef was copied out, so the arm no longer needs the value.
         if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null, null));
