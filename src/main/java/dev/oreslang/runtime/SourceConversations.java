@@ -6,7 +6,7 @@ import java.util.Objects;
 
 /**
  * The conversations that one task, receive or hook has begun. Nobody else can reach the actors that
- * answer in them, so if it fails or is cancelled those actors are stopped.
+ * answer in them, so those that still run are stopped when it ends, however it ends.
  */
 public final class SourceConversations {
     private final ArrayList<ActorRuntime.ActorRef<?>> begun = new ArrayList<>(1);
@@ -37,9 +37,7 @@ public final class SourceConversations {
     }
 
     private void watch(OresFuture<?> task) {
-        task.whenCompleteRuntime((ignored, failure) -> {
-            if (failure != null) stop();
-        });
+        task.whenCompleteRuntime((ignored, failure) -> stop());
     }
 
     private void stop() {
