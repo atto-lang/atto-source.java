@@ -3584,7 +3584,7 @@ public final class OwnershipChecker {
 
     private boolean directSourceRequest(Ast.Expr value, Scope scope) {
         return value instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
-                && member.member().equals("request") && isVerifiedActorReference(syntacticType(member.receiver(), scope));
+                && (member.member().equals("request") || member.member().equals("ask")) && isVerifiedActorReference(syntacticType(member.receiver(), scope));
     }
 
     // Deliberately restricted effect proof: exactly one direct scalar field
@@ -6442,7 +6442,7 @@ public final class OwnershipChecker {
         }
         if (call.callee() instanceof Ast.MemberExpr member && call.arguments().size() == 1) {
             Ast.TypeRef owner = syntacticType(member.receiver(), scope);
-            if (member.member().equals("request") && isVerifiedActorReference(owner)) {
+            if ((member.member().equals("request") || member.member().equals("ask")) && isVerifiedActorReference(owner)) {
                 if (admittedRequestCall != call || !(member.receiver() instanceof Ast.NameExpr))
                     throw error(E_LIFETIME, "typed request: directly await a request or retain one task-local pending val");
                 checkExpr(member.receiver(), scope, false);
@@ -6456,7 +6456,7 @@ public final class OwnershipChecker {
                 Ast.TypeRef result = new Ast.TypeRef("Result", List.of(reply, Ast.TypeRef.simple("RequestError")), false);
                 return new ValueInfo(new Ast.TypeRef("Future", List.of(result), false), ValueKind.MOVE_ONLY, null);
             }
-            if (member.member().equals("respond_with") && owner != null && owner.name().equals("ActorMail")
+            if ((member.member().equals("respond_with") || member.member().equals("reply")) && owner != null && owner.name().equals("ActorMail")
                     && owner.arguments().size() == 1 && isRequestPayload(owner.arguments().getFirst())) {
                 if (!(member.receiver() instanceof Ast.NameExpr name) || directRequestMail(
                         new Ast.MemberExpr(name, "value"), scope) == null)

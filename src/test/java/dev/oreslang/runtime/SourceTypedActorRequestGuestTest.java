@@ -204,4 +204,27 @@ final class SourceTypedActorRequestGuestTest {
                 GRAPH.replace("val response = data.rows(request.ids.get(0));", "val stolen = take! request.ids; val response = data.rows(stolen.get(0));")
         }) assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(code), Map.of()), code);
     }
+
+    private static String fixture(String name) throws Exception {
+        return Files.readString(Path.of("src/test/resources/actor-api-v1", name + ".atto"));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped"})
+    @Timeout(45)
+    void askAndReplyUseCorrelatedOwnedRequests(String name) throws Exception {
+        assertEquals(42, run(fixture(name)));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"reject-bare-handler", "reject-reply-type", "reject-request-type"})
+    void refuseInvalidMail(String name) throws Exception {
+        var file = write(fixture(name));
+        assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(file, Map.of()));
+    }
+
+    @Test @Timeout(45)
+    void aliasesPreserveUnionCorrelation() throws Exception {
+        assertEquals(42, run(SOURCE.replace(".request(", ".ask(").replace(".respond_with(", ".reply(")));
+    }
 }
