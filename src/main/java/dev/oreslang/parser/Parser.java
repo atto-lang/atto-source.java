@@ -14188,9 +14188,18 @@ public final class Parser {
                     && check(LBRACE) && isLocalTypeName(name.name())) {
                 expr = parseLocalAggregateConstructor(name.name());
             } else if (match(LBRACKET)) {
-                Ast.Expr index = parseExpression();
-                consume(RBRACKET, "expected ']' after index");
-                expr = new Ast.IndexExpr(expr, index);
+                Ast.Expr start = check(COLON) ? new Ast.LiteralExpr(0L) : parseExpression();
+                if (match(COLON)) {
+                    // Internal selectors keep [] distinct from user-defined methods.
+                    // Omitted end uses the evaluated receiver, never a second evaluation.
+                    boolean open = check(RBRACKET);
+                    List<Ast.Expr> bounds = open ? List.of(start) : List.of(start, parseExpression());
+                    consume(RBRACKET, "expected ']' after slice bounds");
+                    expr = new Ast.CallExpr(new Ast.MemberExpr(expr, open ? "#sliceFrom" : "#slice"), bounds);
+                } else {
+                    consume(RBRACKET, "expected ']' after index");
+                    expr = new Ast.IndexExpr(expr, start);
+                }
             } else break;
         }
         return expr;

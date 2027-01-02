@@ -9922,6 +9922,8 @@ public final class TypeChecker {
                 }
             }
             requireAssignable(index, Primitive.INT, "array/list/tuple index");
+            if (receiver instanceof Named view && view.name().equals("#Slice"))
+                return view.arguments().getFirst();
             if (receiver instanceof ListType list) return list.element();
             if (receiver instanceof Tuple tuple) {
                 if (tuple.elements().isEmpty()) {
@@ -16451,6 +16453,25 @@ public final class TypeChecker {
     }
 
     private Type builtinCollectionMember(Type receiver, String member) {
+        boolean view = receiver instanceof Named n && n.name().equals("#Slice");
+        if (view || receiver instanceof ListType || receiver instanceof Tuple) {
+            if (member.equals("len")) return new Function(List.of(), Primitive.INT);
+            if (member.equals("slice") || member.equals("#slice") || member.equals("#sliceFrom")) {
+                Type element = receiver instanceof ListType list ? list.element()
+                        : receiver instanceof Tuple tuple ? indexedElementUnion(tuple.elements())
+                        : ((Named) receiver).arguments().getFirst();
+                if (element != Primitive.INT && element != Primitive.BOOL
+                        && element != Primitive.FLOAT && element != Primitive.STRING)
+                    throw new IllegalArgumentException("slice requires homogeneous scalar elements");
+                return new Function(member.equals("#sliceFrom") ? List.of(Primitive.INT)
+                        : List.of(Primitive.INT, Primitive.INT), new Named("#Slice", List.of(element)));
+            }
+            if (view) return switch (member) {
+                case "size", "length" -> Primitive.INT;
+                case "get" -> new Function(List.of(Primitive.INT), ((Named) receiver).arguments().getFirst());
+                default -> null;
+            };
+        }
         receiver = deref(receiver);
         if (receiver instanceof Named named && named.name().equals("Map")
                 && named.arguments().size() == 2 && findClass("Map") == null) {
@@ -21264,6 +21285,8 @@ public final class TypeChecker {
     }
 
     private boolean assignable(Type actual, Type expected) {
+        // A view must not be erased into an owned Any or a mutable collection.
+        if (actual instanceof Named view && view.name().equals("#Slice")) return actual.equals(expected);
         // Any is the open top type for owned values (borrows never widen to Any).
         if (isAnyTop(expected) && !(actual instanceof Borrow)) return true;
         // A value of unproven type T is not evidence of an actor handle, also inside Option, Array or an enum.
@@ -21963,6 +21986,9 @@ public final class TypeChecker {
         // positions). Static member lookup uses ClassNamespace directly and
         // does not go through runtime value assignment.
         requireRuntimeValue(actual, where);
+        if (where.startsWith("argument ") && actual instanceof Named view && view.name().equals("#Slice")
+                && expected instanceof Borrow loan && !loan.mutable()
+                && loan.target() instanceof ListType list && list.element().equals(view.arguments().getFirst())) return;
         // Implicit argument borrow!: an owned argument satisfies a borrowed
         // parameter of the same referent type; OwnershipChecker proves the loan.
         if (where.startsWith("argument ") && expected instanceof Borrow borrowed

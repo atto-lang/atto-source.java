@@ -10692,6 +10692,13 @@ public final class OresEvalRootNode extends RootNode {
             return (int) raw;
         }
 
+        private static int sliceBound(Object value, int length) {
+            int index = sequenceIndex(value);
+            if (index < -length || index > length)
+                throw new SequenceIndexDenial("slice bound " + index + " outside length " + length);
+            return index < 0 ? length + index : index;
+        }
+
         private static int checkedSequenceIndex(Object value, int length) {
             int index = sequenceIndex(value);
             if (index < 0 || index >= length) {
@@ -17099,6 +17106,19 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (receiver instanceof List<?> rawList) {
                 return switch (name) {
+                    case "len" -> (Invokable) args -> {
+                        requireZero(args, "collection.len");
+                        return (long) rawList.size();
+                    };
+                    case "#slice", "#sliceFrom", "slice" -> (Invokable) args -> {
+                        boolean open = name.equals("#sliceFrom");
+                        if (open) requireOne(args, "slice");
+                        else requireTwo(args, "slice");
+                        int size = rawList.size();
+                        int start = sliceBound(args.getFirst(), size);
+                        int end = open ? size : sliceBound(args.get(1), size);
+                        return java.util.Collections.unmodifiableList(rawList.subList(start, Math.max(start, end)));
+                    };
                     // Run the matching, checked guest .atto function body.
                     // Its result type is never Future, so a scheduled body is
                     // awaited by the calling source continuation.
