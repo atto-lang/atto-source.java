@@ -45,7 +45,7 @@ class EventSourcedProgramsTest {
     /** A copy of the programs, so that a test can change a file. */
     private static Path program(String file, Map<String, String> change) throws IOException {
         Path copy = Files.createDirectory(fresh(".package"));
-        for (String each : List.of("answers.atto", "bank_account.atto", "many.atto", "transfers.atto"))
+        for (String each : List.of("answers.atto", "bank_account.atto", "many.atto", "transfers.atto", "waits.atto"))
             Files.writeString(copy.resolve(each), resource("programs/" + each));
         for (var each : change.entrySet()) Files.writeString(copy.resolve(each.getKey()), each.getValue());
         return copy.resolve(file);
@@ -104,7 +104,7 @@ class EventSourcedProgramsTest {
                             "an account was below zero");
                 }
             }
-            return new Stored(balances.values().stream().sorted().toList(), number(sql, "SELECT count(*) FROM operations"),
+            return new Stored(balances.values().stream().sorted().toList(), number(sql, "SELECT count(*) FROM operations WHERE operation NOT IN ('place', 'no transaction')"),
                     number(sql, "SELECT count(*) FROM (SELECT operation, request FROM operations"
                             + " WHERE operation LIKE 'transfer-%' GROUP BY operation, request HAVING count(*) <> 2)"));
         }
@@ -240,6 +240,75 @@ class EventSourcedProgramsTest {
         assertEquals(new Result(0, LINES, ""), start(program, null, "--journal", file.toString()));
         assertEquals(new Result(0, LINES, ""), other.get(60, TimeUnit.SECONDS));
         assertEquals(new Stored(BALANCES, 88, 0), stored(file));
+    }
+
+    private static String[] journals(Path... files) {
+        return java.util.Arrays.stream(files).flatMap(file -> java.util.stream.Stream.of("--journal", file.toString())).toArray(String[]::new);
+    }
+    /** The balances in all files together. */
+    private static List<Long> balances(Path... files) throws SQLException {
+        List<Long> all = new ArrayList<>();
+        for (Path file : files) all.addAll(stored(file).balances());
+        Collections.sort(all);
+        return all;
+    }
+
+    @Test
+    void theActorsCanLiveInSeveralJournalsInAFixedOrder() throws Exception {
+        Path program = program("transfers.atto", Map.of());
+        Path[] files = {fresh(".db"), fresh(".db"), fresh(".db")};
+        long seed = System.nanoTime();
+        Random random = new Random(seed);
+        for (int kills = 0, seen = 0; seen < LINES.size(); ) {
+            Result result = start(program, kills < 4 ? new Kill(seen + 1, random.nextInt(20)) : null, journals(files));
+            if (result.code() == KILLED) kills++;
+            else assertEquals(0, result.code(), result.errors());
+            assertEquals(LINES.subList(0, result.lines().size()), result.lines(), "seed " + seed);
+            seen = Math.max(seen, result.lines().size());
+        }
+        assertEquals(new Result(0, LINES, ""), start(program, null, journals(files)));
+        assertEquals(BALANCES, balances(files));
+        assertTrue(java.util.Arrays.stream(files).filter(file -> {
+            try { return !stored(file).balances().isEmpty(); } catch (SQLException error) { throw new AssertionError(error); }
+        }).count() > 1, "they are all in one file");
+        refusedStart(start(program, null, journals(files[1], files[2], files[0])), "cannot use the journals: JOURNAL_ORDER: this is not journal 1 of 3");
+        refusedStart(start(program, null, journals(files[0])), "JOURNAL_ORDER: this is not journal 1 of 1");
+        assertEquals(BALANCES, balances(files));
+    }
+
+    @Test
+    void aTransferThatAKilledProgramLeftOpenEndsWhileAnotherProgramRuns() throws Exception {
+        Path program = program("transfers.atto", Map.of()), idle = program("waits.atto", Map.of());
+        long seed = System.nanoTime();
+        Random random = new Random(seed);
+        Path[] files = {};
+        for (int tries = 0, seen = LINES.size(); files.length == 0 || open(files) == 0; tries++) {
+            assertTrue(tries < 60, "no transfer was open after a kill, seed " + seed);
+            if (seen == LINES.size()) { // All are done, so begin again.
+                files = new Path[] {fresh(".db"), fresh(".db"), fresh(".db")};
+                seen = 8;
+            }
+            seen = Math.max(seen, start(program, new Kill(seen + 1, random.nextInt(8)), journals(files)).lines().size());
+        }
+        List<String> arguments = new ArrayList<>(List.of(journals(files)));
+        arguments.add(idle.toString());
+        Process running = java(folder, OresMain.class, arguments.toArray(String[]::new)).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        try {
+            assertEquals("ready", running.inputReader().readLine());
+            for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(25); open(files) > 0; Thread.sleep(100))
+                assertTrue(System.nanoTime() < end, "it is still open");
+            assertTrue(running.isAlive());
+        } finally { running.destroyForcibly().waitFor(); }
+        assertEquals(new Result(0, LINES, ""), start(program, null, journals(files)));
+        assertEquals(BALANCES, balances(files).subList(1, 5), "after the account of the other program, which has nothing");
+    }
+
+    private static long open(Path[] files) throws SQLException {
+        long all = 0;
+        for (Path file : files) try (var db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
+            all += number(sql, "SELECT count(*) FROM prepared");
+        }
+        return all;
     }
 
     @Test
