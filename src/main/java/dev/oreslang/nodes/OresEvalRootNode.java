@@ -72,6 +72,29 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Executable Truffle root. Parsing and static checks happen before this node is created. */
 public final class OresEvalRootNode extends RootNode {
+    // Preserve the view identity through bindings and function calls while
+    // exposing only read operations. Nested windows reuse the original list.
+    private static final class SliceView extends java.util.AbstractList<Object> {
+        private final List<?> owner;
+        private final int origin;
+        private final int length;
+        private final boolean writable;
+
+        SliceView(List<?> parent, int start, int end, boolean writable) {
+            this.writable = writable && !(parent instanceof SliceView);
+            owner = parent instanceof SliceView view ? view.owner : parent;
+            origin = parent instanceof SliceView view ? view.origin + start : start;
+            length = Math.max(0, end - start);
+        }
+        @Override public int size() { return length; }
+        @Override @SuppressWarnings("unchecked")
+        public Object set(int i, Object value) {
+            if (!writable) throw new UnsupportedOperationException("read-only slice");
+            return ((List<Object>)owner).set(origin + java.util.Objects.checkIndex(i, length), value);
+        }
+        @Override public Object get(int i) { return owner.get(origin + java.util.Objects.checkIndex(i, length)); }
+    }
+
     public static final String LINK_ONLY_COMMAND = "__ores_internal_link_only__";
     public static final String INIT_ONLY_COMMAND = "__ores_internal_init_only__";
     public static final String MAIN_ONLY_COMMAND = "__ores_internal_main_only__";
@@ -17170,14 +17193,31 @@ public final class OresEvalRootNode extends RootNode {
                         requireZero(args, "collection.len");
                         return (long) rawList.size();
                     };
-                    case "#slice", "#sliceFrom", "slice" -> (Invokable) args -> {
+                    case "is_empty" -> (Invokable) args -> {
+                        requireZero(args, "collection.is_empty");
+                        return rawList.isEmpty();
+                    };
+                    case "first", "last" -> (Invokable) args -> {
+                        requireZero(args, "collection." + name);
+                        return rawList.isEmpty() ? new OptionValue(false, null)
+                                : new OptionValue(true, name.equals("first") ? rawList.getFirst() : rawList.getLast());
+                    };
+                    case "to_array" -> (Invokable) args -> {
+                        requireZero(args, "collection.to_array");
+                        return new ArrayList<>(rawList);
+                    };
+                    case "contains" -> (Invokable) args -> {
+                        requireOne(args, "collection.contains");
+                        return rawList.contains(args.getFirst());
+                    };
+                    case "#slice", "#sliceFrom", "slice", "slice_mut" -> (Invokable) args -> {
                         boolean open = name.equals("#sliceFrom");
                         if (open) requireOne(args, "slice");
                         else requireTwo(args, "slice");
                         int size = rawList.size();
                         int start = sliceBound(args.getFirst(), size);
                         int end = open ? size : sliceBound(args.get(1), size);
-                        return java.util.Collections.unmodifiableList(rawList.subList(start, Math.max(start, end)));
+                        return new SliceView(rawList, start, end, name.equals("slice_mut"));
                     };
                     // Run the matching, checked guest .atto function body.
                     // Its result type is never Future, so a scheduled body is
@@ -17190,6 +17230,11 @@ public final class OresEvalRootNode extends RootNode {
                     case "get" -> (Invokable) args -> {
                         requireOne(args, "List.get");
                         Object index = args.getFirst();
+                        if (rawList instanceof SliceView && index instanceof Number n) {
+                            long i = n.longValue();
+                            return i < 0 || i >= rawList.size() ? new OptionValue(false, null)
+                                    : new OptionValue(true, rawList.get((int) i));
+                        }
                         return rawList.get(checkedSequenceIndex(index, rawList.size()));
                     };
                     case "get_copy" -> (Invokable) args -> {
@@ -17208,6 +17253,7 @@ public final class OresEvalRootNode extends RootNode {
                             return new OptionValue(false, null);
                         }
                         Object value = rawList.get((int) index);
+                        if (rawList instanceof SliceView) return new OptionValue(true, value);
                         if (!(value instanceof Byte || value instanceof Short
                                 || value instanceof Integer || value instanceof Long)) {
                             throw new IllegalArgumentException(

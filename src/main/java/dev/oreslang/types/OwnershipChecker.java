@@ -6498,12 +6498,15 @@ public final class OwnershipChecker {
 
     // Hold the receiver while checking the bounds. retainBorrowForBinding
     // extends this loan to the lexical lifetime of a stored view.
-    private ValueInfo checkArrayWindow(Ast.Expr base, List<Ast.Expr> bounds, Scope scope) {
+    private ValueInfo checkArrayWindow(Ast.Expr base, List<Ast.Expr> bounds, Scope scope, boolean exclusive) {
         ValueInfo source = checkExpr(base, scope, false);
         VarState owner = base instanceof Ast.NameExpr n ? scope.lookup(n.name()) : source.borrowSource;
         if (owner == null || owner.kind == ValueKind.MUT_BORROW) {
             throw error(E_BORROW, "slice requires a named array or shared view");
         }
+        if (exclusive && (!(base instanceof Ast.NameExpr) || owner.borrowSource != null
+                || owner.kind == ValueKind.IMM_BORROW || owner.type.isBorrow()))
+            throw error(E_BORROW, "slice_mut requires a named owner");
         if (owner.borrowSource != null) owner = owner.borrowSource;
         VarState root = ownershipRoot(owner);
         beginPersistentBorrow(root, false);
@@ -6515,7 +6518,15 @@ public final class OwnershipChecker {
         Ast.TypeRef type = source.type.isBorrow() ? source.type.borrowedTarget() : source.type;
         Ast.TypeRef element = type.arguments().isEmpty()
                 ? Ast.TypeRef.inferred() : type.arguments().getFirst();
+        if (element.isSequenceShape() && element.arguments().size() == 1) {
+            element = element.arguments().getFirst();
+            if (element.isRepeatExact()) element = element.arguments().getFirst();
+        }
         Ast.TypeRef sequence = new Ast.TypeRef("Array", List.of(element), false);
+        if (exclusive) {
+            beginPersistentBorrow(owner, true);
+            return new ValueInfo(loanType(sequence, true), ValueKind.MUT_BORROW, root, true);
+        }
         return new ValueInfo(loanType(sequence, false), ValueKind.IMM_BORROW, root);
     }
 
@@ -7086,8 +7097,29 @@ public final class OwnershipChecker {
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
             requireWritableStream(member, memberReceiverType, scope);
             if (member.member().equals("#slice") || member.member().equals("#sliceFrom")
-                    || member.member().equals("slice") && builtinSliceReceiver(memberReceiverType)) {
-                return checkArrayWindow(member.receiver(), call.arguments(), scope);
+                    || Set.of("slice", "slice_mut").contains(member.member()) && builtinSliceReceiver(memberReceiverType)) {
+                return checkArrayWindow(member.receiver(), call.arguments(), scope, member.member().equals("slice_mut"));
+            }
+            if (Set.of("get", "get_copy").contains(member.member())
+                    && member.receiver() instanceof Ast.CallExpr projection
+                    && projection.callee() instanceof Ast.MemberExpr slice
+                    && (slice.member().equals("#slice") || slice.member().equals("#sliceFrom")
+                        || slice.member().equals("slice") && builtinSliceReceiver(receiverType(slice.receiver(), scope)))) {
+                // Keep the original owner borrowed while evaluating the index.
+                ValueInfo view = checkExpr(projection, scope, false);
+                if (view.borrowSource == null || call.arguments().size() != 1)
+                    throw error(E_BORROW, "slice read requires a rooted view and one index");
+                VarState root = ownershipRoot(view.borrowSource);
+                beginPersistentBorrow(root, false);
+                try {
+                    ValueInfo index = checkExpr(call.arguments().getFirst(), scope, false);
+                    if (isBorrowValue(index) || containsMutexGuardType(index.type))
+                        throw error(E_BORROW, "slice index must be a scalar");
+                } finally {
+                    root.immutableBorrows--;
+                }
+                var element = view.type.borrowedTarget().arguments().getFirst();
+                return new ValueInfo(new Ast.TypeRef("Option", List.of(element), false), ValueKind.COPY, null);
             }
             if (Set.of("sort", "sort_desc").contains(member.member())
                     && memberReceiverType != null) {

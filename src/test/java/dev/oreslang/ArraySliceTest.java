@@ -36,7 +36,7 @@ final class ArraySliceTest {
                 val t = (10,20,30,40);
                 val int lo = 1;
                 stdio.println(a[lo:3][0]);
-                stdio.println(v[:3].get(2));
+                stdio.println(v[:3].get(2).unwrap_or(0));
                 stdio.println(t[2:].len());
                 stdio.println(a[:].len());
                 stdio.println(a[3:1].len());
@@ -58,6 +58,38 @@ final class ArraySliceTest {
                 assertTrue(failure.toString().contains("BORROW"), failure::toString);
             }
         }
+    }
+
+    @Test void preludeWidthsAndCollectionReads() throws Exception {
+        for (String width : new String[]{"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"})
+            assertEquals("7\n", run("val " + width + " n = 7; stdio.println(n);"));
+        assertEquals("20\n30\n7\ntrue\ntrue\n20\n50\n", run("""
+                val FixedArray<int,4> f = [10,20,30,40];
+                val v = f[1:3];
+                stdio.println(v.first().unwrap_or(0));
+                stdio.println(v.last().unwrap_or(0));
+                stdio.println(a[:0].get(0).unwrap_or(7));
+                stdio.println(v.contains(30));
+                stdio.println(a[:0].is_empty());
+                val b = v.to_array();
+                stdio.println(b[0]);
+                let int total = 0;
+                for x in v { set total <- total + x; }
+                stdio.println(total);
+                """));
+        assertEquals("30\n", run("stdio.println(a[1:3].get_copy(1).unwrap_or(0));"));
+        assertThrows(RuntimeException.class, () -> run("val FixedArray<int,3> f = [1,2];"));
+    }
+
+    @Test void exclusiveSliceWritesOnlyItsRange() throws Exception {
+        String owner = "let mut Array<int> data = [1,2,3]; ";
+        String loan = "val v = data.slice_mut(1,2); ";
+        assertEquals("42\n1\n42\n3\n", run(owner + "if true do " + loan
+                + "v[0] = 42; stdio.println(v[0]); fi "
+                + "stdio.println(data[0]); stdio.println(data[1]); stdio.println(data[2]);"));
+        for (String bad : new String[]{"data.add(4);", "data[0] = 9;", "stdio.println(data[1]);",
+                "val other = data[:];", "val other = data.slice_mut(0,1);", "v.add(4);", "v[1] = 42;"})
+            assertThrows(RuntimeException.class, () -> run(owner + loan + bad + "stdio.println(v[0]);"), bad);
     }
 
     @Test void boundsAndMutationsAreChecked() {

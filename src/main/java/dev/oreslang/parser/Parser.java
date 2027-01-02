@@ -199,6 +199,9 @@ public final class Parser {
     // not capture a user class, import alias, parameter or local binding.
     // Global conservatism is deliberate until typed-HIR symbol ownership is
     // available: preserving ordinary CallExpr beats inventing guest authority.
+    private static final java.util.Map<String, String> WIDTH_NAMES = java.util.Map.of(
+            "int8", "i8", "int16", "i16", "int32", "i32", "int64", "i64",
+            "uint8", "u8", "uint16", "u16", "uint32", "u32", "uint64", "u64");
     private final java.util.Set<String> shadowedOfTypes = new java.util.HashSet<>();
     private final Set<String> pipelineNamespaceAliases = new HashSet<>();
     private int current;
@@ -659,7 +662,8 @@ public final class Parser {
         // retroactively become an unowned compiler Tuple.of constructor.
         for (int i = 0; i < this.tokens.size(); i++) {
             Token token = this.tokens.get(i);
-            if (token.type() != IDENT || !COLLECTION_OF_TYPES.contains(token.lexeme())) continue;
+            if (token.type() != IDENT || (!COLLECTION_OF_TYPES.contains(token.lexeme())
+                    && !WIDTH_NAMES.containsKey(token.lexeme()))) continue;
             Token.Type prior = i == 0 ? EOF : this.tokens.get(i - 1).type();
             Token.Type next = i + 1 == this.tokens.size()
                     ? EOF : this.tokens.get(i + 1).type();
@@ -7126,6 +7130,14 @@ public final class Parser {
             } else {
                 boolean seenNamedTypeArgument = false;
                 do {
+                    // Reuse the fixed extent checker for FixedArray<T,N>.
+                    if (name.equals("FixedArray") && !seenNamedTypeArgument
+                            && args.size() == 1 && check(INT) && checkNext(GT)) {
+                        String count = advance().lexeme();
+                        var shape = Ast.TypeRef.repeatExact(count, args.removeFirst());
+                        args.add(Ast.TypeRef.sequenceShape(List.of(shape)));
+                        break;
+                    }
                     if (check(IDENT) && checkNext(EQUAL)) {
                         String parameterName = advance().lexeme();
                         if (parameterName.equals("lt") && (name.equals("Borrow") || name.equals("BorrowMut"))
@@ -7203,6 +7215,10 @@ public final class Parser {
             consume(RBRACKET, "expected ']' after sequence type shape");
         }
 
+        // Resolve only unqualified type references. Keep user declarations
+        // and identifiers intact and reuse the existing width checker.
+        if (args.isEmpty() && !infer && !shadowedOfTypes.contains(name))
+            name = WIDTH_NAMES.getOrDefault(name, name);
         // The spec's name for binary64, which this compiler calls float.
         if (name.equals("double") && args.isEmpty() && !infer) name = "float";
         if (name.equals("InvertedArray")) {
