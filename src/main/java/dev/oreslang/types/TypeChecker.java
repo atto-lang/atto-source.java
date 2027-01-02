@@ -19034,6 +19034,13 @@ public final class TypeChecker {
     public static final String DURABLE = "$Durable";
     /** On a file's root module: an imported class it uses with InvertedArray. */
     public static final String INVERTED_ELEMENT = "$InvertedElement";
+    /** On a class: this type parameter is the element of an InvertedArray in it. */
+    public static final String INVERTED_PARAMETER = "$InvertedParameter";
+
+    private static boolean isInvertedParameter(Ast.ClassDecl klass, String parameter) {
+        return klass.annotations().stream().anyMatch(each -> each.name().equals(INVERTED_PARAMETER)
+                && each.arguments().getFirst().name().equals(parameter));
+    }
 
     /** InvertedArray<T>.with_capacity(n) calls this on the new array. Source cannot write the name. */
     public static final String WITH_CAPACITY = "$with_capacity";
@@ -19081,6 +19088,9 @@ public final class TypeChecker {
     }
 
     private boolean isInverted(Type type) {
+        if (deref(type) instanceof Generic parameter) {
+            return lexicalClassOrigin != null && isInvertedParameter(lexicalClassOrigin, parameter.name());
+        }
         return deref(type) instanceof Named named && findClass(named.name()) instanceof Ast.ClassDecl klass
                 && isInverted(klass);
     }
@@ -19092,8 +19102,8 @@ public final class TypeChecker {
         if (!inserts && !member.member().equals("push") && !member.member().equals("add")
                 || inserts && call.arguments().isEmpty()
                 || !(receiver instanceof ListType list) || !isInverted(list.element())
-                || DirectNamedCallV1.hasNamed(call.arguments())) return null;
-        Named element = (Named) deref(list.element());
+                || DirectNamedCallV1.hasNamed(call.arguments())
+                || !(deref(list.element()) instanceof Named element)) return null;
         Ast.ClassDecl klass = findClass(element.name());
         List<Ast.Expr> fields = call.arguments().subList(inserts ? 1 : 0, call.arguments().size());
         int given = fields.size();
@@ -19136,7 +19146,8 @@ public final class TypeChecker {
             throw new IllegalArgumentException("E_INVERTED_FIELD: " + member.member()
                     + " takes the name of a field as its second argument");
         }
-        Ast.ClassDecl klass = findClass(((Named) deref(list.element())).name());
+        if (!(deref(list.element()) instanceof Named element)) return null;
+        Ast.ClassDecl klass = findClass(element.name());
         if (klass.fields().stream().noneMatch(declared -> declared.name().equals(field.name()))) {
             throw new IllegalArgumentException("E_INVERTED_FIELD: " + klass.name() + " has no field " + field.name());
         }
@@ -20102,6 +20113,9 @@ public final class TypeChecker {
                         "Channel payload '" + parameter + "' of class " + klass.name());
             }
         }
+        for (int i = 0; i < arguments.size(); i++) {
+            if (isInvertedParameter(klass, klass.genericParameters().get(i))) requireRowType(klass, arguments.get(i));
+        }
         if (isInverted(klass)) {
             for (Ast.FieldDecl field : klass.fields()) {
                 int given = field.type() == null ? -1 : klass.genericParameters().indexOf(field.type().name());
@@ -20113,6 +20127,20 @@ public final class TypeChecker {
             }
         }
         return new Named(qualifiedClassName(klass), arguments);
+    }
+
+    /** The rows of an InvertedArray<T> are objects of an inverted class. Its declaration checks that the fields fit in columns. */
+    private void requireRowType(Ast.ClassDecl user, Type type) {
+        if (type instanceof Generic || type == Unknown.INSTANCE) return;
+        Ast.ClassDecl rows = type instanceof Named named ? findClass(named.name()) : null;
+        if (rows == null || rows.actorKind() != Ast.ActorKind.NONE) {
+            throw new IllegalArgumentException("E_INVERTED_ELEMENT: " + user.name()
+                    + " keeps its elements in an InvertedArray, so it needs a class or struct, not " + type);
+        }
+        if (!isInverted(rows)) {
+            throw new IllegalArgumentException("E_INVERTED_ELEMENT: " + user.name() + " keeps its elements in an InvertedArray; "
+                    + "write 'define inverted " + (isStruct(rows) ? "struct " : "class ") + rows.name() + "' to use it here");
+        }
     }
 
     /** A type parameter is checked where its type argument is written. */

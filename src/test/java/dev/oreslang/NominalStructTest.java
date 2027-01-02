@@ -66,6 +66,23 @@ class NominalStructTest {
                 """);
     }
 
+    @Test void aModuleMayDeclareStructs() throws Exception {
+        gives(1_239, """
+                define pub module shapes as
+                  pub define struct Box<T> as pub val T item; end
+                  pub define struct Point as pub let int x; pub let int y; end
+                  pub fnc boxed(int n): Box<int> { return Box<int> { item: n }; }
+                end
+                pub fnc main(): int {
+                  const box = shapes.Box<int> { item: 2 };
+                  const mut point = shapes.Point { y: 3, x: 1 };
+                  set point.y <- 4;
+                  const shapes.Box<int> made = shapes.boxed(9);
+                  return 1000 + box.item * 100 + point.x * 10 + point.y * 5 + made.item;
+                }
+                """);
+    }
+
     @Test void rowsOfAStructWithTypeParameters() throws Exception {
         gives(1_537, """
                 define inverted struct Entry<K, V> as pub let K key; pub let V value; end

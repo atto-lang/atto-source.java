@@ -44,7 +44,7 @@ const deps = {
     "semaphore_acquire_admissible","semaphore_release_admissible",
     "barrier_is_last","generation_successor_admissible",
     "barrier_arrival_admissible"],
-  telemetry: ["export_queue_admissible"]
+  telemetry: []
 };
 function compileSubset(module,source) {
   const text = source.replace(/\/\/[^\n]*/g,"");
