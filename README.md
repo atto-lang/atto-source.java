@@ -25,7 +25,15 @@ The old Truffle interpreter is still in this repository. It belongs to the sibli
 
 - Direct entry points on `main` include `StaticNominalAotCompiler`, `ActorProgramAotCli` and `HttpRootAotCli`. Each accepts a subset. The former stack tip #4064 closed without merging. It is no longer the build reference.
 - The default launcher can still use the inherited Truffle evaluator. New interpreter work belongs in [atto-source.graal](https://github.com/atto-lang/atto-source.graal). A launcher result cannot establish direct JVM compilation.
-- General class-folder builds may need Atto runtime classes and native libraries. Only the closed struct target below promises a standalone JAR here.
+- General class-folder builds may need Atto runtime classes and native libraries. The closed struct and sharded counter targets below produce standalone JARs.
+
+## Sharded counter programs
+
+With the compiler classpath from [Build and run](#build-and-run), choose
+`build --counter-jar SOURCE.atto NEW_OUTPUT` for a standalone JAR or
+`build --counter-native SOURCE.atto NEW_OUTPUT` for a local Native Image.
+The two profiles compile the same [bounded counter programs](docs/sharded-counter.md).
+Unflagged `build SOURCE.atto NEW_OUTPUT` retains the list profile.
 
 ## Closed struct programs
 

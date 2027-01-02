@@ -204,6 +204,15 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         return workers.length;
     }
 
+    static int currentCarrierSlot() {
+        Worker worker = CURRENT.get();
+        return worker == null ? NO_PREFERENCE : worker.slot;
+    }
+
+    static int currentCarrierCount() {
+        Worker worker = CURRENT.get();
+        return worker == null ? 0 : worker.pool().carrierCount();
+            }
     void installPoller(CarrierPoller newPoller) {
         Objects.requireNonNull(newPoller, "poller");
         synchronized (startLock) {

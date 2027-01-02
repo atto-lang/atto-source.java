@@ -511,7 +511,12 @@ public final class NativeCarrierExecutor extends AbstractExecutorService impleme
         return id == null ? 0L : id;
     }
 
-    /** Diagnostic-only carrier slot within its pool. */
+    static int currentCarrierCount() {
+        NativeCarrierExecutor executor = CURRENT_EXECUTOR.get();
+        return executor == null ? 0 : executor.getCorePoolSize();
+    }
+
+    /** Pool-local scheduling hint. Never an actor or task identity. */
     public static int currentCarrierSlot() {
         Integer slot = CURRENT_SLOT.get();
         return slot == null ? -1 : slot;

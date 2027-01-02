@@ -6,41 +6,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
-import java.util.concurrent.TimeUnit;
+
+import static dev.oreslang.launcher.AotBuildTools.configured;
+import static dev.oreslang.launcher.AotBuildTools.runTool;
 
 /** Explicit local Linux list profile. Never retry with an interpreter or another backend. */
 final class ListBuildCommand {
     private ListBuildCommand() {}
-
-    private static Path configured(String key) throws IOException {
-        String value = System.getenv(key);
-        if (value == null || !Path.of(value).isAbsolute())
-            throw new IOException(key + " must be an absolute path");
-        return Path.of(value).toRealPath();
-    }
-
-    private static void runTool(Path directory, String... command) throws IOException, InterruptedException {
-        ProcessBuilder tool = new ProcessBuilder(command).directory(directory.toFile());
-        tool.redirectError(ProcessBuilder.Redirect.INHERIT);
-        tool.redirectOutput(ProcessBuilder.Redirect.INHERIT);
-        var env = tool.environment();
-        env.clear();
-        env.put("PATH", "/usr/bin:/bin");
-        env.put("HOME", directory.toString());
-        env.put("TMPDIR", directory.toString());
-        env.put("LC_ALL", "C.UTF-8");
-        Process child = tool.start();
-        try {
-            child.getOutputStream().close();
-            if (!child.waitFor(10, TimeUnit.MINUTES)) throw new IOException("compiler timed out");
-            if (child.exitValue() != 0) throw new IOException("compiler failed with exit " + child.exitValue());
-        } finally {
-            if (child.isAlive()) {
-                child.descendants().forEach(ProcessHandle::destroyForcibly);
-                child.destroyForcibly();
-            }
-        }
-    }
 
     static boolean handles(String[] args) {
         return args.length >= 2 && "build".equals(args[0]) && ("--list-llvm".equals(args[1])

@@ -7643,6 +7643,11 @@ public final class OwnershipChecker {
                 concreteReceiver = receiverValue.type.isBorrow()
                         ? receiverValue.type.borrowedTarget() : receiverValue.type;
             }
+            Ast.TypeRef scalarResult = counterScalarResult(call, scope);
+            if (scalarResult != null) {
+                for (Ast.Expr arg : call.arguments()) checkExpr(arg, scope, false);
+                return new ValueInfo(scalarResult, ValueKind.COPY, null);
+            }
             // Checking the callee again would evaluate a call receiver twice, so
             // `t.get_ready().map(f)` would take the one result of `t` two times.
             opaqueCallReceiver = member.receiver() instanceof Ast.CallExpr
@@ -11577,6 +11582,25 @@ public final class OwnershipChecker {
         return null;
     }
 
+    // The type checker has checked argument types. Only built-in operations
+    // on a resolved local can witness an independent scalar for set ... <-.
+    private Ast.TypeRef counterScalarResult(Ast.CallExpr call, Scope scope) {
+        if (!(call.callee() instanceof Ast.MemberExpr member)
+                || !(member.receiver() instanceof Ast.NameExpr local)
+                || call.typeArgumentsPresent()) return null;
+        VarState binding = scope.lookup(local.name());
+        if (binding == null || binding.type == null || binding.type.isBorrow()) return null;
+        Ast.TypeRef type = binding.type;
+        if (findClass(type.name()) != null || hasLocalTypeAliasNamed(type.name())) return null;
+        if (type.name().equals("ShardedCounter") && isShardedCounterType(type)
+                && ((Set.of("load_cell", "load_shard").contains(member.member()) && call.arguments().size() == 1)
+                    || (member.member().equals("value") && call.arguments().isEmpty()))) {
+            return type.arguments().getFirst();
+        }
+        if (type.equals(Ast.TypeRef.simple("u64")) && member.member().equals("wrapping_add")
+                && call.arguments().size() == 1) return type;
+        return null;
+            }
     /**
      * Array.get preserves ownership of a non-Copy element. Its immediate
      * scalar field read can participate in an independent arithmetic Copy
@@ -11615,6 +11639,7 @@ public final class OwnershipChecker {
     // an alias into a Copy witness. checkExpr already checks all live reads.
     private Ast.TypeRef provenComputedCopyType(Ast.Expr expr, Scope scope, int depth) {
         if (depth > 64) return null;
+        if (expr instanceof Ast.CallExpr call) return counterScalarResult(call, scope);
         if (expr instanceof Ast.LiteralExpr || expr instanceof Ast.NameExpr) {
             Ast.TypeRef type = syntacticType(expr, scope);
             return isPrimitiveCopyType(type) && isCopyType(type) ? type : null;
@@ -14135,7 +14160,7 @@ public final class OwnershipChecker {
         if (type.inferArguments() || type.arguments().size() != 1) return false;
         Ast.TypeRef element = type.arguments().getFirst();
         return !element.inferArguments() && element.arguments().isEmpty()
-                && (element.name().equals("int") || element.name().equals("float"));
+                && (element.name().equals("int") || element.name().equals("u64") || element.name().equals("float"));
     }
 
     private boolean isScopedMutexReceiver(VarState state) {
@@ -14214,6 +14239,7 @@ public final class OwnershipChecker {
     }
 
     private Ast.TypeRef inferLiteralType(Object value) {
+        if (value instanceof Ast.UInt64) return Ast.TypeRef.simple("u64");
         if (value instanceof Boolean) return Ast.TypeRef.simple("bool");
         if (value instanceof Long) return Ast.TypeRef.simple("int");
         if (value instanceof Double) return Ast.TypeRef.simple("float");

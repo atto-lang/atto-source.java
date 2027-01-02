@@ -3352,6 +3352,9 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private Object admitDeclaredValue(Ast.TypeRef declared, Object value) {
+            if (declared != null && declared.name().equals("u64") && value instanceof Long n && n >= 0) {
+                return new Ast.UInt64(n);
+            }
             if (declared != null && declared.name().equals("Future") && value instanceof OresFuture<?> future) {
                 SourceTaskHandles.projectLegacy(future, context);
                 return value;
@@ -11426,20 +11429,20 @@ public final class OresEvalRootNode extends RootNode {
                 context.requireCapability(IsolatePolicy.Capability.SHARED_MEMORY, "new ShardedCounter");
                 Ast.TypeRef type = created.type();
                 if (type.inferArguments() || type.arguments().size() != 1 || args.size() > 1) {
-                    throw new IllegalArgumentException("ShardedCounter requires an int or float element and optional parallelism");
+                    throw new IllegalArgumentException("ShardedCounter requires an int, u64 or float element and optional parallelism");
                 }
                 Ast.TypeRef element = type.arguments().getFirst();
                 if (element.inferArguments() || !element.arguments().isEmpty()) {
-                    throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                    throw new IllegalArgumentException("ShardedCounter supports int, u64 and float elements");
                 }
                 boolean floatingPoint = switch (element.name()) {
-                    case "int" -> false;
+                    case "int", "u64" -> false;
                     case "float" -> true;
-                    default -> throw new IllegalArgumentException("ShardedCounter supports int and float elements");
+                    default -> throw new IllegalArgumentException("ShardedCounter supports int, u64 and float elements");
                 };
-                long parallelism = args.isEmpty() ? ShardedCounter.defaultParallelism()
-                        : shardedCounterInteger(args.getFirst(), "parallelism");
-                return new GuestShardedCounter(context, new ShardedCounter(floatingPoint, parallelism));
+                ShardedCounter counter = args.isEmpty() ? new ShardedCounter(floatingPoint)
+                        : new ShardedCounter(floatingPoint, shardedCounterInteger(args.getFirst(), "parallelism"));
+                return new GuestShardedCounter(context, counter, element.name().equals("u64"));
             }
             if (created.type().name().equals("HttpResponse") && findClass("HttpResponse") == null) {
                 if (created.type().inferArguments() || !created.type().arguments().isEmpty() || args.size() > 1)
@@ -14576,9 +14579,9 @@ public final class OresEvalRootNode extends RootNode {
                 // Borrow/take alter compiler ownership state, not the JVM handle.
                 case "borrow", "take" -> value;
                 case "copy!!" -> {
-                    if (!(value instanceof Long || value instanceof Boolean || value instanceof String)) {
+                    if (!(value instanceof Long || value instanceof Boolean || value instanceof String || value instanceof Double || value instanceof Ast.UInt64)) {
                         throw new IllegalStateException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, u64, float, bool or immutable string");
                     }
                     yield value;
                 }
@@ -17474,6 +17477,15 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof OptionValue option) return optionMember(option, name);
             if (receiver instanceof ResultValue result) return resultMember(result, name);
             if (receiver instanceof AtomicI64Cell cell) return atomicMember(cell, name);
+            if (receiver instanceof Ast.UInt64 word && name.equals("wrapping_add")) {
+                return (Invokable) args -> {
+                    requireOne(args, "u64.wrapping_add");
+                    if (!(args.getFirst() instanceof Ast.UInt64 delta)) {
+                        throw new IllegalArgumentException("wrapping_add requires u64");
+                    }
+                    return new Ast.UInt64(word.bits() + delta.bits());
+                };
+            }
             if (receiver instanceof GuestShardedCounter counter) return shardedCounterMember(counter, name);
             if (receiver instanceof AtomicI64Cell.CompareExchange result) {
                 return switch (name) {
@@ -18136,7 +18148,12 @@ public final class OresEvalRootNode extends RootNode {
                     requireOne(args, operation);
                     guest.requireAccess(context, operation);
                     Object delta = args.getFirst();
-                    if (counter.floatingPoint()) {
+                    if (guest.unsigned()) {
+                        if (!(delta instanceof Ast.UInt64 word)) {
+                            throw new IllegalArgumentException("ShardedCounter delta must be u64");
+                        }
+                        counter.addLong(word.bits());
+                    } else if (counter.floatingPoint()) {
                         if (delta instanceof Double || delta instanceof Long) {
                             counter.addDouble(((Number) delta).doubleValue());
                         } else {
@@ -18151,7 +18168,19 @@ public final class OresEvalRootNode extends RootNode {
                     requireZero(args, operation);
                     guest.requireAccess(context, operation);
                     if (counter.floatingPoint()) return counter.doubleValue();
+                    if (guest.unsigned()) return new Ast.UInt64(counter.longValue());
                     return counter.longValue();
+                };
+                case "retained_shards" -> (Invokable) args -> {
+                    requireZero(args, operation);
+                    guest.requireAccess(context, operation);
+                    return (long) counter.retainedShards();
+                };
+                case "load_cell", "load_shard" -> (Invokable) args -> {
+                    requireOne(args, operation);
+                    guest.requireAccess(context, operation);
+                    Number sample = counter.loadShard(shardedCounterInteger(args.getFirst(), "shard index"));
+                    return guest.unsigned() ? new Ast.UInt64(sample.longValue()) : sample;
                 };
                 case "set_parallelism" -> (Invokable) args -> {
                     requireOne(args, operation);
@@ -19801,6 +19830,7 @@ public final class OresEvalRootNode extends RootNode {
 
         private boolean isScalarEqualityCarrier(Object value) {
             return value instanceof String
+                    || value instanceof Ast.UInt64
                     || value instanceof Boolean
                     || value instanceof Character
                     || value instanceof Enum<?>
@@ -19838,7 +19868,34 @@ public final class OresEvalRootNode extends RootNode {
             return numeric(left, right, '+');
         }
 
+        private Ast.UInt64 unsignedArithmetic(long x, long y, char op) {
+            if (op == '/' && y == 0) {
+                throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
+                        dev.oreslang.runtime.GuestErrorValue.divisionByZero());
+            }
+            long result = switch (op) {
+                case '+' -> x + y;
+                case '-' -> x - y;
+                case '*' -> x * y;
+                case '/' -> Long.divideUnsigned(x, y);
+                default -> throw new IllegalArgumentException("bad unsigned operator");
+            };
+            if (checkedI64Arithmetic && switch (op) {
+                case '+' -> Long.compareUnsigned(result, x) < 0;
+                case '-' -> Long.compareUnsigned(x, y) < 0;
+                case '*' -> Math.unsignedMultiplyHigh(x, y) != 0;
+                default -> false;
+            }) {
+                throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
+                        dev.oreslang.runtime.GuestErrorValue.arithmeticOverflow());
+            }
+            return new Ast.UInt64(result);
+        }
+
         private Object numeric(Object left, Object right, char op) {
+            if (left instanceof Ast.UInt64 a && right instanceof Ast.UInt64 b) {
+                return unsignedArithmetic(a.bits(), b.bits(), op);
+            }
             if (left instanceof Complex || right instanceof Complex) {
                 Complex a = asComplex(left), b = asComplex(right);
                 return switch (op) {
@@ -19910,17 +19967,21 @@ public final class OresEvalRootNode extends RootNode {
             if (left instanceof Number a && right instanceof Number b) {
                 return dev.oreslang.types.NumericValueOrdering.ordered(a, b, op);
             }
-            if (left instanceof String a && right instanceof String b) {
-                int c = a.compareTo(b);
-                return switch (op) {
-                    case "<" -> c < 0;
-                    case "<=" -> c <= 0;
-                    case ">" -> c > 0;
-                    case ">=" -> c >= 0;
-                    default -> throw new IllegalArgumentException("not an ordering operator");
-                };
+            int c;
+            if (left instanceof Ast.UInt64 a && right instanceof Ast.UInt64 b) {
+                c = Long.compareUnsigned(a.bits(), b.bits());
+            } else if (left instanceof String a && right instanceof String b) {
+                c = a.compareTo(b);
+            } else {
+                throw new IllegalArgumentException("values are not comparable");
             }
-            throw new IllegalArgumentException("values are not comparable");
+            return switch (op) {
+                case "<" -> c < 0;
+                case "<=" -> c <= 0;
+                case ">" -> c > 0;
+                case ">=" -> c >= 0;
+                default -> throw new IllegalArgumentException("not an ordering operator");
+            };
         }
 
         private boolean truth(Object value) { if (value instanceof Boolean b) return b; throw new IllegalArgumentException("condition must be bool"); }
@@ -20068,7 +20129,12 @@ public final class OresEvalRootNode extends RootNode {
                 if (!(value instanceof String)) throw returnTypeMismatch(callable, declared, value);
                 return value;
             }
-            if (java.util.Set.of("i8","i16","i32","i64","u8","u16","u32","u64","int","uint","bigint").contains(declared.name())) {
+            if (declared.name().equals("u64")) {
+                Object result = admitDeclaredValue(declared, value);
+                if (!(result instanceof Ast.UInt64)) throw returnTypeMismatch(callable, declared, value);
+                return result;
+            }
+            if (java.util.Set.of("i8","i16","i32","i64","u8","u16","u32","int","uint","bigint").contains(declared.name())) {
                 if (!(value instanceof Number number) || !isIntegral(number)) throw returnTypeMismatch(callable, declared, value);
                 return value;
             }
@@ -21620,7 +21686,7 @@ public final class OresEvalRootNode extends RootNode {
         }
     }
 
-    private record GuestShardedCounter(OresContext owner, ShardedCounter counter) {
+    private record GuestShardedCounter(OresContext owner, ShardedCounter counter, boolean unsigned) {
         private void requireAccess(OresContext current, String operation) {
             if (owner != current) throw new SecurityException("ShardedCounter belongs to another context");
             current.requireCapability(IsolatePolicy.Capability.SHARED_MEMORY, operation);
