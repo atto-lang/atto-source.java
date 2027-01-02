@@ -186,6 +186,12 @@ public final class TaskHandle<T> {
                 && known.task() == OresScheduler.currentTaskDomain();
     }
 
+    /** Whether this handle is still the callee's responsibility at a suspended return. */
+    public boolean startedInTask(Object domain) {
+        Start known = start;
+        return domain != null && known != null && known.task() == domain;
+    }
+
     /** A call has returned this task: what the callee started now counts as started by its caller. */
     public void handStartToCurrentTask(Object callee) {
         Start known = start;
