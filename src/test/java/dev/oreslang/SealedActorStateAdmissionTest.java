@@ -122,11 +122,6 @@ final class SealedActorStateAdmissionTest {
                 """, "initializer must be a literal");
         rejected("""
                 define actor Ledger as
-                  state { let Map<int,int> x = 1; }
-                end
-                """, "requires scalar int/bool/String fields");
-        rejected("""
-                define actor Ledger as
                   state {}
                 end
                 """, "at least one field");

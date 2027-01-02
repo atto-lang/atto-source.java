@@ -379,7 +379,7 @@ final class ColonClassFieldInitializerTest {
                 "loop { self.value = 1; break; }",
                 "do { self.value = 1; } while (false);",
                 "for val n of [1, 2] { self.value = n; }",
-                "for (let int n = 0; n < 2; self.value = n) { n = n + 1; }"
+                "for (let int n = 0; n < 2; self.value = n) { set n <- n + 1; }"
         }) {
             String source = """
                     define class Foo as

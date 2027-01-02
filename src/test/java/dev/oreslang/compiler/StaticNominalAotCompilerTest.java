@@ -434,9 +434,9 @@ final class StaticNominalAotCompilerTest {
                 pub fnc main(): int {
                   let int t = 0;
                   for (let int i = 0; i < 4; i++) do
-                    t = t + 1;
+                    set t <- t + 1;
                     break;
-                    t = t + 100;
+                    set t <- t + 100;
                   done
                   return t;
                 }

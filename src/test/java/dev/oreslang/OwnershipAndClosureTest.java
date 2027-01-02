@@ -4,6 +4,7 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -19,7 +20,7 @@ final class OwnershipAndClosureTest {
                 fnc make_counter(): (() => int) {
                   let int count = 0;
                   return || -> {
-                    count = count + 1;
+                    set count <- count + 1;
                     return count;
                   };
                 }
@@ -427,7 +428,30 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void nestedExpressionLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+    void lentNestedLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+        for (String outer : List.of("|| : int -> once(|| : int -> box.value)",
+                "|| : int -> { return once(|| : int -> { return box.value; }); }")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
+                    TypeChecker.check(Parser.parse("""
+                            define class Box as
+                              pub val int value = 7;
+                            end
+
+                            fnc once(fnc() => int f): int { return f(); }
+                            fnc bad(): void {
+                              let Box box = new Box();
+                              val (() => int) outer = OUTER;
+                              stdio.println(box.value);
+                              return;
+                            }
+                            """.replace("OUTER", outer))), outer);
+
+            assertTrue(error.getMessage().contains("use of moved value 'box'"), error.getMessage());
+        }
+    }
+
+    @Test
+    void nestedExpressionLambdaCannotTakeWhatARepeatedLambdaKeeps() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
                         define class Box as
@@ -442,11 +466,11 @@ final class OwnershipAndClosureTest {
                         }
                         """)));
 
-        assertTrue(error.getMessage().contains("use of moved value 'box'"));
+        assertTrue(error.getMessage().contains("cannot give away 'box'"), error.getMessage());
     }
 
     @Test
-    void nestedBlockLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+    void nestedBlockLambdaCannotTakeWhatARepeatedLambdaKeeps() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
                         define class Box as
@@ -465,7 +489,7 @@ final class OwnershipAndClosureTest {
                         }
                         """)));
 
-        assertTrue(error.getMessage().contains("use of moved value 'box'"));
+        assertTrue(error.getMessage().contains("cannot give away 'box'"), error.getMessage());
     }
 
     @Test

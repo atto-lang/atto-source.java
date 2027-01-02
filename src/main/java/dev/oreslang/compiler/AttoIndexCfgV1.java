@@ -78,6 +78,7 @@ public final class AttoIndexCfgV1 {
         // captures, early exits and nested control flow remain unsupported.
         void loopExpression(Ast.Expr e,int depth) {
             if(depth>128) throw bad("loop expression depth");
+            e=Ast.arrowSource(e);
             if(e instanceof Ast.LiteralExpr || e instanceof Ast.NameExpr) return;
             if(e instanceof Ast.BinaryExpr x) {
                 if(!Set.of("+","-","*","eq","neq","<","<=",">",">=").contains(x.valueOperator()))
@@ -169,6 +170,7 @@ public final class AttoIndexCfgV1 {
         }
         Value lower(Ast.Expr e,int depth) {
             if(depth>128) throw bad("expression depth");
+            e=Ast.arrowSource(e);
             if(e instanceof Ast.LiteralExpr l) {
                 if(l.value() instanceof Long n) return op("int","ConstantI64",",\"integer\":"+q(n.toString()),0);
                 if(l.value() instanceof Boolean b) return op("bool","ConstantBool",",\"boolean\":"+b,0);

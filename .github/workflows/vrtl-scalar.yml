@@ -29,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           test "$(git hash-object tests/vrtl-scalar/restart.atto)" = "78c5a8202cbd360bbd18959bf86bcc47a47097f3"
           test "$(git hash-object tests/vrtl-scalar/clock.atto)" = "283459214b3d0dfcf4ebfed7972693de96736bd5"
-          test "$(git hash-object tests/vrtl-scalar/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object tests/vrtl-scalar/dsp.atto)" = "37e9eee288527be38f750eae26ee46d1224131bd"
           test "$(git hash-object tests/vrtl-scalar/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
           git rev-parse HEAD HEAD^{tree}
       - name: Set up existing GraalVM toolchain

@@ -47,10 +47,15 @@ against the original `oreslang-otel` path using the GitHub connector:
 | Canonical original | Git blob SHA |
 | --- | --- |
 | `src/otel.ores` | `6a1b9b940f10e4b273ae2b02be5cfff5e0572afc` |
-| `tests/smoke.ores` | `c22a8841b868cd89dd4cb720435d9585fbbb05cc` |
+| `tests/smoke.ores` | `bb9060177d40cf8908e616295d87cb1c44f4825c` |
 | `tools/telemetry-check/src/main.rs` | `2f91087449a58e7b5756d23868860dbcb82e4847` |
 | `tools/telemetry-check/Cargo.toml` | `bb007125dff7b207f34acdde22f91f61283db256` |
 | `tools/telemetry-check/Cargo.lock` | `cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45` |
+
+`tests/smoke.ores` was updated on 2 January 2027 to the version on `main` of atto-lang/atto-otel
+(commit `d4f2c5d1`). The older copy called `panic("text")`, and `panic` needs an `Error` now.
+`backend-admission-v1.json` still names the older file, because the shared contract in
+atto-platform-conformance (`contracts/otel-five-backend-v1.json`) does.
 
 The branch builds the **actual** Java/GraalVM compiler with Maven from the
 checked-out PR head, invokes `dev.oreslang.launcher.OresMain` with the

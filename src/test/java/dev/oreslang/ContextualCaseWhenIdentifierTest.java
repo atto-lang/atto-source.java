@@ -32,7 +32,7 @@ final class ContextualCaseWhenIdentifierTest {
                 fnc locals(): int {
                   const case = 1;
                   let when = 2;
-                  when = when + case;
+                  set when <- when + case;
                   return when;
                 }
                 """));

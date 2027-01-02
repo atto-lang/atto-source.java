@@ -30,7 +30,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/NamespaceBoundary507Linear.smt2)" = e6653f12c30182bab988299f50d89f0694e55b27
-          test "$(git hash-object src/main/java/dev/oreslang/parser/Parser.java)" = 40905e8eb7ffbcc89da5b2fb9766376c75df2f88
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

@@ -29,7 +29,7 @@ final class PolyglotFeatureTest {
                 define module app
                   pub fnc main(): void {
                     let answer = math.add(1, 2);
-                    answer = answer + 4;
+                    set answer <- answer + 4;
                     val values = arr[answer, 9];
                     const person = infer struct{name: "ores"};
                     val inherited = new B();

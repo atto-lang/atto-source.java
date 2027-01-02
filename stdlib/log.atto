@@ -138,7 +138,7 @@ pub define class Buffer as
     // This operation may transiently allocate another capacity-sized array.
     if self.items.size >= self.capacity && self.head > 0; do
       let mut Array<LogEntry> remaining = new Array<LogEntry>();
-      for (let int index = self.head; index < self.items.size; index = index + 1) {
+      for (let int index = self.head; index < self.items.size; set index <- index + 1) {
         remaining.add(self.items.get(index));
       }
       self.items = remaining;

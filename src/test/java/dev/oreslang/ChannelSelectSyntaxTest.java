@@ -527,10 +527,8 @@ final class ChannelSelectSyntaxTest {
                         }
                         """)));
 
-        assertTrue(
-                moved.getMessage().contains("moved value")
-                        || moved.getMessage().contains("cannot use moved"),
-                moved::getMessage);
+        // The arm runs later, so it would take `owned` from a callback that can run again.
+        assertTrue(moved.getMessage().contains("cannot give away 'owned'"), moved::getMessage);
     }
 
     @Test

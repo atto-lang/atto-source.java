@@ -1,5 +1,5 @@
 ; Abstract integer proof for the canonical DSP fixture blob
-; 82383c52ee509a95df805c33d498d3dc2f4b6a7c.
+; 3a4c34e49784e5105dc9f712a5fd7aa3d5153da1.
 ; This is not a compiler, code generation, or guest execution proof.
 (set-logic QF_LIA)
 (declare-const n Int)

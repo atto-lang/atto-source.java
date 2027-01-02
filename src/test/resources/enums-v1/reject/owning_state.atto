@@ -1,4 +1,4 @@
-// expect: sealed actor state requires scalar int/bool/String fields or checked owned nominal slots
+// expect: actor 'Keeper' cannot use same-file nominal enum 'Tree'; move the enum to another source unit and import it explicitly
 define enum Poll<T> { Ready { value: T }, Pending }
 define enum Either<L, R> { Left { value: L }, Right { value: R } }
 define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }

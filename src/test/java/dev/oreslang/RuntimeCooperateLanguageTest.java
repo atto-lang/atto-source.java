@@ -52,13 +52,13 @@ final class RuntimeCooperateLanguageTest {
                 define module app as
                   fnc stateful(): int {
                     let x = 10;
-                    x = x + 1;
+                    set x <- x + 1;
                     rt cooperate;
                     if x == 11; do
-                      x = x + 10;
+                      set x <- x + 10;
                       rt cooperate;
                     fi
-                    x = x + 1;
+                    set x <- x + 1;
                     return x;
                   }
 
@@ -81,8 +81,8 @@ final class RuntimeCooperateLanguageTest {
                       if i >= 8; do
                         break;
                       fi
-                      total = total + i;
-                      i = i + 1;
+                      set total <- total + i;
+                      set i <- i + 1;
                       rt cooperate;
                     }
                     return total;
@@ -103,7 +103,7 @@ final class RuntimeCooperateLanguageTest {
                   fnc inner(): int {
                     let value = 3;
                     rt cooperate;
-                    value = value + 4;
+                    set value <- value + 4;
                     return value;
                   }
 

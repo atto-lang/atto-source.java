@@ -78,8 +78,8 @@ final class ReturnedDestructuringTest {
 
                 pub fnc main(): void {
                   [const number, let flag, answer] = fixed();
-                  flag = false;
-                  answer = "no";
+                  set flag <- false;
+                  set answer <- "no";
                   stdio.println(number);
                   stdio.println(flag);
                   stdio.println(answer);
@@ -94,7 +94,7 @@ final class ReturnedDestructuringTest {
 
                 pub fnc main(): void {
                   [const number, flag, answer] = fixed();
-                  flag = false;
+                  set flag <- false;
                   return;
                 }
                 """)));
