@@ -1985,6 +1985,21 @@ public final class OwnershipChecker {
         return isBuiltin(type, "Option") || isBuiltin(type, "Result");
     }
 
+    /**
+     * An Option or Result whose value a plain {@code match} only reads. One that holds
+     * something that has to be awaited, joined or closed is still taken by its name.
+     */
+    private boolean lendsToArms(Ast.TypeRef type) {
+        return isSum(type) && !hasToEnd(type);
+    }
+
+    private static boolean hasToEnd(Ast.TypeRef type) {
+        return HAS_TO_END.contains(type.name()) || type.arguments().stream().anyMatch(OwnershipChecker::hasToEnd);
+    }
+
+    private static final Set<String> HAS_TO_END = Set.of("Future", "TaskFuture", "Generator", "Iterator",
+            "AsyncIterator", "MutexGuard", "Thread", "ThreadHandle");
+
     private boolean isLentSum(Ast.Expr subject, Map<String, Ast.TypeRef> lent) {
         return subject instanceof Ast.NameExpr name && isSum(lent.get(name.name()));
     }
@@ -11103,7 +11118,7 @@ public final class OwnershipChecker {
     /** The owner that a match on a name or a field reads from, or null if the match owns its subject. */
     private VarState matchedOwner(Ast.Expr subject, Ast.TypeRef type, Scope scope) {
         if (subject instanceof Ast.NameExpr name) return scope.lookup(name.name());
-        return isEnum(type) && (subject instanceof Ast.MemberExpr || subject instanceof Ast.IndexExpr)
+        return (isEnum(type) || lendsToArms(type)) && (subject instanceof Ast.MemberExpr || subject instanceof Ast.IndexExpr)
                 && freeVariant(subject, scope) == null
                 && projectionBase(subject) instanceof Ast.NameExpr base ? scope.lookup(base.name()) : null;
     }
@@ -11192,7 +11207,7 @@ public final class OwnershipChecker {
     private boolean openArm(Ast.Pattern pattern, Ast.Expr subject, Ast.TypeRef type, VarState source, Scope arm) {
         Ast.TypeRef matched = type != null && type.isBorrow() ? type.borrowedTarget() : type;
         boolean lends = source != null && !isCopyType(matched) && (isEnum(type) || source.lentField
-                || isSum(matched) && ownershipRoot(source).kind == ValueKind.IMM_BORROW);
+                || isSum(matched) && ownershipRoot(source).kind == ValueKind.IMM_BORROW || lendsToArms(matched));
         definePatternAliases(pattern, lends ? matched : type, source, arm);
         if (!lends) {
             keepInPlace(subject, arm.parent, arm);

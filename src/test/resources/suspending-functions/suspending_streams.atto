@@ -30,7 +30,7 @@ define module stream as
     return new Stream<T>(susp || : Step<T> -> {
       while true do
         val step = await source.next();
-        match step.item over
+        match take! step.item over
           on Some(v) -> { if keep(v) do return yielded<T>(take! v); fi }
           on None -> { return ended<T>(); }
         end
