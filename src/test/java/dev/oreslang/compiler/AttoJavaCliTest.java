@@ -90,4 +90,8 @@ final class AttoJavaCliTest {
     @Test void itRefusesWhatItDoesNotKnow() {
         assertThrows(IllegalArgumentException.class, () -> AttoJavaCli.run(new String[] {"build"}, Map.of()));
     }
+
+    @Test void theRuntimeIsPrinted() throws Exception {
+        assertEquals(dev.oreslang.runtime.deploy.AttoRuntimeCodeV1.sha256() + "\n", AttoJavaCli.run(new String[] {"print-runtime-code-v1"}, Map.of()));
+    }
 }

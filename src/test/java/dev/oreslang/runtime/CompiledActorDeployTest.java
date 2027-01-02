@@ -451,6 +451,7 @@ final class CompiledActorDeployTest {
         String before = operator.own("stable_code");
         assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "actor\tCart"), before);
         assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "main"), operator.field("main_code"));
+        assertEquals(dev.oreslang.runtime.deploy.AttoRuntimeCodeV1.ofRuntime(), operator.field("runtime_code"));
         assertEquals("", operator.own("candidate_code"));
         operator.operate(0, "stage", stage(image(PROGRAM.replace(" v1 ", " v2 "), "Cart")));
         String after = operator.own("candidate_code");

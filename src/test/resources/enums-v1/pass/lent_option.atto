@@ -1,0 +1,40 @@
+// exit: 42
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define class Step as
+  pub let Option<Box> item;
+  pub let int late;
+  constructor(int n) { self.item = Some(new Box(n)); self.late = 1; }
+end
+define class Outer as
+  pub let Step step;
+  constructor(int n) { self.step = new Step(n); }
+end
+fnc size(Option<Box> o): int { return match o over on Some(b) -> b.n, on None -> 0 end; }
+fnc nested(Option<Result<Box, string>> o): int {
+  match o over
+    on Some(Ok(b)) -> { return b.n; }
+    on Some(Err(e)) -> { return 1; }
+    on None -> { return 2; }
+  end
+}
+fnc twice(Option<Box> o): int { return size(o) + size(o); }
+fnc either(Result<Box, string> r): int { do match r over on Ok(b) -> { return b.n; } on Err(e) -> { return e eq "no" ? 1 : 2; } end }
+fnc taken(Step step): int { return size(step.item); }
+fnc part(rebind Step step): Box { match take! step.item over on Some(b) -> { return take! b; } on None -> { return new Box(0); } end }
+pub fnc main(): int {
+  let Option<Box> o = Some(new Box(3));
+  let int a = size(o) + size(o) + twice(o);                       // 12
+  let Result<Box, string> r = Ok(new Box(2));
+  let int b = either(r) + either(r);                              // 4
+  let Option<Result<Box, string>> n = Some(Ok(new Box(1)));
+  let int c = nested(n) + nested(n);                              // 2
+  val Step step = new Step(5);
+  let int d = match take! step.item over on Some(x) -> x.n, on None -> 0 end; // 5
+  val Outer outer = new Outer(7);
+  let int e = match take! outer.step.item over on Some(x) -> x.n, on None -> 0 end; // 7
+  val Box last = part(new Step(12));                              // 12
+  return a + b + c + d + e + last.n;
+}

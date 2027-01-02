@@ -1886,6 +1886,23 @@ public final class OwnershipChecker {
                 return readsOnly(loop.body(), inner, false, forwards);
             }
         }
+        if (!inLambda && node instanceof Ast.MatchStmt matched && isLentSum(matched.subject(), lent)) {
+            for (Ast.MatchArm arm : matched.arms()) {
+                Map<String, Ast.TypeRef> inner = lentByPattern(arm.pattern(), matched.subject(), lent);
+                if (inner == null || !readsOnly(arm.guard(), inner, false, forwards)
+                        || !readsOnly(arm.body(), inner, false, forwards)) return false;
+            }
+            return true;
+        }
+        if (!inLambda && node instanceof Ast.MatchExpr matched && isLentSum(matched.subject(), lent)) {
+            for (Ast.MatchValueArm arm : matched.arms()) {
+                Map<String, Ast.TypeRef> inner = lentByPattern(arm.pattern(), matched.subject(), lent);
+                if (inner == null || !readsOnly(arm.guard(), inner, false, forwards)
+                        || !readsOnly(arm.prefixStatements(), inner, false, forwards)
+                        || !readsOnly(arm.value(), inner, false, forwards)) return false;
+            }
+            return true;
+        }
         // A field may share the formal's name (self.items inside a constructor).
         if (node instanceof Ast.MemberExpr member) return readsOnly(member.receiver(), lent, inLambda, forwards);
         if (!(node instanceof Record record)) return false;
@@ -1898,6 +1915,36 @@ public final class OwnershipChecker {
             }
         }
         return true;
+    }
+
+    private boolean isSum(Ast.TypeRef type) {
+        return isBuiltin(type, "Option") || isBuiltin(type, "Result");
+    }
+
+    private boolean isLentSum(Ast.Expr subject, Map<String, Ast.TypeRef> lent) {
+        return subject instanceof Ast.NameExpr name && isSum(lent.get(name.name()));
+    }
+
+    /** What an arm of a match on a lent Option or Result may read: {@code lent} and what the pattern binds. */
+    private Map<String, Ast.TypeRef> lentByPattern(Ast.Pattern pattern, Ast.Expr subject, Map<String, Ast.TypeRef> lent) {
+        Map<String, Ast.TypeRef> inner = new HashMap<>(lent);
+        return bindLent(pattern, lent.get(((Ast.NameExpr) subject).name()), inner) ? inner : null;
+    }
+
+    private boolean bindLent(Ast.Pattern pattern, Ast.TypeRef type, Map<String, Ast.TypeRef> lent) {
+        if (pattern instanceof Ast.BindingPattern binding) {
+            if (isCopyType(type)) lent.remove(binding.name());
+            else lent.put(binding.name(), type);
+            return true;
+        }
+        if (pattern instanceof Ast.ConstructorPattern constructor && constructor.arguments().size() == 1 && isSum(type)) {
+            int part = constructor.constructor().equals("Err") ? 1 : 0;
+            return part < type.arguments().size()
+                    && bindLent(constructor.arguments().getFirst(), type.arguments().get(part), lent);
+        }
+        Set<String> names = new HashSet<>();
+        boundNames(pattern, names);
+        return names.isEmpty();
     }
 
     private boolean isReadOnlyArrayFormal(Ast.Param param, List<Ast.Stmt> body) {
@@ -3174,6 +3221,7 @@ public final class OwnershipChecker {
             if (recoverableWrite && matched.arms().stream().anyMatch(a -> a.guard() != null)) {
                 throw error(E_UNSUPPORTED, "TryWriteResult match guards are not supported until guarded ownership rollback is proven");
             }
+            if (isTake(matched.subject())) takenSubjects.add(matched.subject());
             ValueInfo subject = checkExpr(matched.subject(), scope, recoverableWrite);
             VarState source = recoverableWrite ? null
                     : matchedOwner(matched.subject(), subject.type, scope);
@@ -4907,6 +4955,7 @@ public final class OwnershipChecker {
             if (recoverableWrite && match.arms().stream().anyMatch(a -> a.guard() != null)) {
                 throw error(E_UNSUPPORTED, "TryWriteResult match guards are not supported until guarded ownership rollback is proven");
             }
+            if (isTake(match.subject())) takenSubjects.add(match.subject());
             ValueInfo subject = checkExpr(match.subject(), scope, recoverableWrite);
             VarState source = recoverableWrite ? null
                     : matchedOwner(match.subject(), subject.type, scope);
@@ -5288,6 +5337,10 @@ public final class OwnershipChecker {
                         throw error(E_MOVE_UNPROVEN, "rt take cannot move an indexed projection without an invalidation ledger; move the containing owner");
                     }
                     if (transferPlace instanceof Ast.MemberExpr member) {
+                        if (argument == member && takenSubjects.contains(runtime)) {
+                            ValueInfo part = takeMatchedField(member, scope);
+                            if (part != null) yield part;
+                        }
                         Ast.ClassDecl ownerClass = classOfReceiver(member.receiver(), scope);
                         if (ownerClass != null) {
                             Ast.FieldDecl slot = findField(
@@ -11042,10 +11095,38 @@ public final class OwnershipChecker {
         if (state != null) requireNotLent(ownershipRoot(state), placePath(place), action);
     }
 
+    /** The `take!` of every `match take! place`. */
+    private final Set<Ast.Expr> takenSubjects = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private static boolean isTake(Ast.Expr subject) {
+        return subject instanceof Ast.RuntimeCallExpr taken && taken.operation().equals("take");
+    }
+
+    /**
+     * `match take! step.item`: the arms own the enum, Option or Result in the field, and
+     * `step` is used up, because nothing could refill the field. Null if `step` is not a
+     * local object that this function owns.
+     */
+    private ValueInfo takeMatchedField(Ast.MemberExpr field, Scope scope) {
+        if (!(projectionBase(field) instanceof Ast.NameExpr base) || base.name().equals("self")) return null;
+        for (Ast.Expr place = field; place instanceof Ast.MemberExpr part; place = part.receiver()) {
+            if (classOfReceiver(part.receiver(), scope) == null) return null;
+        }
+        VarState owner = scope.lookup(base.name());
+        if (owner == null || owner.kind != ValueKind.MOVE_ONLY || owner.lentField
+                || ownershipRoot(owner) != owner) return null;
+        ValueInfo value = checkExpr(field, scope, false);
+        if (value.type == null || value.type.isBorrow() || !isEnum(value.type) && !isSum(value.type)
+                || isCopyType(value.type)) return null;
+        move(owner, base.name());
+        return new ValueInfo(value.type, ValueKind.MOVE_ONLY, null);
+    }
+
     /** Opens an arm. True if it reads fields out of a value that stays with its owner. */
     private boolean openArm(Ast.Pattern pattern, Ast.Expr subject, Ast.TypeRef type, VarState source, Scope arm) {
         Ast.TypeRef matched = type != null && type.isBorrow() ? type.borrowedTarget() : type;
-        boolean lends = source != null && (isEnum(type) || source.lentField) && !isCopyType(matched);
+        boolean lends = source != null && !isCopyType(matched) && (isEnum(type) || source.lentField
+                || isSum(matched) && ownershipRoot(source).kind == ValueKind.IMM_BORROW);
         definePatternAliases(pattern, lends ? matched : type, source, arm);
         if (!lends) {
             keepInPlace(subject, arm.parent, arm);
