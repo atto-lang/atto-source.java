@@ -163,7 +163,7 @@ public final class OwnershipChecker {
     private int loopDepth;
     private boolean currentAsyncGenerator;
     /** Every active try records outer roots transferred anywhere inside its body. */
-    private final List<Set<VarState>> tryMoveObservers = new ArrayList<>();
+    private final List<Map<VarState, Set<String>>> tryMoveObservers = new ArrayList<>();
     private final List<Set<VarState>> tryTaskResultObservers = new ArrayList<>();
     /**
      * Exact Task capture admissions are staged during checking and published
@@ -2704,7 +2704,7 @@ public final class OwnershipChecker {
             --owner.immutableBorrows;
         }
         loan.borrowLease = false;
-        loan.moved = true;
+        loan.setMoved(true);
         if (borrowReportLoanExpiries != null) {
             borrowReportLoanExpiries.put(binding, body.get(next - 1));
         }
@@ -2857,11 +2857,12 @@ public final class OwnershipChecker {
 
     /** A body that always leaves does not come round again, so what it moved is settled at its jumps. */
     private void checkLoopBody(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
-        Map<VarState,Boolean> start = movedSnapshot(parent);
+        Map<VarState, Set<String>> start = movedSnapshot(parent);
         checkLoopBlock(body, parent, returnType);
         if (!leaves(body)) return;
-        for (Map.Entry<VarState,Boolean> entry : start.entrySet()) {
-            if (!entry.getValue() && !entry.getKey().taskResultTaken) entry.getKey().moved = false;
+        for (Map.Entry<VarState, Set<String>> entry : start.entrySet()) {
+            VarState owner = entry.getKey();
+            if (!covers(entry.getValue(), owner.gone()) && !owner.taskResultTaken) owner.setGone(entry.getValue());
         }
     }
 
@@ -3248,7 +3249,7 @@ public final class OwnershipChecker {
                 // edge, but moves persist into the following elif/else.
                 for (VarState state : falsePath.keySet()) {
                     StateSnapshot previous = falsePath.get(state);
-                    nextFalsePath.put(state, new StateSnapshot(afterCondition.get(state).moved(),
+                    nextFalsePath.put(state, new StateSnapshot(afterCondition.get(state).gone(),
                             previous.immutableBorrows(), previous.mutableBorrowed(), afterCondition.get(state).taskResultTaken(),
                             previous.arrow()));
                 }
@@ -3368,7 +3369,7 @@ public final class OwnershipChecker {
             // Catch can run after any throwing operation, including one after
             // a move in a nested branch or in an expression. Tracking moves
             // directly is safer than looking only at the try's final state.
-            Set<VarState> movedDuringTry = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+            Map<VarState, Set<String>> movedDuringTry = new IdentityHashMap<>();
             tryMoveObservers.add(movedDuringTry);
             // A jump out of a try with a finally leaves only after that finally.
             ArrowLoop loop = attempted.finallyBody().isEmpty() ? null : arrowLoops.peek();
@@ -3390,9 +3391,9 @@ public final class OwnershipChecker {
             }
             Map<VarState, StateSnapshot> normal = stateSnapshot(scope);
             restoreState(entry);
-            for (VarState moved : movedDuringTry) {
-                if (entry.containsKey(moved)) moved.moved = true;
-            }
+            movedDuringTry.forEach((owner, gone) -> {
+                if (entry.containsKey(owner)) owner.setGone(union(owner.gone(), gone));
+            });
             for (VarState result : taskResultsDuringTry) {
                 if (entry.containsKey(result)) result.taskResultTaken = true;
             }
@@ -3608,7 +3609,7 @@ public final class OwnershipChecker {
                 rejectRetainedOperandLoan(iterable, "borrowed generator iterable");
             }
             Ast.TypeRef elementType = iterableElementType(iterable.type, loop.asyncIteration());
-            Map<VarState,Boolean> before = movedSnapshot(scope);
+            Map<VarState, Set<String>> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
             for (int i = 0; i < loop.bindings().size(); i++) {
                 Ast.DestructureBinding binding = loop.bindings().get(i);
@@ -3672,7 +3673,7 @@ public final class OwnershipChecker {
                 if (borrowMirAudit != null) borrowMirAudit.unsupported("borrowed collection element projection");
                 if (loanV3 != null && loanV3.active()) loanV3.unsupported();
             }
-            Map<VarState,Boolean> before = movedSnapshot(scope);
+            Map<VarState, Set<String>> before = movedSnapshot(scope);
             Scope loopScope = new Scope(scope);
             VarState item = new VarState(
                     elementType,
@@ -3706,7 +3707,7 @@ public final class OwnershipChecker {
             // inside that predicate will be misclassified as pre-loop state
             // and permitted again on the next iteration.
             if (loop.initializer() != null) checkStatement(loop.initializer(), loopScope, returnType);
-            Map<VarState,Boolean> before = movedSnapshot(scope);
+            Map<VarState, Set<String>> before = movedSnapshot(scope);
             repeatedConstructorExpressionDepth++;
             LoopMoves moves = new LoopMoves(before);
             openLoops.push(moves);
@@ -3730,7 +3731,7 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.DoWhileStmt loop) {
-            Map<VarState,Boolean> before = movedSnapshot(scope);
+            Map<VarState, Set<String>> before = movedSnapshot(scope);
             LoopMoves moves = new LoopMoves(before);
             openLoops.push(moves);
             try {
@@ -3752,7 +3753,7 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.LoopStmt loop) {
-            Map<VarState,Boolean> before = movedSnapshot(scope);
+            Map<VarState, Set<String>> before = movedSnapshot(scope);
             LoopMoves moves = new LoopMoves(before);
             openLoops.push(moves);
             try {
@@ -3771,15 +3772,15 @@ public final class OwnershipChecker {
      * but not on every way out: it may never run, or jump before that point.
      */
     private static final class LoopMoves {
-        private final Map<VarState,Boolean> entry;
-        private final Set<VarState> before;
+        private final Map<VarState, Set<String>> entry;
+        private final Map<VarState, Set<String>> before;
         private boolean breaks;
-        private final Set<VarState> atBreak = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Map<VarState, Set<String>> atBreak = new IdentityHashMap<>();
         /** Owners from before the loop that were moved right before a break, so at most once. */
-        private final Set<VarState> usedAtBreak = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Set<VarState> atContinue = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Map<VarState, Set<String>> usedAtBreak = new IdentityHashMap<>();
+        private final Map<VarState, Set<String>> atContinue = new IdentityHashMap<>();
 
-        LoopMoves(Map<VarState,Boolean> snapshot) {
+        LoopMoves(Map<VarState, Set<String>> snapshot) {
             entry = snapshot;
             before = movedBefore(snapshot);
         }
@@ -3787,22 +3788,20 @@ public final class OwnershipChecker {
         /** For a loop without a condition. Nothing follows one without a break. */
         void leaveOnlyAtBreak() {
             if (!breaks) return;
-            for (VarState owner : before) owner.moved = atBreak.contains(owner);
+            for (VarState owner : before.keySet()) owner.setGone(atBreak.getOrDefault(owner, NOTHING));
         }
     }
 
     private final java.util.ArrayDeque<LoopMoves> openLoops = new java.util.ArrayDeque<>();
 
-    private static Set<VarState> movedBefore(Map<VarState,Boolean> snapshot) {
-        Set<VarState> moved = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-        for (Map.Entry<VarState,Boolean> entry : snapshot.entrySet()) {
-            if (entry.getValue()) moved.add(entry.getKey());
-        }
+    private static Map<VarState, Set<String>> movedBefore(Map<VarState, Set<String>> snapshot) {
+        Map<VarState, Set<String>> moved = new IdentityHashMap<>(snapshot);
+        moved.values().removeIf(Set::isEmpty);
         return moved;
     }
 
-    private static void keepMoved(Set<VarState> owners) {
-        for (VarState owner : owners) owner.moved = true;
+    private static void keepMoved(Map<VarState, Set<String>> owners) {
+        owners.forEach((owner, gone) -> owner.setGone(union(owner.gone(), gone)));
     }
 
     private void recordLoopJump(boolean leaves) {
@@ -3810,17 +3809,19 @@ public final class OwnershipChecker {
         if (loop == null) return;
         loop.breaks |= leaves;
         if (leaves) {
-            for (Map.Entry<VarState,Boolean> entry : loop.entry.entrySet()) {
+            for (Map.Entry<VarState, Set<String>> entry : loop.entry.entrySet()) {
                 VarState owner = entry.getKey();
-                if (entry.getValue() || owner.kind == ValueKind.COPY) continue;
-                if (owner.taskResultTaken) rejectLoopMoves(Map.of(owner, false));
-                if (owner.moved) loop.usedAtBreak.add(owner);
+                if (covers(entry.getValue(), ALL) || owner.kind == ValueKind.COPY) continue;
+                if (owner.taskResultTaken) rejectLoopMoves(Map.of(owner, NOTHING));
+                if (!covers(entry.getValue(), owner.gone())) {
+                    loop.usedAtBreak.merge(owner, owner.gone(), OwnershipChecker::union);
+                }
             }
         } else {
             rejectLoopMoves(loop.entry);
         }
-        for (VarState owner : loop.before) {
-            if (owner.moved) (leaves ? loop.atBreak : loop.atContinue).add(owner);
+        for (VarState owner : loop.before.keySet()) {
+            if (owner.moved) (leaves ? loop.atBreak : loop.atContinue).merge(owner, owner.gone(), OwnershipChecker::union);
         }
     }
 
@@ -3860,7 +3861,7 @@ public final class OwnershipChecker {
         // Actor self is retained by the mailbox continuation under the same
         // execution lease. Ordinary user borrows (including aliases of self)
         // still cannot cross suspension.
-        if (scope.visibleStates().stream().anyMatch(state -> !state.moved
+        if (scope.visibleStates().stream().anyMatch(state -> !state.allMoved()
                 && !(handsOver && state.lentByLoop && !isActorConfinedBorrow(state))
                 && !("self".equals(state.debugName) && (isActorConfinedBorrow(state)
                         || isSnapshotDispatcherSelf(state) || isReadOnlySuspendingSelf(state)) && state.immutableBorrows == 0 && !state.mutableBorrowed)
@@ -4252,13 +4253,13 @@ public final class OwnershipChecker {
             ArrowState ended = null;
             Set<VarState> lenders = new java.util.LinkedHashSet<>();
             Set<VarState> sources = identitySet();
-            boolean moved = false;
+            Set<String> gone = NOTHING;
             boolean trulyMoved = false;
             boolean oneType = true;
             for (Map<VarState, StateSnapshot> path : paths) {
                 StateSnapshot saved = path.getOrDefault(borrower, now);
                 ArrowState arrow = saved.arrow();
-                moved |= saved.moved();
+                gone = union(gone, saved.gone());
                 trulyMoved |= saved.moved() && (arrow == null || !arrow.ended());
                 if (arrow == null) continue;
                 if (arrow.ended()) ended = arrow;
@@ -4280,8 +4281,9 @@ public final class OwnershipChecker {
                     borrower.ownAgain();
                 }
             }
-            borrower.moved = moved;
-            borrower.arrowEnded = moved && !trulyMoved;
+            // A binding that is lent on another path has no fields of its own to use here.
+            borrower.setGone(shape == null || gone.isEmpty() ? gone : ALL);
+            borrower.arrowEnded = borrower.moved && !trulyMoved;
         }
     }
 
@@ -4298,7 +4300,7 @@ public final class OwnershipChecker {
             StateSnapshot now = left.get(state);
             if (now == null || jumps.stream().map(jump -> jump.get(state)).noneMatch(before -> before != null
                     && before.moved() && (before.arrow() == null || !before.arrow().ended()))) continue;
-            left.put(state, new StateSnapshot(true, now.immutableBorrows(), now.mutableBorrowed(),
+            left.put(state, new StateSnapshot(ALL, now.immutableBorrows(), now.mutableBorrowed(),
                     now.taskResultTaken(), now.arrow()));
         }
         return left;
@@ -4651,7 +4653,7 @@ public final class OwnershipChecker {
                         && (other.borrowSource == state || other.aliasSource == state
                             || other.aggregateSources.contains(state)))) continue;
                 releaseArrowLease(state);
-                state.moved = true;
+                state.setMoved(true);
                 state.arrowEnded = true;
                 again = true;
             }
@@ -4991,7 +4993,7 @@ public final class OwnershipChecker {
     private ValueInfo checkSelectWriteWithoutOuterMove(
             Ast.Expr expression, Scope scope, boolean consuming) {
         Map<VarState, StateSnapshot> entry = stateSnapshot(scope);
-        Set<VarState> observed = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<VarState, Set<String>> observed = new IdentityHashMap<>();
         tryMoveObservers.add(observed);
         ValueInfo result;
         try {
@@ -4999,7 +5001,7 @@ public final class OwnershipChecker {
         } finally {
             tryMoveObservers.removeLast();
         }
-        if (observed.stream().anyMatch(entry::containsKey)) {
+        if (observed.keySet().stream().anyMatch(entry::containsKey)) {
             throw error(E_MOVE_UNPROVEN,
                     "select write requires a selected-only ownership reservation; "
                             + "outer owner moves are not supported in this profile");
@@ -5036,7 +5038,7 @@ public final class OwnershipChecker {
         VarState owner = generator.source() instanceof Ast.NameExpr name
                 ? scope.lookup(name.name()) : iterable.borrowSource;
         Scope bodyScope = new Scope(scope);
-        Map<VarState,Boolean> before = movedSnapshot(scope);
+        Map<VarState, Set<String>> before = movedSnapshot(scope);
         if (owner != null) beginPersistentBorrow(owner, false);
         try {
             Ast.TypeRef element = iterableElementType(type, false);
@@ -5181,7 +5183,7 @@ public final class OwnershipChecker {
             state.debugName = name.name();
             if (state.sourceRequestFuture) throw error(E_LIFETIME,
                     "typed request: pending reply can only be awaited by its owning source task");
-            requireUsable(state, name.name(), false);
+            requireUsable(state, name.name(), false, reachesPart.contains(name));
             if (consuming && state.type.name().equals("$TelemetrySpan")) {
                 throw error(E_LIFETIME, "lexical telemetry span handle cannot escape via assignment, return, or ownership transfer");
             }
@@ -5450,8 +5452,8 @@ public final class OwnershipChecker {
                         throw error(E_MOVE_UNPROVEN, "rt take cannot move an indexed projection without an invalidation ledger; move the containing owner");
                     }
                     if (transferPlace instanceof Ast.MemberExpr member) {
-                        if (argument == member && takenSubjects.contains(runtime)) {
-                            ValueInfo part = takeMatchedField(member, scope);
+                        if (argument == member && (!refilledFields.contains(runtime) || partlyTaken(member, scope) != null)) {
+                            ValueInfo part = takeField(member, scope, takenSubjects.contains(runtime));
                             if (part != null) yield part;
                         }
                         Ast.ClassDecl ownerClass = classOfReceiver(member.receiver(), scope);
@@ -5725,7 +5727,7 @@ public final class OwnershipChecker {
                         throw error(E_BORROW, "'" + name + "' cannot borrow from the value that it replaces");
                     }
                     if (lent) endArrowLoan(state);
-                    state.moved = false;
+                    state.setMoved(false);
                     if (place == null) return assigned;
                     lendTo(state, place, scope);
                     return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
@@ -5754,7 +5756,11 @@ public final class OwnershipChecker {
                 checkAssignmentTarget(assignment.target(), scope);
             }
             if (assignment.target() instanceof Ast.NameExpr name) {
-                ownershipRoot(requireState(scope, name.name())).moved = false;
+                ownershipRoot(requireState(scope, name.name())).setMoved(false);
+            } else if (takenPart(assignment.target(), scope) instanceof VarState refilled) {
+                Set<String> left = new HashSet<>(refilled.taken);
+                left.remove(((Ast.MemberExpr) assignment.target()).member());
+                refilled.setGone(Set.copyOf(left));
             }
             if (loanV3 != null && loanV3.active()) {
                 // Observe only after the existing RHS and target checks have succeeded.
@@ -5953,7 +5959,7 @@ public final class OwnershipChecker {
                     staticOwner, member.member(), new LinkedHashSet<>())) {
                 return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.COPY, null);
             }
-            ValueInfo receiverValue = checkExpr(member.receiver(), scope, false);
+            ValueInfo receiverValue = throughPart(member, scope, false, () -> checkExpr(member.receiver(), scope, false));
             requireKnownReceiverBorrow(receiverValue);
             if (receiverValue.type.name().equals("$TelemetrySpan")) {
                 throw error(E_UNSUPPORTED, "lexical telemetry span methods are direct-call-only; do not extract a callable");
@@ -8136,6 +8142,7 @@ public final class OwnershipChecker {
                 if (lent instanceof Ast.NameExpr receiverName
                         && scope.lookup(receiverName.name()) != null) {
                     VarState receiver = requireState(scope, receiverName.name());
+                    requireWhole(ownershipRoot(receiver), receiverName.name());
                     beginPersistentBorrow(receiver, exclusive);
                     VarState root = ownershipRoot(receiver);
                     try {
@@ -8448,7 +8455,7 @@ public final class OwnershipChecker {
                 for (VarState root : receivers) {
                     // Owned sum/Future extraction can consume the carrier;
                     // its returned value no longer borrows that dead slot.
-                    if (root.moved && receiver != null
+                    if (root.allMoved() && receiver != null
                             && Set.of("Option", "Result", "Future").contains(receiver.name())) continue;
                     roots.add(root);
                 }
@@ -9543,7 +9550,7 @@ public final class OwnershipChecker {
                     }
                 }
             }
-            ensureMutableReceiver(member.receiver(), scope, "field '" + member.member() + "'");
+            ensureMutablePart(member, scope, "field '" + member.member() + "'", true);
             return;
         }
         if (target instanceof Ast.IndexExpr indexed) {
@@ -9633,10 +9640,17 @@ public final class OwnershipChecker {
                 ? place : receiver;
     }
 
+    private void ensureMutablePart(Ast.MemberExpr field, Scope scope, String what, boolean refill) {
+        throughPart(field, scope, refill, () -> {
+            ensureMutableReceiver(field.receiver(), scope, what);
+            return null;
+        });
+    }
+
     private void ensureMutableReceiver(Ast.Expr receiver, Scope scope, String what) {
         if (receiver instanceof Ast.NameExpr name) {
             VarState state = requireState(scope, name.name());
-            requireUsable(state, name.name(), true);
+            requireUsable(state, name.name(), true, reachesPart.contains(name));
             Ast.TypeRef target = state.type.isBorrow() ? state.type.borrowedTarget() : state.type;
             if (isFrozenSharedType(target)) {
                 throw error(E_SHARED_MUTATION, "cannot mutate through a frozen shared owner");
@@ -9673,7 +9687,7 @@ public final class OwnershipChecker {
                                     ? dev.oreslang.ast.SealedActorState.sourceName(member.member()) : member.member()) + "'");
                 }
             }
-            ensureMutableReceiver(member.receiver(), scope, what);
+            ensureMutablePart(member, scope, what, false);
             return;
         }
         if (receiver instanceof Ast.IndexExpr indexed) {
@@ -9824,7 +9838,8 @@ public final class OwnershipChecker {
             return new BorrowPlace(owner, owner.type);
         }
         if (operand instanceof Ast.MemberExpr member) {
-            BorrowPlace receiver = borrowPlace(member.receiver(), scope, wholeOwnerForUnlinked, mutablePath);
+            BorrowPlace receiver = throughPart(member, scope, false,
+                    () -> borrowPlace(member.receiver(), scope, wholeOwnerForUnlinked, mutablePath));
             Ast.TypeRef type = receiver.type();
             if (type.isBorrow()) type = type.borrowedTarget();
             if (mutablePath) requireMutableProjectionStorage(type);
@@ -9962,13 +9977,13 @@ public final class OwnershipChecker {
         }
         VarState owner = requireState(scope, name.name());
         owner.debugName = name.name();
-        requireUsable(owner, name.name(), false);
+        requireUsable(owner, name.name(), false, reachesPart.contains(name));
         return owner;
     }
 
     private void validateBorrow(VarState owner, boolean mutable) {
         VarState root = ownershipRoot(owner);
-        if (root.moved) throw error(E_MOVED, "cannot borrow moved value '" + owner.debugName + "'");
+        if (root.allMoved()) throw error(E_MOVED, "cannot borrow moved value '" + owner.debugName + "'");
         if (mutable) {
             Ast.TypeRef target = owner.type.isBorrow() ? owner.type.borrowedTarget() : owner.type;
             if (isFrozenSharedType(target)) {
@@ -11253,22 +11268,32 @@ public final class OwnershipChecker {
     }
 
     /**
-     * `match take! step.item`: the arms own the enum, Option or Result in the field, and
-     * `step` is used up, because nothing could refill the field. Null if `step` is not a
-     * local object that this function owns.
+     * {@code take! a.b.c}: the value leaves the object that holds it. Nothing in
+     * {@code a.b} can be used after that, until {@code a.b} gets a new value; the other
+     * fields of {@code a} can. Null if {@code a} is not a local object that this function
+     * owns, or if the field is not known to hold an owned value.
      */
-    private ValueInfo takeMatchedField(Ast.MemberExpr field, Scope scope) {
+    private ValueInfo takeField(Ast.MemberExpr field, Scope scope, boolean matched) {
         if (!(projectionBase(field) instanceof Ast.NameExpr base) || base.name().equals("self")) return null;
-        for (Ast.Expr place = field; place instanceof Ast.MemberExpr part; place = part.receiver()) {
-            if (classOfReceiver(part.receiver(), scope) == null) return null;
-        }
         VarState owner = scope.lookup(base.name());
         if (owner == null || owner.kind != ValueKind.MOVE_ONLY || owner.lentField
                 || ownershipRoot(owner) != owner) return null;
+        Ast.MemberExpr first = field;
+        for (Ast.Expr place = field; place instanceof Ast.MemberExpr part; place = part.receiver()) {
+            Ast.ClassDecl holder = classOfReceiver(part.receiver(), scope);
+            Ast.TypeRef type = holder == null ? null : syntacticType(part.receiver(), scope);
+            if (holder == null || holder.actorKind() != Ast.ActorKind.NONE || TypeChecker.isPreludeClass(holder)
+                    || type == null || type.isBorrow() || kindOfType(type) != ValueKind.MOVE_ONLY) return null;
+            first = part;
+        }
         ValueInfo value = checkExpr(field, scope, false);
-        if (value.type == null || value.type.isBorrow() || !isEnum(value.type) && !isSum(value.type)
-                || isCopyType(value.type)) return null;
-        move(owner, base.name());
+        if (value.type == null || value.type.isBorrow() || isCopyType(value.type)) return null;
+        boolean variant = matched && (isEnum(value.type) || isSum(value.type));
+        if (!variant && (value.kind != ValueKind.MOVE_ONLY || value.type.name().equals("$infer$") || isBorrowValue(value)
+                || containsBorrowType(value.type) || containsMutexGuardType(value.type))) return null;
+        boolean separate = (owner.origin == Origin.LOCAL || owner.origin == Origin.PARAM) && owner.aggregateSources.isEmpty();
+        if (!separate && !variant) return null;
+        move(owner, base.name(), separate ? Set.of(first.member()) : ALL);
         return new ValueInfo(value.type, ValueKind.MOVE_ONLY, null);
     }
 
@@ -12589,6 +12614,7 @@ public final class OwnershipChecker {
             receiver = borrowPlace(member.receiver(), scope).owner();
         }
         VarState root = receiver == null ? null : ownershipRoot(receiver);
+        if (root != null && member.receiver() instanceof Ast.NameExpr name) requireWhole(root, name.name());
         if (root == null) {
             checkArguments(call.arguments(), parameters, scope, label, method.suspends());
         } else {
@@ -12724,8 +12750,14 @@ public final class OwnershipChecker {
     }
 
     private void requireUsable(VarState state, String name, boolean write) {
+        requireUsable(state, name, write, false);
+    }
+
+    /** {@code presentPart}: only a field is used, and {@link #throughPart} checked which. */
+    private void requireUsable(VarState state, String name, boolean write, boolean presentPart) {
         VarState root = ownershipRoot(state);
-        if (root.moved) throw error(E_MOVED, "use of moved value '" + name + "'");
+        if (root.allMoved()) throw error(E_MOVED, "use of moved value '" + name + "'");
+        if (!presentPart) requireWhole(root, name);
         if (root.partOf != null && ownershipRoot(root.partOf).moved && root.siblings.stream().noneMatch(part -> part.moved)) {
             throw error(E_MOVED, "use of moved value '" + name + "', which was part of '" + root.partOf.debugName + "'");
         }
@@ -12743,9 +12775,53 @@ public final class OwnershipChecker {
         }
     }
 
+    private void requireWhole(VarState root, String name) {
+        if (root.taken.isEmpty()) return;
+        throw error(E_MOVED, "use of moved value '" + name + "': '" + name + "."
+                + new java.util.TreeSet<>(root.taken).first() + "' was taken out of it");
+    }
+
+    /** The local object that {@code place} is a field of, if some of its fields were taken. */
+    private VarState partlyTaken(Ast.Expr place, Scope scope) {
+        if (!(place instanceof Ast.MemberExpr field) || !(field.receiver() instanceof Ast.NameExpr base)) return null;
+        VarState owner = scope.lookup(base.name());
+        if (owner == null || owner.taken.isEmpty() || ownershipRoot(owner) != owner) return null;
+        Ast.ClassDecl klass = classOfReceiver(base, scope);
+        return klass == null || findField(klass, field.member(), new LinkedHashSet<>()) == null ? null : owner;
+    }
+
+    private VarState takenPart(Ast.Expr place, Scope scope) {
+        VarState owner = partlyTaken(place, scope);
+        return owner != null && owner.taken.contains(((Ast.MemberExpr) place).member()) ? owner : null;
+    }
+
+    /** The names that are only read to reach a field that their object still has, or that is written now. */
+    private final Set<Ast.Expr> reachesPart = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** Checks {@code field}'s receiver. If other fields of it were taken, this one can still be used. */
+    private <T> T throughPart(Ast.MemberExpr field, Scope scope, boolean refill, java.util.function.Supplier<T> check) {
+        VarState owner = partlyTaken(field, scope);
+        if (owner == null) return check.get();
+        if (!refill && owner.taken.contains(field.member())) {
+            throw error(E_MOVED, "use of moved value '" + ((Ast.NameExpr) field.receiver()).name() + "." + field.member() + "'");
+        }
+        boolean added = reachesPart.add(field.receiver());
+        try {
+            return check.get();
+        } finally {
+            if (added) reachesPart.remove(field.receiver());
+        }
+    }
+
     private void move(VarState state, String name) {
+        move(state, name, ALL);
+    }
+
+    /** {@code fields} are what is taken, or {@link #ALL}. What was taken before stays taken. */
+    private void move(VarState state, String name, Set<String> fields) {
         VarState root = ownershipRoot(state);
-        requireUsable(root, name, false);
+        boolean again = !covers(fields, ALL) && !root.taken.isEmpty();
+        requireUsable(root, name, false, again);
         if (root.keptBy != null && root.kind == ValueKind.MOVE_ONLY) {
             throw error(E_BORROW, "cannot give away '" + name + "': " + root.keptBy);
         }
@@ -12788,8 +12864,8 @@ public final class OwnershipChecker {
             }
         }
 
-        for (Set<VarState> observer : tryMoveObservers) observer.add(root);
-        root.moved = true;
+        for (Map<VarState, Set<String>> observer : tryMoveObservers) observer.merge(root, fields, OwnershipChecker::union);
+        root.setGone(union(root.gone(), fields));
         shadowEvent("MOVE", root);
     }
 
@@ -12806,7 +12882,7 @@ public final class OwnershipChecker {
         Map<VarState, StateSnapshot> result = new IdentityHashMap<>();
         for (VarState state : scope.visibleStates()) {
             VarState root = ownershipRoot(state);
-            result.putIfAbsent(root, new StateSnapshot(root.moved, root.immutableBorrows, root.mutableBorrowed, root.taskResultTaken,
+            result.putIfAbsent(root, new StateSnapshot(root.gone(), root.immutableBorrows, root.mutableBorrowed, root.taskResultTaken,
                     ArrowState.of(root)));
         }
         return result;
@@ -12816,7 +12892,7 @@ public final class OwnershipChecker {
         for (Map.Entry<VarState, StateSnapshot> entry : snapshot.entrySet()) {
             VarState state = entry.getKey();
             StateSnapshot saved = entry.getValue();
-            state.moved = saved.moved();
+            state.setGone(saved.gone());
             state.immutableBorrows = saved.immutableBorrows();
             state.mutableBorrowed = saved.mutableBorrowed();
             state.taskResultTaken = saved.taskResultTaken();
@@ -12874,24 +12950,24 @@ public final class OwnershipChecker {
      * be gone here. The code after the try runs only on the paths that got there,
      * so for it those owners are live again, unless finally itself moved them.
      */
-    private void checkFinally(List<Ast.Stmt> body, Set<VarState> movedBefore,
+    private void checkFinally(List<Ast.Stmt> body, Map<VarState, Set<String>> movedBefore,
                               Map<VarState, StateSnapshot> entry, Scope scope, Ast.TypeRef returnType) {
-        List<VarState> onlyWhenLeaving = new ArrayList<>();
-        for (VarState state : movedBefore) {
-            if (!entry.containsKey(state) || state.moved) continue;
-            state.moved = true;
-            onlyWhenLeaving.add(state);
-        }
-        Set<VarState> movedHere = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        Map<VarState, Set<String>> otherwise = new IdentityHashMap<>();
+        movedBefore.forEach((state, gone) -> {
+            if (!entry.containsKey(state) || covers(state.gone(), gone)) return;
+            otherwise.put(state, state.gone());
+            state.setGone(union(state.gone(), gone));
+        });
+        Map<VarState, Set<String>> movedHere = new IdentityHashMap<>();
         tryMoveObservers.add(movedHere);
         try {
             checkBlock(body, scope, returnType);
         } finally {
             tryMoveObservers.removeLast();
         }
-        for (VarState state : onlyWhenLeaving) {
-            if (!movedHere.contains(state)) state.moved = false;
-        }
+        otherwise.forEach((state, gone) -> {
+            if (!movedHere.containsKey(state)) state.setGone(gone);
+        });
     }
 
     /** Whether one of these patterns accepts every value. This check also runs without the type checker, so it reads only the patterns. */
@@ -12917,14 +12993,14 @@ public final class OwnershipChecker {
         restoreState(base);
         if (exits.isEmpty()) return;
         for (VarState state : base.keySet()) {
-            boolean movedOnAnyPath = false;
+            Set<String> goneOnAnyPath = NOTHING;
             boolean resultTaken = false;
             for (Map<VarState, StateSnapshot> exit : exits) {
                 StateSnapshot saved = exit.getOrDefault(state, base.get(state));
-                movedOnAnyPath |= saved.moved();
+                goneOnAnyPath = union(goneOnAnyPath, saved.gone());
                 resultTaken |= saved.taskResultTaken();
             }
-            state.moved = movedOnAnyPath;
+            state.setGone(goneOnAnyPath);
             state.taskResultTaken = resultTaken;
         }
         joinArrows(base, exits);
@@ -12948,26 +13024,30 @@ public final class OwnershipChecker {
             StateSnapshot evaluated = executed.get(entry.getKey());
             if (evaluated != null && (evaluated.moved() || evaluated.taskResultTaken())) {
                 merged.put(entry.getKey(), new StateSnapshot(
-                        original.moved() || evaluated.moved(), original.immutableBorrows(), original.mutableBorrowed(),
+                        union(original.gone(), evaluated.gone()), original.immutableBorrows(), original.mutableBorrowed(),
                         original.taskResultTaken() || evaluated.taskResultTaken(), original.arrow()));
             }
         }
         return merged;
     }
 
-    private Map<VarState,Boolean> movedSnapshot(Scope scope) {
-        Map<VarState,Boolean> result = new IdentityHashMap<>();
+    private Map<VarState, Set<String>> movedSnapshot(Scope scope) {
+        Map<VarState, Set<String>> result = new IdentityHashMap<>();
         for (VarState state : scope.visibleStates()) {
             VarState root = ownershipRoot(state);
-            result.putIfAbsent(root, root.moved && !root.arrowEnded || root.taskResultTaken);
+            result.putIfAbsent(root, usedUp(root));
         }
         return result;
     }
 
-    private void rejectLoopMoves(Map<VarState,Boolean> before) {
-        for (Map.Entry<VarState,Boolean> entry : before.entrySet()) {
+    private static Set<String> usedUp(VarState owner) {
+        return owner.taskResultTaken ? ALL : owner.arrowEnded ? NOTHING : owner.gone();
+    }
+
+    private void rejectLoopMoves(Map<VarState, Set<String>> before) {
+        for (Map.Entry<VarState, Set<String>> entry : before.entrySet()) {
             // A copyable variable moves too, but only into a lambda that sets it.
-            if (!entry.getValue() && (entry.getKey().moved && !entry.getKey().arrowEnded || entry.getKey().taskResultTaken)
+            if (!covers(entry.getValue(), usedUp(entry.getKey()))
                     && (entry.getKey().kind != ValueKind.COPY || entry.getKey().setByLambda)) {
                 throw error(E_MOVED, "cannot move outer value '" + entry.getKey().debugName + "' from a repeating loop; borrow it or move it before entering the loop");
             }
@@ -14696,13 +14776,32 @@ public final class OwnershipChecker {
         }
     }
 
+    private static final Set<String> NOTHING = Set.of();
+    /** Stands for every field. No field can have this name. */
+    private static final Set<String> ALL = Set.of("*");
+
+    private static Set<String> union(Set<String> left, Set<String> right) {
+        if (covers(left, right)) return left;
+        if (covers(right, left)) return right;
+        Set<String> both = new HashSet<>(left);
+        both.addAll(right);
+        return Set.copyOf(both);
+    }
+
+    private static boolean covers(Set<String> gone, Set<String> others) {
+        return gone.containsAll(ALL) || gone.containsAll(others);
+    }
+
     private static final class VarState {
         private Ast.TypeRef type;
         private final boolean mutable;
         private final boolean rebindable;
         private ValueKind kind;
         private final Origin origin;
+        /** Whether this object, or at least one of its fields, was given away. Set it with {@link #setGone}. */
         private boolean moved;
+        /** If only these fields of a moved object were taken, their names: the others can still be used. */
+        private Set<String> taken = Set.of();
         /** A parameter, or a capture of one, whose signature does not let the body change it. */
         private boolean readOnlyParameter;
         /** Why the body may use this object but not give it away, or null if it may. */
@@ -14754,6 +14853,18 @@ public final class OwnershipChecker {
         private String debugName = "<value>";
         /** Literal key/index proven constant by the frontend ownership pass. */
         private Object computedIndexConstant;
+
+        /** The fields that were given away: none, some, or {@link #ALL}. */
+        private Set<String> gone() { return !moved ? NOTHING : taken.isEmpty() ? ALL : taken; }
+
+        private void setGone(Set<String> fields) {
+            moved = !fields.isEmpty();
+            taken = fields.containsAll(ALL) ? NOTHING : fields;
+        }
+
+        private void setMoved(boolean all) { setGone(all ? ALL : NOTHING); }
+
+        private boolean allMoved() { return moved && taken.isEmpty(); }
 
         private void ownAgain() {
             type = arrowOwnedType;
@@ -14837,7 +14948,7 @@ public final class OwnershipChecker {
         private boolean hasLiveBorrow() {
             if (hasTemporaryReadLoan()) return true;
             for (VarState state : visibleStates()) {
-                if (state.moved) continue;
+                if (state.allMoved()) continue;
                 if (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW
                         || state.immutableBorrows > 0 || state.mutableBorrowed) {
                     return true;
@@ -14892,8 +15003,10 @@ public final class OwnershipChecker {
         }
     }
 
-    private record StateSnapshot(boolean moved, int immutableBorrows, boolean mutableBorrowed, boolean taskResultTaken,
-                                 ArrowState arrow) { }
+    private record StateSnapshot(Set<String> gone, int immutableBorrows, boolean mutableBorrowed, boolean taskResultTaken,
+                                 ArrowState arrow) {
+        private boolean moved() { return !gone.isEmpty(); }
+    }
 
     /** What a binding holds because of {@code <-}: null for one that only ever owned. */
     private record ArrowState(Ast.TypeRef type, ValueKind kind, Ast.TypeRef owned, VarState source,

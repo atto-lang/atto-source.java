@@ -110,7 +110,7 @@ final class KeptObjectTest {
     @ValueSource(strings = {
             "match take! step.item over on Some(v) -> { val Box b = take! v; set sum <- sum + b.n; } on None -> { } end",
             "set sum <- sum + read(step);"})
-    void takingAPartUsesUpItsOwner(String later) {
+    void aTakenPartIsGoneFromItsOwner(String later) {
         String message = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(STEP + """
                 fnc read(Step s): int { return 1; }
                 pub fnc main(): int {
@@ -121,7 +121,7 @@ final class KeptObjectTest {
                   return sum;
                 }
                 """.replace("LATER", later))).getMessage();
-        assertTrue(message.contains("E_MOVED") && message.contains("'step'"), message);
+        assertTrue(message.contains("E_MOVED") && message.contains("'step.item'"), message);
     }
 
     @Test void aLentObjectKeepsItsParts() {
