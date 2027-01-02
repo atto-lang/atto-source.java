@@ -36,7 +36,8 @@ public final class SealedActorState {
     /** Built-in Map and List methods: they run to completion and call no guest code. */
     private static final Set<String> COLLECTION_READS = Set.of("get", "get_copy", "get_optional");
     private static final Set<String> COLLECTION_WRITES =
-            Set.of("set", "put", "delete", "add", "push", "pop", "reserve", "sort", "sort_desc");
+            Set.of("set", "put", "delete", "add", "push", "pop", "reserve", "sort", "sort_desc",
+                    "erase_swap", "insert", "remove_at");
 
     private SealedActorState() { }
 

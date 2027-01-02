@@ -2451,7 +2451,7 @@ public final class OwnershipChecker {
     }
 
     private static final Set<String> COLLECTION_WRITES =
-            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap");
+            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at");
 
     /** True when {@code call} writes what {@code name} holds; otherwise adds the method it calls on it. */
     private boolean callMutates(
@@ -7451,7 +7451,7 @@ public final class OwnershipChecker {
             // add/set or Vector's push/pop/reserve entry points. Reserve is
             // also a write effect because it can relocate backing storage.
             boolean mutatingCollectionMember = java.util.Set.of(
-                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap")
+                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at")
                     .contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
             requireWritableStream(member, memberReceiverType, scope);

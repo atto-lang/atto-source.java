@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.graalvm.polyglot.Context;
@@ -159,6 +160,25 @@ final class InvertedClassGuestTest {
                 fnc change(World world): void { world.again(); }
                 pub fnc main(): int { const mut world = new World(); change(world); return 0; }
                 """));
+    }
+
+    @Test void insertAndRemoveAtKeepTheOrder() throws Exception {
+        String point = "define inverted struct Point as let x: int; let y: int; end\n";
+        String digits = "let int all = 0; for (const p of ps) { set all <- all * 10 + p.x + p.y - 7; } return all; }";
+        var edits = new java.util.LinkedHashMap<String, Integer>();
+        edits.put("ps.insert(0, 1, 7); ps.insert(1, 2, 7); ps.insert(0, 3, 7); ps.insert(1, 4, 7);", 3412);
+        edits.put("for (let int i = 1; i < 7; i++) { ps.insert(i - 1, i, 7); } ps.remove_at(0); ps.remove_at(2); ps.remove_at(3);", 235);
+        edits.put("for (let int i = 1; i < 7; i++) { ps.insert(0, Point { x: i, y: 7 }); } ps.insert(2, ps.snapshot(5));", 6_514_321);
+        edits.put("ps.push(1, 7); ps.remove_at(0); ps.insert(0, 2, 7);", 2);
+        for (var edit : edits.entrySet())
+            assertEquals(edit.getValue().longValue(), run(point + "pub fnc main(): int { const mut ps = new InvertedArray<Point>(); " + edit.getKey() + digits), edit.getKey());
+        for (String edit : List.of("insert(3, 1, 7)", "insert(-1, 1, 7)", "remove_at(2)", "remove_at(-1)")) {
+            var error = assertThrows(Exception.class, () -> run(point
+                    + "pub fnc main(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 7); ps.push(2, 7); ps." + edit + "; return 1; }"));
+            assertTrue(error.getMessage().contains("outside length 2"), error::getMessage);
+        }
+        refused("E_MUTABILITY", particles("", "const qs = new InvertedArray<Particle>(); qs.remove_at(0); return 0;"));
+        refused("E_BORROW", particles("", "for (const p of ps) { ps.insert(0, new Particle(1, 2, 3)); } return 0;"));
     }
 
     @Test void genericClassesAndObjectsThatOwnArrays() throws Exception {
