@@ -138,6 +138,36 @@ final class SourceTypedActorRequestGuestTest {
                 """));
     }
 
+    /** The type of the message decides, also for an actor of another file. */
+    @Test @Timeout(20) void anImportedActorAnswersASend() throws Exception {
+        Files.writeString(temporary.resolve("echo.atto"), """
+                define pub class Add implements UnaryRequest<int> as pub val int n; end
+                define pub serial actor Echo receives Add sends int as
+                  receive(ActorMail<Add> mail): void { mail.respond_with(mail.value.n + 1).unwrap(); }
+                end
+                """);
+        assertEquals(42, run("""
+                import { Add, Echo } from "./echo.atto";
+                pub susp fnc main(): int {
+                  val echo = await spawn Echo();
+                  val first = await echo.send(new Add(1));
+                  val pending = echo.send(new Add(first.unwrap() + 38), timeout_ms = 5000);
+                  val got = await pending;
+                  stop! echo;
+                  await echo.get_done();
+                  return got.unwrap() + 1;
+                }
+                """));
+    }
+
+    /** A send without an answer needs no function that suspends, and the other kind does. */
+    @Test @Timeout(20) void aPlainSendWorksInAnOrdinaryFunction() throws Exception {
+        String tell = "fnc tell(ActorRef<Sink> sink): int { sink.send(1); return 1; }\n";
+        assertEquals(42, run(tell + plain("if tell(sink) neq 1 do return 1; fi")));
+        assertRefused("requires a suspending source function",
+                SOURCE + "fnc tell(ActorRef<Reader> reader): int { val lost = reader.send(new Ping(1)); return 1; }\n");
+    }
+
     private static String plain(String statement) {
         return """
                 define serial actor Sink receives int as
