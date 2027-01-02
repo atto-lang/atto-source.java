@@ -312,11 +312,12 @@ public final class OresVM implements AutoCloseable {
 
     static OresVM createCompiled(JavaPoolReceipt.Layout layout, JavaPoolReceipt receipt,
             CompiledScheduling scheduling) {
-        int control = layout == null
-                ? configuredControlParallelism(System.getProperty("ores.runtime.control.parallelism"))
-                : layout.control();
+        String configured = System.getProperty("ores.runtime.control.parallelism");
+        int control = layout != null ? layout.control() : configured != null
+                ? configuredControlParallelism(configured)
+                : CompiledScheduling.defaultLimit(CpuCarrierBudget.effectiveProcessors(), DEFAULT_CONTROL_PARALLELISM);
         if (scheduling.singleThreaded()) {
-            if (layout != null) scheduling.requireIndependentSpaces();
+            if (layout != null) scheduling.rejectSingleThreadedActors();
             control = 1;
         }
         return new OresVM(control, Runnable::run, null,
@@ -369,7 +370,7 @@ public final class OresVM implements AutoCloseable {
                 Objects.requireNonNull(policy, "policy"),
                 Objects.requireNonNull(config, "config"),
                 Objects.requireNonNull(turn, "turn"),
-                this::executeControl, this::executePhysicalStop, null, topologyReceipt, null, schedulerMode);
+                this::executeControl, this::executePhysicalStop, null, topologyReceipt, schedulerMode);
         runtime.enableWorkersControl();
         ownedActors = runtime;
         return runtime;

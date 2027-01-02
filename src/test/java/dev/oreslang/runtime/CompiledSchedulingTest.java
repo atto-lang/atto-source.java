@@ -12,6 +12,16 @@ import org.junit.jupiter.api.Timeout;
 @Timeout(30)
 final class CompiledSchedulingTest {
     @Test
+    void defaultLimitsRespectCpuQuotaAndExplicitLayout() {
+        assertEquals(1, CompiledScheduling.defaultLimit(1, 4));
+        assertEquals(2, CompiledScheduling.defaultLimit(4, 1));
+        assertEquals(3, CompiledScheduling.defaultLimit(3, 9));
+        assertEquals(10, CompiledScheduling.defaultLimit(64, 32));
+        var layout = new JavaPoolReceipt.Layout(2, 12, 1, null);
+        assertEquals(layout.actorConfig(), CompiledScheduling.parse(new String[0]).actorConfig(layout));
+    }
+
+    @Test
     void policyIsVmLocalAndPreservesOperatorOptions() {
         var a = CompiledScheduling.parse(new String[]{"--scheduler=3", "--service-name=orders"});
         var b = CompiledScheduling.parse(new String[]{"--scheduler-mode=round-robin"});

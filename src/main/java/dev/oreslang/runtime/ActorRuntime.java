@@ -1498,7 +1498,8 @@ public final class ActorRuntime implements AutoCloseable {
             TurnExecutor turns, ControlDispatcher control, PhysicalStopDispatcher stop,
             TenantExecutionLease lease) {
         Objects.requireNonNull(lease).claim();
-        return new ActorRuntime(ceiling, config, turns, control, stop, null, null, lease);
+        return new ActorRuntime(ceiling, config, turns, control, stop, null, null, lease,
+                CompiledScheduling.Mode.AUTO);
     }
 
     private void checkTenantEntry() {
@@ -1604,26 +1605,26 @@ public final class ActorRuntime implements AutoCloseable {
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting) {
         this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
-                dispatcherFactoryForTesting, null, null);
+                dispatcherFactoryForTesting, null, CompiledScheduling.Mode.AUTO);
     }
 
     ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig, TurnExecutor turnExecutor,
             ControlDispatcher controlDispatcher, PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt) {
         this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
-                dispatcherFactoryForTesting, receipt, null);
-    }
-
-    private ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
-            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
-            PhysicalStopDispatcher physicalStopDispatcher,
-            DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
-            TenantExecutionLease tenantLease) {
-        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
-                dispatcherFactoryForTesting, receipt, tenantLease, CompiledScheduling.Mode.AUTO);
+                dispatcherFactoryForTesting, receipt, CompiledScheduling.Mode.AUTO);
     }
 
     ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
+            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
+            PhysicalStopDispatcher physicalStopDispatcher,
+            DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
+            CompiledScheduling.Mode schedulerMode) {
+        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
+                dispatcherFactoryForTesting, receipt, null, schedulerMode);
+    }
+
+    private ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
             TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,

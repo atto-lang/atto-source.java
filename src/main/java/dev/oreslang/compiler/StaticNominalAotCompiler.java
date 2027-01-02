@@ -477,7 +477,7 @@ public final class StaticNominalAotCompiler {
                         public static long run() throws Exception {
                             return run(new String[0]);
                         }
-                        private static long run(String[] args) throws Exception {
+                        public static long run(String[] args) throws Exception {
                             return CompiledActorGuest.runScalar(args, host -> %s);
                         }
                     """.formatted(frameCode(code, ""));

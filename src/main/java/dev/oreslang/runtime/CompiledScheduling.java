@@ -47,18 +47,34 @@ record CompiledScheduling(Mode mode, boolean singleThreaded, boolean report, Lis
                 report, List.copyOf(remaining));
     }
 
-    void requireIndependentSpaces() {
+    void rejectSingleThreadedActors() {
         // A single worker in each of ROOT, CONTROL and SHARED would still allow
         // concurrent access. Do not advertise that as a single-space scheduler.
         if (singleThreaded) throw new IllegalArgumentException(
                 "single-threaded guest access is unsupported for compiled actor and HTTP programs");
     }
 
+    ActorRuntime.DispatcherConfig actorConfig(JavaPoolReceipt.Layout layout) {
+        if (layout != null) return layout.actorConfig();
+        var settings = ActorRuntime.DispatcherConfig.defaults();
+        // Respect the operator's aggregate CPU budget and explicit lane count.
+        if (System.getProperty("ores.runtime.actor.max-carriers") != null) return settings;
+        int cpus = CpuCarrierBudget.effectiveProcessors();
+        int shared = System.getProperty("ores.runtime.actor.shared.parallelism") == null
+                ? defaultLimit(cpus, settings.sharedParallelism()) : settings.sharedParallelism();
+        return new ActorRuntime.DispatcherConfig(defaultLimit(cpus, settings.privateParallelism()), shared,
+                settings.throughput(), settings.maxActors(), defaultLimit(cpus, settings.untrustedParallelism()));
+    }
+
+    static int defaultLimit(int cpus, int proposed) {
+        return cpus <= 1 ? 1 : Math.clamp(proposed, 2, Math.min(10, cpus));
+    }
+
     void reportTo(PrintStream err, OresVM vm) {
         if (!report) return;
         err.println("{\"schema\":\"atto.compiled.scheduler.v1\",\"mode\":" + vm.schedulerMode().id
                 + ",\"root_limit\":1,\"control_limit\":" + vm.controlParallelism()
-                + ",\"single_threaded\":" + singleThreaded + "}");
+                + ",\"actor_pools\":\"coarse\",\"single_threaded\":" + singleThreaded + "}");
         if (err.checkError()) throw new IllegalStateException("scheduler report failed");
     }
 }

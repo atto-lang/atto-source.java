@@ -10,6 +10,19 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class JavaPoolReceiptTest {
     @TempDir Path directory;
+
+    @Test void failedLaunchCannotPublishASuccessfulDrain() throws Exception {
+        var path = directory.resolve("failed.json");
+        var layout = new JavaPoolReceipt.Layout(1, 2, 2, path);
+        var failure = new IllegalStateException("launch failed");
+        assertSame(failure, assertThrows(IllegalStateException.class, () -> JavaPoolReceipt.observe(layout,
+                receipt -> { throw failure; })));
+        assertTrue(Files.readString(path).contains("\"drained\":false"));
+        assertEquals(42, JavaPoolReceipt.observe(null, receipt -> {
+            assertNull(receipt);
+            return 42;
+        }));
+    }
     @Test void explicitLayoutRequiresAllCanonicalLimitsAndKeepsUntrustedIndependent() {
         assertNull(JavaPoolReceipt.Layout.read(Map.of()));
         assertThrows(IllegalArgumentException.class, () -> JavaPoolReceipt.Layout.read(Map.of("ATTO_CONTROL_CARRIERS", "2")));

@@ -466,7 +466,15 @@ final class StaticNominalAotCompilerTest {
         assertFalse(generated.javaSource().contains("OresTimers"));
         Files.delete(entry);
         try (var loader = new URLClassLoader(new URL[]{output.toUri().toURL()}, getClass().getClassLoader())) {
-            assertEquals(42L, loader.loadClass(generated.binaryName()).getMethod("run").invoke(null));
+            var program = loader.loadClass(generated.binaryName());
+            assertEquals(42L, program.getMethod("run").invoke(null));
+            var run = program.getMethod("run", String[].class);
+            for (String arg : java.util.List.of("--single-threaded", "--max-threads-per-space=1", "--mode=single-threaded")) {
+                assertEquals(42L, run.invoke(null, (Object) new String[]{arg, "--scheduler-mode=work-stealing"}));
+            }
+            var failure = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> run.invoke(null, (Object) new String[]{"--max-threads-per-space=2"}));
+            assertInstanceOf(IllegalArgumentException.class, failure.getCause());
         }
     }
 

@@ -59,6 +59,28 @@ final class JavaPoolReceipt implements AutoCloseable {
     }
     Pool pool(String name) { return pools.get(name); }
 
+    @FunctionalInterface
+    interface Launch {
+        int run(JavaPoolReceipt receipt) throws Exception;
+    }
+
+    /** Record physical retirement after the launcher has closed its VM, even on failure. */
+    static int observe(Layout layout, Launch launch) throws Exception {
+        if (layout == null || layout.receipt() == null) return launch.run(null);
+        try (var receipt = new JavaPoolReceipt(layout)) {
+            final int status;
+            try {
+                status = launch.run(receipt);
+            } catch (Exception | Error failure) {
+                try { receipt.write(false); }
+                catch (IOException writeFailure) { failure.addSuppressed(writeFailure); }
+                throw failure;
+            }
+            receipt.write(true);
+            return status;
+        }
+    }
+
     static final class Pool {
         private final int configured;
         private final JavaPoolReceipt owner;

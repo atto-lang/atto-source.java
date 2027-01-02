@@ -114,20 +114,29 @@ public final class CompiledActorGuest {
     static int run(String[] arguments, List<ActorDescriptor> descriptors, Main main, String mainCode,
                    PrintStream stdout, PrintStream stderr) throws Exception {
         var scheduling = CompiledScheduling.parse(arguments);
-        scheduling.requireIndependentSpaces();
+        scheduling.rejectSingleThreadedActors();
         for (String argument : scheduling.remaining())
             if (!CompiledControl.isOption(argument)) throw new IllegalArgumentException("unknown option " + argument);
+        if (!descriptors.isEmpty()) ActorNativeArena.requireCompiledStorage();
+        var layout = JavaPoolReceipt.Layout.read(System.getenv());
+        return JavaPoolReceipt.observe(layout, receipt -> runActors(scheduling, layout, receipt,
+                descriptors, main, mainCode, stdout, stderr));
+    }
+
+    private static int runActors(CompiledScheduling scheduling, JavaPoolReceipt.Layout layout, JavaPoolReceipt receipt,
+            List<ActorDescriptor> descriptors, Main main, String mainCode,
+            PrintStream stdout, PrintStream stderr) throws Exception {
         // Printing and starting its own actors is all that such a program can do.
         IsolatePolicy policy = new IsolatePolicy(
                 Set.of(IsolatePolicy.Capability.STDOUT, IsolatePolicy.Capability.ACTOR_SPAWN,
                         IsolatePolicy.Capability.SHARED_MEMORY),
                 512L * 1024 * 1024, 8192, Duration.ofMinutes(10), false);
         try (SharedCodeImageStore images = new SharedCodeImageStore();
-             OresVM vm = OresVM.createCompiled(null, null, scheduling);
+             OresVM vm = OresVM.createCompiled(layout, receipt, scheduling);
              OresTimers timers = new OresTimers(vm.nioReadiness());
              CompiledControl control = CompiledControl.open(scheduling.remaining(), main.getClass())) {
             if (control != null) control.mainCode(mainCode);
-            ActorRuntime runtime = vm.createActorRuntime(policy, ActorRuntime.DispatcherConfig.defaults(),
+            ActorRuntime runtime = vm.createActorRuntime(policy, scheduling.actorConfig(layout),
                     ActorRuntime.TurnExecutor.direct());
             scheduling.reportTo(stderr, vm);
             CompiledActorGuest host = new CompiledActorGuest(runtime, timers, images, descriptors, control, stdout, stderr);
