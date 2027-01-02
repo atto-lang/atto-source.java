@@ -214,6 +214,8 @@ class EventSourcedProgramsTest {
             Path file = fresh(".db");
             for (int kills = 0, tries = 0; kills < 3; tries++) {
                 assertTrue(tries < 20, "only " + kills + " kills");
+                boolean anew = most == 0;
+                begin = System.nanoTime();
                 Result result = start(program, new Kill(0, (long) (whole * (0.3 + random.nextDouble() * 0.6))), "--journal", file.toString());
                 if (result.code() == KILLED) kills++;
                 Stored now = stored(file);
@@ -222,6 +224,8 @@ class EventSourcedProgramsTest {
                 most = now.operations();
                 whole(now, seed);
                 if (result.code() == 0) {
+                    // The first run can be much slower than the later ones, and then every kill comes too late.
+                    if (anew) whole = Math.min(whole, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin));
                     file = fresh(".db");
                     most = 0;
                 }
