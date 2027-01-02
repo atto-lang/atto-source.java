@@ -56,6 +56,16 @@ public final class InvertedRows implements StepUndo.Part {
         return column == null ? null : column.getClass().getComponentType();
     }
 
+    public List<String> names() { return List.of(names); }
+
+    /** A copy of one column. */
+    public List<Object> column(String field) {
+        Object column = columns[positions.get(field)];
+        List<Object> cells = new java.util.ArrayList<>(size);
+        for (int i = 0; i < size; i++) cells.add(load(column, i));
+        return cells;
+    }
+
     public void reserve(int rows) {
         if (rows <= capacity) return;
         capacity = rows;

@@ -379,7 +379,7 @@ final class AttoActorMigrationBlockTest {
         }
         refused(MOOD_ACTOR.replace("|old, s|", "|Level, s|").replace("old.level", "Level.level"), "names of their own");
         refused(MOOD_ACTOR.replace(block, block.replace("Level level", "Box level")) + "define class Box as\nend\n", "");
-        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "int, bool, String, an enum or ActorRef<Name>");
+        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "InvertedArray<Name> or ActorRef<Name>");
     }
 
     /** An enum of the file must hold plain data. A class of the file may be used like an imported one. */
