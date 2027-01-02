@@ -6851,9 +6851,11 @@ public final class Parser {
     private static List<Ast.Param> settleMutParameters(
             List<Ast.Param> params, List<Ast.Stmt> body, boolean maySuspend) {
         if (params.stream().noneMatch(p -> p.receives() != null && p.type().isBorrow())) return params;
-        return params.stream().map(p -> p.receives() != null && p.type().isBorrow()
+        // Only mut and rebind mut introduce a provisional loan. With
+        // rebind alone the programmer wrote the loan as part of the type.
+        return params.stream().map(p -> p.receives() != null && p.receives().writes() && p.type().isBorrow()
                         && (maySuspend || dev.oreslang.types.OwnershipChecker.givesAway(body, p))
-                ? new Ast.Param(p.type().borrowedTarget(), p.name(), false, false, false, p.receives()) : p).toList();
+                ? p.withType(p.type().borrowedTarget()) : p).toList();
     }
 
     private List<Ast.Param> applyStructuralAnnotations(List<Ast.Param> params, List<Ast.Annotation> annotations) {
