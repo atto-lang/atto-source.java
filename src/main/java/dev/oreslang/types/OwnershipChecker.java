@@ -5272,8 +5272,11 @@ public final class OwnershipChecker {
                     && source.kind == ValueKind.MOVE_ONLY
                     && source.borrowSource == null
                     && update.source() instanceof Ast.RuntimeCallExpr ownership
-                    && (ownership.operation().equals("copy") && !lends(ownership.arguments().getFirst(), scope)
+                    && (ownership.operation().equals("copy")
                             || ownership.operation().equals("take"));
+            if (nominalCopy && lends(((Ast.RuntimeCallExpr) update.source()).arguments().getFirst(), scope)) {
+                throw error(E_LIFETIME, "with cannot change a copy of a borrowed object; copy an owned object or self");
+            }
             if (!recordCopy && !nominalCopy) {
                 throw error(E_UNSUPPORTED, "with requires an owned readonly Copy record or "
                         + "explicit rt copy/take of a certified immutable scalar-field class");
@@ -14537,7 +14540,11 @@ public final class OwnershipChecker {
                 && withCopyEligibleClass(type.arguments().getFirst());
     }
 
+    /** Whether the place is a loan other than the receiver, so that it does not own what it names. */
     private boolean lends(Ast.Expr place, Scope scope) {
+        if (place instanceof Ast.NameExpr name && name.name().equals("self")) return false;
+        VarState state = place instanceof Ast.NameExpr name ? scope.lookup(name.name()) : null;
+        if (state != null && (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW)) return true;
         Ast.TypeRef type = receiverType(place, scope);
         return type != null && type.isBorrow();
     }
