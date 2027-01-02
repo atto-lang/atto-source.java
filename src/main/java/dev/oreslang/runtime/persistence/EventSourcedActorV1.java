@@ -99,8 +99,8 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     }
 
     /**
-     * The command is null for a request to save the state, and the joint is null outside
-     * transactions. If the actor promises, its change is stored without a saved state.
+     * The operation is null for a request to save the state, or, with a joint, to hold it. The
+     * joint is null outside transactions and reads. If the actor promises, its change is stored without a saved state.
      */
     private record Request(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply, Joint joint, boolean promises) {
         Request(String operation, Object command, byte[] identity) { this(operation, command, identity, new CompletableFuture<>(), null, false); }
@@ -226,6 +226,15 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     void join(String operation, Object command, byte[] identity, boolean promises, CompletableFuture<Reply> reply, Joint joint) {
         enqueue(new Request(operation, command, identity, reply, joint, promises));
     }
+
+    /**
+     * Keeps the state as it is from this request's turn until `settled` completes, see Joint.
+     * There is no part. The reply has the state if the error is null.
+     */
+    void hold(CompletableFuture<Reply> reply, Joint joint) { enqueue(new Request(null, null, null, reply, joint, false)); }
+
+    /** Fails if this is not the owner any more. Call it on the store's thread. */
+    void checkOwner() { journal.checkOwner(stream, epoch); }
 
     /** A digest of the command, or an IllegalArgumentException for the caller. */
     byte[] identity(String operation, Object command) {
@@ -380,6 +389,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
             inFlight = request;
         }
         if (request == null) abandon("CLOSED");
+        else if (request.operation() == null && request.joint() != null) hold(request);
         else if (request.operation() == null) save(request);
         else if (request.joint() != null) join(request);
         else decide(request);
@@ -463,6 +473,16 @@ public final class EventSourcedActorV1 implements AutoCloseable {
             }
         });
         request.joint().proposed(new Part(stream, epoch, proposal.append()), proposal.fault(), settled);
+    }
+
+    private void hold(Request request) {
+        CompletableFuture<Receipt> settled = new CompletableFuture<>();
+        resume(settled, (nothing, error) -> {
+            if (error != null) { failed(request, error); return; }
+            request.reply().complete(new Reply(Status.COMMITTED, state, version, false, ""));
+            next();
+        });
+        request.joint().proposed(null, null, settled);
     }
 
     /** The command is on disk, now or since an earlier attempt. */

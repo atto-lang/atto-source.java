@@ -45,7 +45,7 @@ class EventSourcedProgramsTest {
     /** A copy of the programs, so that a test can change a file. */
     private static Path program(String file, Map<String, String> change) throws IOException {
         Path copy = Files.createDirectory(fresh(".package"));
-        for (String each : List.of("answers.atto", "bank_account.atto", "many.atto", "transfers.atto", "waits.atto"))
+        for (String each : List.of("answers.atto", "bank_account.atto", "looks.atto", "many.atto", "reads.atto", "transfers.atto", "waits.atto"))
             Files.writeString(copy.resolve(each), resource("programs/" + each));
         for (var each : change.entrySet()) Files.writeString(copy.resolve(each.getKey()), each.getValue());
         return copy.resolve(file);
@@ -114,8 +114,8 @@ class EventSourcedProgramsTest {
         try (var row = sql.executeQuery(query)) { return row.getLong(1); }
     }
 
-    /** What transfers.atto prints, computed without it, and the balances at the end. */
-    private static final List<String> LINES = new ArrayList<>();
+    /** What transfers.atto prints, computed without it, the balances at the end, and what looks.atto prints after each step. */
+    private static final List<String> LINES = new ArrayList<>(), STEPS = new ArrayList<>(List.of("has 0 0 0 0", "has 100 0 0 0", "has 100 100 0 0", "has 100 100 100 0", "has 100 100 100 100"));
     private static final List<Long> BALANCES;
     static {
         long[] balance = {100, 100, 100, 100};
@@ -129,6 +129,7 @@ class EventSourcedProgramsTest {
             balance[from] -= amount;
             balance[to] += amount;
             LINES.add("transfer " + i + " committed");
+            STEPS.add("has " + balance[0] + " " + balance[1] + " " + balance[2] + " " + balance[3]);
         }
         BALANCES = java.util.Arrays.stream(balance).sorted().boxed().toList();
     }
@@ -303,6 +304,49 @@ class EventSourcedProgramsTest {
         assertEquals(BALANCES, balances(files).subList(1, 5), "after the account of the other program, which has nothing");
     }
 
+    @Test
+    void accountsThatAreReadTogetherAreFromOneMoment() throws Exception {
+        Path program = program("reads.atto", Map.of());
+        for (Path[] files : new Path[][] {{fresh(".db")}, {fresh(".db"), fresh(".db"), fresh(".db")}})
+            for (String first : List.of("3  false", "3 Zoë 7:x false"))
+                assertEquals(new Result(0, List.of(first, "Zoë 7:x 50 50"), ""), start(program, null, journals(files)));
+    }
+
+    @Test
+    void anotherProgramNeverSeesHalfOfATransferAlsoIfTheFirstOneIsKilled() throws Exception {
+        Path program = program("transfers.atto", Map.of()), reader = program("looks.atto", Map.of());
+        long seed = System.nanoTime();
+        rounds(seed, random -> {
+            // On a busy computer, one of them can be done before the other one has begun. Then begin again.
+            for (int tries = 0, most = 0; most < 3; tries++) {
+                assertTrue(tries < 10, "they never ran at the same time, seed " + seed);
+                Path[] files = random.nextBoolean() ? new Path[] {fresh(".db")} : new Path[] {fresh(".db"), fresh(".db"), fresh(".db")};
+                var writer = CompletableFuture.runAsync(() -> {
+                    try {
+                        for (int lines = 3; start(program, lines < 48 ? new Kill(lines, random.nextInt(20)) : null, journals(files)).code() == KILLED; ) lines += 9;
+                    } catch (Exception error) { throw new AssertionError(error); }
+                }, task -> new Thread(task, "writer").start());
+                var seen = new java.util.HashSet<String>();
+                int at = 0;
+                do {
+                    Result result = start(reader, null, journals(files));
+                    assertEquals(new Result(0, result.lines(), ""), result);
+                    assertEquals(100, result.lines().size());
+                    for (String line : result.lines()) {
+                        // As after one of the steps, and never after an earlier one than before.
+                        int now = at + STEPS.subList(at, STEPS.size()).indexOf(line);
+                        assertTrue(now >= at, "after step " + at + ": " + line + ", seed " + seed);
+                        at = now;
+                        seen.add(line);
+                    }
+                } while (!writer.isDone());
+                writer.join();
+                most = Math.max(most, seen.size());
+                assertEquals(Collections.nCopies(100, STEPS.get(STEPS.size() - 1)), start(reader, null, journals(files)).lines());
+            }
+        });
+    }
+
     private static long open(Path[] files) throws SQLException {
         long all = 0;
         for (Path file : files) try (var db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
@@ -340,6 +384,8 @@ class EventSourcedProgramsTest {
         refused("answers.atto", Map.of("bank_account.atto", bank.replace("pub durable", "durable")), "BankAccount");
         refused("answers.atto", Map.of("bank_account.atto", bank.replace("pub enum", "enum")), "AccountCommand");
         refused("answers.atto", Map.of("bank_account.atto", resource("publishing_account.atto")), "E_EVENT_SOURCED_CALL");
+        // The state of a public actor is private unless the file says something else.
+        refused("looks.atto", Map.of("bank_account.atto", bank.replace("define pub record", "define record")), "Account");
         // An actor cannot start a transaction while it decides or applies an event.
         for (String[] each : new String[][] {
                 {"use namespace demo.bank;", "use namespace demo.bank;\nimport transaction from std.distributed.transaction;"},
