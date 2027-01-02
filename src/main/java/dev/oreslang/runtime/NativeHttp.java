@@ -113,6 +113,17 @@ public final class NativeHttp implements AutoCloseable {
     /** Called with every new worker pool, by the thread that makes it. Must not block. */
     volatile java.util.function.Consumer<Handler> poolOpened;
 
+    volatile java.util.function.Consumer<String> actorOutput;
+
+    /** Only compiled actors running on this VM may publish a record. */
+    public void actorLine(String text) {
+        var sink = actorOutput;
+        if (sink == null || compiledRoot == null || ActorRuntime.currentActorRuntime() != actors()
+                || !ActorRuntime.inActorExecution() || OresScheduler.currentExecutionContext() == null)
+            throw new SecurityException("compiled output requires its authenticated actor scheduler");
+        sink.accept(text);
+    }
+
     private OresVM vm() { return context == null ? compiledVm : context.vm(); }
 
     /**

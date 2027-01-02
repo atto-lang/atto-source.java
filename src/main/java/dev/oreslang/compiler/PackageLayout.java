@@ -96,6 +96,10 @@ public record PackageLayout(Map<String, String> packageRoots, Map<String,String>
      * the folder-path default. Without a package, a missing header stays null.
      */
     public String effectiveNamespace(String unitId, String declared) {
+        // Keep the package identity and imports. The unspellable namespace key
+        // isolates this one source even in a package with pinned dependencies.
+        if (Parser.FILE_NAMESPACE.equals(declared))
+            return "$file$" + NamespaceArtifactIdentity.sourceDigest(unitId);
         if(pinnedUnits.containsKey(unitId)){
             if(declared!=null&&declared.startsWith(Parser.DERIVED_NAMESPACE_PREFIX))
                 throw new IllegalArgumentException("derived namespace not admitted by pinned layout");
