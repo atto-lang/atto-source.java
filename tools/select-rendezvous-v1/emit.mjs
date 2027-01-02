@@ -33,6 +33,7 @@ function expr(node) {
   const [op, a, b, c] = node;
   switch (op) {
     case 'local': return slot(a);
+    case 'handle': return slot(a) + '.handle(' + literal(b) + ')';
     case 'member': return (b === 'bool01' ? 'hit.boolMember(' : 'hit.member(') + num(a) + ')';
     case 'selected': return '(hit.parts().stream().anyMatch(p -> p.ordinal() == ' + num(a) + ') ? 1L : 0L)';
     case 'if': return '(' + expr(a) + ' != 0 ? ' + expr(b) + ' : ' + expr(c) + ')';
@@ -60,6 +61,7 @@ function edit([op, id, key, a, b]) {
     case 'edit': key.forEach(edit); return;
     case 'enable': emit(plan + '.pause(' + literal(key) + ', false)'); return;
     case 'disable': emit(plan + '.pause(' + literal(key) + ', true)'); return;
+    case 'remove_arm': emit(plan + '.dropHandle(' + slot(key) + ')'); return;
     case 'remove': emit(plan + '.drop(' + literal(key) + ')'); return;
     case 'clear': emit(plan + '.reset()'); return;
     case 'after':
