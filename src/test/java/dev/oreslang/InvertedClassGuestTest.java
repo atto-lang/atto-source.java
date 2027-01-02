@@ -395,6 +395,22 @@ final class InvertedClassGuestTest {
         return out.toString(StandardCharsets.UTF_8) + err.toString(StandardCharsets.UTF_8);
     }
 
+    @Test void aStructWithTypeParametersIsImported() throws Exception {
+        for (String kind : new String[] {"struct", "class"}) {
+            Files.writeString(temp.resolve("duo.atto"),
+                    "define pub inverted " + kind + " Duo<A, B> as pub let A a; pub let B b; end\n");
+            String literal = kind.equals("struct") ? "Duo<int, String> { a: 2, b: \"y\" }" : "new Duo<int, String>(2, \"y\")";
+            assertEquals("xy3", runFiles("import " + kind + " Duo from \"./duo.atto\";\n" + """
+                    pub fnc main(): void {
+                      const mut ps = new InvertedArray<Duo<int, String>>();
+                      ps.push(1, "x");
+                      ps.push(LITERAL);
+                      stdio.stdout.write(ps[0].b); stdio.stdout.write(ps[1].b); stdio.stdout.write(ps[0].a + ps[1].a);
+                    }
+                    """.replace("LITERAL", literal)));
+        }
+    }
+
     @Test void anImportedClassMustBeInverted() throws Exception {
         String main = """
                 import class Ball from "./ball.atto";
