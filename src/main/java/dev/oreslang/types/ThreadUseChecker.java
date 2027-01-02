@@ -539,6 +539,10 @@ public final class ThreadUseChecker {
                 function(List.of(), task.body(), null);
                 return Kind.NONE;
             }
+            case Ast.TryExpr tried -> {
+                attempt(tried.attempt());
+                return Kind.NONE;
+            }
             case Ast.MatchExpr match -> {
                 Kind subject = expr(match.subject());
                 if (subject != Kind.HANDLE_RESULT) stays(subject);

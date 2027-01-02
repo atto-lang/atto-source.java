@@ -212,6 +212,8 @@ public final class TaskCaptureNames {
             visitExpr(s.condition(), locals, names);
             visitExpr(s.whenTrue(), locals, names);
             visitExpr(s.whenFalse(), locals, names);
+        } else if (expr instanceof Ast.TryExpr s) {
+            visitBody(List.of(s.attempt()), locals, names);
         } else if (expr instanceof Ast.MatchExpr s) {
             visitExpr(s.subject(), locals, names);
             for (Ast.MatchValueArm arm : s.arms()) {

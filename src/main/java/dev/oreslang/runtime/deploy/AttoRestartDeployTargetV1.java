@@ -27,4 +27,15 @@ public interface AttoRestartDeployTargetV1 extends AttoDeployTargetV1 {
         }
         return done;
     }
+
+    /** Whether what the actors save is still there for the next process. Then the endpoint also records a version before it runs
+     * anything, until that version has left or is the recorded stable one. */
+    default boolean stateOutlivesProcess() { return false; }
+
+    /**
+     * Takes in a loaded image that an earlier process was trying when it ended, only so that the stable
+     * version can go on with what it saved. Called after {@link #begin}, before the polling thread sees the
+     * target. The image gets no traffic, and {@link #retire} says when it is not needed any more.
+     */
+    default Outcome takeBack(Object image) { return Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, "its actors save nothing"); }
 }

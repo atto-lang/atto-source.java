@@ -217,7 +217,7 @@ final class CompiledActorProgramTest {
                     default -> { return ((TaskHandle.Success<?>) in).value(); }
                 }
             }
-        });
+        }, "");
         assertEquals(29, status);
     }
 
@@ -241,7 +241,7 @@ final class CompiledActorProgramTest {
                 catch (java.lang.reflect.InvocationTargetException failure) {
                     throw failure.getCause() instanceof Exception cause ? cause : failure;
                 }
-            }, new PrintStream(out, false, StandardCharsets.UTF_8), new PrintStream(err, false, StandardCharsets.UTF_8));
+            }, "", new PrintStream(out, false, StandardCharsets.UTF_8), new PrintStream(err, false, StandardCharsets.UTF_8));
             return new Result(status, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
         }
     }
@@ -842,6 +842,29 @@ final class CompiledActorProgramTest {
                 run(program).lines());
         assertEquals(List.of("start 300", "end 300 done 1", "start 150", "end 150 done 2", "start 20", "end 20 done 3"),
                 run(program.replace("define actor", "define serial actor")).lines());
+    }
+
+    @Test
+    void wholeNumbersDivide() throws Exception {
+        assertEquals(List.of("-3 -1 2 5", "3 1", "thrown", "thrown", "thrown", "thrown"), run("""
+                fnc odd(int kind, int a, int b): int {
+                  if kind eq 0 { return Integer.div_trunc(a, b); }
+                  if kind eq 1 { return Integer.rem(a, b); }
+                  return Integer.mod(a, b);
+                }
+                fnc tried(int kind, int a, int b): String {
+                  try { return to_string(odd(kind, a, b)); } catch (Error e) { return "thrown"; }
+                }
+                susp fnc later(int n): int { await sleep(1ms); return n; }
+                pub susp fnc main(): int {
+                  stdio.println(to_string(Integer.div_trunc(-7, 2)) + " " + to_string(Integer.rem(-7, 2)) + " "
+                      + to_string(Integer.mod(-7, 3)) + " " + to_string(Integer.bit_xor(6, 3)));
+                  stdio.println(to_string(Integer.div_trunc(await later(7), 2)) + " " + to_string(Integer.rem(7, await later(2))));
+                  for (let int kind = 0; kind < 3; set kind <- kind + 1) { stdio.println(tried(kind, 7, 0)); }
+                  stdio.println(tried(0, -9223372036854775807 - 1, -1));
+                  return 0;
+                }
+                """).lines());
     }
 
     /** What was written before an await stays when the message fails later, whether or not the await paused. */

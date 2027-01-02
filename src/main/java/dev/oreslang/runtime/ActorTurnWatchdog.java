@@ -29,7 +29,9 @@ import java.util.function.Consumer;
  */
 final class ActorTurnWatchdog {
     static final long OVERRUN_NANOS = TimeUnit.MILLISECONDS.toNanos(4);
-    private static final Set<Lease> ACTIVE = ConcurrentHashMap.newKeySet();
+    /** One slot per thread that has run a turn. A turn then touches only its own slot. */
+    private static final Set<Slot> SLOTS = ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<Slot> SLOT = new ThreadLocal<>();
     private static final AtomicLong OBSERVER_FAILURES = new AtomicLong();
     private static final AtomicLong SCANS = new AtomicLong();
     private static final long SCAN_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(2);
@@ -43,18 +45,45 @@ final class ActorTurnWatchdog {
     private ActorTurnWatchdog() { }
 
     static Lease enter(Consumer<Lease> onOverrun) {
-        Lease lease = new Lease(Objects.requireNonNull(onOverrun, "onOverrun"));
+        Objects.requireNonNull(onOverrun, "onOverrun");
         // Start before registering, so a failed thread start leaks no lease.
         Thread current = monitor;
         if (current == null) current = startMonitor();
-        ACTIVE.add(lease);
+        Slot slot = SLOT.get();
+        if (slot == null) {
+            slot = new Slot();
+            SLOTS.add(slot);
+            SLOT.set(slot);
+        }
+        Lease lease = new Lease(onOverrun, slot, firstActive(slot.innermost));
+        slot.innermost = lease;
         if (idle) {
-            // ACTIVE.add is published before this read of idle, and the
-            // monitor writes idle before re-checking ACTIVE, so one side
-            // always observes the other.
+            // The lease is published before this read of idle, and the
+            // monitor writes idle before looking for leases again, so one
+            // side always observes the other.
             LockSupport.unpark(current);
         }
         return lease;
+    }
+
+    private static Lease firstActive(Lease lease) {
+        while (lease != null && !lease.active) lease = lease.outer;
+        return lease;
+    }
+
+    /** Whether any turn is running. Also forgets threads that have ended. */
+    private static boolean anyActive() {
+        boolean found = false;
+        for (Slot slot : SLOTS) {
+            if (firstActive(slot.innermost) != null) found = true;
+            else if (!slot.owner.isAlive()) SLOTS.remove(slot);
+        }
+        return found;
+    }
+
+    /** Threads that the monitor looks at (tests). */
+    static int slotCount() {
+        return SLOTS.size();
     }
 
     /** Completed periodic scans (tests use it to prove idle parking). */
@@ -88,9 +117,9 @@ final class ActorTurnWatchdog {
 
     private static void monitorLoop() {
         while (!NativeBuildMode.isolateEnds()) {
-            if (ACTIVE.isEmpty()) {
+            if (!anyActive()) {
                 idle = true;
-                if (ACTIVE.isEmpty()) LockSupport.parkNanos(IDLE_PARK_NANOS);
+                if (!anyActive()) LockSupport.parkNanos(IDLE_PARK_NANOS);
                 idle = false;
                 continue;
             }
@@ -116,26 +145,40 @@ final class ActorTurnWatchdog {
 
     // Package-private for deterministic regression tests; does not run guest work.
     static void scanAt(long nowNanos) {
-        for (Lease lease : ACTIVE) {
-            try {
-                lease.inspect(nowNanos);
-            } catch (RuntimeException | AssertionError failure) {
-                // The failing lease remains requested and cannot fire twice.
-                // Another actor's lease must still be inspected this tick.
-                OBSERVER_FAILURES.incrementAndGet();
+        for (Slot slot : SLOTS) {
+            for (Lease lease = slot.innermost; lease != null; lease = lease.outer) {
+                try {
+                    lease.inspect(nowNanos);
+                } catch (RuntimeException | AssertionError failure) {
+                    // The failing lease remains requested and cannot fire twice.
+                    // Another actor's lease must still be inspected this tick.
+                    OBSERVER_FAILURES.incrementAndGet();
+                }
             }
         }
     }
 
+    /** The turns running on one thread, innermost first. Only that thread changes it. */
+    private static final class Slot {
+        private final Thread owner = Thread.currentThread();
+        private volatile Lease innermost;
+    }
+
     static final class Lease implements AutoCloseable {
+        private final Slot slot;
+        /** The turn that this one is nested in, or null. */
+        private final Lease outer;
         private final long startedNanos = System.nanoTime();
         private final Consumer<Lease> onOverrun;
         private final AtomicBoolean requested = new AtomicBoolean();
         private volatile long lastCheckpointNanos = startedNanos;
-        private boolean active = true;
+        /** Written under this lease's lock, so an inspection never overlaps its end. */
+        private volatile boolean active = true;
 
-        private Lease(Consumer<Lease> onOverrun) {
+        private Lease(Consumer<Lease> onOverrun, Slot slot, Lease outer) {
             this.onOverrun = onOverrun;
+            this.slot = slot;
+            this.outer = outer;
         }
 
         long elapsedNanos(long nowNanos) {
@@ -164,9 +207,15 @@ final class ActorTurnWatchdog {
         }
 
         @Override
-        public synchronized void close() {
-            active = false;
-            ACTIVE.remove(this);
+        public void close() {
+            synchronized (this) {
+                active = false;
+            }
+            // A lease ended elsewhere, or before one inside it, is skipped and
+            // leaves the slot with that thread's next turn.
+            if (slot.innermost == this && slot.owner == Thread.currentThread()) {
+                slot.innermost = firstActive(outer);
+            }
         }
     }
 }

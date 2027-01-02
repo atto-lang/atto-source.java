@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           node --version
-          test "$(git hash-object formal/VrtlDspSourceBound.mjs)" = efab5bcdc2f9057ba62879f246cab52e0fd61668
+          test "$(git hash-object formal/VrtlDspSourceBound.mjs)" = 1c85f5d32d4738f378588b1216c807c55affcb5b
           test "$(git hash-object formal/VrtlDspSourceBound.expected.txt)" = facd93959ad497a17143a109d0c8cae2d157770f
           source=tests/vrtl-dsp-v2/moving_average_const_set.atto
           node formal/VrtlDspSourceBound.mjs "$source" "$RUNNER_TEMP/source-bound.smt2" "$RUNNER_TEMP/source-bound.expected"

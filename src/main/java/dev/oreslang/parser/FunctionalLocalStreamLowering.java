@@ -70,7 +70,7 @@ final class FunctionalLocalStreamLowering {
             throw unsupported("std." + namespace + " has no admitted local terminal plan");
         }
         List<Ast.ImportDecl> retained = program.imports().stream().filter(i -> i != imported).toList();
-        Ast.Program lowered = new Ast.Program(program.namespace(), retained, modules, program.exports());
+        Ast.Program lowered = new Ast.Program(program.namespace(), retained, modules, program.exports(), program.constants());
         // The import is discharged only when ALL uses of its capability have
         // been checked by the fusion pass; no fabricated runtime namespace.
         walk(lowered, node -> {

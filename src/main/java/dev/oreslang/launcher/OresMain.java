@@ -304,7 +304,7 @@ public final class OresMain {
         String reachabilityReportPath = null;
         String actorStateManifestPath = null;
         String upgradeFromPath = null;
-        String coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
+        String actorControl = null, coverageMap = null, coverageRun = null, coverageUnit = null, coverageTest = null;
         List<String> buildDefines = new ArrayList<>();
         Set<String> buildEntryPoints = new LinkedHashSet<>();
         String mode = NativeBuildMode.defaultExecutionMode();
@@ -417,6 +417,8 @@ public final class OresMain {
                         additionalCapabilities.add(IsolatePolicy.Capability.valueOf(
                                 value.trim().toUpperCase(Locale.ROOT)));
                     }
+                } else if (arg.startsWith("--actor-control-socket=")) {
+                    actorControl = singlePath(actorControl, arg);
                 } else if (arg.startsWith("--allow-host-class=")) {
                     String raw = arg.substring("--allow-host-class=".length()).trim();
                     if (raw.isEmpty()) {
@@ -440,6 +442,9 @@ public final class OresMain {
             }
         }
 
+        if (actorControl != null && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio
+                || strictStandaloneAtto || coverageMap != null))
+            throw new UsageException("--actor-control-socket needs a program that runs, without coverage or the strict standalone profile");
         if (!guestArguments.isEmpty() && (checkOnly || analyzeOnly || buildAnalysis || qualifyClosedBufferedStdio))
             throw new UsageException("guest arguments require ordinary source execution");
         if (qualifyClosedBufferedStdio && (strictStandaloneAtto || checkOnly || analyzeOnly
@@ -671,7 +676,8 @@ public final class OresMain {
         return LinkedProgramRunner.runWithGuestArguments(path, policy, permissions, permissionCheckMode, profile,
                 allowedHostClasses, System.getenv(),
                 policy.capabilities().contains(IsolatePolicy.Capability.STDIN) ? System.in : null,
-                System.out, System.err, false, guestArguments).exitStatus();
+                System.out, System.err, false, guestArguments,
+                actorControl == null ? null : Path.of(actorControl)).exitStatus();
     }
 
     // Preserve legacy .ores while admitting new AttoLang .atto with the same
@@ -868,7 +874,7 @@ public final class OresMain {
                         + "[--qualify-closed-buffered-stdio-v1] "
                         + "[--core-log-level=off|error|warn|info|debug|trace] [--no-core-log] [--mode=aot|jit|hybrid] "
                         + "[--platform=server|windows|macos|linux|android|ios] "
-                        + "[--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
+                        + "[--actor-control-socket=PATH] [--allow=CAP,...] [--allow-host-class=java.util.ArrayList ...] [--allow-host-method=java.lang.Long#sum(long,long)] "
                         + "[file.atto|file.ores|file.java] [-- GUEST_ARG...]");
         System.err.println(
                 "       oreslang-compiler --static-safety [--fail-on=never|warning] file.ores "

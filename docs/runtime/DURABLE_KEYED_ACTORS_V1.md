@@ -284,6 +284,12 @@ endpoint.add("orders", "Order", new AttoDurableDeployTargetV1(table, nodes, load
   deploys lie between it and the built-in version. The built-in nodes then leave.
 - If the table was used before `add`, or the stored version would stop more actors
   than the built-in one, the built-in one runs, and the host's log says so.
+- If the process ends while a version is being tried, the next one starts on the version
+  before, as after an abort. It also loads the tried version, which gets no traffic: the
+  keys that it saved go on through its `downgrade to` block, and it is unloaded once all
+  are converted. A crash between a promote and its record ends the same way. If that
+  version cannot be loaded, the log says so, and keys that only it can read stop until it
+  is staged again.
 - Files, counted starts and damaged records: see
   [After a restart](../SOURCE_ACTOR_HOT_UPGRADE_V1.md#after-a-restart).
 

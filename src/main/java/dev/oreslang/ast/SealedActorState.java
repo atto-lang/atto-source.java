@@ -275,7 +275,7 @@ public final class SealedActorState {
                     module.contracts(), declarations, module.visibility()) : module);
             changed |= moduleChanged;
         }
-        return changed ? new Ast.Program(program.namespace(), program.imports(), modules, program.exports())
+        return changed ? new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants())
                 : program;
     }
 

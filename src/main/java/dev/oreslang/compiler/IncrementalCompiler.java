@@ -218,7 +218,7 @@ public final class IncrementalCompiler {
 
         Map<String, String> hashes = new LinkedHashMap<>();
         Map<String, String> abiHashes = new LinkedHashMap<>();
-        Map<String, Ast.Program> parsed = new LinkedHashMap<>();
+        Map<String, Ast.Program> read = new LinkedHashMap<>();
         Map<String, ParsedUnit> stagedParsed = new LinkedHashMap<>();
         LinkedHashSet<String> reparsed = new LinkedHashSet<>();
 
@@ -237,7 +237,8 @@ public final class IncrementalCompiler {
                 final Ast.Program rawProgram;
                 final Ast.Program expandedProgram;
                 try {
-                    rawProgram = layout.withEffectiveNamespace(id, strictAtto
+                    rawProgram = layout.withEffectiveNamespace(id, staticAot
+                            ? Parser.parseStrictAttoForStaticAot(entry.getValue()) : strictAtto
                             ? Parser.parseStrictAtto(entry.getValue())
                             : Parser.parseSourceUnit(entry.getValue(), id));
                     expandedProgram = AnnotationExpander.expand(rawProgram);
@@ -248,14 +249,30 @@ public final class IncrementalCompiler {
                 reparsed.add(id);
             }
             stagedParsed.put(id, unit);
-            parsed.put(id, unit.program());
+            read.put(id, unit.program());
         }
-        if (BuiltInPairs.usedInAny(parsed)) {
+        if (BuiltInPairs.usedInAny(read)) {
             stagedParsed.replaceAll((id, unit) -> BuiltInPairs.usedIn(unit.program()) ? unit
                     : new ParsedUnit(unit.sourceDigest(), BuiltInPairs.declaredIn(unit.rawProgram()),
                             BuiltInPairs.declaredIn(unit.program())));
-            stagedParsed.forEach((id, unit) -> parsed.put(id, unit.program()));
+            stagedParsed.forEach((id, unit) -> read.put(id, unit.program()));
         }
+
+        // The cache keeps the constants; everything below sees their values.
+        Map<String, Ast.Program> written = new LinkedHashMap<>();
+        stagedParsed.forEach((id, unit) -> written.put(id, unit.rawProgram()));
+        Map<String, String> foreignConstants = new LinkedHashMap<>();
+        Map<String, Ast.Program> raw = FileConstants.expand(written, (unit, imported) -> {
+            try {
+                return ImportGraph.resolveImportUnitId(unit, imported, normalized.keySet(), normalizedImportResolutions);
+            } catch (IllegalArgumentException unresolved) {
+                if (imported.kind() == Ast.ImportKind.CONST) throw unresolved;
+                return null; // the import checks below report it
+            }
+        }, foreignConstants);
+        Map<String, Ast.Program> parsed = new LinkedHashMap<>();
+        raw.forEach((id, program) -> parsed.put(id, program == written.get(id)
+                ? read.get(id) : AnnotationExpander.expand(program)));
 
         // Revalidate the complete current package snapshot before any cache
         // reuse or per-file type checking. Metadata only: no executable slots.
@@ -372,7 +389,11 @@ public final class IncrementalCompiler {
                 if (readSlots.contains(original)) readSlots.add(linked);
             });
         } while (!settled);
-        exportsById.keySet().forEach(id -> abiHashes.put(id, abiDigest(parsed.get(id), readSlots, writers)));
+        exportsById.keySet().forEach(id -> {
+            String abi = abiDigest(parsed.get(id), readSlots, writers);
+            String constants = foreignConstants.get(id); // part of the code of this file
+            abiHashes.put(id, constants == null ? abi : digest(abi + constants));
+        });
 
         LinkedHashSet<String> dirty = new LinkedHashSet<>();
         LinkedHashSet<String> abiChanged = new LinkedHashSet<>();
@@ -437,7 +458,7 @@ public final class IncrementalCompiler {
                         normalizedImportResolutions, readSlots);
                 TypeChecker.TypeCheckResult analysis =
                         TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
-                                withImportedEnums(stagedParsed.get(id).rawProgram(), linkedModules),
+                                withImportedEnums(raw.get(id), linkedModules),
                                 linked.classes(), linked.aliases(), contracts, linkedModules,
                                 linkedFunctions, strictAtto,
                                 dev.oreslang.runtime.AttoCheckedI64Profile.select(normalized.get(id), id),

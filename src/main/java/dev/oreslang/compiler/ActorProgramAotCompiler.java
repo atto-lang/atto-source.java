@@ -1,5 +1,6 @@
 package dev.oreslang.compiler;
 
+import dev.oreslang.ast.ActorMigration;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Kind;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Module;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static dev.oreslang.compiler.StaticJavaAotSupport.quote;
 import static dev.oreslang.compiler.StaticNominalAotCompiler.BOOL;
@@ -33,7 +35,8 @@ public final class ActorProgramAotCompiler {
     private static final String PACKAGE = "dev.oreslang.generated";
     private static final int MAX_ACTORS = 256;
 
-    public record Generated(String binaryName, Map<String, String> javaSources, List<String> actors) {
+    /** @param code what {@code atto-deploy} compares two versions of a program by, or null for a single actor */
+    public record Generated(String binaryName, Map<String, String> javaSources, List<String> actors, String code) {
         public Generated {
             javaSources = Map.copyOf(javaSources);
             actors = List.copyOf(actors);
@@ -41,7 +44,7 @@ public final class ActorProgramAotCompiler {
     }
 
     private record Actor(Module module, Ast.ClassDecl source, Spawned spawned) { }
-    private record Emitted(String binaryName, String javaSource) { }
+    private record Emitted(String binaryName, String javaSource, String digest, Set<String> starts, Set<Type> sends) { }
 
     private final LinkedProgramRunner.StaticSourceGraph graph;
     private final Map<String, Actor> actors = new LinkedHashMap<>();
@@ -49,11 +52,24 @@ public final class ActorProgramAotCompiler {
     private ActorProgramAotCompiler(LinkedProgramRunner.StaticSourceGraph graph) { this.graph = graph; }
 
     public static Generated compile(Path entry, Map<String, String> environment, Path output) throws IOException {
-        var graph = LinkedProgramRunner.validateCheckedSourceGraph(entry, environment);
-        String unit = entry.toAbsolutePath().normalize().toString().replace('\\', '/');
-        Generated generated = new ActorProgramAotCompiler(graph).generate(unit);
+        Generated generated = generate(entry, environment);
         StaticJavaAotSupport.compile(generated.javaSources(), output);
         return generated;
+    }
+
+    private static Generated generate(Path entry, Map<String, String> environment) throws IOException {
+        var graph = LinkedProgramRunner.validateCheckedSourceGraph(entry, environment);
+        return new ActorProgramAotCompiler(graph).generate(entry.toAbsolutePath().normalize().toString().replace('\\', '/'));
+    }
+
+    /**
+     * What the code of each actor type is, in lines for {@code atto-deploy changed}, {@code plan} and {@code release}:
+     * {@code main DIGEST}, {@code actor A DIGEST}, {@code takes A TYPE}, {@code sends A B TYPE} and {@code starts A B},
+     * with tabs. {@code -} is the code outside the actors. A reference names only its messages, so a send counts for
+     * each actor that takes them.
+     */
+    public static String describe(Path entry, Map<String, String> environment) throws IOException {
+        return generate(entry, environment).code();
     }
 
     /**
@@ -82,7 +98,7 @@ public final class ActorProgramAotCompiler {
         Emitted emitted = compiler.emit(compiler.actors.get(actor));
         Map<String, String> sources = Map.of(emitted.binaryName, emitted.javaSource);
         StaticJavaAotSupport.compile(sources, output);
-        return new Generated(emitted.binaryName, sources, List.of(actor));
+        return new Generated(emitted.binaryName, sources, List.of(actor), null);
     }
 
     /** Whether {@code http.claim} occurs in it. */
@@ -124,11 +140,13 @@ public final class ActorProgramAotCompiler {
 
         Map<String, String> sources = new LinkedHashMap<>();
         List<String> descriptors = new ArrayList<>();
+        Map<String, Emitted> all = new LinkedHashMap<>();
         // An actor can start others, which then join the end of this list.
         for (int index = 0; index < actors.size(); index++) {
             Actor actor = List.copyOf(actors.values()).get(index);
             Emitted emitted = emit(actor);
             sources.put(emitted.binaryName, emitted.javaSource);
+            all.put(actor.source.name(), emitted);
             descriptors.add("new CompiledActorGuest.ActorDescriptor(" + quote(actor.source.name())
                     + ", ActorRuntime.ActorKind." + actor.source.actorKind().name() + ", "
                     + emitted.binaryName + "::install)");
@@ -142,7 +160,7 @@ public final class ActorProgramAotCompiler {
                 public final class %s {
                     private %s() { }
                     public static void main(String[] args) throws Exception {
-                        System.exit(CompiledActorGuest.run(args, actors(), %s::start));
+                        System.exit(CompiledActorGuest.run(args, actors(), %s::start, %s));
                     }
                     /** The actors that this program can start. */
                     public static List<CompiledActorGuest.ActorDescriptor> actors() {
@@ -155,10 +173,27 @@ public final class ActorProgramAotCompiler {
                 """;
         String start = main.suspends() ? call : result == VOID ? "CompiledFrame.of(() -> { " + call + "; return null; })"
                 : "CompiledFrame.of(() -> " + call + ")", members = link.members();
+        // Without the actors, which an operator can replace while this code stays.
+        String outside = NamespaceArtifactIdentity.sourceDigest(template + start + members);
         String name = "ActorProgram_" + NamespaceArtifactIdentity.sourceDigest(template + descriptors + start + members);
-        sources.put(PACKAGE + "." + name, template.formatted(PACKAGE, name, name, name,
+        sources.put(PACKAGE + "." + name, template.formatted(PACKAGE, name, name, name, quote(outside),
                 String.join(",\n                ", descriptors), start, members));
-        return new Generated(PACKAGE + "." + name, sources, List.copyOf(actors.keySet()));
+        StringBuilder code = new StringBuilder("main\t" + outside + "\n");
+        all.forEach((actor, emitted) -> code.append("actor\t").append(actor).append('\t').append(emitted.digest).append('\n'));
+        all.keySet().forEach(actor -> code.append("takes\t").append(actor).append('\t').append(name(actors.get(actor).spawned.message())).append('\n'));
+        messages(code, "-", link.started(), link.sent());
+        all.forEach((actor, emitted) -> messages(code, actor, emitted.starts, emitted.sends));
+        return new Generated(PACKAGE + "." + name, sources, List.copyOf(actors.keySet()), code.toString());
+    }
+
+    private void messages(StringBuilder code, String from, Set<String> starts, Set<Type> sends) {
+        Set<String> types = new java.util.TreeSet<>();
+        for (Type type : sends) types.add(name(type));
+        for (Actor to : actors.values()) {
+            String takes = name(to.spawned.message());
+            if (types.contains(takes)) code.append("sends\t" + from + "\t" + to.source.name() + "\t" + takes + "\n");
+        }
+        for (String started : starts) code.append("starts\t" + from + "\t" + started + "\n");
     }
 
     private Spawned demand(Module caller, String name) {
@@ -208,7 +243,10 @@ public final class ActorProgramAotCompiler {
             throw unsupported("unsupported kind of actor " + name);
         if (!actor.fields().isEmpty()) throw unsupported("fields of " + name + " outside its state { } block, or in one that no handle_state uses");
         if (actor.constructor() != null) throw unsupported("constructor of actor " + name + "; use init");
-        if (!actor.migrations().isEmpty()) throw unsupported("upgrade blocks of " + name);
+        for (ActorMigration block : actor.migrations())
+            for (ActorMigration.Field field : block.header())
+                if (!java.util.Set.of("int", "bool", "String").contains(field.type()))
+                    throw unsupported("field " + field.name() + " of type " + field.type() + " in an upgrade block of " + name);
         if (actor.actorMessageContract().declared()) throw unsupported("message contract of " + name);
         var concurrency = actor.actorConcurrency();
         if (concurrency.transport() != Ast.ActorTransport.GENERIC || concurrency.unaryHttp()
@@ -325,8 +363,22 @@ public final class ActorProgramAotCompiler {
                     }
                 %s%s}
                 """;
+        List<String> computed = new ArrayList<>();
+        for (ActorMigration block : source.migrations()) {
+            // The hidden function of an assignment takes all fields that the block reads from.
+            var from = block.reverse() ? ActorMigration.fields(source.fields(), source.sealedStateFields()) : block.header();
+            String[] values = from.stream().map(field -> "(" + switch (field.type()) {
+                case "int" -> "Long";
+                case "bool" -> "Boolean";
+                default -> "String";
+            } + ") from.get(" + quote(field.name()) + ")").toArray(String[]::new);
+            for (String field : block.computed()) {
+                Ast.MethodDecl function = source.methods().stream().filter(m -> m.name().equals(block.function(field))).findFirst().orElseThrow();
+                computed.add("case " + quote(block.index() + " " + field) + " -> " + link.call(function, values) + ";");
+            }
+        }
         String members = link.members(), typeName = quote(source.name());
-        String hooks = HttpReceiveAotCompiler.upgradeHooks(source, name(actor.spawned.message()), "void");
+        String hooks = HttpReceiveAotCompiler.upgradeHooks(source, name(actor.spawned.message()), "void", computed);
         List<String> names = new ArrayList<>();
         for (int i = 0; i < actor.spawned.arguments().size(); i++) {
             Type type = actor.spawned.arguments().get(i);
@@ -350,7 +402,7 @@ public final class ActorProgramAotCompiler {
         String name = "Actor_" + digest;
         parts.addAll(0, List.of(PACKAGE, name, name, name, name, digest));
         parts.add(hooks.replace(HttpReceiveAotCompiler.CODE_PLACEHOLDER, digest));
-        return new Emitted(PACKAGE + "." + name, template.formatted(parts.toArray()));
+        return new Emitted(PACKAGE + "." + name, template.formatted(parts.toArray()), digest, link.started(), link.sent());
     }
 
     private static String name(Type type) {

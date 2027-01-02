@@ -2757,6 +2757,30 @@ public final class OwnershipChecker {
         checkStatement(stmt, scope, returnType, null);
     }
 
+    /** How the last statement of each body of a try value is used, and what it gave. */
+    private static final class TryValue {
+        private final boolean consuming;
+        private ValueInfo result;
+        private TryValue(boolean consuming) { this.consuming = consuming; }
+    }
+    private final IdentityHashMap<Ast.ExprStmt, TryValue> tryValues = new IdentityHashMap<>();
+
+    /** The same moves and loans as the statement; its last statements hand their values over. */
+    private ValueInfo checkTryValue(Ast.TryExpr tried, Scope scope, boolean consuming) {
+        TryValue value = new TryValue(consuming);
+        List<Ast.ExprStmt> results = tried.results();
+        results.forEach(result -> tryValues.put(result, value));
+        int previousLoopDepth = loopDepth;
+        loopDepth = 0;
+        try {
+            checkStatement(tried.attempt(), scope, Ast.TypeRef.simple("void"));
+        } finally {
+            loopDepth = previousLoopDepth;
+            results.forEach(tryValues::remove);
+        }
+        return value.result;
+    }
+
     // A static value select reuses statement registration, capture and branch
     // checks. Its arm values additionally publish an owned result.
     private void checkStatement(Ast.Stmt stmt, Scope scope, Ast.TypeRef returnType,
@@ -2772,6 +2796,12 @@ public final class OwnershipChecker {
             return;
         }
         loopInRound = null;
+        if (stmt instanceof Ast.ExprStmt last && tryValues.get(last) instanceof TryValue into) {
+            ValueInfo value = checkExpr(last.expression(), scope, into.consuming);
+            requireOwnedDispatchResult(value, "try value");
+            into.result = into.result == null ? value : joinOwnedDispatchResults(into.result, value);
+            return;
+        }
         if (stmt instanceof Ast.BindingStmt binding) {
             checkBinding(binding, scope);
             return;
@@ -3897,6 +3927,15 @@ public final class OwnershipChecker {
             VarState state = scope.lookup(name.name());
             return state != null && state.kind == ValueKind.COPY && state.operatorValue;
         }
+        // A choice between such results is one too. A name may belong to the branch, which has ended.
+        List<Ast.Expr> branches = switch (expr) {
+            case Ast.TryExpr tried -> tried.results().stream().map(Ast.ExprStmt::expression).toList();
+            case Ast.MatchExpr match -> match.arms().stream().map(Ast.MatchValueArm::value).toList();
+            case Ast.ConditionalExpr choice -> List.of(choice.whenTrue(), choice.whenFalse());
+            case null, default -> List.of();
+        };
+        if (!branches.isEmpty())
+            return branches.stream().allMatch(branch -> !(branch instanceof Ast.NameExpr) && operatorValue(branch, scope));
         if (expr instanceof Ast.UnaryExpr unary) return VALUE_OPERATORS.contains(unary.operator());
         return expr instanceof Ast.BinaryExpr binary && VALUE_OPERATORS.contains(binary.valueOperator());
     }
@@ -4860,6 +4899,8 @@ public final class OwnershipChecker {
     }
 
     private ValueInfo checkExpr(Ast.Expr expr, Scope scope, boolean consuming) {
+        requireNotWalkedForWriting(expr, scope);
+        if (expr instanceof Ast.TryExpr tried) return checkTryValue(tried, scope, consuming);
         if (expr instanceof Ast.MatchExpr match) {
             Ast.TypeRef scrutineeType = syntacticType(match.subject(), scope);
             boolean recoverableWrite = isTryWriteResult(scrutineeType);
@@ -5183,6 +5224,9 @@ public final class OwnershipChecker {
                                         List.of(Ast.TypeRef.inferred()), false)),
                                 false),
                         ValueKind.MOVE_ONLY, null);
+            }
+            if (runtime.operation().equals(dev.oreslang.compiler.FileConstants.ENVIRONMENT)) {
+                return new ValueInfo(Ast.TypeRef.simple("String"), ValueKind.COPY, null);
             }
             if (runtime.operation().equals("cooperate")) {
                 checkExplicitSuspension(scope, "cooperate");
@@ -7226,7 +7270,7 @@ public final class OwnershipChecker {
                 return new ValueInfo(Ast.TypeRef.simple("String"), ValueKind.COPY, null);
             }
             if (member.receiver() instanceof Ast.NameExpr http && http.name().equals("http")
-                    && scope.lookup("http") == null && member.member().equals("listen")
+                    && scope.lookup("http") == null && Set.of("listen", "listen_proxy").contains(member.member())
                     && call.arguments().size() == 5 && !call.typeArgumentsPresent()) {
                 for (Ast.Expr argument : call.arguments()) checkExpr(argument, scope, false);
                 return new ValueInfo(Ast.TypeRef.simple("HttpServer"), ValueKind.MOVE_ONLY, null);
@@ -8240,6 +8284,8 @@ public final class OwnershipChecker {
         if (value instanceof Ast.ConditionalExpr conditional) {
             collectFormattingRoots(conditional.whenTrue(), scope, roots);
             collectFormattingRoots(conditional.whenFalse(), scope, roots);
+        } else if (value instanceof Ast.TryExpr) {
+            throw error(E_UNSUPPORTED, "a try value is not yet admitted directly as a formatting argument; bind it first");
         } else if (value instanceof Ast.MatchExpr match) {
             if (!isCopyType(syntacticType(match.subject(), scope)))
                 collectFormattingRoots(match.subject(), scope, roots);
@@ -8448,6 +8494,27 @@ public final class OwnershipChecker {
         return new ValueInfo(result, kindOfType(result), null);
     }
 
+    private static final Set<String> HANDING_SUM_METHODS =
+            Set.of("map", "map_err", "and_then", "filter", "ok_or_else");
+
+    /** Whether the receiver is an Option or a Result, with an owner in it, that has a name or a place. */
+    private boolean handsOverOwnedSum(Ast.MemberExpr member, Scope scope) {
+        if (!(member.receiver() instanceof Ast.NameExpr || member.receiver() instanceof Ast.MemberExpr
+                || member.receiver() instanceof Ast.IndexExpr)) return false;
+        Ast.TypeRef type = receiverType(member.receiver(), scope);
+        if (type == null) return false;
+        Ast.TypeRef sum = type.isBorrow() ? type.borrowedTarget() : type;
+        return CoreTypeRegistry.coreSumCarrier(sum.name(), sum.arguments().size()) && !isCopyType(sum);
+    }
+
+    /** Whether this is the Option or Result that such a method gave back, as in {@code held.map(f)}. */
+    private boolean sumOfHandedOwner(Ast.Expr receiver, Scope scope) {
+        return receiver instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
+                && (HANDING_SUM_METHODS.contains(member.member())
+                        || Set.of("or_else", "ok_or", "flatten", "transpose").contains(member.member()))
+                && (handsOverOwnedSum(member, scope) || sumOfHandedOwner(member.receiver(), scope));
+    }
+
     private ValueInfo checkBuiltinSumCall(Ast.MemberExpr member, List<Ast.Expr> arguments, Scope scope) {
         boolean query = member.member().equals("is_some") || member.member().equals("is_none")
                 || member.member().equals("is_ok") || member.member().equals("is_err");
@@ -8457,7 +8524,18 @@ public final class OwnershipChecker {
                 || member.member().equals("unwrap_or_else")
                 || member.member().equals("or_else") || member.member().equals("ok_or")
                 || member.member().equals("transpose");
-        if (!query && !extracting) return null;
+        // These hand what the sum holds to a function, so they use up the sum like unwrap does.
+        boolean handing = HANDING_SUM_METHODS.contains(member.member());
+        if (!query && !extracting && !handing) return null;
+        if (sumOfHandedOwner(member.receiver(), scope)) {
+            // The type of this receiver is not known here. Check it now and only now: the ordinary
+            // path would check it again, and use up the owner at its root twice.
+            checkExpr(member.receiver(), scope, false);
+            for (Ast.Expr argument : arguments) checkExpr(argument, scope, true);
+            return query ? new ValueInfo(Ast.TypeRef.simple("bool"), ValueKind.COPY, null)
+                    : new ValueInfo(Ast.TypeRef.inferred(), ValueKind.MOVE_ONLY, null);
+        }
+        if (handing && !handsOverOwnedSum(member, scope)) return null;
         if ((member.member().equals("transpose") || member.member().equals("flatten"))
                 && !arguments.isEmpty()) {
             throw error(E_ARITY, member.member() + " requires zero arguments");
@@ -8507,7 +8585,7 @@ public final class OwnershipChecker {
             // compiler-owned owner/loan identity; never bypass this gate.
             boolean borrowedSum = CoreTypeRegistry.coreSumCarrier(
                     target.name(), target.arguments().size());
-            if (borrowedSum && extracting && !isCopyType(target)) {
+            if (borrowedSum && (extracting || handing) && !isCopyType(target)) {
                 throw error(E_BORROW, member.member()
                         + " cannot consume an affine Option/Result through a borrow");
             }
@@ -8569,6 +8647,12 @@ public final class OwnershipChecker {
         if (member.receiver() instanceof Ast.NameExpr receiverName) {
             VarState state = scope.lookup(receiverName.name());
             if (state != null && state.kind == ValueKind.MOVE_ONLY) move(state, receiverName.name());
+        }
+
+        if (handing) {
+            for (Ast.Expr argument : arguments) checkExpr(argument, scope, true);
+            Ast.TypeRef produced = member.member().equals("filter") ? receiverType : Ast.TypeRef.inferred();
+            return new ValueInfo(produced, ValueKind.MOVE_ONLY, null);
         }
 
         Ast.TypeRef okType = option ? receiverType.arguments().getFirst() : receiverType.arguments().get(0);
@@ -8901,19 +8985,22 @@ public final class OwnershipChecker {
     }
 
     /**
-     * A field path passed to a shared implicitly borrowed formal lends the
-     * field (implicit-argument-borrow-v1). The loan is held on the path's named
+     * A path of fields and elements, such as {@code a.b} or {@code rows[i]}, passed
+     * to a shared implicitly borrowed formal lends that place, as {@code borrow!}
+     * does (implicit-argument-borrow-v1). The loan is held on the path's named
      * root for the whole call. Exclusive formals and mutex-protected roots keep
      * the by-value rules.
      */
     private boolean isImplicitProjectedLoan(Ast.Expr argument, Ast.Param param, Scope scope) {
         if (argument instanceof Ast.IndexExpr && isEnum(param.type()) && isImplicitBorrowParam(param)
                 && readonlyInvocationRoot(argument, scope) != null) return true;
-        if (!(argument instanceof Ast.MemberExpr) || !param.type().isBorrow()
+        if (!(argument instanceof Ast.MemberExpr || argument instanceof Ast.IndexExpr) || !param.type().isBorrow()
                 || param.type().mutableBorrow() || !isImplicitBorrowParam(param)
                 || implicitBorrowOwnedByOverride.contains(param)) return false;
-        for (Ast.Expr at = argument; !(at instanceof Ast.NameExpr); at = ((Ast.MemberExpr) at).receiver()) {
-            if (!(at instanceof Ast.MemberExpr)) return false;
+        for (Ast.Expr at = argument; !(at instanceof Ast.NameExpr name && !name.name().equals("arguments")); ) {
+            if (at instanceof Ast.MemberExpr field) at = field.receiver();
+            else if (at instanceof Ast.IndexExpr element) at = element.receiver();
+            else return false;
         }
         VarState root = readonlyInvocationRoot(argument, scope);
         return root != null && !isScopedMutexReceiver(root);
@@ -10133,7 +10220,10 @@ public final class OwnershipChecker {
                 if (!deferredCleanup && ownershipRoot(source).keptBy != null) {
                     throw error(E_BORROW, "a lambda inside cannot set '" + capture.name + "': " + ownershipRoot(source).keptBy);
                 }
-                if (!deferredCleanup) move(source, capture.name);
+                if (!deferredCleanup) {
+                    move(source, capture.name);
+                    ownershipRoot(source).setByLambda = true;
+                }
                 VarState kept = capturedState(source, source.mutable, source.rebindable, source.kind);
                 if (!runsOnce) kept.keptBy = KEPT_BY_LAMBDA;
                 closure.define(capture.name, kept);
@@ -10493,6 +10583,8 @@ public final class OwnershipChecker {
         if (expr instanceof Ast.AssignExpr assignment) {
             scanExpr(assignment.target(), locals, outer, recursiveBinding, captures, true);
             scanExpr(assignment.value(), locals, outer, recursiveBinding, captures, false);
+        } else if (expr instanceof Ast.TryExpr tried) {
+            scanStatements(List.of(tried.attempt()), locals, outer, recursiveBinding, captures);
         } else if (expr instanceof Ast.MatchExpr match) {
             scanExpr(
                     match.subject(),
@@ -10876,6 +10968,7 @@ public final class OwnershipChecker {
                 markReturned(choice.whenFalse());
             }
             case Ast.MatchExpr match -> match.arms().forEach(arm -> markReturned(arm.value()));
+            case Ast.TryExpr tried -> tried.results().forEach(result -> markReturned(result.expression()));
             case Ast.CallExpr call when nominalEnums.caseOrNull(call.callee()) != null ->
                     call.arguments().forEach(this::markReturned);
             case Ast.ObjectExpr fields -> fields.fields().forEach(field -> markReturned(field.value()));
@@ -10898,9 +10991,10 @@ public final class OwnershipChecker {
 
     /**
      * The place that an arm reads from, which nothing may replace or move until
-     * the arm ends, or the array that a loop runs over ({@code walked} names its owner).
+     * the arm ends, or the array that a loop runs over ({@code walked} names its owner). {@code writing} is that
+     * owner if the loop lends each element for writing.
      */
-    private record LentPlace(VarState root, String path, String walked) { }
+    private record LentPlace(VarState root, String path, String walked, VarState writing) { }
     private final List<LentPlace> lentPlaces = new ArrayList<>();
     /** The fields that the guard of a taking match reads. A later arm may still need them. */
     private Set<VarState> guardedFields = Set.of();
@@ -10917,6 +11011,27 @@ public final class OwnershipChecker {
                         + "' while a loop runs over '" + lent.walked + lent.path + "'");
                 throw error(E_BORROW, "cannot " + action + " '" + root.debugName + path
                         + "' while a match reads its fields; use `match take!` to take them");
+            }
+        }
+    }
+
+    /** The receivers of places, which are read as a part of the whole place. */
+    private final Set<Ast.Expr> placeParts = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    /** In a loop that lends each element for writing, the array is read only through the element. */
+    private void requireNotWalkedForWriting(Ast.Expr place, Scope scope) {
+        if (lentPlaces.isEmpty()) return;
+        if (place instanceof Ast.MemberExpr member) placeParts.add(member.receiver());
+        if (place instanceof Ast.IndexExpr indexed) placeParts.add(indexed.receiver());
+        if (placeParts.contains(place) || !(projectionBase(place) instanceof Ast.NameExpr base)) return;
+        VarState state = scope.lookup(base.name());
+        String path = placePath(place);
+        for (LentPlace lent : lentPlaces) {
+            if (state != null && lent.writing == state
+                    && ((lent.path + ".").startsWith(path + ".") || (path + ".").startsWith(lent.path + "."))) {
+                throw error(E_BORROW, "cannot read '" + base.name()
+                        + (path.length() > lent.path.length() ? lent.path : path) + "' while a loop lends the elements of '"
+                        + lent.walked + lent.path + "' for writing");
             }
         }
     }
@@ -10948,7 +11063,7 @@ public final class OwnershipChecker {
             field.kind = ValueKind.IMM_BORROW;
         }
         // A scalar or an ActorRef was copied out, so the arm no longer needs the value.
-        if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null));
+        if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null, null));
         return reads;
     }
 
@@ -12351,7 +12466,8 @@ public final class OwnershipChecker {
                 || kindOfType(element) == ValueKind.COPY
                 || !(projectionBase(loop.iterable()) instanceof Ast.NameExpr base)) return null;
         VarState state = scope.lookup(base.name());
-        return state == null ? null : new LentPlace(ownershipRoot(state), placePath(loop.iterable()), base.name());
+        return state == null ? null : new LentPlace(ownershipRoot(state), placePath(loop.iterable()), base.name(),
+                loop.mutableReferent() ? state : null);
     }
 
     private void requireUsable(VarState state, String name, boolean write) {
@@ -12601,8 +12717,9 @@ public final class OwnershipChecker {
 
     private void rejectLoopMoves(Map<VarState,Boolean> before) {
         for (Map.Entry<VarState,Boolean> entry : before.entrySet()) {
-            // A copyable variable moves too: into a lambda that sets it.
-            if (!entry.getValue() && (entry.getKey().moved && !entry.getKey().arrowEnded || entry.getKey().taskResultTaken)) {
+            // A copyable variable moves too, but only into a lambda that sets it.
+            if (!entry.getValue() && (entry.getKey().moved && !entry.getKey().arrowEnded || entry.getKey().taskResultTaken)
+                    && (entry.getKey().kind != ValueKind.COPY || entry.getKey().setByLambda)) {
                 throw error(E_MOVED, "cannot move outer value '" + entry.getKey().debugName + "' from a repeating loop; borrow it or move it before entering the loop");
             }
         }
@@ -13742,6 +13859,8 @@ public final class OwnershipChecker {
         if (expression instanceof Ast.ConditionalExpr conditional)
             return hasUnprovenCollectionRead(conditional.whenTrue(), scope, depth + 1)
                     || hasUnprovenCollectionRead(conditional.whenFalse(), scope, depth + 1);
+        if (expression instanceof Ast.TryExpr tried)
+            return tried.results().stream().anyMatch(last -> hasUnprovenCollectionRead(last.expression(), scope, depth + 1));
         if (expression instanceof Ast.MatchExpr match)
             return match.arms().stream().anyMatch(arm -> hasUnprovenCollectionRead(arm.value(), scope, depth + 1));
         Ast.TypeRef element = formattingCollectionElement(expression, scope);
@@ -13761,6 +13880,12 @@ public final class OwnershipChecker {
                 return trueBranch;
             }
             return unwrappedMoveProjection(conditional.whenFalse());
+        }
+        if (expression instanceof Ast.TryExpr tried) {
+            for (Ast.ExprStmt last : tried.results()) {
+                Ast.Expr branch = unwrappedMoveProjection(last.expression());
+                if (branch instanceof Ast.MemberExpr || branch instanceof Ast.IndexExpr) return branch;
+            }
         }
         if (expression instanceof Ast.MatchExpr match) {
             for (Ast.MatchValueArm arm : match.arms()) {
@@ -13814,6 +13939,13 @@ public final class OwnershipChecker {
             return strictestCopyPolicy(
                     copyProjectionPolicy(conditional.whenTrue(), scope),
                     copyProjectionPolicy(conditional.whenFalse(), scope));
+        }
+        if (expr instanceof Ast.TryExpr tried) {
+            CopyPolicyProjection result = null;
+            for (Ast.ExprStmt last : tried.results()) {
+                result = strictestCopyPolicy(result, copyProjectionPolicy(last.expression(), scope));
+            }
+            return result;
         }
         if (expr instanceof Ast.MatchExpr match) {
             CopyPolicyProjection result = null;
@@ -14345,6 +14477,8 @@ public final class OwnershipChecker {
         private List<VarState> arrowLenders = List.of();
         /** The loan ended because nothing reads this binding before it is set again; {@code moved} is set too. */
         private boolean arrowEnded;
+        /** A lambda that sets this variable took it. */
+        private boolean setByLambda;
         private ArrowFlow arrowFlow;
         /** Holds the result of an operator, so a value even when {@code type} is unknown. */
         private boolean operatorValue;

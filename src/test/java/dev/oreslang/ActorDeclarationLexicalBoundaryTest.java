@@ -202,7 +202,7 @@ final class ActorDeclarationLexicalBoundaryTest {
     }
 
     @Test
-    void actorCannotUseSameFileModuleClassOrTypeAlias() {
+    void actorUsesAClassOfItsFileButNoModuleOrTypeAlias() {
         IllegalArgumentException moduleFailure = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
@@ -215,9 +215,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                         """)));
         assertTrue(moduleFailure.getMessage().contains("actor 'Worker'"), moduleFailure.getMessage());
 
-        IllegalArgumentException classFailure = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         define class Helper as
                           pub static fnc value(): int { return 1; }
                         end
@@ -225,7 +223,6 @@ final class ActorDeclarationLexicalBoundaryTest {
                           pub run(): int { return Helper.value(); }
                         end
                         """)));
-        assertTrue(classFailure.getMessage().contains("actor 'Worker'"), classFailure.getMessage());
 
         IllegalArgumentException typeFailure = assertThrows(
                 IllegalArgumentException.class,

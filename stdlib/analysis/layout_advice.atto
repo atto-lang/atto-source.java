@@ -1,29 +1,11 @@
-// Optional Oreslang-native, pure static-layout advisory predicates.
-// This package consumes typed/compiler-proven evidence supplied by callers.
-// It does NOT parse source text, change a physical layout, or grant access.
-// Unknown facts must be rejected or withheld by the producer before calling.
-// These are preliminary semantic kernels for eventual self-hosted analysis.
+// Shared AttoLang alloc source: stdlib/alloc/layout_advice.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// When another memory layout could make a hot loop faster. Every function takes
+// facts that the caller has already proven and returns a code, or "" when the
+// facts are not enough. Nothing here reads a program or changes a layout.
 define module LayoutAdvice as
 
-  // Floor division for a >= 0 and b > 0: int / int is a float in .ores units.
-  // Binary long division, so no step can overflow i64.
-  fnc floor_div(int a, int b): int {
-    let mut int quotient = 0;
-    let mut int rest = a;
-    while rest >= b do
-      let mut int chunk = b;
-      let mut int count = 1;
-      while chunk <= rest - chunk do
-        set chunk <- chunk + chunk;
-        set count <- count + count;
-      done
-      set rest <- rest - chunk;
-      set quotient <- quotient + count;
-    done
-    return quotient;
-  }
-
-  // Returns a stable diagnostic code or "" if evidence is insufficient.
+  // Few bytes of each record are used: keep each field in its own array.
   pub fnc selective_aos_candidate(
     bool hot, int rows, int fields, int accessed_bytes, int record_bytes,
     bool dense, bool sequential, bool relocatable,
@@ -37,12 +19,13 @@ define module LayoutAdvice as
     if !dense || !sequential || !relocatable; do return ""; fi
     if stable_address || whole_record; do return ""; fi
     // Divide instead of multiplying accessed_bytes: no overflow.
-    if accessed_bytes <= floor_div(record_bytes, 2); do
+    if accessed_bytes <= Integer.div_trunc(record_bytes, 2); do
       return "ORES-LAYOUT101";
     fi
     return "";
   }
 
+  // All fields are used together: keep whole records next to each other.
   pub fnc soa_whole_record_candidate(
     bool hot, int rows, bool dense, bool sequential, bool whole_record
   ): String {
@@ -53,14 +36,14 @@ define module LayoutAdvice as
     return "";
   }
 
-  // Unknown tile/vector widths are *not* represented by plausible defaults.
-  // A typed producer computes the vector-width-only candidate tile.
+  // The current block of rows is far from the size that suits the vector width.
+  // The caller computes that size; there is no default for an unknown width.
   pub fnc aosoa_tile_candidate(
     bool hot, int rows, int current_tile, int candidate_tile
   ): String {
     if !hot || rows < 128; do return ""; fi
     if current_tile < 2 || candidate_tile < 2 || candidate_tile > 64; do return ""; fi
-    if current_tile < floor_div(candidate_tile, 2); do
+    if current_tile < Integer.div_trunc(candidate_tile, 2); do
       return "ORES-LAYOUT133";
     fi
     // candidate_tile is bounded to 64, so multiplying by 4 is safe.
@@ -70,9 +53,7 @@ define module LayoutAdvice as
     return "";
   }
 
-  // SoAoS is intentionally distinct from AoSoA: rows contain fixed-width
-  // subrecords inside independent arrays of groups. This advisory only flags
-  // a known touched group wider than a known cache line for selective streams.
+  // The group of fields that the loop uses is wider than a cache line.
   pub fnc soaos_group_candidate(
     bool hot, int rows, bool dense, bool sequential, bool whole_record,
     int touched_group_bytes, int cache_line_bytes
@@ -85,6 +66,7 @@ define module LayoutAdvice as
     return "";
   }
 
+  // Parts that are always used together do not need separate component tables.
   pub fnc dense_ecs_candidate(
     bool hot, int rows, bool dense, bool sequential,
     bool stable_membership, bool independent_component_passes
@@ -98,16 +80,16 @@ define module LayoutAdvice as
     return "";
   }
 
-  // Compare using division and a bounded product to avoid overflow.
+  // At least one row in eight is added or removed. Dividing cannot overflow.
   pub fnc structural_churn_candidate(
     bool hot, bool ecs_layout, int rows, int changes
   ): String {
     if !hot || !ecs_layout || rows < 128 || changes < 0; do return ""; fi
-    if changes > floor_div(rows, 8); do
+    if changes > Integer.div_trunc(rows, 8); do
       return "ORES-LAYOUT135";
     fi
-    if changes == floor_div(rows, 8); do
-      if floor_div(rows, 8) * 8 == rows; do
+    if changes == Integer.div_trunc(rows, 8); do
+      if Integer.div_trunc(rows, 8) * 8 == rows; do
         return "ORES-LAYOUT135";
       fi
     fi

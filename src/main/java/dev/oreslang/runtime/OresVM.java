@@ -56,8 +56,8 @@ public final class OresVM implements AutoCloseable {
         try {
             work.run();
         } finally {
-            if (previous == null) ON_NIO_WORKER.remove();
-            else ON_NIO_WORKER.set(previous);
+            // Keep the slot: removing it makes every later poll create it again.
+            ON_NIO_WORKER.set(previous);
         }
     }
 

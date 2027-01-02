@@ -36,13 +36,13 @@ final class StrictImplicitConversionTest {
     }
 
     @Test
-    void staticSourceRejectsMixedArithmeticComparisonAndEquality() {
-        reject("val float value = 3 + 1.5;", "identical numeric operand types");
-        reject("val float value = 3.0 * 2;", "identical numeric operand types");
-        reject("val bool value = 3.0 < 4;", "comparison requires the same numeric type");
+    void staticSourceRejectsMixedComparisonAndEqualityOfVariables() {
+        reject("val int n = 4; val float x = 3.0; val bool value = x < n;", "comparison requires the same numeric type");
+        // A double cannot hold 9007199254740993, so the answer could be wrong.
+        reject("val bool value = 9007199254740992.0 < 9007199254740993;", "comparison requires the same numeric type");
         // Main keeps mixed numeric equality legal in the legacy profile and
         // rejects it in the strict AttoLang profile.
-        rejectStrictAtto("val bool value = 3 eq 3.0;", "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
+        rejectStrictAtto("val int n = 3; val bool value = n eq 3.0;", "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");
     }
 
     @Test
@@ -51,6 +51,8 @@ final class StrictImplicitConversionTest {
         accept("val float value = 3.0 + 4.0;");
         accept("val bool value = 3 < 4;");
         accept("val bool value = 3.0 == 4.0;");
+        accept("val int n = 3; val float value = n + 1.5; val float other = 2.0 * n - 1 / value;");
+        accept("val float x = 3.0; val bool value = x > 0 && -3 < x && x != 4;");
     }
 
     private static void reject(String statement, String expectedDiagnostic) {

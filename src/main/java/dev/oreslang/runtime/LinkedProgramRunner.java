@@ -29,7 +29,11 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -44,6 +48,7 @@ import java.util.Set;
  * source-level module declaration is synthesized.
  */
 public final class LinkedProgramRunner {
+    private static final int MAX_VERSION_BYTES = 1 << 20;
     private LinkedProgramRunner() { }
 
     /**
@@ -203,6 +208,109 @@ public final class LinkedProgramRunner {
     public static StaticSourceGraph validateCheckedSourceGraph(
             Path entryFile, Map<String, String> environment, OutputStream err) throws IOException {
         return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false, err);
+    }
+
+    /** Parse, link and initialize the units of a build, except those that the context has already. */
+    private static Map<String, Value> linkUnits(
+            Context context, IncrementalCompiler.BuildResult build, Map<String, MixedSourceUnit> units,
+            Map<String, Map<String, String>> importResolutions, Set<String> linked) {
+        LinkedHashMap<String, Value> parsedUnits = new LinkedHashMap<>();
+        List<String> ids = new ArrayList<>(build.units().keySet());
+        ids.removeAll(linked);
+        ids.sort(String::compareTo);
+
+        for (String id : ids) {
+            IncrementalCompiler.CompiledUnit unit = build.units().get(id);
+            CheckedLinkedImportAdmission admission =
+                    CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
+            dev.oreslang.compiler.AttoCoverageV1.prepare(unit.program(), unit.sourceText());
+            Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
+                    .mimeType(OresLanguage.MIME_TYPE)
+                    .cached(admission == null && unit.bufferedStdioProof() == null)
+                    .buildLiteral();
+            try (OresLanguage.PrecheckedProgramScope ignored = admission != null
+                    ? OresLanguage.openCheckedLinkedProgram(admission)
+                    : unit.bufferedStdioProof() != null
+                        ? OresLanguage.openLinkedBufferedStdioProgram(unit)
+                        : OresLanguage.openPrecheckedProgram(id, unit.sourceText(), unit.program())) {
+                parsedUnits.put(id, context.parse(source));
+            }
+        }
+
+        for (Map.Entry<String, Map<String, String>> importer : importResolutions.entrySet()) {
+            Value parsed = parsedUnits.get(importer.getKey());
+            if (parsed == null) continue;
+            for (Map.Entry<String, String> resolution : importer.getValue().entrySet()) {
+                parsed.execute(
+                        OresEvalRootNode.REGISTER_IMPORT_COMMAND,
+                        resolution.getKey(),
+                        resolution.getValue());
+            }
+        }
+
+        for (String id : ids) parsedUnits.get(id).execute(OresEvalRootNode.LINK_ONLY_COMMAND);
+        for (List<String> group : build.initializationGroups()) {
+            for (String id : group) if (!linked.contains(id)) parsedUnits.get(id).execute(OresEvalRootNode.INIT_ONLY_COMMAND);
+        }
+        return parsedUnits;
+    }
+
+    private static SourceActorControlV1 openControl(Path socket, Context context,
+            Map<String, String> environment, Map<String, String> sources) throws IOException {
+        Map<String, String> linked = new HashMap<>(sources);
+        OresContext owner;
+        context.enter();
+        try { owner = OresContext.get(null); }
+        finally { context.leave(); }
+        return SourceActorControlV1.open(socket, owner.http(),
+                (file, sha256) -> linkVersion(owner, context, file, sha256, environment, linked));
+    }
+
+    /**
+     * Link one more version of an actor into a running program. Its SHA-256 covers
+     * only its own file, so it may share the program's other files but not bring
+     * new ones. A version that failed halfway needs another file name next time.
+     */
+    private static ActorRuntime.ActorCodeExecutor linkVersion(OresContext owner, Context context, Path file, String sha256,
+            Map<String, String> environment, Map<String, String> linked) throws IOException {
+        Path entry = file.toAbsolutePath().normalize();
+        String id = unitId(entry), text = readVersion(entry, sha256);
+        if (linked.containsKey(id)) {
+            if (linked.get(id).equals(text)) return owner.sourceActorExecutor(id);
+            throw new IOException("the program runs another version of " + entry + ", so this one needs its own file name");
+        }
+        LinkedHashMap<String, MixedSourceUnit> units = new LinkedHashMap<>();
+        LinkedHashMap<String, Map<String, String>> importResolutions = new LinkedHashMap<>();
+        OresProjectConfig projectConfig = OresProjectConfig.discover(entry, environment);
+        PackageGraph packages = PackageGraph.load(projectConfig);
+        collectImportClosure(entry, units, projectConfig, packages,
+                packages == null ? null : packages.root(), importResolutions, new SourceAdmissionBudget(), 0);
+        if (units.values().stream().anyMatch(MixedSourceUnit::hasJavaSource))
+            throw new IOException("a new version cannot hold Java source");
+        Map<String, String> sources = oresSources(units);
+        for (var unit : sources.entrySet()) {
+            // The standard library ships with the runtime.
+            if (unit.getKey().startsWith("@") && !linked.containsKey(unit.getKey())) continue;
+            String running = unit.getKey().equals(id) ? text : linked.get(unit.getKey());
+            if (!unit.getValue().equals(running))
+                throw new IOException(running == null ? "a new version cannot bring another file: " + unit.getKey()
+                        : "file changed since it was checked: " + unit.getKey());
+        }
+        var build = new IncrementalCompiler().compile(sources, importResolutions, PackageLayout.NONE);
+        linkUnits(context, build, units, importResolutions, Set.copyOf(linked.keySet()));
+        linked.putAll(sources);
+        return owner.sourceActorExecutor(id);
+    }
+
+    private static String readVersion(Path file, String sha256) throws IOException {
+        byte[] bytes;
+        try (InputStream in = Files.newInputStream(file)) { bytes = in.readNBytes(MAX_VERSION_BYTES + 1); }
+        if (bytes.length > MAX_VERSION_BYTES) throw new IOException("a version is at most " + MAX_VERSION_BYTES + " bytes");
+        String actual;
+        try { actual = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
+        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+        if (!actual.equals(sha256)) throw new IOException("SHA-256 is " + actual + ", expected " + sha256);
+        return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static StaticSourceGraph validateGraph(
@@ -458,10 +566,23 @@ public final class LinkedProgramRunner {
             Set<String> allowedHostClasses, Map<String, String> environment,
             InputStream input, OutputStream out, OutputStream err, boolean strictStandaloneAtto,
             List<String> guestArguments) throws IOException {
+        return runWithGuestArguments(entryFile, policy, permissions, permissionCheckMode, executionProfile,
+                allowedHostClasses, environment, input, out, err, strictStandaloneAtto, guestArguments, null);
+    }
+
+    /** With {@code actorControl}, {@code atto-deploy} can change the program's HTTP workers through that socket. */
+    public static RunResult runWithGuestArguments(
+            Path entryFile, IsolatePolicy policy, RuntimePermissions permissions,
+            PermissionCheckMode permissionCheckMode, ExecutionProfile executionProfile,
+            Set<String> allowedHostClasses, Map<String, String> environment,
+            InputStream input, OutputStream out, OutputStream err, boolean strictStandaloneAtto,
+            List<String> guestArguments, Path actorControl) throws IOException {
+        if (actorControl != null && policy.adversarial())
+            throw new SecurityException("an adversarial isolate takes no actor control socket");
         if (input != null) policy.require(IsolatePolicy.Capability.STDIN, "host stdin admission");
         return runWithExitStatusInternal(entryFile, policy, permissions, permissionCheckMode,
                 executionProfile, allowedHostClasses, environment, out, err, null, input,
-                strictStandaloneAtto, List.copyOf(guestArguments));
+                strictStandaloneAtto, List.copyOf(guestArguments), actorControl);
     }
 
     private static RunResult runWithExitStatusInternal(
@@ -472,7 +593,7 @@ public final class LinkedProgramRunner {
             InputStream input, boolean strictStandaloneAtto) throws IOException {
         return runWithExitStatusInternal(entryFile, policy, permissions, permissionCheckMode,
                 executionProfile, allowedHostClasses, environment, out, err, trustedWorkflowService,
-                input, strictStandaloneAtto, List.of());
+                input, strictStandaloneAtto, List.of(), null);
     }
 
     private static RunResult runWithExitStatusInternal(
@@ -486,7 +607,7 @@ public final class LinkedProgramRunner {
             OutputStream out,
             OutputStream err,
             WorkflowHostServiceRegistry.Service trustedWorkflowService,
-            InputStream input, boolean strictStandaloneAtto, List<String> guestArguments) throws IOException {
+            InputStream input, boolean strictStandaloneAtto, List<String> guestArguments, Path actorControl) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -531,11 +652,6 @@ public final class LinkedProgramRunner {
                         ? compiler.compileStrictAtto(sources, importResolutions, layout)
                         : compiler.compile(sources, importResolutions, layout);
         Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
-        Map<String, CheckedLinkedImportAdmission> checkedAdmissions = new LinkedHashMap<>();
-        for (var unit : build.units().values()) {
-            var admission = CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
-            if (admission != null) checkedAdmissions.put(unit.unitId(), admission);
-        }
         int exitStatus = 0;
         String entryId = unitId(entry);
         MixedSourceUnit entryUnit = units.get(entryId);
@@ -594,42 +710,7 @@ public final class LinkedProgramRunner {
                         try { OresContext.get(null).sourceStdin().bind(input); }
                         finally { context.leave(); }
                     }
-                    LinkedHashMap<String, Value> parsedUnits = new LinkedHashMap<>();
-                    List<String> ids = new ArrayList<>(build.units().keySet());
-                    ids.sort(String::compareTo);
-
-                    for (String id : ids) {
-                        IncrementalCompiler.CompiledUnit unit = build.units().get(id);
-                        CheckedLinkedImportAdmission admission = checkedAdmissions.get(id);
-                        dev.oreslang.compiler.AttoCoverageV1.prepare(unit.program(), unit.sourceText());
-                        Source source = Source.newBuilder(OresLanguage.ID, unit.sourceText(), id)
-                                .mimeType(OresLanguage.MIME_TYPE)
-                                .cached(admission == null && unit.bufferedStdioProof() == null)
-                                .buildLiteral();
-                        try (OresLanguage.PrecheckedProgramScope ignored = admission != null
-                                ? OresLanguage.openCheckedLinkedProgram(admission)
-                                : unit.bufferedStdioProof() != null
-                                    ? OresLanguage.openLinkedBufferedStdioProgram(unit)
-                                    : OresLanguage.openPrecheckedProgram(id, unit.sourceText(), unit.program())) {
-                            parsedUnits.put(id, context.parse(source));
-                        }
-                    }
-
-                    for (Map.Entry<String, Map<String, String>> importer : importResolutions.entrySet()) {
-                        Value parsed = parsedUnits.get(importer.getKey());
-                        if (parsed == null) continue;
-                        for (Map.Entry<String, String> resolution : importer.getValue().entrySet()) {
-                            parsed.execute(
-                                    OresEvalRootNode.REGISTER_IMPORT_COMMAND,
-                                    resolution.getKey(),
-                                    resolution.getValue());
-                        }
-                    }
-
-                    for (String id : ids) parsedUnits.get(id).execute(OresEvalRootNode.LINK_ONLY_COMMAND);
-                    for (List<String> group : build.initializationGroups()) {
-                        for (String id : group) parsedUnits.get(id).execute(OresEvalRootNode.INIT_ONLY_COMMAND);
-                    }
+                    Map<String, Value> parsedUnits = linkUnits(context, build, units, importResolutions, Set.of());
 
                     LinkedHashMap<String, MixedInteropBridge.Invoker> bridgeInvokers = new LinkedHashMap<>();
                     for (Map.Entry<String, Value> parsed : parsedUnits.entrySet()) {
@@ -643,7 +724,9 @@ public final class LinkedProgramRunner {
                         });
                     }
 
-                    try (MixedInteropBridge.Scope ignored = MixedInteropBridge.open(bridgeInvokers)) {
+                    try (MixedInteropBridge.Scope ignored = MixedInteropBridge.open(bridgeInvokers);
+                         SourceActorControlV1 control = actorControl == null ? null
+                                 : openControl(actorControl, context, environment, sources)) {
                         if (entryUnit.primaryLanguage() == MixedSourceUnit.PrimaryLanguage.JAVA) {
                             invokeJavaMain(javaCompilation.classLoader(), javaCompilation.mainClass(entryId));
                         } else {
@@ -1012,6 +1095,14 @@ public final class LinkedProgramRunner {
                         "ores.std cannot import Java host classes: "
                                 + importPath + " -> " + imported.path());
             }
+            if (CoreLibrarySources.isLayeredLibraryImport(imported.path())) {
+                CoreLibrarySources.Layer layer = CoreLibrarySources.libraryUnit(imported.path()).layer();
+                if (!CoreLibrarySources.layerMayDependOn(CoreLibrarySources.Layer.STD, layer)) {
+                    throw new IllegalArgumentException("compiler-owned atto.std modules may not depend on atto."
+                            + layer.label() + "/*: " + id + " -> " + imported.path());
+                }
+                continue;
+            }
             if (CoreLibrarySources.isStdImport(imported.path())) {
                 CoreLibrarySources.unitId(imported.path());
                 continue;
@@ -1027,7 +1118,11 @@ public final class LinkedProgramRunner {
 
         units.put(id, mixed);
         for (Ast.ImportDecl imported : program.imports()) {
-            if (CoreLibrarySources.isStdImport(imported.path())) {
+            if (CoreLibrarySources.isLayeredLibraryImport(imported.path())) {
+                CoreLibrarySources.LibraryUnit library = CoreLibrarySources.libraryUnit(imported.path());
+                recordImportResolution(importResolutions, id, imported.path(), library.unitId());
+                collectLayeredLibraryClosure(library, units, importResolutions, budget, depth + 1);
+            } else if (CoreLibrarySources.isStdImport(imported.path())) {
                 String targetId = CoreLibrarySources.unitId(imported.path());
                 recordImportResolution(importResolutions, id, imported.path(), targetId);
                 collectStdImportClosure(imported.path(), units, importResolutions,

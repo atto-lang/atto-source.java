@@ -434,6 +434,39 @@ public final class NativeIo {
         return value;
     }
 
+    /**
+     * The value of {@code define const string host = std.env.read_env("HOST");}. It never fails: a variable
+     * that is missing, that the program may not read or that has no valid name is "". The constant belongs to
+     * the program, so the permission of the program counts and not that of the actor that uses it. The
+     * context keeps one copy of the environment, so every use sees the same value.
+     */
+    public static String environmentConstant(OresContext context, String name) {
+        try {
+            validateEnvName(name);
+        } catch (IllegalArgumentException invalid) {
+            return "";
+        }
+        if (!context.isolatePolicy().allows(IsolatePolicy.Capability.ENVIRONMENT)
+                || !context.runtimePermissions().allows(RuntimePermissions.Permission.ENV, name)) return "";
+        String value = context.env().getEnvironment().get(name);
+        return value == null ? "" : wellFormed(value);
+    }
+
+    /** Text in which a half of a surrogate pair became U+FFFD. */
+    private static String wellFormed(String text) {
+        StringBuilder result = null;
+        for (int i = 0; i < text.length(); i++) {
+            char each = text.charAt(i);
+            if (Character.isHighSurrogate(each) && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(each)) {
+                if (result == null) result = new StringBuilder(text);
+                result.setCharAt(i, '\uFFFD');
+            }
+        }
+        return result == null ? text : result.toString();
+    }
+
     public static boolean envHas(OresContext context, String name) {
         validateEnvName(name);
         context.requirePermission(RuntimePermissions.Permission.ENV, name, "env.has");

@@ -43,7 +43,7 @@ final class ExampleProgramsTest {
 
     @Test
     void tensorLibraryCanBeImported(@TempDir Path directory) throws Exception {
-        assertEquals("ok\n", runWithLibrary(directory, "stdlib/tensor.ores", """
+        assertEquals("ok\n", runWithLibrary(directory, "stdlib/tensor.atto", """
                 import fnc can_broadcast_2d from './library';
 
                 pub routine main(): void {
@@ -57,7 +57,7 @@ final class ExampleProgramsTest {
 
     @Test
     void layoutAdviceDividesWholeNumbers(@TempDir Path directory) throws Exception {
-        assertEquals("ok\n", runWithLibrary(directory, "stdlib/analysis/layout_advice.ores", """
+        assertEquals("ok\n", runWithLibrary(directory, "stdlib/analysis/layout_advice.atto", """
                 import fnc aosoa_tile_candidate, structural_churn_candidate from './library';
 
                 pub routine main(): void {

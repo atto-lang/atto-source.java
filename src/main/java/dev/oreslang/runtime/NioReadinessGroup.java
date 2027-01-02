@@ -9,7 +9,6 @@ import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.HashMap;
 import java.util.Map;
@@ -31,6 +30,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  * settles OresFuture values; it never runs guest code,
  * actor turns, or CONTROL callbacks inline.</p>
  *
+ * <p>A {@linkplain #watchKept kept} channel stays registered between watches, and its read
+ * interest stays armed in the kernel. The next read watch then costs no system call and no
+ * wakeup. Readiness that arrives with no watch to take it disarms the interest again. The
+ * owner of a kept channel calls {@link #closed} once it has closed it.</p>
+ *
  * <p>Each channel has one exclusive watch or distinct duplex read and write watches. Admission
  * and the cross-thread command queue are bounded. Cancellation revokes the
  * watch before ordinary Future cancellation callbacks are delivered, and close
@@ -47,10 +51,13 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     private final int commandCapacity;
     private final LocalityCarrierPool carriers;
     private final boolean ownsCarriers;
-    private final IdentityHashMap<SelectableChannel, List<Watch>> watches =
+    private static final long MAX_SELECT_MILLIS = 10;
+
+    private final IdentityHashMap<SelectableChannel, Interest> interests =
             new IdentityHashMap<>();
-    private final PriorityQueue<Watch> deadlines =
-            new PriorityQueue<>(Comparator.comparingLong(watch -> watch.deadlineNanos));
+    /** One entry per channel. It may be earlier than the channel's next deadline, never later. */
+    private final PriorityQueue<Interest> deadlines =
+            new PriorityQueue<>((a, b) -> Long.signum(a.queuedDeadline - b.queuedDeadline));
     private final long timerOrigin = System.nanoTime();
     private final OresTimerWheel<OresFuture<Void>> timers =
             new OresTimerWheel<>(64, 65_536, 1_000_000L, 0L);
@@ -68,6 +75,12 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     // Guarded by lifecycle. A blocking select has been committed, not
     // necessarily entered; Selector.wakeup is sticky across that gap.
     private boolean selectArmed;
+    /** When the committed select returns by itself. Guarded by lifecycle. */
+    private long selectUntil;
+    /** A closed channel keeps its descriptor until the next select. Guarded by lifecycle. */
+    private boolean retiringKeys;
+    private int idleWaiters;
+    private volatile long polls;
 
     NioReadinessGroup() {
         this(DEFAULT_MAX_PENDING, DEFAULT_COMMAND_CAPACITY);
@@ -113,18 +126,35 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         }
     }
 
+    /** Completed polls. Host and test observation only. */
+    long polls() { return polls; }
+
+    /** Channels the reactor still knows, kept ones included. Host and test observation only. */
+    int channelCount() {
+        synchronized (lifecycle) {
+            return interests.size();
+        }
+    }
+
     /** Host/test observation only; actor code must never block on this barrier. */
     boolean awaitIdle(long timeout, TimeUnit unit) throws InterruptedException {
         Objects.requireNonNull(unit, "unit");
         long deadline = System.nanoTime() + unit.toNanos(timeout);
         synchronized (lifecycle) {
-            while (pending != 0 || !liveTimers.isEmpty()) {
-                long left = deadline - System.nanoTime();
-                if (left <= 0) return false;
-                TimeUnit.NANOSECONDS.timedWait(lifecycle, left);
-            }
+            idleWaiters++;
+            try {
+                while (pending != 0 || !liveTimers.isEmpty()) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) return false;
+                    TimeUnit.NANOSECONDS.timedWait(lifecycle, left);
+                }
+            } finally { idleWaiters--; }
             return true;
         }
+    }
+
+    private void noteRetiredLocked() {
+        if (idleWaiters != 0) lifecycle.notifyAll();
     }
 
     boolean isClosed() {
@@ -142,18 +172,68 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
      * from racing SelectionKey interest changes.</p>
      */
     OresFuture<Integer> watch(SelectableChannel channel, int interestOps) {
-        return watch(channel, interestOps, false, 0);
+        return watch(channel, interestOps, false, false, 0);
     }
 
     OresFuture<Integer> watchDirection(SelectableChannel channel, int interestOps, long deadlineNanos) {
-        if (interestOps != SelectionKey.OP_READ && interestOps != SelectionKey.OP_WRITE) {
+        if (interestOps != SelectionKey.OP_READ && interestOps != SelectionKey.OP_WRITE
+                && interestOps != SelectionKey.OP_CONNECT) {
             throw new IllegalArgumentException("a duplex watch must select one socket direction");
         }
-        return watch(channel, interestOps, true, deadlineNanos);
+        return watch(channel, interestOps, true, false, deadlineNanos);
+    }
+
+    /** A directional watch whose channel stays registered until {@link #closed}. */
+    OresFuture<Integer> watchKept(SelectableChannel channel, int interestOps, long deadlineNanos) {
+        if (interestOps != SelectionKey.OP_READ && interestOps != SelectionKey.OP_WRITE
+                && interestOps != SelectionKey.OP_CONNECT) {
+            throw new IllegalArgumentException("a duplex watch must select one socket direction");
+        }
+        return watch(channel, interestOps, true, true, deadlineNanos);
+    }
+
+    /** The owner closed a kept channel. Lets the selector give up its descriptor. */
+    void closed(SelectableChannel channel) {
+        final Selector wake;
+        synchronized (lifecycle) {
+            Interest interest = interests.get(channel);
+            if (interest == null || closed) return;
+            interest.kept = false;
+            if (interest.watches.isEmpty()) forgetLocked(interest);
+            if (interest.key == null) return;
+            interest.key.cancel();
+            retiringKeys = true;
+            wake = claimCommandWakeLocked();
+        }
+        wakeup(wake);
+        carriers.signalPoller();
+    }
+
+    private void forgetLocked(Interest interest) {
+        interests.remove(interest.channel);
+        if (interest.queued) {
+            deadlines.remove(interest);
+            interest.queued = false;
+        }
+    }
+
+    private void queueDeadlineLocked(Interest interest, long deadlineNanos) {
+        if (interest.queued) {
+            if (deadlineNanos - interest.queuedDeadline >= 0) return;
+            deadlines.remove(interest);
+        }
+        interest.queuedDeadline = deadlineNanos;
+        interest.queued = true;
+        deadlines.add(interest);
+    }
+
+    /** True when no carrier is responsible for polling yet. */
+    private boolean unpolledLocked() {
+        return pending == 0 && liveTimers.isEmpty() && commands.isEmpty() && !retiringKeys;
     }
 
     private OresFuture<Integer> watch(SelectableChannel channel, int interestOps, boolean duplex,
-                                      long deadlineNanos) {
+                                      boolean keep, long deadlineNanos) {
         Objects.requireNonNull(channel, "channel");
         if (interestOps == 0
                 || (interestOps & channel.validOps()) != interestOps) {
@@ -163,6 +243,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
 
         final Watch watch;
         final Selector wake;
+        final boolean signal;
         synchronized (lifecycle) {
             if (closed) {
                 return OresFuture.failed(new RejectedExecutionException(
@@ -171,9 +252,8 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             // Ownership is checked before capacity: a duplicate watch is a
             // channel-ownership violation even when the group is saturated
             // (often by that very channel's outstanding watch).
-            List<Watch> existing = watches.get(channel);
-            if (existing != null && (!duplex || existing.stream().anyMatch(
-                    prior -> !prior.duplex || (prior.interestOps & interestOps) != 0))) {
+            Interest interest = interests.get(channel);
+            if (interest != null && interest.conflicts(duplex, interestOps)) {
                 return OresFuture.failed(new IllegalStateException(
                         "channel already owns an outstanding readiness watch"));
             }
@@ -183,7 +263,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             }
 
             try {
-                channel.configureBlocking(false);
+                if (channel.isBlocking()) channel.configureBlocking(false);
                 ensureStartedLocked();
             } catch (IOException failure) {
                 return OresFuture.failed(failure);
@@ -191,18 +271,25 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
                 return OresFuture.failed(failure);
             }
 
-            watch = new Watch(channel, interestOps, duplex, deadlineNanos);
-            if (!enqueueLocked(() -> registerOnReactor(watch))) {
+            signal = unpolledLocked();
+            if (interest == null) interest = new Interest(channel);
+            watch = new Watch(interest, interestOps, duplex, deadlineNanos);
+            // The kernel already reports this direction, so the reactor needs no command.
+            boolean armed = interest.armed(interestOps);
+            if (!armed && !enqueueLocked(() -> registerOnReactor(watch))) {
                 return OresFuture.failed(new RejectedExecutionException(
                         "NIO readiness command capacity exhausted"));
             }
-            watches.computeIfAbsent(channel, ignored -> new ArrayList<>(2)).add(watch);
-            if (deadlineNanos != 0) deadlines.add(watch);
+            if (interest.watches.isEmpty()) interests.put(channel, interest);
+            interest.kept |= keep;
+            interest.watches.add(watch);
+            if (deadlineNanos != 0) queueDeadlineLocked(interest, deadlineNanos);
             pending++;
-            wake = claimCommandWakeLocked();
+            wake = !armed || deadlineNanos != 0 && deadlineNanos - selectUntil < 0
+                    ? claimCommandWakeLocked() : null;
         }
         wakeup(wake);
-        carriers.signalPoller();
+        if (signal || wake != null) carriers.signalPoller();
         return watch.future;
     }
 
@@ -211,6 +298,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         if (delayNanos < 0) throw new IllegalArgumentException("negative timer delay");
         final Selector wake;
         final OresFuture<Void> future;
+        final boolean signal;
         synchronized (lifecycle) {
             if (closed) return OresFuture.failed(new RejectedExecutionException("NIO readiness group closed"));
             try {
@@ -220,15 +308,17 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             }
             long now = timerNow();
             long deadline = delayNanos >= Long.MAX_VALUE - now ? Long.MAX_VALUE - 1 : now + delayNanos;
+            signal = unpolledLocked();
             long[] handle = new long[1];
             future = new OresFuture<>(() -> cancelTimer(handle[0]));
             handle[0] = timers.arm(deadline, future);
             if (handle[0] == 0) return OresFuture.failed(new RejectedExecutionException("VM timer capacity exhausted"));
             liveTimers.put(handle[0], future);
-            wake = claimCommandWakeLocked();
+            // A select that ends before this deadline computes the next wait itself.
+            wake = deadline + timerOrigin - selectUntil < 0 ? claimCommandWakeLocked() : null;
         }
         wakeup(wake);
-        carriers.signalPoller();
+        if (signal || wake != null) carriers.signalPoller();
         return future;
     }
 
@@ -240,10 +330,9 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         synchronized (lifecycle) {
             if (!timers.cancel(handle)) return;
             liveTimers.remove(handle);
-            lifecycle.notifyAll();
+            noteRetiredLocked();
         }
-        wake();
-        carriers.signalPoller();
+        // No wakeup: a select never waits longer because a timer went away.
     }
 
     private void expireTimers() {
@@ -251,7 +340,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         synchronized (lifecycle) {
             count = timers.poll(timerNow(), MAX_COMMANDS_PER_POLL, expiredTimerHandles, expiredTimers);
             for (int i = 0; i < count; i++) liveTimers.remove(expiredTimerHandles[i]);
-            if (count != 0) lifecycle.notifyAll();
+            if (count != 0) noteRetiredLocked();
         }
         for (int i = 0; i < count; i++) {
             @SuppressWarnings("unchecked")
@@ -308,19 +397,20 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         try {
             synchronized (lifecycle) {
                 if (closed || watch.retired.get()) return;
-                SelectionKey key = watch.channel.keyFor(selector);
+                SelectableChannel channel = watch.interest.channel;
+                SelectionKey key = channel.keyFor(selector);
                 if (key != null && !key.isValid()) {
                     // A continuation can rearm as soon as the old Future settles.
                     // Process cancelled keys before asking Java to register again.
                     selector.selectNow();
-                    key = watch.channel.keyFor(selector);
+                    key = channel.keyFor(selector);
                 }
                 if (key == null) {
-                    key = watch.channel.register(selector, watch.interestOps);
+                    key = channel.register(selector, watch.interestOps);
                 } else {
                     key.interestOpsOr(watch.interestOps);
                 }
-                watch.key = key;
+                watch.interest.key = key;
             }
         } catch (IOException | CancelledKeyException failure) {
             finish(watch, null, failure);
@@ -330,17 +420,24 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     }
 
     private void requestCancel(Watch watch) {
-        if (retire(watch)) {
-            wake();
-            carriers.signalPoller();
+        if (!retire(watch)) return;
+        final Selector wake;
+        synchronized (lifecycle) {
+            // The owner of a kept channel reports its close. Any other key is now
+            // cancelled, and only a select gives up its descriptor.
+            if (watch.interest.kept) return;
+            retiringKeys = true;
+            wake = claimCommandWakeLocked();
         }
+        wakeup(wake);
+        carriers.signalPoller();
     }
 
     @Override
     public boolean hasWork() {
         synchronized (lifecycle) {
             return started && stopped.getCount() != 0 &&
-                    (closed || pending != 0 || !liveTimers.isEmpty() || !commands.isEmpty());
+                    (closed || pending != 0 || !liveTimers.isEmpty() || !commands.isEmpty() || retiringKeys);
         }
     }
 
@@ -359,29 +456,33 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
 
     private void pollOnCarrier(boolean mayWait) {
         if (!hasWork()) return;
+        polls++; // Only the holder of the polling lease writes this.
         Throwable terminal = null;
         try {
             drainCommands();
             processSelected();
             expireWatches();
             expireTimers();
-            final boolean block;
             final boolean closing;
+            long waitMillis = 0;
             synchronized (lifecycle) {
                 closing = closed;
-                block = !closing && mayWait && (pending != 0 || !liveTimers.isEmpty()) && commands.isEmpty()
-                        && selector.selectedKeys().isEmpty();
-                selectArmed = block;
+                if (!closing && mayWait && (pending != 0 || !liveTimers.isEmpty()) && commands.isEmpty()
+                        && !retiringKeys && selector.selectedKeys().isEmpty()) {
+                    long left = millisUntilDeadlineLocked();
+                    waitMillis = left < 0 ? MAX_SELECT_MILLIS : Math.min(MAX_SELECT_MILLIS, left);
+                }
+                retiringKeys = false;
+                selectArmed = waitMillis != 0;
+                if (selectArmed) selectUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
             }
             if (closing) {
                 finishCarrierPolling(null);
                 return;
             }
             try {
-                long untilDeadline = millisUntilDeadline();
-                if (block && untilDeadline != 0) {
-                    selector.select(untilDeadline < 0 ? 10 : Math.min(10, untilDeadline));
-                } else selector.selectNow();
+                if (waitMillis != 0) selector.select(waitMillis);
+                else selector.selectNow();
             } finally {
                 synchronized (lifecycle) { selectArmed = false; }
             }
@@ -423,26 +524,34 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         }
     }
 
-    private long millisUntilDeadline() {
-        synchronized (lifecycle) {
-            Watch next = deadlines.peek();
-            long watchLeft = next == null ? Long.MAX_VALUE : next.deadlineNanos - System.nanoTime();
-            long timerDeadline = timers.nextDeadlineNanos();
-            long timerLeft = timerDeadline == OresTimerWheel.NO_DEADLINE ? Long.MAX_VALUE : timerDeadline - timerNow();
-            long left = Math.min(watchLeft, timerLeft);
-            if (left == Long.MAX_VALUE) return -1;
-            return left <= 0 ? 0 : Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
-        }
+    private long millisUntilDeadlineLocked() {
+        Interest next = deadlines.peek();
+        long watchLeft = next == null ? Long.MAX_VALUE : next.queuedDeadline - System.nanoTime();
+        long timerDeadline = timers.nextDeadlineNanos();
+        long timerLeft = timerDeadline == OresTimerWheel.NO_DEADLINE ? Long.MAX_VALUE : timerDeadline - timerNow();
+        long left = Math.min(watchLeft, timerLeft);
+        if (left == Long.MAX_VALUE) return -1;
+        return left <= 0 ? 0 : Math.max(1, TimeUnit.NANOSECONDS.toMillis(left));
     }
 
     private void expireWatches() {
         for (int count = 0; count < MAX_COMMANDS_PER_POLL; count++) {
-            Watch next;
+            List<Watch> expired = null;
             synchronized (lifecycle) {
-                next = deadlines.peek();
-                if (next == null || next.deadlineNanos - System.nanoTime() > 0) return;
+                Interest next = deadlines.peek();
+                long now = System.nanoTime();
+                if (next == null || next.queuedDeadline - now > 0) return;
+                deadlines.poll();
+                next.queued = false;
+                // The entry may belong to a watch that has retired since.
+                for (Watch watch : next.watches) {
+                    if (watch.deadlineNanos == 0) continue;
+                    if (watch.deadlineNanos - now > 0) queueDeadlineLocked(next, watch.deadlineNanos);
+                    else (expired == null ? expired = new ArrayList<>(2) : expired).add(watch);
+                }
             }
-            finish(next, null, new InterruptedByTimeoutException());
+            if (expired != null)
+                for (Watch watch : expired) finish(watch, null, new InterruptedByTimeoutException());
         }
     }
 
@@ -451,26 +560,42 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         for (int count = 0; count < MAX_READY_KEYS_PER_POLL && keys.hasNext(); count++) {
             SelectionKey key = keys.next();
             keys.remove();
-            List<Watch> selected;
+            Watch first = null;
+            Watch second = null;
+            int firstMask = 0;
+            int secondMask = 0;
+            CancelledKeyException failure = null;
             synchronized (lifecycle) {
-                List<Watch> current = watches.get(key.channel());
-                selected = current == null ? List.of() : List.copyOf(current);
-            }
-            if (selected.isEmpty()) {
-                key.cancel();
-                continue;
-            }
-            try {
-                int ready = key.readyOps();
-                for (Watch watch : selected) {
+                Interest interest = interests.get(key.channel());
+                if (interest == null) {
+                    key.cancel();
+                    retiringKeys = true;
+                    continue;
+                }
+                if (interest.key != key) continue;
+                int ready;
+                try { ready = key.readyOps(); }
+                catch (CancelledKeyException cancelled) {
+                    failure = cancelled;
+                    ready = -1;
+                }
+                // One exclusive watch, or one per direction. CONNECT never meets READ or WRITE.
+                int unclaimed = ready;
+                for (Watch watch : interest.watches) {
                     int mask = ready & watch.interestOps;
-                    if (watch.key == key && mask != 0) finish(watch, mask, null);
+                    if (mask == 0) continue;
+                    unclaimed &= ~mask;
+                    if (first == null) { first = watch; firstMask = mask; }
+                    else if (second == null) { second = watch; secondMask = mask; }
                 }
-            } catch (CancelledKeyException failure) {
-                for (Watch watch : selected) {
-                    if (watch.key == key) finish(watch, null, failure);
+                if (failure == null && unclaimed != 0) {
+                    // Nobody waits for this. Level-triggered readiness would spin.
+                    try { key.interestOpsAnd(~unclaimed); }
+                    catch (CancelledKeyException closing) { /* The descriptor closed concurrently. */ }
                 }
             }
+            if (first != null) finish(first, failure == null ? firstMask : null, failure);
+            if (second != null) finish(second, failure == null ? secondMask : null, failure);
         }
     }
 
@@ -486,26 +611,27 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
     private boolean retire(Watch watch) {
         synchronized (lifecycle) {
             if (!watch.retired.compareAndSet(false, true)) return false;
-            if (watch.deadlineNanos != 0) deadlines.remove(watch);
-            List<Watch> related = watches.get(watch.channel);
-            if (related != null && related.remove(watch)) {
-                if (related.isEmpty()) watches.remove(watch.channel);
-                SelectionKey key = watch.key;
-                if (key != null && key.isValid()) {
+            Interest interest = watch.interest;
+            if (interest.watches.remove(watch)) {
+                SelectionKey key = interest.key;
+                // A kept channel leaves its read interest armed for the next watch.
+                int disarm = interest.kept ? watch.interestOps & ~SelectionKey.OP_READ : watch.interestOps;
+                if (key != null && disarm != 0) {
                     try {
-                        int before = key.interestOpsAnd(~watch.interestOps);
-                        if ((before & ~watch.interestOps) == 0) key.cancel();
+                        int before = key.interestOpsAnd(~disarm);
+                        if (!interest.kept && (before & ~disarm) == 0) key.cancel();
                     } catch (CancelledKeyException ignored) {
                         // The descriptor closed concurrently.
                     }
                 }
+                if (!interest.kept && interest.watches.isEmpty()) forgetLocked(interest);
                 pending--;
                 if (pending < 0) {
                     pending = 0;
                     throw new IllegalStateException(
                             "NIO readiness pending accounting underflow");
                 }
-                lifecycle.notifyAll();
+                noteRetiredLocked();
             }
         }
         return true;
@@ -540,7 +666,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             closed = true;
             selectArmed = false;
             List<Watch> snapshot = allWatchesLocked();
-            watches.clear();
+            interests.clear();
             pending = 0;
             commands.clear();
             deadlines.clear();
@@ -552,7 +678,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
 
     private List<Watch> allWatchesLocked() {
         List<Watch> all = new ArrayList<>(pending);
-        for (List<Watch> channel : watches.values()) all.addAll(channel);
+        for (Interest interest : interests.values()) all.addAll(interest.watches);
         return all;
     }
 
@@ -576,7 +702,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
             closed = true;
             selectArmed = false;
             snapshot = allWatchesLocked();
-            watches.clear();
+            interests.clear();
             pending = 0;
             commands.clear();
             deadlines.clear();
@@ -590,7 +716,7 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
                 new RejectedExecutionException("NIO readiness group closed");
         for (OresFuture<Void> timer : retiredTimers) timer.failFromRuntime(failure);
         for (Watch watch : snapshot) {
-            SelectionKey key = watch.key;
+            SelectionKey key = watch.interest.key;
             if (key != null) key.cancel();
             if (watch.retired.compareAndSet(false, true) && !watch.future.isDone()) {
                 watch.future.failFromRuntime(failure);
@@ -614,17 +740,42 @@ final class NioReadinessGroup implements AutoCloseable, LocalityCarrierPool.Carr
         return carriers.awaitTermination(Math.max(0, remaining), TimeUnit.NANOSECONDS);
     }
 
-    private final class Watch {
+    /** What the reactor knows about one channel. Guarded by lifecycle. */
+    private static final class Interest {
         final SelectableChannel channel;
+        final ArrayList<Watch> watches = new ArrayList<>(2);
+        volatile SelectionKey key;
+        /** Stays registered without a watch, until its owner reports the close. */
+        boolean kept;
+        boolean queued;
+        long queuedDeadline;
+
+        Interest(SelectableChannel channel) { this.channel = channel; }
+
+        boolean conflicts(boolean duplex, int interestOps) {
+            for (Watch prior : watches)
+                if (!duplex || !prior.duplex || (prior.interestOps & interestOps) != 0) return true;
+            return false;
+        }
+
+        boolean armed(int interestOps) {
+            SelectionKey current = key;
+            if (current == null) return false;
+            try { return (current.interestOps() & interestOps) == interestOps; }
+            catch (CancelledKeyException closing) { return false; }
+        }
+    }
+
+    private final class Watch {
+        final Interest interest;
         final int interestOps;
         final boolean duplex;
         final long deadlineNanos;
         final AtomicBoolean retired = new AtomicBoolean();
         final OresFuture<Integer> future;
-        volatile SelectionKey key;
 
-        Watch(SelectableChannel channel, int interestOps, boolean duplex, long deadlineNanos) {
-            this.channel = channel;
+        Watch(Interest interest, int interestOps, boolean duplex, long deadlineNanos) {
+            this.interest = interest;
             this.interestOps = interestOps;
             this.duplex = duplex;
             this.deadlineNanos = deadlineNanos;

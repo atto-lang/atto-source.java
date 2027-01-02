@@ -104,6 +104,13 @@ public final class CompiledHttpGuest {
         return permissions.build();
     }
 
+    /** One exact {@code IPv4:port} that the program may connect to. Listener grants never allow a connect. */
+    private static void allowConnect(RuntimePermissions.Builder permissions, String argument) {
+        String endpoint = OriginClient.endpoint(argument.substring("--allow-net-connect=".length()));
+        if (endpoint == null) throw new IllegalArgumentException("invalid compiled connect grant");
+        permissions.allow(RuntimePermissions.Permission.NET, endpoint);
+    }
+
     public static int run(String[] arguments, List<ActorDescriptor> actors, RootFactory root) throws Exception {
         return run(arguments, actors, root, System.out);
     }
@@ -113,11 +120,16 @@ public final class CompiledHttpGuest {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(stdout);
         List<String> control = new ArrayList<>(), grants = new ArrayList<>();
-        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
+        RuntimePermissions.Builder connect = new RuntimePermissions.Builder();
+        for (String argument : arguments) {
+            if (argument.startsWith("--allow-net-connect=")) allowConnect(connect, argument);
+            else (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
+        }
         RuntimePermissions permissions = listenerPermissions(grants.toArray(String[]::new));
         // The closed source root can use stdout, spawn its compiled actors
         // and listen under the separately checked exact operator scope. No
-        // host interop, filesystem, process-run, or outbound connect bridge.
+        // host interop, filesystem or process-run bridge. Outbound connects
+        // need their own exact grant.
         IsolatePolicy policy = new IsolatePolicy(
                 Set.of(IsolatePolicy.Capability.STDOUT, IsolatePolicy.Capability.ACTOR_SPAWN,
                         IsolatePolicy.Capability.SHARED_MEMORY, IsolatePolicy.Capability.NETWORK),
@@ -131,6 +143,7 @@ public final class CompiledHttpGuest {
                     ActorRuntime.TurnExecutor.direct());
             try (NativeHttp transport = new NativeHttp(actors, permissions, vm);
                  CompiledControl operator = CompiledControl.open(control, factory.getClass())) {
+                transport.grantConnect(connect.build());
                 if (operator != null) offerPools(operator, transport, images);
                 CompiledHttpGuest host = new CompiledHttpGuest(vm.rootScheduler(), transport, images,
                         List.copyOf(descriptors));
@@ -199,11 +212,31 @@ public final class CompiledHttpGuest {
                 Math.toIntExact(deadline));
     }
 
+    public NativeHttp.Server listenProxy(String host, long port, long capacity, long bodyLimit, long deadline) {
+        requireRoot();
+        return http.listenProxy(host, Math.toIntExact(port), Math.toIntExact(capacity), Math.toIntExact(bodyLimit),
+                Math.toIntExact(deadline));
+    }
+
+    /** Null on success, otherwise the ordinary error of the refused configuration. */
+    public GuestErrorValue configurePool(String url, long connections, long waiters, long idle, long age, long timeout) {
+        requireRoot();
+        try {
+            http.origins().configure(url, connections, waiters, idle, age, timeout);
+            return null;
+        } catch (GuestOrdinaryThrow refused) { return refused.error(); }
+    }
+
     public NativeHttp.Handler handler(String name) {
         requireRoot();
         Registration registration = actors.get(name);
         if (registration == null) throw new IllegalArgumentException("unknown compiled HTTP actor " + name);
         return http.handler(registration.code(), registration.descriptor().type(), registration.descriptor().kind());
+    }
+
+    /** One diagnostic line. Unlike a print it never makes the guest wait. */
+    public static void log(String text) {
+        System.out.println(text.length() > 8192 ? text.substring(0, 8192) : text);
     }
 
     /** Physically settle the source print on its root future without parking a carrier. */

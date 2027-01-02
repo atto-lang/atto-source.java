@@ -56,7 +56,7 @@ final class BuiltInPairs {
             modules.set(modules.indexOf(root), new Ast.ModuleDecl(root.name(), root.annotations(), root.contracts(),
                     declarations, root.visibility()));
         }
-        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
+        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants());
     }
 
     static boolean usedInAny(Map<String, Ast.Program> programs) {

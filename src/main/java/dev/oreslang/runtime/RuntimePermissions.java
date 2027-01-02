@@ -372,7 +372,24 @@ public final class RuntimePermissions {
      * Canonicalize the final DNS dot so a deny cannot be bypassed with an
      * equivalent fully-qualified DNS hostname.
      */
+    // The text alone decides the result, and a server asks about the same few endpoints on
+    // every request. Full means no more entries, so a guest cannot grow it with new names.
+    private static final int MAX_PARSED_SCOPES = 1024;
+    private static final java.util.Map<String, NetworkScope> PARSED_ENDPOINTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, NetworkScope> PARSED_RULES = new java.util.concurrent.ConcurrentHashMap<>();
+
     private static NetworkScope parseNetworkScope(String input, boolean allowWildcard) {
+        if (input == null) return null;
+        java.util.Map<String, NetworkScope> parsed = allowWildcard ? PARSED_RULES : PARSED_ENDPOINTS;
+        NetworkScope scope = parsed.get(input);
+        if (scope == null) {
+            scope = parseNetworkScopeText(input, allowWildcard);
+            if (scope != null && input.length() <= 256 && parsed.size() < MAX_PARSED_SCOPES) parsed.put(input, scope);
+        }
+        return scope;
+    }
+
+    private static NetworkScope parseNetworkScopeText(String input, boolean allowWildcard) {
         if (input == null || input.isBlank()) return null;
         String text = input.trim().toLowerCase(Locale.ROOT);
         String host;

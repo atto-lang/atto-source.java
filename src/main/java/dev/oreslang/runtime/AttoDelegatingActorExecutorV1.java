@@ -142,6 +142,8 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
 
     @Override public boolean tearDownWaits(String type) { return delegate.tearDownWaits(type); }
 
+    @Override public boolean hasTearDown(String type) { return delegate.hasTearDown(type); }
+
     @Override public OresFuture<?> startTearDown(
             String type, ActorRuntime.ActorOwnedGuestState state, ActorRuntime.ActorContext<Object> context) {
         return delegate.startTearDown(type, state, context);

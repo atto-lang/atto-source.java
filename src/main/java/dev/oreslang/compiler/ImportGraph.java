@@ -267,7 +267,7 @@ final class ImportGraph {
                             || (decl instanceof Ast.ClassDecl klass
                                     && klass.visibility() == Ast.Visibility.PUBLIC
                                     && klass.name().equals(name));
-                    case MODULE -> false;
+                    case MODULE, CONST -> false;
                 };
                 if (matched) matches++;
             }

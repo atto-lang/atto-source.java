@@ -10,7 +10,7 @@ on:
       - 'src/main/java/dev/oreslang/types/TypeChecker.java'
       - 'src/main/java/dev/oreslang/types/OwnershipChecker.java'
       - 'src/test/java/dev/oreslang/PureConditional*.java'
-      - 'scripts/pure-conditional-aot.py'
+      - 'tools/guest-host-checks/**'
       - '.github/workflows/pure-conditional-aot.yml'
 permissions:
   contents: read
@@ -32,4 +32,5 @@ jobs:
           set -eu
           export JAVA_HOME="$JAVA_HOME_25_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          python3 scripts/pure-conditional-aot.py
+          cargo test -q --manifest-path tools/guest-host-checks/Cargo.toml --bin pure-conditional-aot
+          cargo run -q --manifest-path tools/guest-host-checks/Cargo.toml --bin pure-conditional-aot

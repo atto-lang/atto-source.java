@@ -53,8 +53,8 @@ public final class TaskContext {
     /** Install a task's context for one turn; returns the previous value to restore. */
     public static TaskContext install(TaskContext context) {
         TaskContext previous = CURRENT.get();
-        if (context == null) CURRENT.remove();
-        else CURRENT.set(context);
+        // Runs twice per turn. A kept empty slot is cheaper than a removed one.
+        CURRENT.set(context);
         return previous;
     }
 

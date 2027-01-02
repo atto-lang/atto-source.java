@@ -110,7 +110,7 @@ final class StrictAttoPrimitiveBytecodeTest {
         Path output = root.resolve("mixed");
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.compileRealtimePrimitiveStrictAtto(
-                        "pub fnc bad(): bool { return 7 eq 7.0; }",
+                        "pub fnc bad(): bool { return 9007199254740993 eq 7.0; }",
                         "bad", 0, new RealtimePrimitiveCompiler.Budget(100, 8), output));
         assertFalse(Files.exists(output.resolve("RtPrimitiveModule.class")));
     }
