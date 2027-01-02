@@ -147,7 +147,8 @@ final class SourceTypedActorRequestGuestTest {
                 end
                 """);
         assertEquals(42, run("""
-                import { Add, Echo } from "./echo.atto";
+                import class Add from "./echo.atto";
+                import actor Echo from "./echo.atto";
                 pub susp fnc main(): int {
                   val echo = await spawn Echo();
                   val first = await echo.send(new Add(1));
