@@ -255,7 +255,7 @@ public final class OresLanguage extends TruffleLanguage<OresContext> {
         // Only a successfully consumed exact identity/text lease may authorize a resolved graph.
         boolean verifiedLinkedImports = program != null && PRECHECKED_PROGRAM.get().verifiedLinkedImports;
         if (program == null) {
-            program = OresCompiler.parseAndTypeCheckNumericProfile(text, checkedI64);
+            program = OresCompiler.parseAndTypeCheckNumericProfile(text, checkedI64, codeUnitId);
         }
         // `use default namespace(n);` names the last n folders of this unit.
         program = dev.oreslang.compiler.PackageLayout.NONE.withEffectiveNamespace(codeUnitId, program);

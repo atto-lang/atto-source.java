@@ -73,7 +73,7 @@ class AttoCoverageV1CliTest {
                 if i eq 1 then continue; fi
                 set t <- t + 1;
               done
-              t = t + 1;
+              set t <- t + 1;
               while t < 6 do
                 set t <- t + 2;
               done

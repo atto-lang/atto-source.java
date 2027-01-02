@@ -49,7 +49,7 @@ class StructFieldMoveTest {
             "return eat(b.payload) + eat(b.payload);",
             "const List<int> x = open(b); return x[0] + eat(b.payload);",
             "const int x = eat(b.payload); return x + whole(b);",
-            "let int n = 0; do if b.first eq 3 then n = eat(b.payload); fi return n + eat(b.payload);",
+            "let int n = 0; do if b.first eq 3 then set n <- eat(b.payload); fi return n + eat(b.payload);",
             "let int n = 0; for const i of [0, 1] { set n <- n + eat(b.payload); } return n;",
             "const r = .{payload: [4]}; return eat(r.payload) + eat(r.payload);",
             "const Channel<List<int>> c = Channel.new<List<int>>(2); nb writech c, b.payload; nb writech c, b.payload; return 1;"})

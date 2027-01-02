@@ -8,9 +8,11 @@ an `upgrade from` block. The syntax and rules are in atto-spec,
 
 ```atto
 define serial actor Counter as
-  let int average = 0;
-  let int sum = 0;
-  let int count = 0;
+  state {
+    let int average = 0;
+    let int sum = 0;
+    let int count = 0;
+  }
 
   upgrade from (int scratch, int count, int total) as |old, s| -> {
     s.sum = old.total;

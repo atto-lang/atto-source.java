@@ -21,9 +21,10 @@ import java.util.stream.Collectors;
  * {@code self} and an outside reference all name a field that does not exist.
  *
  * <p>No lock is taken. ActorRuntime runs at most one turn of an actor at a
- * time, and an admitted body has no suspension, loop, early exit or nested
- * guard. It may call only a built-in Map or List method on a state field, so
- * nothing else of that actor can run before the guard ends.
+ * time, and an admitted body has no suspension, early exit or nested guard. It
+ * may call only a built-in Map or List method on a state field, so nothing else
+ * of that actor can run before the guard ends. It may loop: a loop holds the
+ * turn as it does outside a guard.
  */
 public final class SealedActorState {
     private static final String PREFIX = "$state_";
@@ -77,6 +78,8 @@ public final class SealedActorState {
     public static final class Guard {
         private final String binder;
         private final boolean writable;
+        /** Loops of the body around the current statement. A break of a loop around the guard would leave the guard. */
+        private int loops;
 
         public Guard(String binder, boolean writable) {
             this.binder = binder;
@@ -84,6 +87,19 @@ public final class SealedActorState {
         }
 
         public Ast.Expr value(Ast.Expr body) { return expression(body, Set.of()); }
+
+        /** A block whose last statement returns the value of the guard. */
+        public Ast.Expr valueBlock(List<Ast.Stmt> body) {
+            if (body.isEmpty() || !(body.getLast() instanceof Ast.ReturnStmt returned) || returned.value() == null) {
+                throw refused("a guard used as a value is a block that ends with 'return value;'");
+            }
+            Set<String> locals = new HashSet<>();
+            List<Ast.Stmt> before = new ArrayList<>();
+            for (Ast.Stmt stmt : body.subList(0, body.size() - 1)) before.add(statement(stmt, locals));
+            Ast.Expr value = expression(returned.value(), locals);
+            return before.isEmpty() ? value : new Ast.MatchExpr(new Ast.LiteralExpr(true), List.of(
+                    new Ast.MatchValueArm(new Ast.WildcardPattern(), null, before, value)));
+        }
 
         /** A body in statement position: a block, or a single assignment. */
         public Ast.BlockStmt statement(List<Ast.Stmt> body) {
@@ -97,11 +113,14 @@ public final class SealedActorState {
             return out;
         }
 
+        private List<Ast.Stmt> loopBody(List<Ast.Stmt> body, Set<String> outer) {
+            loops++;
+            try { return block(body, outer); } finally { loops--; }
+        }
+
         private Ast.Stmt statement(Ast.Stmt stmt, Set<String> locals) {
             return switch (stmt) {
-                case Ast.ExprStmt value when value.expression() instanceof Ast.AssignExpr assign ->
-                        new Ast.ExprStmt(assignment(assign, locals));
-                case Ast.ExprStmt value -> new Ast.ExprStmt(expression(value.expression(), locals));
+                case Ast.ExprStmt value -> new Ast.ExprStmt(effect(value.expression(), locals));
                 case Ast.BindingStmt binding -> {
                     if (binding.name().equals(binder)) {
                         throw refused("a local cannot reuse the guard name '" + binder + "'");
@@ -121,11 +140,48 @@ public final class SealedActorState {
                     }
                     yield new Ast.IfStmt(branches, block(choice.elseBody(), locals));
                 }
+                case Ast.ForStmt loop -> {
+                    Set<String> inner = new HashSet<>(locals);
+                    Ast.Stmt initializer = loop.initializer() == null ? null : statement(loop.initializer(), inner);
+                    yield new Ast.ForStmt(initializer,
+                            loop.condition() == null ? null : expression(loop.condition(), inner),
+                            loop.update() == null ? null : effect(loop.update(), inner), loopBody(loop.body(), inner));
+                }
+                case Ast.ForOfStmt loop when !loop.asyncIteration() -> {
+                    if (loop.bindingName().equals(binder)) {
+                        throw refused("a local cannot reuse the guard name '" + binder + "'");
+                    }
+                    Set<String> inner = new HashSet<>(locals);
+                    inner.add(loop.bindingName());
+                    yield new Ast.ForOfStmt(loop.bindingKind(), loop.bindingName(), expression(loop.iterable(), locals),
+                            false, loopBody(loop.body(), inner), loop.mutableReferent());
+                }
+                case Ast.LoopStmt loop -> new Ast.LoopStmt(loopBody(loop.body(), locals));
+                case Ast.DoWhileStmt loop ->
+                        new Ast.DoWhileStmt(loopBody(loop.body(), locals), expression(loop.condition(), locals));
+                case Ast.BreakStmt leave when loops > 0 -> leave;
+                case Ast.ContinueStmt next when loops > 0 -> next;
                 default -> throw unsupported(stmt);
             };
         }
 
+        private Ast.Expr effect(Ast.Expr expr, Set<String> locals) {
+            return expr instanceof Ast.AssignExpr assign ? assignment(assign, locals) : expression(expr, locals);
+        }
+
+        /** Whether {@code target} is an element of a state field, such as {@code s.rows[0][1]}. */
+        private boolean stateElement(Ast.Expr target) {
+            if (!(target instanceof Ast.IndexExpr)) return false;
+            while (target instanceof Ast.IndexExpr element) target = element.receiver();
+            return target instanceof Ast.MemberExpr member
+                    && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder);
+        }
+
         private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
+            if (stateElement(assign.target())) {
+                if (!writable) throw refused("critical-read cannot assign an element of a state field");
+                return new Ast.AssignExpr(expression(assign.target(), locals), expression(assign.value(), locals));
+            }
             if (assign.target() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder)) {
                 if (!writable) throw refused("critical-read cannot assign state field '" + member.member() + "'");
@@ -149,6 +205,8 @@ public final class SealedActorState {
                         && owner.name().equals(binder) -> state(member);
                 case Ast.MemberExpr member ->
                         new Ast.MemberExpr(expression(member.receiver(), locals), member.member());
+                case Ast.IndexExpr element -> new Ast.IndexExpr(
+                        expression(element.receiver(), locals), expression(element.index(), locals));
                 case Ast.BinaryExpr binary -> new Ast.BinaryExpr(binary.operator(),
                         expression(binary.left(), locals), expression(binary.right(), locals));
                 case Ast.UnaryExpr unary when Set.of("-", "+", "!", "not", "~").contains(unary.operator()) ->
@@ -196,7 +254,7 @@ public final class SealedActorState {
         private static IllegalArgumentException unsupported(Object node) {
             return refused(node.getClass().getSimpleName()
                     + " is not allowed inside handle_state; a guard cannot call (except a Map or List method on a "
-                    + "state field), suspend, loop, return or nest");
+                    + "state field), suspend, return or nest");
         }
     }
 
@@ -263,8 +321,13 @@ public final class SealedActorState {
                 .collect(Collectors.toSet()), actor.methods());
         List<Ast.FieldDecl> fields = new ArrayList<>();
         for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
+            // A missing initializer is marked internally by a literal with no value.
+            // A lowered private field instead uses an absent initializer. Never pass
+            // this marker to the type checker as a guest null expression.
+            Ast.Expr initial = field.initializer();
+            if (initial instanceof Ast.LiteralExpr literal && literal.value() == null) initial = null;
             fields.add(new Ast.FieldDecl(hiddenField(field.name()), Ast.Visibility.PRIVATE,
-                    field.bindingKind(), field.type(), List.of(), field.initializer(), false));
+                    field.bindingKind(), field.type(), List.of(), initial, false));
         }
         return new Ast.ClassDecl(actor.name(), actor.visibility(), actor.isAbstract(), actor.actorKind(),
                 actor.genericParameters(), actor.parents(), actor.interfaces(), fields, actor.constructor(),

@@ -172,9 +172,11 @@ pub fnc reset_resp2(borrow mut RespReader r): void {
 // immutable byte snapshots is the interim storage index until the real
 // owned Bytes hashing primitive replaces this O(256) scan.
 define serial actor BinaryKvActor as
-  let mut List<List<int>> keys;
-  let mut List<List<int>> values;
-  let mut List<bool> live;
+  state {
+    let List<List<int>> keys;
+    let List<List<int>> values;
+    let List<bool> live;
+  }
 
   on_start(): void {
     val List<List<int>> no_keys = [];

@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -10,13 +11,21 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 final class SuspendsDeclarationLeakTest {
     @Test
-    void interfaceAndContractMethodsMustNotSilentlyEraseSuspends() {
+    void contractMethodsMustNotSilentlyEraseSuspends() {
         for (String source : new String[] {
                 "pub define contract ClientContract as suspends fnc fetch(String request) => String; end",
-                "define interface Api as suspends fnc fetch(String request) => String; end",
                 "pub define contract ClientContract as trap fnc fetch(String request) => String; end"
         }) {
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), source);
+        }
+    }
+
+    @Test
+    void interfaceMethodsKeepSuspends() {
+        for (String word : new String[] {"suspends fnc ", "susp fnc ", "susp ", ""}) {
+            var api = (Ast.InterfaceDecl) Parser.parse("define interface Api as " + word
+                    + "fetch(String request): String; end").modules().getFirst().declarations().getFirst();
+            assertEquals(!word.isEmpty(), ((Ast.InterfaceFunctionDecl) api.members().getFirst()).suspends(), word);
         }
     }
 

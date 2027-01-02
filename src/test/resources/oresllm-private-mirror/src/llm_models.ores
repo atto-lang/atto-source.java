@@ -17,11 +17,11 @@ define module llm_models as
       let int step = denominator;
       let int count = 1;
       while (step <= remaining - step) {
-        step = step + step;
-        count = count + count;
+        set step <- step + step;
+        set count <- count + count;
       }
-      remaining = remaining - step;
-      quotient = quotient + count;
+      set remaining <- remaining - step;
+      set quotient <- quotient + count;
     }
     return quotient;
   }

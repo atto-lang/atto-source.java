@@ -19,7 +19,7 @@ final class BindingTransferLiteralGuestTest {
                 "let int a <- 42; return a;",
                 "let a = 0; set a <- 42; return a;",
                 "let a <- true; return a ? 42 : 0;",
-                "let a = 0; set a = 42; return a;"}) {
+                "let a = 0; set a <- 42; return a;"}) {
             String source = program(body);
             assertNotNull(OresCompiler.parseAndTypeCheck(source), body);
             try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {

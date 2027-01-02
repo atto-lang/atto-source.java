@@ -206,7 +206,7 @@ final class IsolationHotReloadTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define class Box as
                   pub bad(): void {
-                    self = new Box();
+                    set self <- new Box();
                     return;
                   }
                 end

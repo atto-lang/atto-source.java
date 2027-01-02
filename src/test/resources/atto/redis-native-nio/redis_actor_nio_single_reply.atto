@@ -6,7 +6,7 @@
 // Optimized reply ABI: one actor output per command. VALUE:<lowercase hex>
 // is only a transport envelope; bounded NIO2 codec validates and emits RESP.
 define serial actor FramedNioKvActor as
-  let Map<string,string> values;
+  state { let Map<string,string> values; }
 
   on_start(): void {
     val next_values = Map.of<string,string>();
