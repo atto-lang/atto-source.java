@@ -65,7 +65,7 @@ final class InterpreterHotPathRegressionTest {
                     val d = new Deep();
                     let int total = 0;
                     for let i = 0; i < 3; i++ do
-                      total = total + d.base_value + d.left_value + d.right_value
+                      set total <- total + d.base_value + d.left_value + d.right_value
                         + d.own_value + d.deep_value;
                     done
                     stdio.println(total);
@@ -97,7 +97,7 @@ final class InterpreterHotPathRegressionTest {
                       val lock_guard = mutex.lock();
                       let float s = 0.0;
                       for let i = 0; i < big.size; i++ do
-                        s = s + big[i];
+                        set s <- s + big[i];
                       done
                       lock_guard.value = lock_guard.value + 1;
                     done
@@ -138,7 +138,7 @@ final class InterpreterHotPathRegressionTest {
                     done
                     let float s = 0.0;
                     for let i = 0; i < big.size; i++ do
-                      s = s + big[i];
+                      set s <- s + big[i];
                     done
                     stdio.println(s);
                     return;

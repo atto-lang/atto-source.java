@@ -141,7 +141,10 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         boolean detach() {
             boolean detached = claimed.compareAndSet(false, true);
             // A losing detach cannot clear the delivery winner's callback.
-            if (detached) clearCallback();
+            if (detached) {
+                clearCallback();
+                owner.waiterLeft = true;
+            }
             // A concurrent settlement can have already claimed this waiter.
             // Still remove the registration from the producer queue: claiming
             // callback delivery and reclaiming queue retention are separate
@@ -149,6 +152,13 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
             owner.waiters.remove(this);
             return detached;
         }
+    }
+
+    private volatile boolean waiterLeft;
+
+    /** Whether a task waited for this and was cancelled, so that nobody waits any more. */
+    boolean abandoned() {
+        return waiterLeft && waiters.isEmpty();
     }
 
     /** Released at terminal CAS so retained settled Futures cannot pin actor/channel state. */

@@ -34,27 +34,27 @@ final class BindingMutabilityContractTest {
 
     @Test void valIsFixedMutableReference() {
         accepts("val Box x = new Box(); x.foo = \"updated\";");
-        rejects("val Box x = new Box(); x = new Box();");
+        rejects("val Box x = new Box(); set x <- new Box();");
     }
 
     @Test void constIsFixedReadonlyReferenceWithRuntimeInitializer() {
         accepts("const Box x = new Box();");
         rejects("const Box x = new Box(); x.foo = \"updated\";");
-        rejects("const Box x = new Box(); x = new Box();");
+        rejects("const Box x = new Box(); set x <- new Box();");
     }
 
     @Test void constMutIsSpelledOutVal() {
         accepts("const mut Box x = new Box(); x.foo = \"updated\";");
-        rejects("const mut Box x = new Box(); x = new Box();");
+        rejects("const mut Box x = new Box(); set x <- new Box();");
     }
 
     @Test void letIsRebindableButReadonly() {
-        accepts("let Box x = new Box(); x = new Box();");
+        accepts("let Box x = new Box(); set x <- new Box();");
         rejects("let Box x = new Box(); x.foo = \"updated\";");
     }
 
     @Test void letMutPermitsBothWithOwnership() {
-        accepts("let mut Box x = new Box(); x.foo = \"updated\"; x = new Box();");
+        accepts("let mut Box x = new Box(); x.foo = \"updated\"; set x <- new Box();");
     }
 
     @Test void selectDefaultsToReadonlyButAllowsExplicitMutableCase() {
@@ -73,13 +73,13 @@ final class BindingMutabilityContractTest {
         accepts("""
                   val Channel<Box> inbox = Channel.new<Box>(1);
                   select {
-                    case mut job = readch(inbox) -> { job.foo = "changed"; job = new Box(); }
+                    case mut job = readch(inbox) -> { job.foo = "changed"; set job <- new Box(); }
                   }
                 """);
         rejects("""
                   val Channel<Box> inbox = Channel.new<Box>(1);
                   select {
-                    case const mut job = readch(inbox) -> { job = new Box(); }
+                    case const mut job = readch(inbox) -> { set job <- new Box(); }
                   }
                 """);
     }
@@ -126,7 +126,7 @@ final class BindingMutabilityContractTest {
                 fnc ok(): int {
                   let mut Counter counter = new Counter();
                   counter.increment();
-                  counter = new Counter();
+                  set counter <- new Counter();
                   return counter.read();
                 }
                 """)));
@@ -200,7 +200,7 @@ final class BindingMutabilityContractTest {
     @Test void localSigilAliasesPreserveOwnedInteriorAndLoanChecks() {
         for (String qualifier : new String[]{"val", "val mut", "const mut", "@mut", "@ mut"}) {
             accepts(qualifier + " Box x = new Box(); x.foo = \"updated\";");
-            rejects(qualifier + " Box x = new Box(); x = new Box();");
+            rejects(qualifier + " Box x = new Box(); set x <- new Box();");
             rejects(qualifier + " Box x = new Box(); val view = rt borrow x; x.foo = \"blocked\"; stdio.println(view.foo);");
         }
         accepts("@ Box x = new Box();");

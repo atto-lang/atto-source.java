@@ -27,7 +27,7 @@ final class DestructureAndForOfMutabilityTest {
         rejects("""
                 fnc bad(): void {
                   val [item] = [struct{foo: string}{foo: "a"}];
-                  item = struct{foo: string}{foo: "b"};
+                  set item <- struct{foo: string}{foo: "b"};
                   return;
                 }
                 """);
@@ -35,7 +35,7 @@ final class DestructureAndForOfMutabilityTest {
         accepts("""
                 fnc ok(): void {
                   let [item] = [struct{foo: string}{foo: "a"}];
-                  item = struct{foo: string}{foo: "b"};
+                  set item <- struct{foo: string}{foo: "b"};
                   return;
                 }
                 """);
@@ -51,7 +51,7 @@ final class DestructureAndForOfMutabilityTest {
                 fnc ok(): void {
                   let mut [item] = [struct{foo: string}{foo: "a"}];
                   item.foo = "b";
-                  item = struct{foo: string}{foo: "c"};
+                  set item <- struct{foo: string}{foo: "c"};
                   return;
                 }
                 """);
@@ -76,7 +76,7 @@ final class DestructureAndForOfMutabilityTest {
                 fnc ok(): void {
                   [let mut item] = [struct{foo: string}{foo: "a"}];
                   item.foo = "b";
-                  item = struct{foo: string}{foo: "c"};
+                  set item <- struct{foo: string}{foo: "c"};
                   return;
                 }
                 """);
@@ -94,7 +94,7 @@ final class DestructureAndForOfMutabilityTest {
         rejects("""
                 fnc bad(): void {
                   for val item of arr[struct{foo: string}{foo: "a"}] do
-                    item = struct{foo: string}{foo: "b"};
+                    set item <- struct{foo: string}{foo: "b"};
                   done
                   return;
                 }
@@ -103,7 +103,7 @@ final class DestructureAndForOfMutabilityTest {
         accepts("""
                 fnc ok(): void {
                   for let item of arr[struct{foo: string}{foo: "a"}] do
-                    item = struct{foo: string}{foo: "b"};
+                    set item <- struct{foo: string}{foo: "b"};
                   done
                   return;
                 }
@@ -121,7 +121,7 @@ final class DestructureAndForOfMutabilityTest {
                 fnc ok(): void {
                   for let mut item of arr[struct{foo: string}{foo: "a"}] do
                     item.foo = "b";
-                    item = struct{foo: string}{foo: "c"};
+                    set item <- struct{foo: string}{foo: "c"};
                   done
                   return;
                 }
@@ -141,7 +141,7 @@ final class DestructureAndForOfMutabilityTest {
                 fnc ok(): void {
                   for let mut [item] of arr[[struct{foo: string}{foo: "a"}]] do
                     item.foo = "b";
-                    item = struct{foo: string}{foo: "c"};
+                    set item <- struct{foo: string}{foo: "c"};
                   done
                   return;
                 }

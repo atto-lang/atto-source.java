@@ -30,9 +30,9 @@ final class SourceTaskCleanupHardeningTest {
                   try {
                     defer stdio.stdout.write("1");
                     defer stdio.stdout.write("2");
-                    counter = await tick();
+                    set counter <- await tick();
                   } catch (err) {
-                    counter = 99;
+                    set counter <- 99;
                   } finally {
                     stdio.stdout.write("F");
                   }

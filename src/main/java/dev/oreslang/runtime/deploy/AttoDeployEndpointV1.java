@@ -688,16 +688,36 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         return submit(entry, own, sequence, request, verb, change, capped(fields[5]));
     }
 
-    private static final String SIGNATURE = "signature:";
+    /** What may follow the path, each once: {@code argument:N}, {@code drain:cancel} or {@code drain:roll-back}, and {@code signature:HEX}. */
+    private record StageOptions(int keyArgument, AttoDeployTargetV1.Drain drain, String signature) {
+        private static final String SIGNATURE = "signature:", ARGUMENT = "argument:";
+
+        static StageOptions of(List<String> options) {
+            int argument = 0;
+            var drain = AttoDeployTargetV1.Drain.DEFAULT;
+            String signature = "";
+            for (String option : options) {
+                if (signature.isEmpty() && option.startsWith(SIGNATURE) && option.length() > SIGNATURE.length()) signature = option.substring(SIGNATURE.length());
+                else if (drain == AttoDeployTargetV1.Drain.DEFAULT && option.equals("drain:cancel")) drain = AttoDeployTargetV1.Drain.CANCEL;
+                else if (drain == AttoDeployTargetV1.Drain.DEFAULT && option.equals("drain:roll-back")) drain = AttoDeployTargetV1.Drain.ROLL_BACK;
+                else if (argument == 0 && option.startsWith(ARGUMENT) && number(option.substring(ARGUMENT.length())))
+                    argument = (int) Math.min(capped(option.substring(ARGUMENT.length())), Integer.MAX_VALUE);
+                else return null;
+                if (option.startsWith(ARGUMENT) && argument == 0) return null;
+            }
+            return new StageOptions(argument, drain, signature);
+        }
+    }
 
     private CompletableFuture<String> stage(String[] fields) {
         // Neither the path nor the signature is part of what identifies a request, as in the native endpoint.
         if (fields.length < 8 || fields.length > MAXIMUM_FIELDS || !number(fields[3]) || !number(fields[4]) || capped(fields[4]) == 0 || !number(fields[5])
-                || !fields[6].matches("[0-9a-f]{64}") || !fields[7].startsWith("/")
-                || fields.length == 9 && !(fields[8].startsWith(SIGNATURE) && fields[8].length() > SIGNATURE.length())) return CompletableFuture.completedFuture(MALFORMED);
+                || !fields[6].matches("[0-9a-f]{64}") || !fields[7].startsWith("/")) return CompletableFuture.completedFuture(MALFORMED);
+        StageOptions options = StageOptions.of(List.of(fields).subList(8, fields.length));
+        if (options == null) return CompletableFuture.completedFuture(MALFORMED);
         Entry entry = entry(fields[2]);
         if (entry == null) return CompletableFuture.completedFuture(nothing(AttoDeployRouteV1.INVALID_ARGUMENT, "unknown cohort"));
-        String signature = fields.length == 9 ? fields[8].substring(SIGNATURE.length()) : "";
+        String signature = options.signature();
         // Before the operation ID, so that a refusal does not use it up.
         if (trust == null && !signature.isEmpty()) return CompletableFuture.completedFuture(
                 nothing(AttoDeployRouteV1.INVALID_ARGUMENT, "no keys are trusted here, so the signature cannot be checked"));
@@ -705,7 +725,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 signature.isEmpty() ? "only signed images are taken here" : "no trusted key signed this image for this cohort"));
         boolean own = own(entry, fields[3]);
         long sequence = capped(fields[4]), epoch = capped(fields[5]);
-        String sha256 = fields[6], request = "stage\t" + epoch + "\t" + sha256;
+        String sha256 = fields[6], request = "stage\t" + epoch + "\t" + sha256 + "\t" + options.keyArgument() + "\t" + options.drain();
         // A request that is known or bound to be refused loads nothing.
         if (admit(entry, own, sequence, request) != AttoDeployReceiptV1.RUN)
             return CompletableFuture.completedFuture(submit(entry, own, sequence, request, "stage", null, epoch));
@@ -733,7 +753,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                         String.valueOf(cause(failure).getMessage()));
             }
             entry.images.put(image, new Version(sha256, signature));
-            return submit(entry, own, sequence, request, "stage", new AttoDeployTargetV1.Change.Stage(image), epoch);
+            return submit(entry, own, sequence, request, "stage", new AttoDeployTargetV1.Change.Stage(image, options.keyArgument(), options.drain()), epoch);
         }, this::onPoll);
     }
 
@@ -755,7 +775,10 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         entry.high = sequence; // first: whatever happens now, this ID is used up
         AttoDeployTargetV1.Outcome outcome;
         try {
-            outcome = entry.target.run(change, epoch);
+            String unsupported = change instanceof AttoDeployTargetV1.Change.Stage stage && !entry.target.choosesAndDrains()
+                    ? stage.unsupported(entry.type) : null;
+            outcome = unsupported != null ? AttoDeployTargetV1.Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, unsupported)
+                    : entry.target.run(change, epoch);
         } catch (RuntimeException failure) {
             outcome = AttoDeployTargetV1.Outcome.refused(AttoDeployRouteV1.RESOURCE_LIMIT, String.valueOf(failure.getMessage()));
         }
@@ -809,10 +832,25 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         return version != null ? version.sha256() : image == null ? none : "unknown";
     }
 
+    private volatile String mainCode;
+
+    /** What the compiler says that the program's code outside its actors is, a SHA-256. {@code inspect} shows it. */
+    public void mainCode(String sha256) {
+        if (!sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("not a SHA-256: " + oneLine(sha256));
+        mainCode = sha256;
+    }
+
+    private static void code(StringBuilder text, String key, String sha256) {
+        if (sha256 != null) put(text, key, sha256);
+    }
+
     private String inspect() {
         StringBuilder text = new StringBuilder(head(AttoDeployRouteV1.OK));
         put(text, "pid", ProcessHandle.current().pid());
+        code(text, "main_code", mainCode);
         put(text, "held_canary", 1);
+        put(text, "rollout_key", 1);
+        put(text, "drain_policy", 1);
         put(text, "images", entries.stream().mapToInt(entry -> entry.images.size()).sum());
         for (Entry entry : entries) {
             AttoDeployTargetV1.State state = entry.target.state();
@@ -825,8 +863,19 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             put(text, "on_candidate", state.candidateMembers());
             put(text, "stable_unhealthy", state.stableUnhealthy());
             put(text, "candidate_unhealthy", state.candidateUnhealthy());
+            if (state.drained() != null) {
+                put(text, "draining", state.drained().draining());
+                put(text, "receives_cancelled", state.drained().receivesCancelled());
+                put(text, "messages_lost", state.drained().messagesLost());
+            }
+            if (!state.arguments().isEmpty()) put(text, "arguments", state.arguments());
             put(text, "stable", image(entry, state.stable(), "host"));
             put(text, "candidate", image(entry, state.candidate(), "none"));
+            code(text, "stable_code", entry.target.code(false));
+            if (state.candidate() != null) code(text, "candidate_code", entry.target.code(true));
+            if (state.candidate() != null && state.keyArgument() != 0) put(text, "key", "argument:" + state.keyArgument());
+            if (state.candidate() != null && state.drain() != AttoDeployTargetV1.Drain.DEFAULT)
+                put(text, "drain", state.drain() == AttoDeployTargetV1.Drain.CANCEL ? "cancel" : "roll-back");
             text.append(afterRestart(entry));
             AttoDeployTargetV1.Canary canary = state.canary();
             if (canary == null) continue;

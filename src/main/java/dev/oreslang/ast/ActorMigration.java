@@ -81,8 +81,13 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
             case "int" -> "int";
             case "bool", "boolean" -> "bool";
             case "String", "string" -> "String";
-            default -> Character.isUpperCase(type.name().charAt(0)) ? type.name() : null;
+            default -> isCapitalized(type.name()) ? type.name() : null;
         };
+    }
+
+    /** {@code Color}, also as an enum of a module or another file: {@code paint.Color}. */
+    private static boolean isCapitalized(String name) {
+        return Character.isUpperCase(name.charAt(name.lastIndexOf('.') + 1));
     }
 
     /** The actor that an {@code ActorRef<Name>} field refers to, or null for another type. */
@@ -197,7 +202,7 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
 
         private boolean enumCase(Ast.MemberExpr member, Set<String> bound) {
             return member.receiver() instanceof Ast.NameExpr owner && !bound.contains(owner.name())
-                    && !owner.name().equals("Integer") && Character.isUpperCase(owner.name().charAt(0));
+                    && !owner.name().equals("Integer") && isCapitalized(owner.name());
         }
 
         /** The one argument of an enum case: a value, or the fields of its record. */

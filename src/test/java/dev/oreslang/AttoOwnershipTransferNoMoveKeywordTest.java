@@ -70,7 +70,7 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
                   val Box fixed_mutable = new Box();
                   fixed_mutable.value = 4;
                   let Box rebindable_readonly = new Box();
-                  rebindable_readonly = new Box();
+                  set rebindable_readonly <- new Box();
                   let mut Box mutable_and_rebindable = new Box();
                   mutable_and_rebindable.value = 7;
                   return fixed_mutable.value;
@@ -88,7 +88,7 @@ final class AttoOwnershipTransferNoMoveKeywordTest {
                 () -> TypeChecker.check(Parser.parse(BOX + """
                         fnc bad(): void {
                           val Box fixed = new Box();
-                          fixed = new Box();
+                          set fixed <- new Box();
                           return;
                         }
                         """)));

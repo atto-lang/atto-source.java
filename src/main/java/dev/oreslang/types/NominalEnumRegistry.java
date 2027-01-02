@@ -29,9 +29,9 @@ public final class NominalEnumRegistry {
 
     /**
      * @param parameters the type parameters, in the order of the declaration
-     * @param origin     the unit that declares an imported enum, or null for one of this file
+     * @param origin     where an imported enum is declared, or null for one of this file
      */
-    public record EnumType(String name, List<Ast.EnumParameter> parameters, List<Case> cases, String origin) {
+    public record EnumType(String name, List<Ast.EnumParameter> parameters, List<Case> cases, Ast.EnumOrigin origin) {
         public EnumType {
             parameters = List.copyOf(parameters);
             cases = List.copyOf(cases);
@@ -39,7 +39,7 @@ public final class NominalEnumRegistry {
 
         /** The name in the file that declares it: {@code Poll} for {@code lib.Poll}. */
         public String declaredName() {
-            return origin == null ? name : name.substring(name.lastIndexOf('.') + 1);
+            return origin == null ? name : origin.name();
         }
 
         public List<String> parameterNames() {
@@ -109,8 +109,12 @@ public final class NominalEnumRegistry {
 
         /** The variant that a pattern names. A bare name is one of the matched enum, if that is an enum. */
         public Case patternCase(String constructor, String subject) {
-            return subject != null && enums.containsKey(subject) && constructor.indexOf('.') < 0
-                    ? caseOrNull(subject + "." + constructor) : caseOrNull(constructor);
+            if (subject == null || !enums.containsKey(subject)) return caseOrNull(constructor);
+            if (constructor.indexOf('.') < 0) return caseOrNull(subject + "." + constructor);
+            Case named = caseOrNull(constructor);
+            // In a module, a variant spelled like one of its enums has the full name of that enum.
+            return named != null || !enums.containsKey(constructor) ? named
+                    : caseOrNull(subject + constructor.substring(constructor.lastIndexOf('.')));
         }
 
         public Case requireCase(String qualified) {
@@ -130,10 +134,6 @@ public final class NominalEnumRegistry {
         for (Ast.ModuleDecl module : program.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
                 if (declaration instanceof Ast.EnumDecl enumeration) {
-                    if (!module.name().equals(Parser.ROOT_MODULE)) {
-                        throw new IllegalArgumentException(
-                                "nominal enum declarations must currently be top-level");
-                    }
                     Ast.EnumDecl prior = declarations.putIfAbsent(
                             enumeration.name(), enumeration);
                     if (prior != null) {

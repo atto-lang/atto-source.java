@@ -21,13 +21,13 @@ final class LocalNameFirstAsBindingTest {
     }
 
     @Test void explicitUpdatesReuseAssignmentAstWithoutChangingCallSyntax() {
-        assertEquals(firstStatement("x = x + 1;"), firstStatement("set x++;"));
-        assertEquals(firstStatement("x = x + 1;"), firstStatement("set ++x;"));
-        assertEquals(firstStatement("x = x - 1;"), firstStatement("set --x;"));
-        assertEquals(firstStatement("x = x + 2;"), firstStatement("set x += 2;"));
-        assertEquals(firstStatement("x = x * 2;"), firstStatement("set x *= 2;"));
-        assertEquals(firstStatement("x = x - 2;"), firstStatement("set x -= 2;"));
-        assertEquals(firstStatement("x = 42;"), firstStatement("set! (x = 42);"));
+        assertEquals(firstStatement("set x <- x + 1;"), firstStatement("set x++;"));
+        assertEquals(firstStatement("set x <- x + 1;"), firstStatement("set ++x;"));
+        assertEquals(firstStatement("set x <- x - 1;"), firstStatement("set --x;"));
+        assertEquals(firstStatement("set x <- x + 2;"), firstStatement("set x += 2;"));
+        assertEquals(firstStatement("set x <- x * 2;"), firstStatement("set x *= 2;"));
+        assertEquals(firstStatement("set x <- x - 2;"), firstStatement("set x -= 2;"));
+        assertEquals(firstStatement("set x <- 42;"), firstStatement("set! (x = 42);"));
         assertInstanceOf(Ast.CallExpr.class,
                 assertInstanceOf(Ast.ExprStmt.class, firstStatement("set(42);")).expression());
     }
@@ -37,7 +37,7 @@ final class LocalNameFirstAsBindingTest {
                 firstStatement("for let i = 0; i < 10; set i++ {}"));
         assertEquals(firstStatement("for (let i = 10; i > 0; i--) {}"),
                 firstStatement("for (let i = 10; i > 0; set --i) {}"));
-        assertEquals(firstStatement("for (let i = 0; i < 10; i = i + 2) {}"),
+        assertEquals(firstStatement("for (let i = 0; i < 10; set i <- i + 2) {}"),
                 firstStatement("for (let i = 0; i < 10; set i += 2) {}"));
         for (String malformed : new String[]{"set x - = 2;", "set x * /* gap */ = 2;",
                 "set ++x++;", "for let i = 0; i < 10; let i++ {}"}) {

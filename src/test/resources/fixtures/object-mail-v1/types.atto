@@ -1,0 +1,26 @@
+// Classes for the programs beside this file. An actor uses a class from another file.
+pub define class Crate as
+  pub let int size;
+  pub constructor(int size) { self.size = size; }
+end
+pub define class Parcel as
+  pub let int weight;
+  pub let String label;
+  pub let mut Crate inner;
+  pub constructor(int weight, String label, Crate inner) { self.weight = weight; self.label = label; self.inner = take! inner; }
+  pub total(): int { return self.weight + self.inner.size; }
+  pub static fnc weigh(rebind Parcel p): int { return p.weight + p.inner.size; }
+  pub static fnc look(Parcel p): int { return p.weight + p.inner.size; }
+end
+
+pub define class Node as
+  pub let int n;
+  pub let mut Array<int> xs;
+  pub let Option<String> note;
+  pub constructor(int n, Array<int> xs, Option<String> note) { self.n = n; self.xs = take! xs; self.note = note; }
+  pub add(int v): void { self.xs.push(v); set self.n <- self.n + 1; }
+end
+pub define class Cell<T> as
+  pub let T item;
+  pub constructor(T item) { self.item = item; }
+end

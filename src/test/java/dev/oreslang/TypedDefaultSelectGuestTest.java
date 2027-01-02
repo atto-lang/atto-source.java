@@ -207,7 +207,7 @@ final class TypedDefaultSelectGuestTest {
                   val Future<int> pending = select<int> over
                     default: -> { writech ready, n; return n; }
                   end;
-                  n = 99;
+                  set n <- 99;
                   val int event = readch ready;
                   stdio.stdout.write(event);
                   stdio.stdout.write("|");
@@ -403,13 +403,13 @@ final class TypedDefaultSelectGuestTest {
                   val Future<Array<int>> pending = select<int>(count) {
                     when readch incoming: int n -> { return n * 2; }
                   };
-                  count = 1;
+                  set count <- 1;
                   val Array[int] result = await pending;
                   stdio.stdout.write(result[0]); stdio.stdout.write("|");
                   stdio.stdout.write(result[1]); stdio.stdout.write("|");
                   stdio.stdout.write(result[2]); stdio.stdout.write("|");
                   stdio.stdout.write(readch incoming); stdio.stdout.write("|");
-                  writech incoming, 42; count = 0;
+                  writech incoming, 42; set count <- 0;
                   val Array[int] empty = await select(count) {
                     when readch incoming: int n -> { return n; }
                   };
@@ -489,7 +489,7 @@ final class TypedDefaultSelectGuestTest {
                   val Future<Array<int>> pending = select<int>(base+factor*1) {
                     when readch incoming: int n -> { return n * 2; }
                   };
-                  base = 0; factor = 0;
+                  set base <- 0; set factor <- 0;
                   val Array[int] result = await pending;
                   stdio.stdout.write(result[0]); stdio.stdout.write("|");
                   stdio.stdout.write(result[1]); stdio.stdout.write("|");

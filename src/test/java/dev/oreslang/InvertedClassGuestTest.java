@@ -73,8 +73,8 @@ final class InvertedClassGuestTest {
                 "for borrow! mut p of ps {", "for (const mut p of ps) {", "for (let mut p of ps) {"}) {
             gives(61, "", loop + " p.step(10); } return ps[0].x + ps[1].x;");
         }
-        gives(11, "", "let int sum = 0; for (borrow! p of ps) { sum = sum + p.x; } return sum;");
-        gives(11, "", "let int sum = 0; for (const p of ps) { sum = sum + p.x; } return sum;");
+        gives(11, "", "let int sum = 0; for (borrow! p of ps) { set sum <- sum + p.x; } return sum;");
+        gives(11, "", "let int sum = 0; for (const p of ps) { set sum <- sum + p.x; } return sum;");
     }
 
     @Test void rowsAndArraysAreLentToFunctions() throws Exception {
@@ -82,7 +82,7 @@ final class InvertedClassGuestTest {
                 fnc push(mut Particle p, int by): void { p.x = p.x + by; p.step(1); return; }
                 fnc speed(borrow Particle p): int { return p.v; }
                 fnc total(InvertedArray<Particle> ps): int {
-                  let int sum = 0; for (const p of ps) { sum = sum + p.x; } return sum;
+                  let int sum = 0; for (const p of ps) { set sum <- sum + p.x; } return sum;
                 }
                 fnc down(InvertedArray<Particle> ps, int i): int {
                   if (i < 0) { return 0; } fi
@@ -147,7 +147,7 @@ final class InvertedClassGuestTest {
                   val mut InvertedArray<Particle> ps = new InvertedArray<Particle>();
                   pub add(mut self)(int x): void { self.ps.push(new Particle(x, 1, self.ps.size)); return; }
                   pub tick(mut self)(): void { for (borrow! mut p of self.ps) { p.step(10); } return; }
-                  pub sum(): int { let int sum = 0; for (const p of self.ps) { sum = sum + p.x; } return sum; }
+                  pub sum(): int { let int sum = 0; for (const p of self.ps) { set sum <- sum + p.x; } return sum; }
                 end
                 pub fnc main(): int {
                   const mut world = new World(); world.add(1); world.add(2); world.tick();
@@ -164,13 +164,13 @@ final class InvertedClassGuestTest {
                 fnc mix(int turns): int {
                   let int hash = 7;
                   const mut ps = new InvertedArray<Particle>();
-                  for (let int i = 0; i < turns; i = i + 1) {
+                  for (let int i = 0; i < turns; set i <- i + 1) {
                     ps.push(new Particle(hash, i, i));
                     for (const mut p of ps) { p.step(1); }
                     if (ps.size > 20) { ps[3] = new Particle(i, 2, i); ps.pop(); ps.pop(); } fi
                     let int sum = 0;
-                    for (const p of ps) { sum = sum + p.x * p.id + p.twice(); }
-                    hash = Integer.mod(hash * 31 + sum, 1000003);
+                    for (const p of ps) { set sum <- sum + p.x * p.id + p.twice(); }
+                    set hash <- Integer.mod(hash * 31 + sum, 1000003);
                   }
                   return hash;
                 }
@@ -222,13 +222,10 @@ final class InvertedClassGuestTest {
         refused("immutable", particles("", "ps[0].id = 4; return 0;"));
     }
 
-    @Test void aRemovedRowFailsInsteadOfShowingAnother() {
-        for (String main : new String[] {
-                "for (borrow! mut p of ps) { ps.erase_swap(0); p.step(1); } return 0;",
-                "for (borrow! mut p of ps) { ps[0] = new Particle(5, 5, 5); p.step(1); } return 0;"}) {
-            Throwable failure = assertThrows(Throwable.class, () -> run(particles("", main)));
-            assertTrue(failure.getMessage().contains("E_INVERTED_ROW"), failure.getMessage());
-        }
+    @Test void aRowIsNeverShownInPlaceOfAnother() {
+        // The loop lends the rows, so they may not be erased or replaced in its body.
+        refused("E_BORROW", particles("", "for (borrow! mut p of ps) { ps.erase_swap(0); p.step(1); } return 0;"));
+        refused("E_BORROW", particles("", "for (borrow! mut p of ps) { ps[0] = new Particle(5, 5, 5); p.step(1); } return 0;"));
         for (String main : new String[] {"return ps[2].x;", "return ps[0 - 1].x;", "ps[2].x = 4; return 0;",
                 "ps.erase_swap(2); return 0;", "const p = ps.snapshot(2); return p.x;",
                 "ps.set(2, new Particle(1, 1, 1)); return 0;",
@@ -269,7 +266,7 @@ final class InvertedClassGuestTest {
         String main = """
                 import class Ball from "./ball.atto";
                 fnc sum(InvertedArray<Ball> balls): int {
-                  let int sum = 0; for (const b of balls) { sum = sum + b.x; } return sum;
+                  let int sum = 0; for (const b of balls) { set sum <- sum + b.x; } return sum;
                 }
                 pub fnc main(): void {
                   const mut balls = new InvertedArray<Ball>();

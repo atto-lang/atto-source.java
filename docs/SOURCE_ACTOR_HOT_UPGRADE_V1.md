@@ -40,7 +40,40 @@ move an actor between generations.
    with its state untouched.
 
 The commit point is the per-actor publication in step 3 (CBC21, atto-spec
-#680). The old state is not held after commit.
+#680). After that, an actor that a program started itself keeps its old state for a
+while: see [Trial of new code](#trial-of-new-code). Any other actor does not.
+
+## Trial of new code
+
+The rules are atto-spec chapter 27, section 3.5. They hold for the actors that a program
+starts with `spawn`, which are also the ones that restart after a failure.
+
+After a switch the actor keeps the last state of its old code, with that code. A trial
+begins.
+
+- **New code that fails for good:** the actor goes back to the old code and starts again,
+  with a new restart count. Without a trial it would end. "For good" means the fourth
+  failure within ten seconds, or a start of the next incarnation that fails.
+- **Which state it gets:** if the new code has changed nothing, exactly the kept one.
+  Otherwise its present state is carried back, as in any upgrade. If there is no way back,
+  it gets the kept state, and the number of lost changes is reported.
+- **If the old code then fails for good too:** the actor gets the kept state once. After
+  that the trial is over, and the next such failure ends the actor.
+- **Messages:** the message that failed is lost, as in any restart. So are waiting messages
+  that only the new code can read, and they are counted.
+- **Going back on request:** while nothing has changed, the kept state is installed. No way
+  back has to be declared. Later, `ActorUpgrade.orKeptState(n)` takes the kept state if the
+  present one cannot be carried back and at most `n` changes are lost.
+- **Another upgrade during a trial:** the actor still keeps its oldest state.
+- **A third version that waits while the new code fails for good:** it comes before the old
+  code. The actor starts again on it, with its last committed state, and the trial goes on.
+  Waiting messages that it cannot read are counted as rejected by that upgrade. If the state
+  does not get there, or the third version does not start, the actor goes back as above.
+- **End of the trial:** 100 finished messages and 60 seconds without a failure, or the
+  version is promoted.
+
+The kept state is charged to the actor. It is given up when the actor itself needs the
+memory, and that is reported. It is not given up for another actor.
 
 ## Changed messages
 
@@ -180,9 +213,10 @@ endpoint.add("counters", "Counter", new AttoPoolDeployTargetV1(http, pool, store
 while (running) endpoint.poll(100);
 ```
 
-For a group of ordinary actors, `AttoCohortDeployTargetV1` offers an
-`AttoActorCohortV1` in the same way. There the share is a share of the actors,
-chosen by their keys. The rest of this section is about worker pools.
+A host program in Java can offer a group of ordinary actors in the same way, with
+`AttoCohortDeployTargetV1` over an `AttoActorCohortV1`. A compiled program does it by
+itself, see [Programs with ordinary actors](#programs-with-ordinary-actors). The rest
+of this section is about worker pools.
 
 - **Share:** each listener gives the new version that share of its workers, at
   least one if it is above 0. Requests go to the workers in turn.
@@ -197,6 +231,73 @@ chosen by their keys. The rest of this section is about worker pools.
   all traffic or none, and cannot be a canary.
 - **Afterwards:** the target owns the pool's code, and `Handler.upgrade` is
   refused.
+
+#### Programs with ordinary actors
+
+`ActorProgramAotCli ENTRY.atto OUTPUT_DIRECTORY` compiles a program whose `main` starts
+actors with `spawn`, and prints the name of its class. `ActorImageCli` makes images of
+such actors too.
+
+```sh
+java ... dev.oreslang.generated.ActorProgram_HEX --actor-control-service=shop
+
+atto-deploy inspect --service shop          # arguments  customer:String,number:int
+atto-deploy stage   --service shop --cohort Cart --image cart.image --sha256 HEX --key-argument customer
+atto-deploy canary  --service shop --cohort Cart --steps 1,10,100 --samples 500 --step-timeout 60
+```
+
+`scripts/atto-java` starts the same compilers for `atto-deploy`, which then builds the images
+itself and finds out what has changed:
+
+```sh
+export ATTO_JAVA=.../scripts/atto-java ATTO_JAVA_CLASSPATH=target/classes:...
+atto-deploy changed --service shop --source shop.atto --compiler atto-java
+atto-deploy release --service shop --from old/shop.atto --source shop.atto --compiler atto-java
+```
+
+- `atto-java print-actor-code-v1 SOURCE` prints a SHA-256 for the code of each actor type and
+  for the code outside the actors, and who sends what to whom. Comments and the place of the
+  file do not count.
+- `inspect` shows the same digests: `main_code`, and `stable_code` and `candidate_code` for
+  each type.
+- An `ActorRef<T>` says which messages it takes, not which actor it is. So a send counts for
+  every type that takes those messages, and `release` can be stricter than needed.
+
+- **Cohorts:** each type of actor in the program is one. It covers all its actors, now
+  and later.
+- **Share:** a share of the actors. With `--key-argument` it is a share of the values of
+  that start argument, so all carts of a customer run the same version, in every process.
+  The next version is tried with other ones.
+- **State and messages:** an actor keeps its state, its references and its queued
+  messages. It switches once the messages it has begun are finished.
+- **Old work that takes too long:** after `--actor-drain-ms=30000` the actor stays on its
+  version and is tried again. With `--actor-drain-policy=cancel`, or
+  `stage --drain-policy cancel` for one deploy, the old work is cancelled instead.
+  `inspect` counts it.
+- **Canary:** a good sample is a message that was finished on the new version. A failure
+  is a message that failed on it, or an actor whose state could not be moved.
+- **A version that fails at once:** each actor on it goes back by itself before it would end,
+  and writes that to standard error ([trial of new code](#trial-of-new-code)). It tries the
+  version again only when the traffic changes, and counts as `candidate_unhealthy` until
+  then. `--actor-trial-receives=100` and `--actor-trial-ms=60000` say when a version has
+  proven itself. With both 0 there is no trial, and such an actor ends.
+- **Actors that started on the new version:** they have no earlier code to go back to.
+- **Refused by `stage`:** an actor with other start values, a state that cannot be carried
+  over, and a version that uses an actor which the program does not have or has with other
+  messages or start values.
+
+The thread that started the program serves the socket. `--actor-control-store` and
+`--actor-control-trust` work as described below.
+
+These programs may use `int`, `bool`, `String` and references to actors as start values,
+and the first three as messages. Everything the compiler does not know is refused before
+it writes a file. After `main` has returned, the program runs until its actors have
+nothing left to do.
+
+A `finally` runs when a receive is cancelled too, and may wait itself. In an actor it does
+not run after a `panic!`. `await` can stand inside an expression. It is refused on the right
+of `&&` and `||`, in the guard of a `match`, in an arm of a `match` that gives a value, and
+next to an object that has no name.
 
 #### After a restart
 

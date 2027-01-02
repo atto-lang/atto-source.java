@@ -231,10 +231,12 @@ final class AttoActorStateFieldsTest {
                   Failed: String = 3
                 end
                 define serial actor Counter as
-                  let Status status = Status.Idle;
-                  let (int, int) point = tuple(1, 2);
-                  let Option<String> name = None;
-                  let Result<int, String> last = Ok(3);
+                  state {
+                    let Status status = Status.Idle;
+                    let (int, int) point = tuple(1, 2);
+                    let Option<String> name = None;
+                    let Result<int, String> last = Ok(3);
+                  }
                   receive(ActorMail<int> mail): void {
                     val int count = mail.value;
                     val (int, int) before = self.handle_state(critical-read |s| -> s.point);
@@ -294,7 +296,7 @@ final class AttoActorStateFieldsTest {
     private static String counter(String fields, String output, int salt) {
         return """
                 define serial actor Counter as
-                  %s
+                  state { %s }
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.count = 5; });
                     return;

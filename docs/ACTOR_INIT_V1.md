@@ -7,16 +7,16 @@ let int step = 2;
 val worker = spawn Worker() with {
     init { step = step; seed = 40; }
 };
-step = 9;
+set step <- 9;
 await worker.get_ready();
 ```
 
-The actor accepts an immutable snapshot. Each instance decides what to retain in its own fields.
+The actor accepts an immutable snapshot. Each instance decides what to retain in its own state.
 
 ```atto
 define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state { let int count; }
 
   on_start(): void {
     const data = self.take_init();

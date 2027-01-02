@@ -73,7 +73,7 @@ final class FixedConstExplicitBorrowTest {
                 let int n = 0;
                 block {
                   const FixedLoanCell y = borrow! v;
-                  set n = y.number;
+                  set n <- y.number;
                 }
                 const FixedLoanCell owned = take! v;
                 return n + owned.number;

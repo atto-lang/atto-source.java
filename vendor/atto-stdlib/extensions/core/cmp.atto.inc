@@ -69,9 +69,9 @@
     fi
     let int common = left_count;
     if right_count < common; do
-      common = right_count;
+      set common <- right_count;
     fi
-    for (let int i = 0; i < common; i = i + 1) {
+    for (let int i = 0; i < common; set i <- i + 1) {
       let int order = compare_int(left.get(left_offset + i),
                                   right.get(right_offset + i));
       if order != 0; do
@@ -86,7 +86,7 @@
     if !valid_range(offset, count, values.size); do
       return false;
     fi
-    for (let int i = 1; i < count; i = i + 1) {
+    for (let int i = 1; i < count; set i <- i + 1) {
       let int previous = values.get(offset + i - 1);
       let int current = values.get(offset + i);
       if descending; do

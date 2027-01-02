@@ -63,7 +63,7 @@ final class ProgramActorRestartTest {
     void textFieldsKeepTheirCommittedValue() throws Exception {
         check("""
                 define actor Log as
-                  let String text = "";
+                  state { let String text = ""; }
                   receive(ActorMail<String> mail): void using state.read, state.write {
                     val String more = mail.value;
                     self.handle_state(critical-write |s| -> { s.text = s.text + more; });
@@ -180,7 +180,7 @@ final class ProgramActorRestartTest {
     void aReferenceToAnotherActorSurvivesAndSoDoesThatActor() throws Exception {
         check("""
                 define actor Sink as
-                  let int total = 0;
+                  state { let int total = 0; }
                   receive(ActorMail<int> mail): void using state.read, state.write {
                     val int n = mail.value;
                     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
@@ -188,7 +188,7 @@ final class ProgramActorRestartTest {
                   }
                 end
                 define actor Relay as
-                  let ActorRef<Sink> sink = spawn Sink();
+                  state { let ActorRef<Sink> sink = spawn Sink(); }
                   receive(ActorMail<int> mail): void using state.read {
                     val int n = mail.value;
                     if n == 2 do throw! new Error("two"); fi
@@ -207,10 +207,10 @@ final class ProgramActorRestartTest {
     }
 
     @Test
-    void anActorWithAnArrayInItsStateEndsAlone() throws Exception {
+    void anActorWithAnArrayInItsStateGoesOn() throws Exception {
         check("""
                 define actor Keeper as
-                  let mut Array<int> items = new Array<int>();
+                  state { let Array<int> items = new Array<int>(); }
                   receive(ActorMail<int> mail): void using state.read, state.write {
                     val int n = mail.value; self.handle_state(critical-write |s| -> { s.items.add(n); });
                     if n == 2 do throw! new Error("two"); fi
@@ -223,8 +223,8 @@ final class ProgramActorRestartTest {
                   return 0;
                 }
                 """, 0,
-                List.of("1"),
-                List.of("actor Keeper ended after a failure: two"));
+                List.of("1", "2"),
+                List.of("actor Keeper restarted after a failure: two"));
     }
 
     @Test

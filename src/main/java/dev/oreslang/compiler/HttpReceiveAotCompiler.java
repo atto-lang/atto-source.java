@@ -146,6 +146,7 @@ public final class HttpReceiveAotCompiler {
         for (Ast.MethodDecl member : actor.methods()) {
             if (member == method) continue;
             if (member.name().equals("on_start") && !hasStartup) {
+                if (member.suspends()) throw unsupported("an on_start that waits");
                 Frame init = new Frame(owner, "", false);
                 if (sealed) init.sealedActor = actor;
                 init.startup(member);
@@ -176,10 +177,7 @@ public final class HttpReceiveAotCompiler {
                     public static ActorRuntime.ActorCodeExecutor install(SharedCodeImageStore store, NativeHttp http) {
                         return new %s(store.publishCompiled(%s.class.getName(), "%s"), http);
                     }
-                    private static final class SourcePanic extends RuntimeException implements UntrappableTaskFailure {
-                        SourcePanic(String message) { super(message, null, true, false); }
-                    }
-                    private static void panic(String message) { throw new SourcePanic(message); }
+                    private static void panic(String message) { throw new CompiledPanic(message); }
                     private static long unwrapInt(java.util.OptionalLong value) {
                         if (value.isEmpty()) throw GuestOrdinaryThrow.signal(GuestErrorValue.optionUnwrap());
                         return value.getAsLong();
@@ -354,13 +352,18 @@ public final class HttpReceiveAotCompiler {
     }
 
     private static String stateInitialization(Ast.ClassDecl actor, boolean serial) {
+        return "CompiledScalarState state = " + allocation(actor, serial) + ";";
+    }
+
+    /** The Java expression that makes the first state of an actor from its literals. */
+    static String allocation(Ast.ClassDecl actor, boolean serial) {
         List<String> entries = new ArrayList<>(), immutable = new ArrayList<>();
         for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
             entries.add("java.util.Map.entry(" + quote(field.name()) + ", " + scalarLiteral(field) + ")");
             if (!field.rebindable()) immutable.add(quote(field.name()));
         }
-        return "CompiledScalarState state = CompiledScalarState.allocate(image, type, java.util.Map.ofEntries("
-                + String.join(", ", entries) + "), java.util.Set.of(" + String.join(", ", immutable) + "), " + serial + ");";
+        return "CompiledScalarState.allocate(image, type, java.util.Map.ofEntries("
+                + String.join(", ", entries) + "), java.util.Set.of(" + String.join(", ", immutable) + "), " + serial + ")";
     }
 
     private boolean preludeError(UnitModule owner) {

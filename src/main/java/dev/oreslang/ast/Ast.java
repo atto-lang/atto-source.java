@@ -1049,11 +1049,20 @@ public final class Ast {
             List<Param> parameters,
             TypeRef returnType,
             EffectSpec effects,
-            boolean mutableReceiver) implements InterfaceMember {
+            boolean mutableReceiver,
+            boolean suspends) implements InterfaceMember {
         public InterfaceFunctionDecl {
             genericParameters = List.copyOf(genericParameters);
             parameters = List.copyOf(parameters);
             java.util.Objects.requireNonNull(effects, "interface checked effects");
+        }
+
+        /** A signature whose method never waits. */
+        public InterfaceFunctionDecl(String name, boolean structural,
+                                     List<String> genericParameters,
+                                     List<Param> parameters, TypeRef returnType, EffectSpec effects,
+                                     boolean mutableReceiver) {
+            this(name, structural, genericParameters, parameters, returnType, effects, mutableReceiver, false);
         }
 
         /** A signature whose method only reads its object. */
@@ -1269,11 +1278,11 @@ public final class Ast {
     /**
      * Closed nominal enum declaration used by compiler-owned exhaustive matching.
      *
-     * @param origin the unit that declares it, or null for an enum of this file. An
+     * @param origin where it is declared, or null for an enum of this file. An
      *               imported one has the name that this file uses, such as {@code lib.Poll}.
      */
     public record EnumDecl(String name, Visibility visibility, List<EnumParameter> genericParameters,
-                           List<EnumCase> cases, String origin) implements Decl {
+                           List<EnumCase> cases, EnumOrigin origin) implements Decl {
         public EnumDecl {
             genericParameters = List.copyOf(genericParameters);
             cases = List.copyOf(cases);
@@ -1285,10 +1294,13 @@ public final class Ast {
         public EnumDecl withVisibility(Visibility visibility) {
             return new EnumDecl(name, visibility, genericParameters, cases, origin);
         }
-        public EnumDecl importedAs(String name, String origin) {
-            return new EnumDecl(name, visibility, genericParameters, cases, origin);
+        public EnumDecl importedAs(String local, EnumOrigin origin) {
+            return new EnumDecl(local, visibility, genericParameters, cases, origin);
         }
     }
+
+    /** The unit that declares an enum, and its name there, such as {@code paint.Color}. */
+    public record EnumOrigin(String unit, String name) { }
 
     /** A type parameter of an enum. {@code equatable} is the bound {@code Eq}. */
     public record EnumParameter(String name, boolean equatable) { }
@@ -1427,6 +1439,9 @@ public final class Ast {
     }
     public record ExprStmt(Expr expression) implements Stmt { }
     public record DeferStmt(Expr expression) implements Stmt {
+        /** {@code susp defer { … }}: the block may wait. */
+        public boolean waits() { return expression instanceof LambdaExpr cleanup && cleanup.suspends(); }
+
         /**
          * Bounded explicit registration factory: (|T x| -> || -> {...})(v).
          * This is a source shape, not an authorization: the type and ownership
@@ -2413,6 +2428,57 @@ public final class Ast {
             expunge();
             Integer depth = DEPTHS.get(new IdentityKey(source, null));
             if (depth != null) record(target, depth);
+        }
+    }
+
+    /** The value after {@code <-} where only its value matters; any other expression is returned as it is. */
+    public static Expr arrowSource(Expr value) {
+        return value instanceof RuntimeCallExpr arrow && arrow.operation().equals("$binding_transfer")
+                && arrow.arguments().size() == 1 ? arrow.arguments().getFirst() : value;
+    }
+
+    /**
+     * What the type checker proved about the right side of {@code set a <- b}: it is a plain value
+     * (number, bool, string), which the arrow reads and never lends or moves. The ownership checker sees
+     * syntax only, so it cannot tell this for a caught error's message or a conditional with a call in it.
+     * Keyed by the exact node, like {@link CheckedClassView}.
+     */
+    public static final class CheckedArrowValue {
+        private CheckedArrowValue() { }
+
+        private static final java.lang.ref.ReferenceQueue<Expr> CLEARED = new java.lang.ref.ReferenceQueue<>();
+        private static final java.util.Map<Key, Boolean> VALUES = new java.util.HashMap<>();
+
+        private static final class Key extends java.lang.ref.WeakReference<Expr> {
+            private final int hash;
+            private Key(Expr source, java.lang.ref.ReferenceQueue<Expr> queue) {
+                super(source, queue);
+                hash = System.identityHashCode(source);
+            }
+            @Override public int hashCode() { return hash; }
+            @Override public boolean equals(Object other) {
+                if (this == other) return true;
+                if (!(other instanceof Key key)) return false;
+                Expr value = get();
+                return value != null && value == key.get();
+            }
+        }
+
+        /** A node that is checked more than once is a value only if every check says so. */
+        public static synchronized void record(Expr source, boolean value) {
+            expunge();
+            VALUES.merge(new Key(source, CLEARED), value, Boolean::logicalAnd);
+        }
+
+        public static synchronized boolean isValue(Expr source) {
+            expunge();
+            return VALUES.getOrDefault(new Key(source, null), false);
+        }
+
+        private static void expunge() {
+            for (java.lang.ref.Reference<? extends Expr> cleared; (cleared = CLEARED.poll()) != null; ) {
+                VALUES.remove(cleared);
+            }
         }
     }
 

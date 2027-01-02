@@ -106,7 +106,15 @@ final class Reexports {
             declarations.add(origin.declaration() instanceof Ast.FunctionDecl fn && !fn.name().equals(name)
                     ? renamed(fn, name) : origin.declaration());
         }
-        for (Origin origin : origins.values()) requireNameableTypes(unitId, origin, origins);
+        for (Origin origin : origins.values()) {
+            requireNameableTypes(unitId, origin, origins);
+            if (BuiltInPairs.renamed(program, programs.get(origin.unitId())) != null
+                    && ForeignModuleQualifier.mentions(new Ast.ModuleDecl(origin.module().name(), List.of(), List.of(),
+                            List.of(origin.declaration())), Set.of(Parser.PAIR))) {
+                throw new IllegalArgumentException("'" + unitId + "' has its own type Pair and re-exports '"
+                        + publicName(origin.declaration()) + "', which uses the built-in Pair");
+            }
+        }
         return List.of(root == null
                 ? new Ast.ModuleDecl(Parser.ROOT_MODULE, List.of(), List.of(), declarations)
                 : new Ast.ModuleDecl(root.name(), root.annotations(), root.contracts(), declarations, root.visibility()));

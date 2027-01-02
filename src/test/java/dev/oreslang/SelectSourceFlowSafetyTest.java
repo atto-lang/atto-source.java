@@ -148,7 +148,7 @@ final class SelectSourceFlowSafetyTest {
                 pub fnc count(): int {
                   let int passes = 0;
                   loop {
-                    passes = passes + 1;
+                    set passes <- passes + 1;
                     do select {
                       default: {
                         rt cooperate;

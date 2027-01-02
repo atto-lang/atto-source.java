@@ -1211,7 +1211,7 @@ pub actor fnc worker(int value): int {
 }
 
 define shared serial actor Account {
-  let int balance = 100;
+  state { let int balance = 100; }
 
   pub fnc withdraw(int amount): void {
     self.handle_state(critical-write |s| -> { s.balance = s.balance - amount; });
@@ -1591,7 +1591,7 @@ for const [key, value] of entries do
 done
 
 for let [key, value] of mutable_entries {
-  value = normalize(value);
+  set value <- normalize(value);
   consume(key, value);
 }
 
@@ -1984,7 +1984,7 @@ fnc make_counter(): (() => int) {
   let int count = 0;
 
   return || -> {
-    count = count + 1;
+    set count <- count + 1;
     return count;
   };
 }

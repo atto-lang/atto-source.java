@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   pg-security:
-    if: ${{ github.repository == 'ores-truffle-oreslang/oreslang-source.java' }}
+    if: ${{ github.repository == 'atto-lang/atto-source.java' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -21,7 +21,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          test "$REPOSITORY" = "ores-truffle-oreslang/oreslang-source.java"
+          test "$REPOSITORY" = "atto-lang/atto-source.java"
           [[ "$EXACT_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$EVENT_NAME" = "push" -o "$EVENT_NAME" = "workflow_dispatch"
       - name: Checkout exact source commit (same repository only)

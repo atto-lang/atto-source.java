@@ -4,13 +4,14 @@ import fnc {actor_label} from "./actor-isolation-support.ores";
 // - owns normal mailbox-confined fields like local_count
 // - may also use explicit synchronized shared memory via SharedMutex<T>
 define shared serial actor SharedCounter {
-  let int local_count = 0;
-  // Keep the shared cell's payload statically closed and trivially share-safe.
-  // Imported class layouts are intentionally opaque to a single-unit typecheck;
-  // linked compilation may prove imported layouts separately, but must never
-  // assume an unknown imported class is safe for shared mutable state.
-  let SharedMutex<List<int>> shared_count =
-      SharedMutex.new([10]);
+  state {
+    let int local_count = 0;
+    // Keep the shared cell's payload statically closed and trivially share-safe.
+    // Imported class layouts are intentionally opaque to a single-unit typecheck;
+    // linked compilation may prove imported layouts separately, but must never
+    // assume an unknown imported class is safe for shared mutable state.
+    let SharedMutex<List<int>> shared_count = SharedMutex.new([10]);
+  }
 
   pub fnc increment(): bool {
     self.handle_state(critical-write |s| -> { s.local_count = s.local_count + 1; });
@@ -47,7 +48,7 @@ define shared serial actor SharedCounter {
 // - receives a private actor memory slice at runtime
 // - SHARED_MEMORY capability is stripped from this actor domain
 define serial isoactor PrivateCounter {
-  let int value = 10;
+  state { let int value = 10; }
 
   pub fnc increment(): void {
     self.handle_state(critical-write |s| -> { s.value = s.value + 1; });
@@ -76,11 +77,10 @@ define serial isoactor PrivateCounter {
  * process.share_readonly(...) is therefore private-actor forbidden too.
  *
  * isoactor BrokenPrivateCounter {
- *   let SharedMutex<List<int>> shared_count =
- *       SharedMutex.new([10]);
+ *   state { let SharedMutex<List<int>> shared_count = SharedMutex.new([10]); }
  *
  *   pub fnc increment_shared(): void {
- *     self.shared_count.with_lock(|counter| -> {
+ *     self.handle_state(critical-read |s| -> s.shared_count).with_lock(|counter| -> {
  *       counter.value = counter.value + 1;
  *       return;
  *     });

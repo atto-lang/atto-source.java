@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,10 +27,21 @@ import java.util.function.BiFunction;
 final class ForeignModuleQualifier {
     private final String alias;
     private final Set<String> nominals;
+    /** The importer's other name for the built-in pair, or null if it uses the short one. */
+    private final String pair;
 
     private ForeignModuleQualifier(String alias, Set<String> nominals) {
+        this(alias, nominals, null);
+    }
+
+    private ForeignModuleQualifier(String alias, Set<String> nominals, String pair) {
         this.alias = alias;
         this.nominals = nominals;
+        this.pair = pair;
+    }
+
+    private static ForeignModuleQualifier of(String alias, Ast.ModuleDecl module, String pair) {
+        return new ForeignModuleQualifier(alias, qualifiedNames(module), pair);
     }
 
     /** Names of the classes and interfaces a module owns. A file cannot re-export an enum yet. */
@@ -39,6 +51,7 @@ final class ForeignModuleQualifier {
             // Type aliases stay short: linked classes resolve their field
             // aliases privately, and a public signature naming a module alias
             // is not linkable (the importer keeps it opaque).
+            if (BuiltInPairs.is(declaration)) continue; // one type in every file
             if (declaration instanceof Ast.ClassDecl klass) names.add(klass.name());
             else if (declaration instanceof Ast.InterfaceDecl iface) names.add(iface.name());
         }
@@ -62,8 +75,8 @@ final class ForeignModuleQualifier {
         return false;
     }
 
-    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module) {
-        ForeignModuleQualifier qualifier = new ForeignModuleQualifier(alias, qualifiedNames(module));
+    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module, String pair) {
+        ForeignModuleQualifier qualifier = of(alias, module, pair);
         List<Ast.Decl> declarations = new ArrayList<>(module.declarations().size());
         for (Ast.Decl declaration : module.declarations()) {
             declarations.add(qualifier.rewriteDecl(declaration, Set.of()));
@@ -72,9 +85,14 @@ final class ForeignModuleQualifier {
                 declarations, module.visibility());
     }
 
-    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass) {
-        return new ForeignModuleQualifier(alias, qualifiedNames(owner))
-                .rewriteClassDecl(klass, Set.of());
+    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass, String pair) {
+        return of(alias, owner, pair).rewriteClassDecl(klass, Set.of());
+    }
+
+    /** A declaration imported by its own name keeps its type names, except that of the built-in pair. */
+    static Ast.Decl withPair(Ast.Decl declaration, String pair) {
+        return pair == null ? declaration
+                : new ForeignModuleQualifier("", Set.of(), pair).rewriteDecl(declaration, Set.of());
     }
 
     private Ast.TypeRef qualifyType(Ast.TypeRef ref, Set<String> generics) {
@@ -88,7 +106,11 @@ final class ForeignModuleQualifier {
         }
         String name = ref.name();
         if (nominals.contains(name) && !generics.contains(name)) {
-            name = alias + "." + name;
+            // An enum of a module has its full name there, such as `paint.Color`.
+            name = alias + "." + name.substring(name.lastIndexOf('.') + 1);
+            changed = true;
+        } else if (pair != null && name.equals(Parser.PAIR) && !generics.contains(name)) {
+            name = pair;
             changed = true;
         }
         return changed ? new Ast.TypeRef(name, arguments, ref.inferArguments()) : ref;
@@ -473,7 +495,7 @@ final class ForeignModuleQualifier {
                 parameters,
                 returnType,
                 effects,
-                node.mutableReceiver());
+                node.mutableReceiver(), node.suspends());
     }
 
     private Ast.InterfaceFieldDecl rewriteInterfaceFieldDecl(Ast.InterfaceFieldDecl node, Set<String> scope) {

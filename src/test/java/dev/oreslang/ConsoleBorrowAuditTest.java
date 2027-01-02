@@ -57,7 +57,8 @@ final class ConsoleBorrowAuditTest {
                 pub fnc main():int {
                   let ConsolePayload target = new ConsolePayload();
                   val ConsolePayload donor = new ConsolePayload();
-                  stdio.stdout.log((target = donor), consume(take! target));
+                  set target <- donor;
+                  stdio.stdout.log(target, consume(take! target));
                   return 0;
                 }
                 """);

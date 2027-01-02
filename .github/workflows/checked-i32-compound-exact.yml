@@ -40,9 +40,9 @@ jobs:
           test "$(git hash-object formal/CheckedI32PredicateComposition.smt2)" = 85ec32ca3e95cccb3f383e4b7d84466a24ed68ed
           test "$(git hash-object formal/CheckedI32ReturnFlow.smt2)" = 4345290730db03f360b7e45202507a0b5fe93e1c
           test "$(git hash-object formal/CheckedI32UnitStrideLoop.smt2)" = 2fa32b730bda8f1299d39dbfea35473fc7631c23
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = 19bff6b018cfd1f0789d648fe681e574b8165391
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PrimitiveCompiler.java)" = 8945710abe4bf93f9bf1109b57d9645cbc13764e
           test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java)" = 02aab2237f04380940fafde36a48b6b1f4f1ccc1
-          test "$(git hash-object src/test/java/dev/oreslang/RealtimePrimitiveValueMatchTest.java)" = 7bba75e1c3c5fbb1635e1daadce94c07adcfcbcf
+          test "$(git hash-object src/test/java/dev/oreslang/RealtimePrimitiveValueMatchTest.java)" = b4583e6d42e609ee174c98ac5ad1c6575e497898
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32BranchRefinementTest.java)" = 2653ed1863f69a662c1960a0b3def1cf0562758a
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CallSummaryTest.java)" = 7528dc795577220447d5179a8c5c1c4e0c19540b
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32CompoundRefinementTest.java)" = 7082f5e76092f6324a5ac9c704114cc4ddb6239a
@@ -83,9 +83,9 @@ jobs:
           actual="$(node formal/CheckedI32DirectedCallGraphReference.mjs)"
           printf '%s\n' "$actual"
           test "$actual" = '{"cases":393216,"accepted":23568,"rejected":369648,"mutantMismatch":12552}'
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = a1a13139e74635ec885c95bad4b30479031320d0
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = 78230a02eae44fcaa8951b62efad0b0a88f5ce95
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = 4f2eb40f816cd947fd25b1d39d78714c8dbd78c6
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = 881a9a9b43522c272ba870b5fe2c20e5e5b5d81d
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = a2480165bdfad179e565660ff8d31d8b3010b159
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = aec7fce5d8f48e4a96495e47a8c51d1c71a712b9
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245
           test "$(git hash-object docs/ALLOCATION_DOMAINS.md)" = 78711587c98e14f667d8d64d432c0e378e45a63d
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = 8d0e8102781d8979a5a9d96215fb26cb43c28757

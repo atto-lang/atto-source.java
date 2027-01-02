@@ -51,6 +51,8 @@ public final class OresContext implements AutoCloseable {
     private final AsyncRuntime asyncRuntime;
     private final RuntimeGarbageCollector garbageCollector;
     private final AsyncNativeIo nativeIo = new AsyncNativeIo();
+    private final HostFiles hostFiles = new HostFiles(this);
+    public HostFiles hostFiles() { return hostFiles; }
     private final SourceSqlite sourceSqlite = new SourceSqlite(this);
     public SourceSqlite sourceSqlite() { return sourceSqlite; }
     private final SourceStdin sourceStdin = new SourceStdin();
@@ -667,6 +669,13 @@ public final class OresContext implements AutoCloseable {
                         "root main scheduler task resumed after terminal state");
             }
         }, physicallyRetired::countDown);
+        if (!stopping) {
+            // A host may run main again in this context after one that failed.
+            mainFailure = null;
+            endDeadline = 0;
+        }
+        rootTask = task;
+        if (stopping) vm.rootScheduler().cancelProgramTasks();
         try {
             if (isolatedRootTurns != null) {
                 while (!task.isDone()) {
@@ -695,7 +704,13 @@ public final class OresContext implements AutoCloseable {
                         (value, failure) -> settled.countDown());
                 try {
                     com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
-                            location, java.util.concurrent.CountDownLatch::await, settled);
+                            location, latch -> {
+                                while (!latch.await(20, TimeUnit.MILLISECONDS)) {
+                                    Throwable failed = mainFailure;
+                                    if (failed != null && System.nanoTime() - endDeadline >= 0)
+                                        throw new java.util.concurrent.CompletionException(failed);
+                                }
+                            }, settled);
                 } finally {
                     registration.detach();
                 }
@@ -726,12 +741,67 @@ public final class OresContext implements AutoCloseable {
                 }
             }
             return result;
+        } catch (RuntimeException | Error failure) {
+            if (endDeadline == 0) endDeadline = System.nanoTime() + ProgramStop.LIMIT_NANOS;
+            if (mainFailure == null) awaitRootCleanup(location);
+            throw failure;
         } finally {
+            rootTask = null;
             // On interrupted guest entry, revoke the root task rather than
             // leave an observer parked on an abandoned scheduler continuation.
             if (!task.isDone()) task.cancel(true);
             else awaitNativeThreads(location);
         }
+    }
+
+    private volatile OresFuture<Object> rootTask;
+    /** What main failed with. Its tasks may still clean up. */
+    private volatile Throwable mainFailure;
+    /** Set once main has failed or has to stop: all cleanup of the program is over by then. */
+    private volatile long endDeadline;
+    /** The process was told to stop, so a main that only starts now is cancelled too. */
+    private volatile boolean stopping;
+
+    /** From any thread: main is cancelled where it waits and cleans up. */
+    void stopProgram() {
+        stopping = true;
+        if (endDeadline == 0) endDeadline = System.nanoTime() + ProgramStop.LIMIT_NANOS;
+        if (rootTask != null) vm.rootScheduler().cancelProgramTasks();
+        nativeThreads.stopWaiting();
+    }
+
+    /** What the program has printed so far is written, as far as its reader takes it. */
+    void writeOutput() {
+        for (AsyncStdioLogs stream : java.util.List.of(asyncStdio, asyncStderr)) {
+            try {
+                stream.flushAsync().get(1, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | RuntimeException unwritten) {
+                // Closing the context tries again and reports it.
+            }
+        }
+    }
+
+    /** The code of main has ended with this failure. The tasks that it left are cancelled now. */
+    public void mainFailed(Throwable failure) {
+        if (endDeadline == 0) endDeadline = System.nanoTime() + ProgramStop.LIMIT_NANOS;
+        mainFailure = failure;
+    }
+
+    /** A cancelled main counts as done while it and its tasks still clean up. */
+    private void awaitRootCleanup(Node location) {
+        if (location == null) return;
+        com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                location, scheduler -> scheduler.awaitNoTasks(endDeadline), vm.rootScheduler());
+    }
+
+    /** After a main that failed or was stopped: the actors clean up and tear down. */
+    public void endFailedProgram(Node location) {
+        long deadline = endDeadline != 0 ? endDeadline : System.nanoTime() + ProgramStop.LIMIT_NANOS;
+        com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                location, runtime -> runtime.endFailedProgram(deadline), actors);
     }
 
     /** A program that ends by itself, also with an error, waits for its threads. */
@@ -753,7 +823,12 @@ public final class OresContext implements AutoCloseable {
      * the context. General Context.close remains cancelling. */
     public boolean drainLinkedExit(Node location) {
         com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
-                location, ignored -> actors.drainLinkedExit(), this);
+                location, ignored -> {
+                    // Actors keep working after main returns: one may still wait, and then
+                    // send to another. Mailboxes close when no work is left.
+                    actors.awaitProgramQuiet(null);
+                    actors.drainLinkedExit();
+                }, this);
         com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
                 location, AsyncRuntime::awaitCancelledTurns, asyncRuntime);
         return actors.workerFailed();

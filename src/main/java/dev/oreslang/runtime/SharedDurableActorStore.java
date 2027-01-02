@@ -9,8 +9,8 @@ import java.util.List;
  *
  * <p>A process that does not call {@link #share} for the time of its lease counts
  * as dead, and the others get its shards. It may be alive, and slow. So the lease
- * protects nothing: that is what the epochs are for. The shard's is checked when a
- * key is activated, and the key's by every write.</p>
+ * protects nothing: that is what the epochs are for. Every shared activation binds the key
+ * epoch to a shard claim. Each write checks both epochs in its transaction.</p>
  */
 public interface SharedDurableActorStore extends DurableActorStore {
     /** One process's hold on a shard. Every new hold of the shard has a greater epoch. */

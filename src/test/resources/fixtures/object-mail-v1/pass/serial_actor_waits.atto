@@ -1,0 +1,10 @@
+// The number of the message can be read after the object has moved.
+// say: 1
+// say: 2 0
+// say: 7
+// say: 8 1
+import class Node from "../types.atto";
+define serial actor A as
+  susp receive(ActorMail<Node> mail): void { await sleep(1ms); stdio.println(to_string(mail.value.n)); let mut n = take! mail.value; await sleep(1ms); n.add(4); stdio.println(to_string(n.n) + " " + to_string(mail.sequence)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); a.try_send(new Node(1, [1], None)); await a.send_async(new Node(7, [1], None)); return 0; }

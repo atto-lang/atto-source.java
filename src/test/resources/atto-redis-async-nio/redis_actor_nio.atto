@@ -4,10 +4,12 @@
 // Transitional one-client listener; durable WAL and multi-client actor fan-out
 // are separate certification gates.
 define serial actor RedisKvNioActor as
-  let Map<string,string> values;
-  let string operation = "";
-  let string key = "";
-  let int phase = 0;
+  state {
+    let Map<string,string> values;
+    let string operation = "";
+    let string key = "";
+    let int phase = 0;
+  }
 
   on_start(): void {
     val next_values = Map.of<string,string>();
@@ -113,7 +115,7 @@ pub async routine main(): void {
       let string payload = "";
       if output.value == "VALUE"; do
         val content = (await worker.outputs.next()).value.unwrap();
-        payload = content.value;
+        set payload <- content.value;
       fi
       await socket.write_resp2_hex_async(output.value, payload);
     else

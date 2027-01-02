@@ -54,6 +54,11 @@ jobs:
           "$RUNNER_TEMP/cgl-preflight-tests" --test-threads=1
           rustc --edition=2021 -D warnings -O scripts/cgl_preflight.rs -o "$RUNNER_TEMP/cgl-preflight"
           "$RUNNER_TEMP/cgl-preflight"
+      - name: Install the solver that the full suite needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
       - name: Run Maven tests, build launcher, and execute actual guest source
         run: |
           set -euo pipefail

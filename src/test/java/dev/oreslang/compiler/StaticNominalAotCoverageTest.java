@@ -63,9 +63,9 @@ final class StaticNominalAotCoverageTest {
               let int t = 0;
               for (let int i = 0; i < 4; i++) do
                 if i eq 1 do continue; fi
-                t = t + 1;
+                set t <- t + 1;
               done
-              t = t + 1;
+              set t <- t + 1;
               return t;
             }
             """);

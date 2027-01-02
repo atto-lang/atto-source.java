@@ -51,7 +51,7 @@ final class ScalarCastInferenceParityTest {
                 "const inferred = (true ? 7 : 8); const int checked = inferred;",
                 "const inferred = (true ? 7 : 8) as int; const int checked = inferred;",
                 "const x = 7 as int; if true; do const nested = x as int; const int y = nested; fi",
-                "let number = 7 as int; number = 9; val int result = number;",
+                "let number = 7 as int; set number <- 9; val int result = number;",
                 "const x = 7 as? int; const Option<int> checked = x;"
         }) accepts(body);
     }
@@ -68,8 +68,8 @@ final class ScalarCastInferenceParityTest {
                 """;
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(accepted)));
         for (String source : new String[] {
-                "fnc f(int p):int{const x=p+1;x=9;return x;}",
-                "fnc f(int p):int{int x=p+1;x=9;return x;}"
+                "fnc f(int p):int{const x=p+1;set x <- 9;return x;}",
+                "fnc f(int p):int{int x=p+1;set x <- 9;return x;}"
         }) {
             assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(source)), source);
@@ -86,9 +86,9 @@ final class ScalarCastInferenceParityTest {
         }) accepts(body);
 
         for (String body : new String[] {
-                "int x = 7; x = 8;",
-                "bool flag = true; flag = false;",
-                "string text = \"a\"; text = \"b\";",
+                "int x = 7; set x <- 8;",
+                "bool flag = true; set flag <- false;",
+                "string text = \"a\"; set text <- \"b\";",
                 "int x = 7; rt mut borrow x;",
                 "bool flag = true; rt mut borrow flag;",
                 "int x = true;",
@@ -113,8 +113,8 @@ final class ScalarCastInferenceParityTest {
     }
 
     @Test void inferredConstDoesNotGainMutationCapability() {
-        rejects("const x = 7 as int; x = 8;");
-        rejects("const int x = 7; x = 8;");
+        rejects("const x = 7 as int; set x <- 8;");
+        rejects("const int x = 7; set x <- 8;");
     }
 
     @Test void checkedCastsDoNotMaskTypeInferenceInComposedExpressions() {
@@ -132,7 +132,7 @@ final class ScalarCastInferenceParityTest {
                 "const x = infer struct { number: 7 }; val int y = x.number as int;",
                 "const x = infer struct { flag: true }; val bool y = x.flag as bool;",
                 "val x = 7; val int y = x as int;",
-                "let x = 7; x = 8; val int y = x as int;",
+                "let x = 7; set x <- 8; val int y = x as int;",
                 "const x = 7 as? int; const Option<int> value = x;"
         }) accepts(body);
     }
@@ -153,7 +153,7 @@ final class ScalarCastInferenceParityTest {
                 "const x = 7 as? int; const bool y = x;",
                 "const x = true as? int;",
                 "const x = \"7\" as? int;",
-                "let x = true; x = 7;"
+                "let x = true; set x <- 7;"
         }) rejects(body);
     }
 
@@ -251,16 +251,16 @@ final class ScalarCastInferenceParityTest {
         // These six programs match the native LLVM, wasm32, .NET and
         // independent Cranelift scalar SSA conformance candidates.
         for (String body : new String[] {
-                "let x=7; x=x+1; x=x+34; val int result=x;",
-                "let x=7; const snap=x; x=42; val int result=snap+35;",
-                "let x=7; val snap=x; x=42; val int result=snap+35;",
-                "let x=7; const snap=x as int; x=42; val int result=snap+35;",
-                "let x=7 as int; x=(x+35) as int; val int result=x;",
-                "const base=7; let x=base; x=42; val int result=x;"
+                "let x=7; set x <- x+1; set x <- x+34; val int result=x;",
+                "let x=7; const snap=x; set x <- 42; val int result=snap+35;",
+                "let x=7; val snap=x; set x <- 42; val int result=snap+35;",
+                "let x=7; const snap=x as int; set x <- 42; val int result=snap+35;",
+                "let x=7 as int; set x <- (x+35) as int; val int result=x;",
+                "const base=7; let x=base; set x <- 42; val int result=x;"
         }) accepts(body);
-        rejects("let x=7; const snap=x; x=42; snap=8;");
-        rejects("let x=7; val snap=x; x=42; snap=8;");
-        rejects("let x=7 as int; x=true;");
+        rejects("let x=7; const snap=x; set x <- 42; set snap <- 8;");
+        rejects("let x=7; val snap=x; set x <- 42; set snap <- 8;");
+        rejects("let x=7 as int; set x <- true;");
         rejects("const x=7; x=42 as int;");
     }
 
@@ -269,7 +269,7 @@ final class ScalarCastInferenceParityTest {
                 pub fnc main(): void {
                   let x = 7;
                   const fixed = x as int;
-                  x = 42;
+                  set x <- 42;
                   stdio.println(fixed + 35);
                   stdio.println(x);
                   return;

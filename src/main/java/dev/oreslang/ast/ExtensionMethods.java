@@ -182,7 +182,18 @@ public final class ExtensionMethods {
         return calls.isEmpty() ? program : (Ast.Program) replace(program, calls, new IdentityHashMap<>());
     }
 
-    private static Object replace(Object node, IdentityHashMap<Ast.Expr, Ast.Expr> calls,
+    /**
+     * {@code node} with each key of {@code nodes} replaced by its value, and each statement of {@code statements} by
+     * its list. A replacement may hold parts of what it replaces, but not the whole.
+     */
+    public static Object replaceNodes(Object node, IdentityHashMap<Object, Object> nodes,
+                                      IdentityHashMap<Ast.Stmt, List<Ast.Stmt>> statements) {
+        IdentityHashMap<Object, Object> all = new IdentityHashMap<>(nodes);
+        all.putAll(statements);
+        return replace(node, all, new IdentityHashMap<>());
+    }
+
+    private static Object replace(Object node, IdentityHashMap<?, ?> calls,
                                   IdentityHashMap<Object, Object> done) {
         if (!(node instanceof Record || node instanceof List || node instanceof Map)) return node;
         Object known = done.get(node);
@@ -190,14 +201,15 @@ public final class ExtensionMethods {
         Object result;
         // The replacement still holds the original receiver and arguments.
         Object source = node;
-        while (source instanceof Ast.Expr call && calls.containsKey(call)) source = calls.get(call);
+        while (source instanceof Record && calls.containsKey(source)) source = calls.get(source);
         if (source instanceof List<?> list) {
             List<Object> items = new ArrayList<>(list.size());
             boolean changed = false;
             for (Object item : list) {
                 Object next = replace(item, calls, done);
                 changed |= next != item;
-                items.add(next);
+                if (item instanceof Ast.Stmt && next instanceof List<?> several) items.addAll(several);
+                else items.add(next);
             }
             result = changed ? java.util.Collections.unmodifiableList(items) : list;
         } else if (source instanceof Map<?, ?> map) {
@@ -216,7 +228,7 @@ public final class ExtensionMethods {
         return result;
     }
 
-    private static Object replaceComponents(Record node, IdentityHashMap<Ast.Expr, Ast.Expr> calls,
+    private static Object replaceComponents(Record node, IdentityHashMap<?, ?> calls,
                                             IdentityHashMap<Object, Object> done) {
         RecordComponent[] components = node.getClass().getRecordComponents();
         Class<?>[] types = new Class<?>[components.length];

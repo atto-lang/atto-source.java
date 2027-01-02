@@ -78,8 +78,8 @@ final class StringFromCodepointsGuestTest {
                   let points = "ab".codepoints();
                   let mut int sum = 0;
                   for (const point of points) {
-                    sum = sum + same(point);
-                    sum = sum + point;
+                    set sum <- sum + same(point);
+                    set sum <- sum + point;
                   }
                   return sum;
                 }

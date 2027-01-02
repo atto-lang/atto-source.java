@@ -79,7 +79,7 @@ final class AttoImplicitConstScalarGuestTest {
 
     @Test void runtimeInitializerAllowedForFixedScalarBindings() {
         valid("val int base = runtime_value(); let int offset = 0; "
-                + "offset = base - 40; return 40 + offset;");
+                + "set offset <- base - 40; return 40 + offset;");
         valid("int x = runtime_value(); return x;");
         valid("const int x = runtime_value(); return x;");
         valid("bool x = runtime_value() == 42; return 42;");
@@ -102,15 +102,15 @@ final class AttoImplicitConstScalarGuestTest {
         rejected("const int x = 9223372036854775807 + 1; return 42;", "E_CONST_OVERFLOW");
         valid("const mut int x = 42; return x;");
         valid("const mut int x = runtime_value(); return x;");
-        rejected("const mut int x = 42; x = 43; return x;", "E_IMMUTABLE_REBIND");
-        rejected("val int x = 42; x = 43; return x;", "E_IMMUTABLE_REBIND");
+        rejected("const mut int x = 42; set x <- 43; return x;", "E_IMMUTABLE_REBIND");
+        rejected("val int x = 42; set x <- 43; return x;", "E_IMMUTABLE_REBIND");
     }
 
     @Test void immutableBindingCannotBeReassigned() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                "pub fnc main(): int { int x = 40; x = 42; return x; }")));
+                "pub fnc main(): int { int x = 40; set x <- 42; return x; }")));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                "pub fnc main(): int { const int x = 40; x = 42; return x; }")));
+                "pub fnc main(): int { const int x = 40; set x <- 42; return x; }")));
     }
 
     @Test void exactSharedSourcesHaveIdenticalCompilerBehavior() throws Exception {

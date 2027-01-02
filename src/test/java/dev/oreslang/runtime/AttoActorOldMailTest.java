@@ -24,7 +24,7 @@ final class AttoActorOldMailTest {
                 %s
                 end
                 define serial actor Counter receives Step as
-                  let int count = 0;
+                  state { let int count = 0; }
 
                   async receive(ActorMail<Step> mail): void {
                     val Step step = mail.value;

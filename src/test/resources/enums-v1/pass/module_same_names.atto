@@ -1,0 +1,21 @@
+// exit: 6113
+define module paint as
+  define pub enum Color as Red, Green, Blue end
+  define pub enum Box { Full { color: Color, n: int }, Color { color: Color }, Empty }
+  pub fnc n(Box b): int { return match b over on Full { color, n } -> n + shade(color), on Color { color } -> shade(color), on Empty -> 0 end; }
+  fnc shade(Color color): int { if color == Color.Red do return 1; fi return match color over on Green -> 2, on _ -> 3 end; }
+  pub fnc paint_it(Color paint): String { val c = paint; return `is ${c == Color.Green ? "green" : "other"}`; }
+end
+define module other as
+  define pub enum Color { Red { deep: int }, None }
+  pub fnc code(Color c): int { return match c over on Red { deep } -> deep, on None -> 0 end; }
+end
+define enum Color { Root }
+fnc r(Color c): int { return match c over on Root -> 1000 end; }
+pub fnc main(): int {
+  val paint.Box b = paint.Box.Full { color: paint.Color.Green, n: 10 };
+  val c = paint.Box.Color { color: paint.Color.Red };
+  val o = other.Color.Red { deep: 100 };
+  val t = paint.paint_it(paint.Color.Green) == "is green" ? 5000 : 0;
+  return paint.n(b) + paint.n(c) + other.code(o) + r(Color.Root) + t;
+}

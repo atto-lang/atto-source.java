@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@08944878aae73494c9464f62ad14d3efd80bd914
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@8e4dd53bf2a183f82c4a6a5984536e5ad44b0503
     with:
-      tool_revision: '08944878aae73494c9464f62ad14d3efd80bd914'
+      tool_revision: '8e4dd53bf2a183f82c4a6a5984536e5ad44b0503'
       require_lock: true
       compare_base: true
       profile_backend: 'java'
@@ -203,6 +203,13 @@ jobs:
         run: bash scripts/run-replay-video-aot-smoke.sh
       - name: Load packaged native stdlib under AOT
         run: ./target/ores-aot --mode=aot --platform=linux examples/native-core-library.ores
+      - name: Run the file programs with the AOT image
+        run: mvn -B -ntp -Dtest=SharedFileProgramsTest -Datto.files.image=target/ores-aot test
+      - name: Read standard input with the AOT image
+        run: |
+          code=0
+          { sleep 1; echo; sleep 1; printf 'café'; } | ./target/ores-aot --mode=aot --platform=linux src/test/resources/oreslang/stdin-pipe.atto || code=$?
+          test "$code" = 42
       - name: Run AOT proper tail-call stress
         run: |
           ./target/ores-aot --mode=aot --platform=linux examples/proper-tail-call.ores | tee /tmp/ores-aot-tail.out

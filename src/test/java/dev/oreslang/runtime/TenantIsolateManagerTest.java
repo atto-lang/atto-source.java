@@ -14,7 +14,7 @@ final class TenantIsolateManagerTest {
 
     private static final String TWO_ACTORS = """
             define serial actor Counter as
-              let int count;
+              state { let int count; }
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 0; });
                 return;

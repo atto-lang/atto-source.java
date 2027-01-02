@@ -101,4 +101,34 @@ final class ActorStopOnBusyMachineTest {
             assertTrue(ref.awaitTermination(30, TimeUnit.SECONDS));
         }
     }
+
+    @Test
+    void aBlockedCallbackOfTheEndIsStillReportedSoon() throws Exception {
+        var turnEntered = new CountDownLatch(1);
+        var turnRelease = new CountDownLatch(1);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (ActorRuntime actors = new ActorRuntime()) {
+            var ref = blocker(actors, turnEntered, turnRelease);
+            ref.done().whenCompleteRuntime((value, failure) -> {
+                entered.countDown();
+                try { release.await(60, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            });
+            try {
+                // The running turn makes the actor end on its own thread, not on the one that calls stop().
+                assertTrue(turnEntered.await(30, TimeUnit.SECONDS));
+                Thread.ofPlatform().start(() -> {
+                    try { Thread.sleep(100); } catch (InterruptedException ignored) { }
+                    turnRelease.countDown();
+                });
+                long millis = failedStopMillis(ref);
+                assertTrue(entered.await(0, TimeUnit.SECONDS), "the callback holds the actor");
+                assertTrue(millis < 4_000, () -> "reported after " + millis + " ms");
+            } finally {
+                turnRelease.countDown();
+                release.countDown();
+            }
+            assertTrue(ref.awaitTermination(30, TimeUnit.SECONDS));
+        }
+    }
 }

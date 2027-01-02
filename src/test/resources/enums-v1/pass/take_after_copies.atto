@@ -2,4 +2,4 @@
 define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
 define enum Shape { Empty, One { n: int, box: Box } }
 fnc eat(rebind Shape s): int { return 3; }
-pub fnc main(): int { let Shape s = Shape.One { n: 4, box: new Box(1) }; let int r = 0; do match s over on Shape.One { n } -> { set r = n + eat(take! s); } on Shape.Empty -> { set r = 0; } end return r; }
+pub fnc main(): int { let Shape s = Shape.One { n: 4, box: new Box(1) }; let int r = 0; do match s over on Shape.One { n } -> { set r <- n + eat(take! s); } on Shape.Empty -> { set r <- 0; } end return r; }
