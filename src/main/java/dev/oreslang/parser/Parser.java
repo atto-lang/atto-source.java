@@ -12723,15 +12723,25 @@ public final class Parser {
             return new Ast.AssignExpr(expr, parseAssignment());
         }
         if (compoundAssignmentAhead()) {
-            // `x op= e` is `x = x op e` for a side-effect-free local or field target.
+            // `x op= e` is `x = x op e` for a side-effect-free local, field or element target.
             Token op = advance();
             advance(); // '='
-            if (!(expr instanceof Ast.NameExpr) && !(expr instanceof Ast.MemberExpr)) {
-                throw error(op, "compound assignment target must be a local or field");
+            if (!(expr instanceof Ast.NameExpr) && !(expr instanceof Ast.MemberExpr) && !plainElement(expr)) {
+                throw error(op, "compound assignment target must be a local or field, "
+                        + "or an element whose array and index are names or literals");
             }
             return new Ast.AssignExpr(expr, new Ast.BinaryExpr(op.lexeme(), expr, parseAssignment()));
         }
         return expr;
+    }
+
+    /** `a[i]` or `a.b[0]`: reading it twice, for the old value and for the write, has no effect of its own. */
+    private static boolean plainElement(Ast.Expr target) {
+        if (!(target instanceof Ast.IndexExpr element)
+                || !(element.index() instanceof Ast.NameExpr || element.index() instanceof Ast.LiteralExpr)) return false;
+        Ast.Expr array = element.receiver();
+        while (array instanceof Ast.MemberExpr member) array = member.receiver();
+        return array instanceof Ast.NameExpr;
     }
 
     /** `+=`, `-=`, `*=`, `/=` with no space between the operator and '='. */

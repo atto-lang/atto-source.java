@@ -17,3 +17,8 @@ Do not translate these sources to host JS and call that compiler parity.
 
 The corpus is a bounded conformance target, not a general ownership, concurrent
 write, native AOT, or unbounded implementation proof.
+
+**Bad indexes now panic in Java.** The five stdout files with a bad index say `caught`.
+atto-spec chapter 17 makes a bad `a[i]` a panic, which no `catch` handles, so the Java test
+expects `finally` and a failing program for them, as the Rust compiler's probe does. It uses
+the expected stdout only for the valid index. The corpus files are unchanged.

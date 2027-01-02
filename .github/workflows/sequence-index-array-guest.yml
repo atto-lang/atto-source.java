@@ -69,7 +69,7 @@ jobs:
           grep -F 'SEQUENCE_ADMITTED_WRITE_FRAME_PASS cases=4096' "$report"
           report=target/surefire-reports/TEST-dev.oreslang.SequenceWriteFrameTest.xml
           grep -F 'SEQUENCE_WRITE_HISTORY_PASS histories=38416 transitions=153664 accepted=43904 rejected=109760 identityChecks=230496' "$report"
-          grep -F 'SEQUENCE_GUEST_REJECTED_WRITE_RECOVERY_PASS cases=5' target/surefire-reports/TEST-dev.oreslang.SequenceIndexArrayGuestTest.xml
+          grep -F 'SEQUENCE_GUEST_REJECTED_WRITE_PANIC_PASS cases=5' target/surefire-reports/TEST-dev.oreslang.SequenceIndexArrayGuestTest.xml
           grep -F 'SEQUENCE_GUEST_ACCEPTED_WRITE_RECOVERY_PASS cases=1' target/surefire-reports/TEST-dev.oreslang.SequenceIndexArrayGuestTest.xml
           echo 'SEQUENCE_INDEX_GUEST_AND_HOST_PASS tests=21'
           echo 'SEQUENCE_INDEX_STORE_REFERENCE_PASS unsat=7 sat=4 implementation_refinement=false'
