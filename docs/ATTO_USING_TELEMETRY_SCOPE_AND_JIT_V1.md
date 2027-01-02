@@ -157,9 +157,8 @@ and [shared v1 instrumentation ABI](https://github.com/ores-truffle-oreslang/ore
   This is a bounded, nonblocking **host staging** data structure, not an
   OTLP exporter. A suspended Atto source Task's full lifecycle still needs
   an independently correct completion span.
-- `stdlib/telemetry.atto` now contains a native `CompletedSpan` value
-  and an actor-owned bounded `SpanBatch` with overflow accounting. The
-  guest batch test is authored but NOT_EXECUTED. This class is **not yet a
+- The shared library file `alloc/spans` has a `FinishedSpan` and a bounded
+  `SpanBatch` that counts what it drops. This class is **not yet a
   collector actor**; no runtime→Atto handoff or OTLP export exists.
 - **Still missing:** native Atto collector actor, the source-owned
   permission-checked OTLP/HTTP POST exporter and runtime-to-guest span
@@ -214,19 +213,15 @@ cancellation. GET/HEAD remain supported without bodies. A true native
 `Bytes` nominal guest type and network destination policies beyond
 canonical loopback are still separate compatibility/security gates.
 
-The native `atto.std/telemetry` module now provides a **pure**
-OTLP/HTTP protobuf-JSON encoder (`CompletedSpan.to_otlp_span_json`,
-`SpanBatch.to_otlp_json` for batches of 1..64). The network exporter
-`post_otlp_json_async(endpoint, json)` lives in `atto.std/telemetry_otlp`,
-so importing telemetry policy never requires the NETWORK capability. The encoder emits lowercase
-hex W3C IDs, numeric span kinds and **quoted decimal** nanosecond times per
-the [current OTLP JSON specification](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding).
-It fixes low-cardinality operation names and carries no free-form attributes,
-URLs, request bodies or credentials into spans. The native Atto constructor
-now checks lowercase hex, exact 32/16-character W3C widths and nonzero IDs
-using a source-level literal-split character counter. The future trusted
-runtime bridge must independently validate the same properties and
-receive samples from the bounded runtime staging queue.
+The shared library file `std/otlp` writes a `SpanBatch` as OTLP/HTTP JSON:
+`otlp.traces_json(batch, service)`. Ids are lowercase hex, kinds are numbers,
+and nanosecond times are **quoted decimal** text, as the
+[OTLP JSON specification](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding)
+asks. The name of a span and the service name are quoted; a span carries no other
+text. `spans.finished_span` checks the length and the digits of the ids. The network
+exporter `post_otlp_json_async(endpoint, json)` is in `atto.std/telemetry_otlp`, so
+none of this needs the NETWORK capability. The future trusted runtime bridge must
+check the ids itself and receive samples from the bounded runtime staging queue.
 
 `NativeTelemetryActorOtlpGuestTest` uses a real .atto one-shot
 `TelemetryCollector` actor fixture, with actor mailbox delivery, pure
@@ -235,7 +230,7 @@ NOT_EXECUTED**, and is not a production collector with reusable mailbox
 drain, retry, sampling, partialSuccess acknowledgement, exporter
 self-instrumentation suppression or supervised shutdown. A status 200
 alone is **not** proof of OTLP acceptance; a compliant collector must inspect
-`partialSuccess` before calling `SpanBatch.clear_acked()`.
+`partialSuccess` before calling `SpanBatch.clear()`.
 
 The full automatic HTTP SERVER → actor INTERNAL → HTTP CLIENT → OTLP
 receiver trace still **has NOT_EXECUTED**. No source-level syntax,
