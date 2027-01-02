@@ -2299,11 +2299,17 @@ public final class OresEvalRootNode extends RootNode {
                 case SHARED -> ActorRuntime.ActorKind.SHARED;
                 case UNTRUSTED -> ActorRuntime.ActorKind.UNTRUSTED;
             };
+            Integer capacity = target.actor().actorConcurrency().mailboxCapacity();
+            if (selection.mailboxCapacity() != null) {
+                if (capacity != null && selection.mailboxCapacity() > capacity)
+                    throw new IllegalArgumentException("E_MAILBOX: spawn cannot widen declared mailbox capacity");
+                capacity = selection.mailboxCapacity();
+            }
             if (selection.workers()) {
                 return context.actors().spawnWorkersCodeActor(kind, target.owner(), target.runtimeName(),
-                        arguments, inputs, selection.mailboxCapacity());
+                        arguments, inputs, capacity);
             }
-            return context.actors().spawnProgramActor(kind, target.owner(), target.runtimeName(), arguments, inputs);
+            return context.actors().spawnProgramActor(kind, target.owner(), target.runtimeName(), arguments, inputs, capacity);
         }
 
         private static Map<String, Long> namedStartup(dev.oreslang.runtime.ActorStartupProfile.Selection selection,
@@ -16824,6 +16830,11 @@ public final class OresEvalRootNode extends RootNode {
                 if (!name.equals("new")) throw new IllegalArgumentException("unknown mutex factory member " + name);
                 return (Invokable) factory::create;
             }
+            if (receiver instanceof ActorRuntime.SendAck ack && name.equals("sequence")) return ack.sequence();
+            if (receiver instanceof ActorRuntime.SendFailure refused) {
+                if (name.equals("code")) return refused.code();
+                if (name.equals("message")) return refused.message();
+            }
             if (receiver instanceof ActorRuntime.ActorRef<?> actorRef) {
                 @SuppressWarnings("unchecked")
                 ActorRuntime.ActorRef<Object> typedRef =
@@ -16844,6 +16855,12 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "ActorRef.send");
                         typedRef.send(args.getFirst());
                         return null;
+                    };
+                    case "try_send_result" -> (Invokable) args -> {
+                        requireOne(args, "ActorRef.try_send_result");
+                        var admission = context.actors().trySendResult(typedRef, args.getFirst());
+                        return admission.error() == null ? new ResultValue(true, admission.ack())
+                                : new ResultValue(false, admission.error());
                     };
                     case "try_send" -> (Invokable) args -> {
                         requireOne(args, "ActorRef.try_send");

@@ -8522,7 +8522,7 @@ public final class TypeChecker {
                             yield new Named("Future", List.of(new Named("Result", List.of(response,
                                     new Named("RequestError", List.of())))));
                         }
-                        case "send", "try_send", "send_async" -> {
+                        case "send", "try_send", "try_send_result", "send_async" -> {
                             if (currentActorKind == Ast.ActorKind.UNTRUSTED) {
                                 throw new IllegalArgumentException("untrusted actors cannot send actor messages through ActorRef");
                             }
@@ -8552,6 +8552,13 @@ public final class TypeChecker {
                                             + actorClass.name() + "'");
                             yield switch (member.member()) {
                                 case "try_send" -> Primitive.BOOL;
+                                case "try_send_result" -> {
+                                    for (String name : List.of("SendAck", "SendError"))
+                                        if (findClass(name) != null || findInterface(name) != null || findTypeAlias(name) != null)
+                                            throw new IllegalArgumentException("E_MAILBOX: shadowed admission type " + name);
+                                    yield new Named("Result", List.of(new Named("SendAck", List.of()),
+                                            new Named("SendError", List.of())));
+                                }
                                 case "send_async" -> new Named("Future", List.of(Primitive.VOID));
                                 default -> Primitive.VOID;
                             };
@@ -9494,6 +9501,14 @@ public final class TypeChecker {
             }
             Type futureMember = builtinFutureMember(sumReceiver, member.member());
             if (futureMember != null) return futureMember;
+            if (sumReceiver instanceof Named admission && admission.arguments().isEmpty()
+                    && findClass(admission.name()) == null) {
+                if (admission.name().equals("SendAck") && member.member().equals("sequence")) return Primitive.INT;
+                if (admission.name().equals("SendError")) {
+                    if (member.member().equals("code")) return Primitive.INT;
+                    if (member.member().equals("message")) return Primitive.STRING;
+                }
+            }
             if (sumReceiver instanceof Named actorRef
                     && actorRef.name().equals("ActorRef")) {
                 Ast.ClassDecl targetActor = actorClassForRef(actorRef);
@@ -9510,7 +9525,7 @@ public final class TypeChecker {
                             List.of(checkedActorOutputType(targetActor)));
                     case "id" -> new Named("ActorId", List.of());
                     case "kind" -> new Named("ActorKind", List.of());
-                    case "send", "try_send", "send_async", "request", "ask", "stop", "cancel", "kill" ->
+                    case "send", "try_send", "try_send_result", "send_async", "request", "ask", "stop", "cancel", "kill" ->
                             throw new IllegalArgumentException(
                                     "ActorRef." + member.member()
                                             + " is direct-call-only; invoke it with (...)");
