@@ -62,6 +62,10 @@ final class TryValueTest {
     static List<Arguments> programs() {
         return List.of(
             pick("a value from either body", 10007, "let int v = try risky(n); catch (Error e) 7; end; return v;"),
+            pick("a match gives the value of the body", 5009,
+                "return try let int r = risky(n); match r over on 10 -> 5, default -> 6 end catch (e) 9 end;"),
+            pick("a match gives the value of the catch", 10008,
+                "return try risky(n); catch (e) match n over on 1 -> 7, default -> 8 end; end;"),
             pick("no semicolons", 10007, "let int v = try risky(n) catch (e) 7 end; return v;"),
             pick("return gives the value of the try", 12008,
                 "let int v = try let int r = risky(n); return r + 1; catch (e) return 7; end; return v + 1;"),
