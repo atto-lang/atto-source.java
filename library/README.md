@@ -18,7 +18,7 @@ import module path from "atto.std/path";
 
 * `atto.<layer>/<unit>` is canonical; `<layer>/<unit>` is accepted shorthand.
   `ores.*` spellings never select a v1 unit. `atto.core/<x>` and `atto.std/<x>`
-  also reach every pre-v1 legacy module (e.g. `atto.std/assert`); the old
+  also reach every pre-v1 legacy module (e.g. `atto.std/trace`); the old
   `ores.*`/`std/` legacy spellings keep working for those modules only.
 * Unknown units under `atto.*`, `core/` and `alloc/` fail closed.
 * Library units may import only their own or a lower layer.
