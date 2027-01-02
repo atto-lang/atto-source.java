@@ -133,6 +133,62 @@ operation ID, and then changes its state once. The receiver function runs on the
 turn, so it must not block. `publishing_account.atto`, next to the first example, is a
 complete actor.
 
+### One commit over several actors
+
+```java
+EventSourcedTransactionV1.commit("transfer-17", List.of(
+    new Command(alice, withdraw5), new Command(bob, deposit5))).thenAccept(result -> ...);
+```
+
+All of the actors change or none does, also after a crash, and no reader of the file sees
+only some of it. The rules are in atto-spec, `architecture/actor-transactions-v1.md`.
+
+- The actors can have different types, but they must use the same `EventSourcedJournalV2`.
+  There can be 64, and the limits of one command hold for all of them together.
+- If one actor says no, the result is `REFUSED` and no actor changes. `refusals` lists
+  everyone that said no. This answer is stored and final, like the refusal of one command.
+- Retry with the same operation ID, actors and commands, in any order.
+- Each actor takes part when its earlier commands are done, and waits until the commit is
+  stored. The actors are taken in a fixed order, so transactions never wait for each other
+  in a circle.
+- An actor that has a new owner, or has stopped, stops the transaction. The other
+  actors go on. After `OUTCOME_UNKNOWN` all of them are stopped.
+
+### Use in an Atto program
+
+A program can send commands to its own event-sourced actors. Start it with the file that
+keeps them:
+
+```sh
+java -cp ... dev.oreslang.launcher.OresMain --journal bank.db transfers.atto
+```
+
+```atto
+import class BankAccount from "./bank_account.atto";
+import enum AccountCommand from "./bank_account.atto";
+import transaction from std.distributed.transaction;
+
+pub susp fnc main(): int {
+  const alice = BankAccount.ref_for("alice");
+  const bob = BankAccount.ref_for("bob");
+  const result = await transaction.commit("transfer-17", [
+    alice.command(AccountCommand.Withdraw({ amount: 5 })),
+    bob.command(AccountCommand.Deposit({ amount: 5 })),
+  ]);
+  return match result over on Committed -> 0, on _ -> 1 end;
+}
+```
+
+- `transaction.submit` is for one command, and `commit` is for several. The answers are in
+  `std/distributed/transaction.atto`.
+- The actor must be `pub`, and so must the enum of its commands. An actor that
+  sends messages can only be used from Java so far.
+- Several programs can use the same file at once. If another one has an actor, the command
+  is tried again for up to 12 seconds, and then the answer is `Unavailable`.
+- After `OutcomeUnknown` or `Unavailable`, send the same command with the same ID again.
+- The file must not be one of several journals. Those work only with atto-source.llvm
+  and atto-source.cranelift so far.
+
 ### What happens to a command
 
 1. Call `decide`.
@@ -195,7 +251,10 @@ source does not matter.
 
 `EventSourcedActorV1Test` covers the compiler and the runtime. `EventSourcedJournalV2Test`
 compares stored files with the rows that the Rust journal wrote, and covers damaged files
-and failed commits. `DurableActorCrashTest` runs the example in its own process, kills it
+and failed commits. `EventSourcedTransactionV1Test` does both for
+commits over several actors, and kills a program that moves money. `EventSourcedProgramsTest` runs the
+programs in `src/test/resources/durable-actor/programs`, which are the same as in
+atto-source.llvm, and kills them. `DurableActorCrashTest` runs the example in its own process, kills it
 with SIGKILL between the steps and at random moments, and recovers in a new process. To
 repeat a random run, pass `-Ddurable.crash.seed=N -Ddurable.crash.kills=N`.
 

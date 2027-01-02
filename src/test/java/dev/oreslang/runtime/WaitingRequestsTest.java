@@ -27,7 +27,7 @@ final class WaitingRequestsTest {
 
     @TestFactory
     Stream<DynamicTest> programs() throws Exception {
-        return tests("pass", 19, WaitingRequestsTest::runs);
+        return tests("pass", 21, WaitingRequestsTest::runs);
     }
 
     @TestFactory

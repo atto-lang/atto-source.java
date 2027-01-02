@@ -1,0 +1,10 @@
+// exit: 20
+import enum Color as Paint from "../shapes/lib.atto";
+import enum Poll as Answer from "../shapes/lib.atto";
+import fnc is_green as yes from "../shapes/lib.atto";
+define enum Color as Blue, Green end
+pub fnc main(): int {
+  val mine = Color.Green;
+  val a = yes(Answer.Ready { value: Paint.Green }) ? 10 : 0;
+  return a + (match mine over on Color.Blue -> 1, on Color.Green -> 10 end);
+}

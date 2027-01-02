@@ -6343,7 +6343,7 @@ public final class ActorRuntime implements AutoCloseable {
             return ActorRuntime.this.cancel(this, CancellationMode.STRUCTURED);
         }
 
-        /** Whoever began the conversation with this actor has failed. Any thread, as part of that end. */
+        /** Whoever began the conversation with this actor has ended. Any thread, as part of that end. */
         void endConversation() { stopGracefully(this); }
 
         /**

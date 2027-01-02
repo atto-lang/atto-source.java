@@ -847,7 +847,8 @@ public final class Parser {
      * for a named .atto unit. Legacy and unversioned inputs are unchanged. */
     public static Ast.Program parseSourceUnit(String source, String unitId) {
         var scanned = ContextualIntLowering.lower(
-                ClosedStructLowering.lower(ReactiveSignalLowering.scan(source)));
+                ClosedStructLowering.lower(ReactiveSignalLowering.scan(
+                        dev.oreslang.compiler.EventSourcedActorSourceV1.callers(source))));
         return new Parser(scanned, null, false, false, unitId.endsWith(".atto")).parseProgram();
     }
 
@@ -1938,6 +1939,13 @@ public final class Parser {
                 && (next == IDENT || next == LPAREN || next == LBRACKET);
     }
 
+    /** {@code enum} is an ordinary name unless a selected name follows. */
+    private boolean enumKindAt(int at) {
+        Token.Type next = typeAt(at + 1);
+        return typeAt(at) == IDENT && tokens.get(at).lexeme().equals("enum")
+                && (next == IDENT || next == LPAREN || next == LBRACKET || next == LBRACE);
+    }
+
     /** {@code const} or, for several names, {@code consts}. */
     private boolean constKindAt(int at) {
         return typeAt(at) == CONST
@@ -1953,6 +1961,7 @@ public final class Parser {
         if (match(CONTRACT)) return Ast.ImportKind.CONTRACT;
         if (match(TRAIT)) return Ast.ImportKind.TRAIT;
         if (match(STRUCT)) return Ast.ImportKind.STRUCT;
+        if (enumKindAt(current) && advance() != null) return Ast.ImportKind.ENUM;
         if (match(TYPE)) return Ast.ImportKind.TYPE;
         if (match(TYPES)) return Ast.ImportKind.TYPES;
         if (match(MODULE)) return Ast.ImportKind.MODULE;
@@ -2021,7 +2030,7 @@ public final class Parser {
     }
 
     private boolean importClauseAt(int at) {
-        return extensionKindAt(at) || constKindAt(at) || switch (typeAt(at)) {
+        return extensionKindAt(at) || constKindAt(at) || enumKindAt(at) || switch (typeAt(at)) {
             case FNC, CLASS, ACTOR, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES, MODULE, NAMESPACE -> true;
             default -> false;
         };
@@ -2169,9 +2178,10 @@ public final class Parser {
             else if (match(CONTRACT)) kind = Ast.ImportKind.CONTRACT;
             else if (match(TRAIT)) kind = Ast.ImportKind.TRAIT;
             else if (match(STRUCT)) kind = Ast.ImportKind.STRUCT;
+            else if (enumKindAt(current) && advance() != null) kind = Ast.ImportKind.ENUM;
             else if (match(TYPE)) kind = Ast.ImportKind.TYPE;
             else if (match(TYPES)) kind = Ast.ImportKind.TYPES;
-            else throw error(peek(), "expected module, actor, class, fnc, interface, contract, trait, struct, type, types, or * after import");
+            else throw error(peek(), "expected module, actor, class, fnc, interface, contract, trait, struct, enum, type, types, or * after import");
 
             if (match(STAR)) {
                 wildcard = true;
@@ -3866,7 +3876,7 @@ public final class Parser {
         boolean inverted = matchContextualIdentifier("inverted");
         consume(STRUCT, "expected struct");
         String name = consumeTypeDeclarationName("expected struct name");
-        if (check(LT)) throw error(peek(), "E_STRUCT: a struct has no type parameters yet; use a class");
+        List<String> generics = parseGenericParameters();
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
         consume(AS, "expected 'as' after " + name);
         boolean braces = match(LBRACE);
@@ -3904,9 +3914,23 @@ public final class Parser {
         List<Ast.Annotation> markers = new ArrayList<>();
         markers.add(new Ast.Annotation(dev.oreslang.types.TypeChecker.STRUCT, List.of()));
         if (inverted) markers.add(new Ast.Annotation(INVERTED, List.of()));
-        return new Ast.ClassDecl(name, visibility, false, Ast.ActorKind.NONE, List.of(), List.of(), interfaces,
+        return new Ast.ClassDecl(name, visibility, false, Ast.ActorKind.NONE, generics, List.of(), interfaces,
                 List.copyOf(fields.values()), null, List.of(),
                 new Ast.ActorConcurrency(Ast.ActorTransport.GENERIC, 1, 1), List.of(), markers);
+    }
+
+    /** `Two<int> { value: 1 }`: the type arguments of a struct literal, and then its first field. */
+    private boolean genericStructLiteralAhead() {
+        if (!check(LT) || !adjacent(previous(), peek())) return false;
+        int depth = 0;
+        for (int i = current; i + 3 < tokens.size() && i - current <= 256; i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LT) depth++;
+            else if (type == GT && --depth == 0) {
+                return tokens.get(i + 1).type() == LBRACE && tokens.get(i + 3).type() == COLON;
+            } else if (type == SEMICOLON || type == LBRACE || type == RBRACE || type == EOF) return false;
+        }
+        return false;
     }
 
     private boolean nominalStructLiteral(String name) {
@@ -3917,7 +3941,7 @@ public final class Parser {
     }
 
     /** `P{y: 2, x: 1}`: the values are computed in the order in which they are written. */
-    private Ast.Expr parseNominalStructLiteral(String name) {
+    private Ast.Expr parseNominalStructLiteral(String name, List<Ast.TypeRef> types) {
         consume(LBRACE, "expected '{' after " + name);
         java.util.LinkedHashMap<String, Ast.Expr> values = new java.util.LinkedHashMap<>();
         while (!check(RBRACE)) {
@@ -3929,7 +3953,7 @@ public final class Parser {
             if (!match(COMMA)) break;
         }
         consume(RBRACE, "expected '}' after struct literal");
-        return new Ast.NewExpr(Ast.TypeRef.simple(name), List.copyOf(values.values()), true);
+        return new Ast.NewExpr(new Ast.TypeRef(name, types, false), List.copyOf(values.values()), true);
     }
 
     private void rejectUnimplementedInvertedAggregate() {
@@ -14654,7 +14678,9 @@ public final class Parser {
                     expr = new Ast.MemberExpr(expr, member);
                 }
             } else if (expr instanceof Ast.NameExpr name && check(LBRACE) && nominalStructLiteral(name.name())) {
-                expr = parseNominalStructLiteral(name.name());
+                expr = parseNominalStructLiteral(name.name(), List.of());
+            } else if (expr instanceof Ast.NameExpr name && genericStructLiteralAhead()) {
+                expr = parseNominalStructLiteral(name.name(), parseCallTypeArguments());
             } else if (expr instanceof Ast.NameExpr name && check(LBRACE)
                     && rootAggregateShapes.containsKey(name.name())) {
                 // `Point{ x: 3 }` for a root define struct/record: the same checked
@@ -16206,7 +16232,7 @@ public final class Parser {
         }
         if (match(ARR)) {
             consume(LBRACKET, "expected '[' after arr");
-            List<Ast.Expr> items = parseArgumentsUntil(RBRACKET);
+            List<Ast.Expr> items = parseElements();
             consume(RBRACKET, "expected ']' after arr literal");
             // arr[...] is an explicit array constructor, unlike bare [...].
             // Do not permit contextual coercion to a finite Tuple type.
@@ -16282,7 +16308,7 @@ public final class Parser {
             return first;
         }
         if (match(LBRACKET)) {
-            List<Ast.Expr> items = parseArgumentsUntil(RBRACKET);
+            List<Ast.Expr> items = parseElements();
             if (check(FOR)) {
                 if (items.size() > 1)
                     throw error(peek(), "E_LIST_COMPREHENSION_MIXED: unexpected 'for' after list entries");
@@ -17087,10 +17113,20 @@ public final class Parser {
         return named && canonicalAttoSource ? parseRecordFieldValue() : parseExpression();
     }
 
+    /** The elements of an array up to {@code ]}. The last one may have a comma after it. */
+    private List<Ast.Expr> parseElements() {
+        return parseArgumentsUntil(RBRACKET, true);
+    }
+
     private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator) {
+        return parseArgumentsUntil(terminator, false);
+    }
+
+    private List<Ast.Expr> parseArgumentsUntil(Token.Type terminator, boolean trailingComma) {
         if (check(terminator)) return List.of();
         List<Ast.Expr> args = new ArrayList<>();
         do {
+            if (trailingComma && !args.isEmpty() && check(terminator)) break;
             // `f(mut x)` requests an exclusive call loan, same as `f(borrow! mut x)`.
             if (check(MUT) && checkNext(IDENT)) {
                 advance();
