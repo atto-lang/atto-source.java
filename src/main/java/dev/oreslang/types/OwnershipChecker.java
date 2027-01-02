@@ -3,6 +3,7 @@ package dev.oreslang.types;
 import dev.oreslang.ast.AnnotationExpander;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.ast.CallableSelector;
+import dev.oreslang.ast.TaskCaptureNames;
 import dev.oreslang.imports.ImportRules;
 
 import java.util.ArrayList;
@@ -1441,23 +1442,28 @@ public final class OwnershipChecker {
         return false;
     }
 
-    /** Whether a lambda in the body uses {@code name}. */
-    private static boolean keptByLambda(Object node, String name) {
-        return keptByLambda(node, name, false);
+    /** A deferred use can keep the owner even if it only reads a field. */
+    private static boolean keptByClosure(Object node, Ast.Param param) {
+        return keptByClosure(node, param, false);
     }
 
-    private static boolean keptByLambda(Object node, String name, boolean inLambda) {
-        if (node instanceof Ast.NameExpr used) return inLambda && used.name().equals(name);
+    private static boolean keptByClosure(Object node, Ast.Param param, boolean inLambda) {
+        if (node instanceof Ast.NameExpr used) return inLambda && used.name().equals(param.name());
+        if (node instanceof Ast.TaskExpr task && param.receives() != null && param.receives().rebinds()) {
+            // A task-local binding with the same name is not a capture. The
+            // ownership pass still checks Send and publishes exact MOVE/COPY.
+            return TaskCaptureNames.referencedIn(task.body()).contains(param.name());
+        }
         boolean inside = inLambda || node instanceof Ast.LambdaExpr;
         if (node instanceof java.util.Collection<?> items) {
-            return items.stream().anyMatch(item -> keptByLambda(item, name, inside));
+            return items.stream().anyMatch(item -> keptByClosure(item, param, inside));
         }
         if (!(node instanceof Record record)) return false;
         for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
             Class<?> type = component.getType();
             if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
             try {
-                if (keptByLambda(component.getAccessor().invoke(record), name, inside)) return true;
+                if (keptByClosure(component.getAccessor().invoke(record), param, inside)) return true;
             } catch (ReflectiveOperationException unknownShape) {
                 return true;
             }
@@ -1488,6 +1494,7 @@ public final class OwnershipChecker {
         // Moving a field out needs the whole value, and throwing an Error gives it away.
         if (param.receives() != null && (takesPartOf(body, param.name()) || takesMatchedPartOf(body, param.name())
                 || throwsName(body, param.name()))) return;
+        if (param.receives() != null && param.receives().rebinds() && keptByClosure(body, param)) return;
         // An Array formal whose body only reads Copy elements is a shared loan.
         // Every other Array formal keeps its declared ownership.
         if (isReadOnlyArrayFormal(param, body) || isLentInvertedFormal(param, body)) {
@@ -1515,8 +1522,6 @@ public final class OwnershipChecker {
         boolean generic = !type.arguments().isEmpty();
         if ((klass == null || generic || param.receives() != null)
                 && (containsSuspension(body) || consumesName(body, param.name()))) return;
-        // `rebind` receives the object, and a lambda that uses it takes it over.
-        if (param.receives() != null && param.receives().rebinds() && keptByLambda(body, param.name())) return;
         if (generic) {
             // Writing through a plain generic formal is refused later (E_MUTABILITY):
             // the spec wants it marked mut.
@@ -1618,7 +1623,7 @@ public final class OwnershipChecker {
      */
     private boolean isLentInvertedFormal(Ast.Param param, List<Ast.Stmt> body) {
         return param.receives() == null && invertedElement(param.type()) != null && !containsSuspension(body)
-                && !consumesName(body, param.name()) && !keptByLambda(body, param.name());
+                && !consumesName(body, param.name()) && !keptByClosure(body, param);
     }
 
     /** A builtin container, a closed product, or a generic class. Other types have their own rules. */
@@ -1901,7 +1906,10 @@ public final class OwnershipChecker {
      * A socket or file can only move, so a {@code mut} parameter holding one always owns it.
      */
     public static boolean givesAway(Object body, Ast.Param param) {
-        if (param.receives() != null && param.receives().rebinds() && keptByLambda(body, param.name())) return true;
+        if (param.receives() != null && param.receives().rebinds()) {
+            if (param.type().isBorrow() && !param.receives().writes()) return false;
+            if (keptByClosure(body, param)) return true;
+        }
         Ast.TypeRef type = param.type().isBorrow() ? param.type().borrowedTarget() : param.type();
         if (type.arguments().isEmpty()
                 && (SOCKETS.contains(type.name()) || type.name().equals("BinaryFile"))) return true;
