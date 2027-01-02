@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.runtime.LinkedProgramRunner;
 import dev.oreslang.runtime.SealedScalarState;
 
@@ -1181,9 +1182,15 @@ public final class StaticNominalAotCompiler {
                     line(expression(expr.expression(), false, depth + 1).code + ";");
                 } else if (stmt instanceof Ast.ExprStmt expr) {
                     Value value = expression(expr.expression(), false, depth + 1);
-                    if (value.type != VOID && !detachedHttpResponse(expr.expression(), value))
-                        throw unsupported("discarded value requires drop lowering");
-                    line(value.code + ";");
+                    if (expr.expression() instanceof Ast.CallExpr && (value.type == INT || value.type == BOOL)) {
+                        // A primitive result has no drop. Evaluate exactly once, even
+                        // when the call mutates a receiver or raises a guest error.
+                        line(javaType(value.type) + " ignored" + nextLocal++ + " = " + value.code + ";");
+                    } else {
+                        if (value.type != VOID && !detachedHttpResponse(expr.expression(), value))
+                            throw unsupported("discarded value requires drop lowering");
+                        line(value.code + ";");
+                    }
                 } else if (stmt instanceof Ast.IfStmt conditional) {
                     boolean first = true, exits = !conditional.elseBody().isEmpty();
                     for (Ast.IfBranch branch : conditional.branches()) {
@@ -2319,6 +2326,13 @@ public final class StaticNominalAotCompiler {
                     if (callback.type != INT_CALLBACK) throw unsupported("dynamic callable");
                     List<Value> args = exactArguments(call, depth, INT);
                     return copy(INT, callback.read() + ".applyAsLong(" + join(args) + ")");
+                }
+                // Match the checker's lexical family selection before arity.
+                // Reuse explicit self lowering, including its writable-place checks.
+                if (callable.instance() && !CallableSelector.reservedImplicitReceiverCallName(name.name())
+                        && callable.owner.ast.methods().stream().anyMatch(m -> !m.isStatic() && m.name().equals(name.name()))) {
+                    return call(call.rewrite(new Ast.MemberExpr(new Ast.NameExpr("self"), name.name()),
+                            call.typeArguments(), call.typeArgumentsPresent(), call.arguments()), tail, depth);
                 }
                 if (spawns != null && name.name().equals("sleep") && call.arguments().size() == 1 && !declares("sleep")) return sleep(call, depth);
                 if (spawns != null && name.name().equals("to_string") && call.arguments().size() == 1 && !declares("to_string")) {

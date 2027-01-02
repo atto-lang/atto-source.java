@@ -5,7 +5,27 @@ import java.lang.reflect.InvocationTargetException;
 import javax.tools.ToolProvider;
 
 public final class FP64Guest {
+    private static void guards() {
+        String pre = "pub fnc main(): int { val Array<float> b = [0.5]; ";
+        String post = " return 42; }";
+        String code = BoundedFP64.compile(pre + "if b[0] eq 0.5 do return 7; fi" + post);
+        for (String guard : new String[]{"do if b[0] eq 0.5 then return 7; fi",
+                "if b[0] eq 0.5 { return 7; }", "if b[0] eq 0.5 then return 7; fi"}) {
+            if (!code.equals(BoundedFP64.compile(pre + guard + post))) throw new AssertionError(guard);
+        }
+        for (String bad : new String[]{"do if b[0] eq 0.5 do return 7; fi",
+                "if b[0] eq 0.5 { return 7; fi", "if b[0] eq 0.5 { return 7; } fi"}) {
+            try {
+                BoundedFP64.compile(pre + bad + post);
+                throw new AssertionError(bad);
+            } catch (IllegalArgumentException expected) {
+                if (!expected.getMessage().startsWith("E_LAYOUT_SYNTAX ")) throw expected;
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        guards();
         Path root = Path.of(args[0]);
         int count = 0, rejected = 0, probes = 0, calls = 0;
         for (String line : Files.readAllLines(root.resolve("cases.tsv"))) {
