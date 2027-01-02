@@ -36,6 +36,43 @@ final class StaticNominalAotCompilerTest {
             """;
 
     @Test
+    void retainingPathsRequireTransferAndExecute() throws Exception {
+        String item = "define class Item as pub let int x; end\n";
+        String entry = "pub fnc main(): int { let mut Item a = new Item(41); return keep(take! a); }";
+        String callback = """
+                fnc save(rebind Item p): (fnc(int) => int) { return |int n| -> p.x + n; }
+                pub fnc main(): int {
+                  let mut Item a = new Item(41);
+                  val f = save(take! a);
+                  return f(1);
+                }
+                """;
+        String collection = """
+                fnc keep(rebind Item p): int {
+                  val list = new Array<Item>();
+                  list.add(take! p);
+                  return list.pop().unwrap().x + 1;
+                }
+                """;
+        String handler = """
+                fnc keep(rebind Item p): int {
+                  try { throw! new Error("caught"); }
+                  catch (Error e) { val saved = take! p; return saved.x + 1; }
+                }
+                """;
+        int index = 0;
+        for (String program : java.util.List.of(callback, collection + entry, handler + entry)) {
+            String name = "retained" + index++;
+            assertEquals(42L, run(name, item + program));
+            var denial = assertThrows(RuntimeException.class,
+                    () -> run(name + "Loan", item + program.replace("take! a", "borrow! a")));
+            assertTrue(denial.getMessage().contains("E_OWNERSHIP"), denial::getMessage);
+        }
+        assertThrows(RuntimeException.class, () -> run("shadowedError",
+                "define class Error as pub let String message; end\n" + item + handler + entry));
+    }
+
+    @Test
     void transferSurvivesSuspensionAndParentReturn() throws Exception {
         String source = """
                 define class Item as pub let int x; end
