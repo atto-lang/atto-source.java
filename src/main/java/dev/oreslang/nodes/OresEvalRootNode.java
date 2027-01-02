@@ -2443,9 +2443,15 @@ public final class OresEvalRootNode extends RootNode {
         private volatile DeclarativeSupervisor.Tree tree;
         private String sourceDirector;
 
-        private ActorRuntime.ActorRef<?> supervisorChild(Ast.CallExpr call) {
-            if (tree == null || !(call.callee() instanceof Ast.MemberExpr access) || !access.member().equals("child")
+        private Object supervisorOperation(Ast.CallExpr call) {
+            if (tree == null || !(call.callee() instanceof Ast.MemberExpr access)
                     || !(access.receiver() instanceof Ast.NameExpr owner) || !owner.name().equals(sourceDirector)) return null;
+            if (access.member().equals("is_failed")) {
+                if (ActorRuntime.currentActorKind() != null || !call.arguments().isEmpty())
+                    throw new IllegalStateException("E_SUPERVISOR: invalid status read");
+                return tree.root().terminalFailureNotice().isPresent();
+            }
+            if (!access.member().equals("child")) return null;
             if (ActorRuntime.currentActorKind() != null || call.arguments().size() != 1
                     || !(call.arguments().getFirst() instanceof Ast.LiteralExpr key)
                     || !(key.value() instanceof String name))
@@ -9797,7 +9803,7 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.CallExpr call,
                 Env env,
                 SourceValueCont continuation) {
-            var childRef = supervisorChild(call);
+            var childRef = supervisorOperation(call);
             if (childRef != null) {
                 continuation.accept(task, childRef, null);
                 return;
@@ -14724,7 +14730,7 @@ public final class OresEvalRootNode extends RootNode {
                 return applyScopedMapOwnership(runtime, value, env);
             }
             if (expr instanceof Ast.CallExpr call) {
-                var childRef = supervisorChild(call);
+                var childRef = supervisorOperation(call);
                 if (childRef != null) return childRef;
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));

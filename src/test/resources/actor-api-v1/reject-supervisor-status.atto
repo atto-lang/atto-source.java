@@ -1,0 +1,53 @@
+define serial actor Store as
+    receive(ActorMail<int> mail) -> void {
+        if Integer.div_trunc(42, mail.value) == 42 do self.end(); fi
+    }
+end
+
+define serial actor Worker as
+    receive(ActorMail<int> mail) -> void {
+        if Integer.div_trunc(42, mail.value) == 42 do self.end(); fi
+    }
+end
+
+define serial actor Tick as
+    receive(ActorMail<int> mail) -> void {
+        if mail.value == 0 do self.send_after(1, 1); fi
+        if mail.value == 1 do self.end(); fi
+    }
+end
+
+define supervisor Service as
+    policy{
+        strategy: #one_for_one,
+        max_restarts: 0,
+        within_ms: 60000
+    }
+    async on_start() -> void {
+        await self.spawn_actor(Store(), restart: #transient);
+        await self.spawn_actor(Worker(), restart: #transient);
+    }
+end
+
+
+pub susp fnc main() -> int {
+    if Service.is_failed(1) do return 1; fi
+    val worker = Service.child("Worker");
+    val store = Service.child("Store");
+    val cause = worker.watch();
+    val peer = store.watch();
+    worker.send(0);
+    await cause.get_done();
+    if cause.reason() != 2 do return 2; fi
+    await peer.get_done();
+    if peer.reason() == 0 do return 3; fi
+    let int attempts = 0;
+    while !Service.is_failed() do
+        if attempts == 100 do return 4; fi
+        val tick = await spawn Tick();
+        tick.send(0);
+        await tick.get_done();
+        set attempts <- attempts + 1;
+    done
+    return 42;
+}

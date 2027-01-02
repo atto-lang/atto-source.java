@@ -6973,8 +6973,15 @@ public final class TypeChecker {
         }
         if (expr instanceof Ast.CallExpr call) {
             if (sourceDirector != null && call.callee() instanceof Ast.MemberExpr access
-                    && access.member().equals("child") && access.receiver() instanceof Ast.NameExpr owner
-                    && owner.name().equals(sourceDirector.name())) {
+                    && (access.member().equals("child") || access.member().equals("is_failed"))
+                    && access.receiver() instanceof Ast.NameExpr owner && owner.name().equals(sourceDirector.name())) {
+                if (access.member().equals("is_failed")) {
+                    if (!currentMaySuspend || currentActorKind != Ast.ActorKind.NONE || env.lookup(owner.name()) != null
+                            || call.typeArgumentsPresent() || !call.arguments().isEmpty())
+                        throw new IllegalArgumentException("E_SUPERVISOR: is_failed takes no arguments in a root task");
+                    conditionalCalls.effect(call, "a supervisor status read");
+                    return Primitive.BOOL;
+                }
                 if (!currentMaySuspend || currentActorKind != Ast.ActorKind.NONE || env.lookup(owner.name()) != null
                         || call.typeArgumentsPresent() || call.arguments().size() != 1
                         || !(call.arguments().getFirst() instanceof Ast.LiteralExpr key)
