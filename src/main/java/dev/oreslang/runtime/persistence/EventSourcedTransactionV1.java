@@ -17,7 +17,8 @@ import java.util.function.Consumer;
 /**
  * One command for each of several event-sourced actors, stored in one commit. Either all
  * of the actors change or none does, also after a crash. The rules are in "Transactions
- * over several actors" in atto-spec.
+ * over several actors" in atto-spec. If the actors live in several journals, the second
+ * step is the work of EventSourcedJournalsV1.
  *
  * <pre>
  * take the actors, each when its earlier commands are done, and let each one decide
@@ -25,9 +26,9 @@ import java.util.function.Consumer;
  * let every actor take over its part, and reply
  * </pre>
  *
- * The actors are taken one by one, in the order of their streams. So two transactions that
- * want the same ones never wait for each other. commitInOrder() waits for all actors at once
- * instead. It uses the threads of the actors and the store only.
+ * The actors are taken one by one, in the order of their journals and streams. So two
+ * transactions that want the same ones never wait for each other. commitInOrder() waits for all
+ * actors at once instead. It uses the threads of the actors and the store only.
  */
 public final class EventSourcedTransactionV1 {
     /** One actor, and a command as for submit(). */
@@ -45,9 +46,10 @@ public final class EventSourcedTransactionV1 {
      */
     public record Result(Status status, int part, String detail, List<Reply> replies, List<Integer> refusals) {}
 
-    private final boolean inOrder;
+    private final EventSourcedJournalsV1 journals; // Null if all actors must be in one.
     private final String operation;
     private final List<Command> commands;
+    private final int[] places;
     private final List<byte[]> identities = new ArrayList<>();
     private final List<Integer> order = new ArrayList<>();
     /** One for each actor that was asked, otherwise null. */
@@ -57,8 +59,9 @@ public final class EventSourcedTransactionV1 {
     private final List<CompletableFuture<Receipt>> settled = new ArrayList<>();
     private final CompletableFuture<Result> result = new CompletableFuture<>();
 
-    private EventSourcedTransactionV1(boolean inOrder, String operation, List<Command> commands) {
-        this.inOrder = inOrder;
+    private EventSourcedTransactionV1(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
+        this.journals = journals;
+        this.places = new int[commands.size()];
         this.operation = operation;
         this.commands = commands;
         this.parts = new Part[commands.size()];
@@ -69,16 +72,19 @@ public final class EventSourcedTransactionV1 {
      * Retry with the same operation ID, the same actors and the same commands. The order does
      * not matter. The result can complete on an actor's turn, so dependent code must not block.
      */
-    public static CompletionStage<Result> commit(String operation, List<Command> commands) { return commit(false, operation, commands); }
+    public static CompletionStage<Result> commit(String operation, List<Command> commands) { return commit(null, operation, commands); }
 
     /**
-     * No later command for one of the actors overtakes this transaction. Start all transactions
-     * over these actors with this, on one thread: otherwise two of them can wait for each other.
+     * The actors can live in any of these journals, if they have no receiver for effects. No
+     * later command for one of them overtakes this transaction. Start all transactions over
+     * these actors with this, on one thread: otherwise two of them can wait for each other.
      */
-    static CompletionStage<Result> commitInOrder(String operation, List<Command> commands) { return commit(true, operation, commands); }
+    static CompletionStage<Result> commitInOrder(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
+        return commit(journals, operation, commands);
+    }
 
-    private static CompletionStage<Result> commit(boolean inOrder, String operation, List<Command> commands) {
-        EventSourcedTransactionV1 all = new EventSourcedTransactionV1(inOrder, operation, List.copyOf(commands));
+    private static CompletionStage<Result> commit(EventSourcedJournalsV1 journals, String operation, List<Command> commands) {
+        EventSourcedTransactionV1 all = new EventSourcedTransactionV1(journals, operation, List.copyOf(commands));
         all.start();
         return all.result.minimalCompletionStage();
     }
@@ -88,20 +94,24 @@ public final class EventSourcedTransactionV1 {
         if (count == 0 || count > EventSourcedJournalV2.MAX_STREAMS) { nothing(Status.FAULT, -1, "INVALID_TRANSACTION"); return; }
         for (int i = 0; i < count; i++) {
             EventSourcedActorV1 actor = commands.get(i).actor();
-            if (actor.journal() != commands.get(0).actor().journal()) { nothing(Status.FAULT, i, "DIFFERENT_STORES"); return; }
+            places[i] = journals != null ? journals.indexOf(actor.journal()) : actor.journal() == commands.get(0).actor().journal() ? 0 : -1;
+            if (places[i] < 0) { nothing(Status.FAULT, i, "DIFFERENT_STORES"); return; }
             for (int j = 0; j < i; j++)
                 if (Arrays.equals(actor.stream(), commands.get(j).actor().stream())) { nothing(Status.FAULT, i, "SAME_ACTOR_TWICE"); return; }
         }
         for (int i = 0; i < count; i++) {
+            // An effect has the name of its operation, and that can be another one for a later attempt.
+            if (inSeveral() && commands.get(i).actor().sendsEffects()) { nothing(Status.FAULT, i, "NOT_SUPPORTED"); return; }
             try { identities.add(commands.get(i).actor().identity(operation, commands.get(i).command())); }
             catch (IllegalArgumentException error) { nothing(Status.FAULT, i, error.getMessage()); return; }
             order.add(i);
             replies.add(null);
             settled.add(null);
         }
-        order.sort((a, b) -> Arrays.compareUnsigned(commands.get(a).actor().stream(), commands.get(b).actor().stream()));
-        if (inOrder) takeAll();
-        else take(0);
+        order.sort((a, b) -> places[a] != places[b] ? Integer.compare(places[a], places[b])
+            : Arrays.compareUnsigned(commands.get(a).actor().stream(), commands.get(b).actor().stream()));
+        if (journals == null) take(0);
+        else takeAll();
     }
 
     private void takeAll() {
@@ -125,7 +135,7 @@ public final class EventSourcedTransactionV1 {
         CompletableFuture<Reply> reply = new CompletableFuture<>();
         replies.set(i, reply); // First: the actor and the store can be faster than this thread.
         reply.thenAccept(no -> { if (!proposed[0]) refused.accept(no); });
-        mine.actor().join(operation, mine.command(), identities.get(i), reply, (part, fault, mySettled) -> {
+        mine.actor().join(operation, mine.command(), identities.get(i), inSeveral() && i != order.get(0), reply, (part, fault, mySettled) -> {
             proposed[0] = true;
             parts[i] = part;
             faults[i] = fault;
@@ -133,6 +143,8 @@ public final class EventSourcedTransactionV1 {
             taken.run();
         });
     }
+
+    private boolean inSeveral() { return Arrays.stream(places).anyMatch(place -> place != places[0]); }
 
     /** Each step starts when the one before is done, so only one thread at a time is here. */
     private void take(int at) {
@@ -145,6 +157,7 @@ public final class EventSourcedTransactionV1 {
     private void store() {
         byte[] request = EventSourcedJournalV2.transactionRequest(
             commands.stream().map(one -> one.actor().stream()).toList(), identities);
+        if (inSeveral()) { storeInSeveral(request); return; }
         int fault = -1;
         boolean refused = false;
         for (int i = parts.length - 1; i >= 0; i--) {
@@ -178,6 +191,17 @@ public final class EventSourcedTransactionV1 {
         }).whenComplete((receipts, error) -> {
             if (error != null) failed(error);
             else stored(receipts);
+        });
+    }
+
+    private void storeInSeveral(byte[] request) {
+        journals.at(0).async(() -> journals.commit(operation, request, List.of(parts), places, faults)).whenComplete((end, error) -> {
+            if (error != null) { failed(error); return; }
+            for (int i = 0; i < places.length; i++)
+                if (end.problems()[i] != null) settled.get(i).completeExceptionally(end.problems()[i]);
+                else settled.get(i).complete(end.stored()[i]);
+            CompletableFuture.allOf(replies.toArray(CompletableFuture[]::new)).thenRun(() -> result.complete(new Result(end.status(), end.part(), end.detail(),
+                end.replies() != null ? end.replies() : replies.stream().map(CompletableFuture::join).toList(), end.refusals())));
         });
     }
 

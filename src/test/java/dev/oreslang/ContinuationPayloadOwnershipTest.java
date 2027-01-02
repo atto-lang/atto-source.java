@@ -129,18 +129,24 @@ final class ContinuationPayloadOwnershipTest {
     @Test void ordinaryCompilationInvalidatesTheOwnerIncludingOnExceptionalEdges() {
         for (String use : new String[]{
                 EXTRACT + " val second = take! receipt.pending;",
-                EXTRACT + " val stale = receipt.code;",
+                EXTRACT + " val stale = borrow! receipt.pending;",
+                EXTRACT + " val whole = take! receipt;",
                 "if receipt.code eq 0 do val other = take! receipt.pending; fi " + EXTRACT,
                 "try { val other = take! receipt.pending; throw! new Error(\"stop\"); } "
-                        + "catch (failure) { return receipt.code; } " + EXTRACT,
+                        + "catch (failure) { val other = take! receipt.pending; } " + EXTRACT,
                 "loop { val other = take! receipt.pending; if receipt.code eq 0 do break; fi } " + EXTRACT
         }) reject(SOURCE.replace(EXTRACT, use), "E_MOVED");
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(
+                SOURCE.replace(EXTRACT, EXTRACT + " val int code = receipt.code;")));
         reject(SOURCE.replace("return new Receipt", "val first = new Receipt(2, Some(take! f)); return new Receipt"),
                 "E_MOVED");
         reject(SOURCE.replace(EXTRACT, "val alias = borrow! receipt; " + EXTRACT + " val n = alias.code;"),
                 "E_BORROW");
-        reject(SOURCE.replace("int code;", "int code; pub val Option<Future<int>> extra;")
-                .replace("Receipt(0, Some", "Receipt(0, None, Some"), "E_MUTABILITY");
+        // A second field that owns something stays in the receipt.
+        String two = SOURCE.replace("int code;", "int code; pub val Option<Future<int>> extra;")
+                .replace("Receipt(0, Some", "Receipt(0, None, Some");
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(two));
+        reject(two.replace(EXTRACT, EXTRACT + " val whole = take! receipt;"), "E_MOVED");
     }
 
     @Test void futuresCannotHideNonSendPayloadsOrGrantTaskTransfer() {

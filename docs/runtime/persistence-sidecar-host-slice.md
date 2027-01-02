@@ -186,8 +186,29 @@ pub susp fnc main(): int {
 - Several programs can use the same file at once. If another one has an actor, the command
   is tried again for up to 12 seconds, and then the answer is `Unavailable`.
 - After `OutcomeUnknown` or `Unavailable`, send the same command with the same ID again.
-- The file must not be one of several journals. Those work only with atto-source.llvm
-  and atto-source.cranelift so far.
+
+#### Actors in several journals
+
+Give `--journal` more than once, and the actors are spread over the files:
+
+```sh
+java -cp ... dev.oreslang.launcher.OresMain --journal bank-1.db --journal bank-2.db transfers.atto
+```
+
+- `transaction.commit` stays the same, also if the actors are in different files. All of
+  them change, or none does. Programs of atto-source.llvm can use the same files at the
+  same time.
+- **Always give the same files in the same order.** The name of an actor decides where it
+  lives. Each file stores its own number, so a program does not start with another order.
+  You cannot add a file later yet, and a file that already has actors cannot become one of
+  several.
+- **Older programs must not open one of several files.** They would start an account again
+  that lives in another one. They refuse such a file, because its `user_version` is 16.
+- One of the actors decides for all. If the program stops in the middle, the others wait. The
+  next command for one of them finishes the transaction. Without one, any running program
+  does it after 5 to 10 seconds.
+- For a moment, one actor has changed and another one has not.
+- From Java, `EventSourcedTransactionV1.commit` still needs actors of one journal.
 
 ### What happens to a command
 
@@ -252,7 +273,9 @@ source does not matter.
 `EventSourcedActorV1Test` covers the compiler and the runtime. `EventSourcedJournalV2Test`
 compares stored files with the rows that the Rust journal wrote, and covers damaged files
 and failed commits. `EventSourcedTransactionV1Test` does both for
-commits over several actors, and kills a program that moves money. `EventSourcedProgramsTest` runs the
+commits over several actors, and kills a program that moves money. `EventSourcedJournalsV1Test`
+stops transactions between journals at every step, and compares what is stored with
+atto-source.llvm. `EventSourcedProgramsTest` runs the
 programs in `src/test/resources/durable-actor/programs`, which are the same as in
 atto-source.llvm, and kills them. `DurableActorCrashTest` runs the example in its own process, kills it
 with SIGKILL between the steps and at random moments, and recovers in a new process. To
