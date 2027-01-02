@@ -646,4 +646,66 @@ final class SourceActorUpgradeTrialGuestTest {
     @Test void theProgramEndsDuringTheTrial() throws Exception { endsWithProgram(null, 1006, "down"); }
 
     @Test void aFailureJustBeforeTheProgramEndsLeavesNoTearDown() throws Exception { endsWithProgram(3L, 1006); }
+
+    /** {@link #V2} with the count under another name, and its own ways to get there and back. */
+    private static String renamed(String upgrade, String downgrade) {
+        return V2.replace("s.count", "s.total").replace("let int count: 0", "let int total: 0").replace("  receive(", """
+                  upgrade from (int count) as |old, s| -> { s.total = UP; }
+                  downgrade to (int count) as |cur, s| -> { s.count = DOWN; }
+
+                  receive(""".replace("UP", upgrade).replace("DOWN", downgrade));
+    }
+
+    /** HU21: the block runs to its end, and what it computes is wrong. */
+    @Test void aWrongMigrationIsTakenBackExactlyAlsoAfterARestart() throws Exception {
+        start(V1, renamed("old.count * 0", "cur.total"));
+        assertEquals(5, answer(5L));
+        toV2();
+        ref.send(3L);
+        while (!failed) Thread.sleep(5);
+        assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(toV1()).outcome());
+        assertEquals(6, answer(1L), "the count from before, and not the 0 that the block for the way back would give");
+    }
+
+    /** HU23, with a way back that is declared and fails. */
+    @Test void aFailingWayBackLeavesTheNewerCodeUnlessEnoughChangesAreNamed() throws Exception {
+        start(V1, renamed("old.count", "Integer.div_trunc(cur.total, 0)"));
+        assertEquals(5, answer(5L));
+        toV2();
+        assertEquals(1007, answer(2L));
+        assertEquals(1008, answer(1L));
+        for (ActorUpgrade<Object> how : List.of(toV1(), toV1().orKeptState(1)))
+            assertEquals(ActorUpgrade.Outcome.ROLLED_BACK_MIGRATION_FAILED, upgrade(how).outcome());
+        assertEquals(1009, answer(1L), "it stays on v2 with its state");
+        var result = upgrade(toV1().orKeptState(3));
+        assertEquals(ActorUpgrade.Outcome.COMMITTED, result.outcome());
+        assertEquals(3, result.lostChanges());
+        assertEquals(6, answer(1L));
+    }
+
+    /** HU25: memory comes back once, whatever ends the trial, and going back is an ordinary migration then. */
+    @Test void theMemoryOfTheKeptStateComesBackOnce() throws Exception {
+        start(V1, V2_MORE);
+        assertEquals(5, answer(5L));
+        toV2();
+        long onTrial = actors.actorMemoryBytes();
+        actors.acceptUpgrade(ref);
+        long accepted = actors.actorMemoryBytes();
+        assertTrue(accepted < onTrial, accepted + " of " + onTrial);
+        actors.acceptUpgrade(ref);
+        assertEquals(accepted, actors.actorMemoryBytes(), "only once");
+        assertThrows(IllegalArgumentException.class, () -> upgrade(toV1().orKeptState(Long.MAX_VALUE)), "v2 has no way back");
+        assertEquals(1006, answer(1L));
+    }
+
+    /** HU25, for an actor that ends during its trial. */
+    @Test void anActorThatEndsOnTrialLeavesNoMemoryBehind() throws Exception {
+        start(V1, V2);
+        assertEquals(5, answer(5L));
+        toV2();
+        ref.stop();
+        assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+        assertEquals(List.of("v2 keeps v1", "v2 keeps nothing"), told);
+        assertEquals(0, actors.actorMemoryBytes());
+    }
 }
