@@ -7407,9 +7407,8 @@ public final class TypeChecker {
             // A uniquely linked, concrete named import can be invoked
             // directly when no lexical/local callable family owns the name.
             // Reuse the explicit-import type/effect path, not a local AOT slot
-            // or an opaque first-class callable. Actor calls remain explicit.
-            if (currentActorKind == Ast.ActorKind.NONE
-                    && call.origin() == Ast.CallOrigin.DIRECT
+            // or an opaque first-class callable. Actors call imports the same way.
+            if (call.origin() == Ast.CallOrigin.DIRECT
                     && call.callee() instanceof Ast.NameExpr importedName
                     && env.lookup(importedName.name()) == null
                     && !functions.containsKey(importedName.name())

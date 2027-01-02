@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -462,7 +463,7 @@ final class ProjectManifestImportTest {
     }
 
     @Test
-    void actorBareImportedCallableRemainsRejectedWithoutExplicitQualifier() throws Exception {
+    void actorCallsAnImportWithoutQualifier() throws Exception {
         Path app = temp.resolve("actor-bare-import");
         Files.createDirectories(app);
         Files.writeString(app.resolve("helper.ores"), """
@@ -482,10 +483,7 @@ final class ProjectManifestImportTest {
 
                 pub routine main(): void { return; }
                 """);
-        var failure = assertThrows(dev.oreslang.compiler.SourceUnitDiagnosticException.class,
-                () -> LinkedProgramRunner.validate(main));
-        assertTrue(failure.getMessage().contains("unknown name 'imported_marker'"),
-                failure::getMessage);
+        assertDoesNotThrow(() -> LinkedProgramRunner.validate(main));
     }
 
     @Test
