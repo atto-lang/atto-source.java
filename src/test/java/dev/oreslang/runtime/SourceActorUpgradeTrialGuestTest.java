@@ -502,6 +502,7 @@ final class SourceActorUpgradeTrialGuestTest {
         long free = limit - actors.actorMemoryBytes();
         assertTrue(free >= mailboxRoom && free < 5_000, "remaining bytes before send: " + free);
         assertEquals(1006, answer(1L));
+        awaitTold("v2 has no memory for it"); // may come after the answer
         assertEquals(List.of("v2 keeps v1", "v2 keeps nothing", "v2 has no memory for it"), told);
         assertFalse(failed, "no message has failed for it");
         other.stop();
