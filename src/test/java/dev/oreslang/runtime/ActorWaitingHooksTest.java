@@ -43,6 +43,25 @@ final class ActorWaitingHooksTest {
         assertEquals(7, run.status);
     }
 
+    /** Nothing is sent to these actors and nobody waits for them. */
+    @Test
+    void aSpawnedActorStartsOnItsOwn() throws Exception {
+        for (String hook : List.of("on_start(): void { stdio.println(\"started\"); }",
+                "susp on_start(): void { await process.sleep_async(5); stdio.println(\"started\"); }"))
+            prints("""
+                    define actor Worker as
+                      %s
+                      receive(ActorMail<int> mail): void { }
+                    end
+                    pub susp fnc main(): int {
+                      val w = spawn Worker();
+                      await process.sleep_async(1500);
+                      stdio.println("main ends");
+                      return 7;
+                    }
+                    """.formatted(hook), "started", "main ends");
+    }
+
     @Test
     void bothHooksCanHaveTasks() throws Exception {
         prints("""

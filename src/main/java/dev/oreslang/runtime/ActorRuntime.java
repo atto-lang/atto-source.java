@@ -9960,8 +9960,8 @@ public final class ActorRuntime implements AutoCloseable {
                     policy.maxWallTime(), policy.adversarial());
         }
         StartupArguments packet = captureStartupArguments(arguments);
-        return spawnCodeActor(kind, policy, executor, actorTypeName, null, false, false,
-                new StartupArguments(packet.values(), packet.bytes(), true, startupSnapshot(kind, named), true));
+        return started(spawnCodeActor(kind, policy, executor, actorTypeName, null, false, false,
+                new StartupArguments(packet.values(), packet.bytes(), true, startupSnapshot(kind, named), true)));
     }
 
     /**
@@ -9974,8 +9974,14 @@ public final class ActorRuntime implements AutoCloseable {
         if (!arguments.isEmpty() && !named.isEmpty())
             throw new IllegalArgumentException("E_INIT_SCHEMA: positional and named startup data");
         StartupArguments packet = captureStartupArguments(arguments);
-        return spawnCodeActor(kind, defaultSpawnPolicy(), executor, actorTypeName, null, false, false,
-                new StartupArguments(packet.values(), packet.bytes(), false, startupSnapshot(kind, named), true));
+        return started(spawnCodeActor(kind, defaultSpawnPolicy(), executor, actorTypeName, null, false, false,
+                new StartupArguments(packet.values(), packet.bytes(), false, startupSnapshot(kind, named), true)));
+    }
+
+    /** An actor of a program runs its on_start also when nothing is sent to it or waits for it. */
+    private ActorRef<Object> started(ActorRef<Object> ref) {
+        ref.ready();
+        return ref;
     }
 
     /** {@code bytes} charges the positional values; the cell charges the named fields itself. */
