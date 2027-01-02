@@ -5082,6 +5082,16 @@ public final class TypeChecker {
                     ? actual
                     : overlayReadonlyCapabilities(actual, declaredAhead);
             requireAssignable(actual, declared, "initializer for " + binding.name());
+            if (!strictAttoEquality && binding.declaredType() != null) {
+                Long literal = contextualIntegerLiteral(binding.initializer());
+                if (literal != null) {
+                    String width = strictNumericName(binding.declaredType());
+                    if (width != null && !integerFits(width, literal)) {
+                        throw new IllegalArgumentException("E_INTEGER_RANGE: " + literal
+                                + " does not fit " + width + " in initializer for " + binding.name());
+                    }
+                }
+            }
             if (strictAttoEquality && binding.declaredType() != null) {
                 requireStrictNumericSourceAssignment(binding.declaredType(),
                         binding.initializer(), env, "initializer for " + binding.name());
@@ -6317,6 +6327,8 @@ public final class TypeChecker {
                     requireAssignable(index, Primitive.INT, "array/list/tuple index");
                     if (receiver instanceof ListType list) {
                         targetType = list.element();
+                    } else if (receiver instanceof Named view && view.name().equals("#MutSlice")) {
+                        targetType = view.arguments().getFirst();
                     } else if (receiver instanceof Tuple tuple) {
                         if (tuple.kind() == TupleKind.TUPLE) {
                             throw new IllegalArgumentException(
@@ -8713,6 +8725,7 @@ public final class TypeChecker {
                                 "bounded sort requires a named mutable builtin Array<int> receiver");
                     }
                     if (member.member().equals("get_copy")
+                            && !(receiver instanceof Named view && Set.of("#Slice", "#MutSlice").contains(view.name()))
                             && !(member.receiver() instanceof Ast.NameExpr)) {
                         // The first scalar Copy lane requires an explicit
                         // compiler-checked named owner. Nested projections
@@ -9914,6 +9927,10 @@ public final class TypeChecker {
             String constantKey = constantStringKey(indexed.index(), env);
             Env.Binding indexedOwner = indexed.receiver() instanceof Ast.NameExpr ownerName
                     ? env.lookup(ownerName.name()) : null;
+            if (receiver == Primitive.STRING || receiver instanceof StringLiteral) {
+                requireAssignable(index, Primitive.INT, "string scalar index");
+                return new Named("char", List.of());
+            }
             // Indexed read of the compiler-owned scalar Map<K,V> is a checked
             // key lookup, not integer array indexing or dynamic host reflection.
             // Keep the narrow String/Symbol key and copyable scalar value gate
@@ -10010,6 +10027,8 @@ public final class TypeChecker {
                 }
             }
             requireAssignable(index, Primitive.INT, "array/list/tuple index");
+            if (receiver instanceof Named view && Set.of("#Slice", "#MutSlice").contains(view.name()))
+                return view.arguments().getFirst();
             if (receiver instanceof ListType list) return list.element();
             if (receiver instanceof Tuple tuple) {
                 if (tuple.elements().isEmpty()) {
@@ -16636,6 +16655,45 @@ public final class TypeChecker {
     }
 
     private Type builtinCollectionMember(Type receiver, String member) {
+        boolean view = receiver instanceof Named n && Set.of("#Slice", "#MutSlice").contains(n.name());
+        if (view || receiver instanceof ListType || receiver instanceof Tuple) {
+            if (member.equals("len")) return new Function(List.of(), Primitive.INT);
+            if (member.equals("is_empty")) return new Function(List.of(), Primitive.BOOL);
+            if (Set.of("first", "last", "to_array", "contains").contains(member)) {
+                Type element = receiver instanceof ListType list ? list.element()
+                        : receiver instanceof Tuple tuple ? indexedElementUnion(tuple.elements())
+                        : ((Named) receiver).arguments().getFirst();
+                if (!nativeCollectionCopyScalar(element))
+                    throw new IllegalArgumentException(member + " requires homogeneous Copy scalars");
+                return switch (member) {
+                    case "to_array" -> new Function(List.of(), new ListType(element));
+                    case "contains" -> new Function(List.of(element), Primitive.BOOL);
+                    default -> new Function(List.of(), new Named("Option", List.of(element)));
+                };
+            }
+            if (member.equals("slice_mut")) {
+                if (!(receiver instanceof ListType list) || !nativeCollectionCopyScalar(list.element()))
+                    throw new IllegalArgumentException("slice_mut requires an owned array of Copy scalars");
+                return new Function(List.of(Primitive.INT, Primitive.INT),
+                        new Named("#MutSlice", List.of(list.element())));
+            }
+            if (member.equals("slice") || member.equals("#slice") || member.equals("#sliceFrom")) {
+                Type element = receiver instanceof ListType list ? list.element()
+                        : receiver instanceof Tuple tuple ? indexedElementUnion(tuple.elements())
+                        : ((Named) receiver).arguments().getFirst();
+                if (element != Primitive.INT && element != Primitive.BOOL
+                        && element != Primitive.FLOAT && element != Primitive.STRING)
+                    throw new IllegalArgumentException("slice requires homogeneous scalar elements");
+                return new Function(member.equals("#sliceFrom") ? List.of(Primitive.INT)
+                        : List.of(Primitive.INT, Primitive.INT), new Named("#Slice", List.of(element)));
+            }
+            if (view) return switch (member) {
+                case "size", "length" -> Primitive.INT;
+                case "get", "get_copy" -> new Function(List.of(Primitive.INT),
+                        new Named("Option", ((Named) receiver).arguments()));
+                default -> null;
+            };
+        }
         receiver = deref(receiver);
         if (receiver instanceof Named named && named.name().equals("Map")
                 && named.arguments().size() == 2 && findClass("Map") == null) {
@@ -16862,6 +16920,8 @@ public final class TypeChecker {
 
     private Type iterableElementType(Type iterable) {
         iterable = receiverDispatchType(iterable);
+        if (iterable instanceof Named view && Set.of("#Slice", "#MutSlice").contains(view.name()))
+            return view.arguments().getFirst();
         // A loan may be walked when that only copies: no element leaves its owner.
         if (iterable instanceof Borrow loan && loan.target() instanceof ListType lent
                 && Set.of(Primitive.INT, Primitive.BOOL, Primitive.FLOAT, Primitive.STRING).contains(lent.element())) {
@@ -21512,6 +21572,8 @@ public final class TypeChecker {
     }
 
     private boolean assignable(Type actual, Type expected) {
+        // A view must not be erased into an owned Any or a mutable collection.
+        if (actual instanceof Named view && Set.of("#Slice", "#MutSlice").contains(view.name())) return actual.equals(expected);
         // Any is the open top type for owned values (borrows never widen to Any).
         if (isAnyTop(expected) && !(actual instanceof Borrow)) return true;
         // A value of unproven type T is not evidence of an actor handle, also inside Option, Array or an enum.
@@ -22222,6 +22284,9 @@ public final class TypeChecker {
         // positions). Static member lookup uses ClassNamespace directly and
         // does not go through runtime value assignment.
         requireRuntimeValue(actual, where);
+        if (where.startsWith("argument ") && actual instanceof Named view && Set.of("#Slice", "#MutSlice").contains(view.name())
+                && expected instanceof Borrow loan && !loan.mutable()
+                && loan.target() instanceof ListType list && list.element().equals(view.arguments().getFirst())) return;
         // Implicit argument borrow!: an owned argument satisfies a borrowed
         // parameter of the same referent type; OwnershipChecker proves the loan.
         if (where.startsWith("argument ") && expected instanceof Borrow borrowed

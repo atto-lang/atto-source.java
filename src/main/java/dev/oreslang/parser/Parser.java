@@ -200,6 +200,9 @@ public final class Parser {
     // not capture a user class, import alias, parameter or local binding.
     // Global conservatism is deliberate until typed-HIR symbol ownership is
     // available: preserving ordinary CallExpr beats inventing guest authority.
+    private static final java.util.Map<String, String> WIDTH_NAMES = java.util.Map.of(
+            "int8", "i8", "int16", "i16", "int32", "i32", "int64", "i64",
+            "uint8", "u8", "uint16", "u16", "uint32", "u32", "uint64", "u64");
     private final java.util.Set<String> shadowedOfTypes = new java.util.HashSet<>();
     private final Set<String> pipelineNamespaceAliases = new HashSet<>();
     private int current;
@@ -668,7 +671,8 @@ public final class Parser {
         // retroactively become an unowned compiler Tuple.of constructor.
         for (int i = 0; i < this.tokens.size(); i++) {
             Token token = this.tokens.get(i);
-            if (token.type() != IDENT || !COLLECTION_OF_TYPES.contains(token.lexeme())) continue;
+            if (token.type() != IDENT || (!COLLECTION_OF_TYPES.contains(token.lexeme())
+                    && !WIDTH_NAMES.containsKey(token.lexeme()) && !token.lexeme().equals("Slice"))) continue;
             Token.Type prior = i == 0 ? EOF : this.tokens.get(i - 1).type();
             Token.Type next = i + 1 == this.tokens.size()
                     ? EOF : this.tokens.get(i + 1).type();
@@ -6808,7 +6812,7 @@ public final class Parser {
                 }
                 Ast.TypeRef type = parseEnclosedTypeRef();
                 boolean mutable = match(MUT);
-                params.add(defaultOf(new Ast.Param(type, name, false, mutable), optional));
+                params.add(defaultOf(new Ast.Param(sliceFormal(type, mutable), name, false, mutable), optional));
                 continue;
             }
 
@@ -6819,7 +6823,7 @@ public final class Parser {
                 throw error(previous(), "structural parameters are read-only borrowed views and cannot be 'mut'");
             }
             Ast.Param param = receives != null ? rebindParameter(type, name)
-                    : new Ast.Param(type, name, structural, mutable);
+                    : new Ast.Param(sliceFormal(type, mutable || structural), name, structural, mutable);
             params.add(defaultOf(param, matchOptionalMark()));
         } while (match(COMMA));
         requireDistinctParameterNames(params);
@@ -6906,6 +6910,16 @@ public final class Parser {
             }
         }
         return params;
+    }
+
+    // Slice<T> parameters read the caller's storage. Preserve explicit
+    // access modes and user declarations that shadow the prelude name.
+    private Ast.TypeRef sliceFormal(Ast.TypeRef type, boolean explicitAccess) {
+        if (!explicitAccess && type.name().equals("Slice") && type.arguments().size() == 1
+                && !shadowedOfTypes.contains("Slice")) {
+            return Ast.TypeRef.borrowed(type, false);
+        }
+        return type;
     }
 
     /** A `mut` or `rebind mut` parameter; see settleMutParameters. */
@@ -7186,6 +7200,14 @@ public final class Parser {
             } else {
                 boolean seenNamedTypeArgument = false;
                 do {
+                    // Reuse the fixed extent checker for FixedArray<T,N>.
+                    if (name.equals("FixedArray") && !seenNamedTypeArgument
+                            && args.size() == 1 && check(INT) && checkNext(GT)) {
+                        String count = advance().lexeme();
+                        var shape = Ast.TypeRef.repeatExact(count, args.removeFirst());
+                        args.add(Ast.TypeRef.sequenceShape(List.of(shape)));
+                        break;
+                    }
                     if (check(IDENT) && checkNext(EQUAL)) {
                         String parameterName = advance().lexeme();
                         if (parameterName.equals("lt") && (name.equals("Borrow") || name.equals("BorrowMut"))
@@ -7263,6 +7285,10 @@ public final class Parser {
             consume(RBRACKET, "expected ']' after sequence type shape");
         }
 
+        // Resolve only unqualified type references. Keep user declarations
+        // and identifiers intact and reuse the existing width checker.
+        if (args.isEmpty() && !infer && !shadowedOfTypes.contains(name))
+            name = WIDTH_NAMES.getOrDefault(name, name);
         // The spec's name for binary64, which this compiler calls float.
         if (name.equals("double") && args.isEmpty() && !infer) name = "float";
         if (name.equals("InvertedArray")) {
@@ -14338,9 +14364,18 @@ public final class Parser {
                     && check(LBRACE) && isLocalTypeName(name.name())) {
                 expr = parseLocalAggregateConstructor(name.name());
             } else if (match(LBRACKET)) {
-                Ast.Expr index = parseExpression();
-                consume(RBRACKET, "expected ']' after index");
-                expr = new Ast.IndexExpr(expr, index);
+                Ast.Expr start = check(COLON) ? new Ast.LiteralExpr(0L) : parseExpression();
+                if (match(COLON)) {
+                    // Internal selectors keep [] distinct from user-defined methods.
+                    // Omitted end uses the evaluated receiver, never a second evaluation.
+                    boolean open = check(RBRACKET);
+                    List<Ast.Expr> bounds = open ? List.of(start) : List.of(start, parseExpression());
+                    consume(RBRACKET, "expected ']' after slice bounds");
+                    expr = new Ast.CallExpr(new Ast.MemberExpr(expr, open ? "#sliceFrom" : "#slice"), bounds);
+                } else {
+                    consume(RBRACKET, "expected ']' after index");
+                    expr = new Ast.IndexExpr(expr, start);
+                }
             } else break;
         }
         return expr;

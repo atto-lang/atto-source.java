@@ -73,6 +73,29 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /** Executable Truffle root. Parsing and static checks happen before this node is created. */
 public final class OresEvalRootNode extends RootNode {
+    // Preserve the view identity through bindings and function calls while
+    // exposing only read operations. Nested windows reuse the original list.
+    private static final class SliceView extends java.util.AbstractList<Object> {
+        private final List<?> owner;
+        private final int origin;
+        private final int length;
+        private final boolean writable;
+
+        SliceView(List<?> parent, int start, int end, boolean writable) {
+            this.writable = writable && !(parent instanceof SliceView);
+            owner = parent instanceof SliceView view ? view.owner : parent;
+            origin = parent instanceof SliceView view ? view.origin + start : start;
+            length = Math.max(0, end - start);
+        }
+        @Override public int size() { return length; }
+        @Override @SuppressWarnings("unchecked")
+        public Object set(int i, Object value) {
+            if (!writable) throw new UnsupportedOperationException("read-only slice");
+            return ((List<Object>)owner).set(origin + java.util.Objects.checkIndex(i, length), value);
+        }
+        @Override public Object get(int i) { return owner.get(origin + java.util.Objects.checkIndex(i, length)); }
+    }
+
     public static final String LINK_ONLY_COMMAND = "__ores_internal_link_only__";
     public static final String INIT_ONLY_COMMAND = "__ores_internal_init_only__";
     public static final String MAIN_ONLY_COMMAND = "__ores_internal_main_only__";
@@ -3351,7 +3374,50 @@ public final class OresEvalRootNode extends RootNode {
             return null;
         }
 
+        private static String integerWidth(Ast.TypeRef type) {
+            if (type == null) return null;
+            return switch (type.name()) {
+                case "i8", "i16", "i32", "u8", "u16", "u32", "int8", "int16", "int32",
+                        "uint8", "uint16", "uint32" -> type.name();
+                default -> null;
+            };
+        }
+
+        private static Object checkWidth(String width, Object value) {
+            if (width != null && value instanceof Long n && !fits(width, n)) {
+                throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
+                        dev.oreslang.runtime.GuestErrorValue.arithmeticOverflow());
+            }
+            return value;
+        }
+
+        // Resolve names in the current lexical frame. Never evaluate the
+        // operands a second time when checking intermediate results.
+        private static String arithmeticWidth(Ast.Expr expression, Env env) {
+            if (expression instanceof Ast.NameExpr name) {
+                Slot slot = env.lookupSlot(name.name());
+                return slot == null ? null : slot.integerWidth;
+            }
+            if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+                return arithmeticWidth(unary.operand(), env);
+            if (expression instanceof Ast.BinaryExpr binary && switch (binary.operator()) {
+                case "+", "-", "*" -> true;
+                default -> false;
+            }) {
+                String left = arithmeticWidth(binary.left(), env);
+                return left != null ? left : arithmeticWidth(binary.right(), env);
+            }
+            return null;
+        }
+
+        private Object checkedBinary(Ast.BinaryExpr expression, Env env, Object left, Object right) {
+            Object result = binary(expression.operator(), left, right);
+            if (!(result instanceof Long)) return result;
+            return checkWidth(arithmeticWidth(expression, env), result);
+        }
+
         private Object admitDeclaredValue(Ast.TypeRef declared, Object value) {
+            checkWidth(integerWidth(declared), value);
             if (declared != null && declared.name().equals("Future") && value instanceof OresFuture<?> future) {
                 SourceTaskHandles.projectLegacy(future, context);
                 return value;
@@ -3376,7 +3442,10 @@ public final class OresEvalRootNode extends RootNode {
                     binding.declaredType(), admitDeclaredValue(binding.declaredType(), value));
             Ast.ClassDecl view = staticClassView(binding.declaredType());
             if (view == null) view = staticClassView(binding.initializer(), env);
-            env.define(binding.name(), value, binding.kind(), view);
+            String width = integerWidth(binding.declaredType());
+            if (binding.declaredType() == null && value instanceof Long)
+                width = arithmeticWidth(binding.initializer(), env);
+            env.define(binding.name(), value, binding.kind(), view, width);
         }
 
         private Ast.ClassDecl objectDestructureStaticClassView(
@@ -3649,7 +3718,8 @@ public final class OresEvalRootNode extends RootNode {
                         param.name(),
                         value,
                         param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL,
-                        readonlyTarget != null ? null : staticClassView(param.type()));
+                        readonlyTarget != null ? null : staticClassView(param.type()),
+                        integerWidth(param.type()));
             }
             env.define(
                     "arguments",
@@ -8250,9 +8320,8 @@ public final class OresEvalRootNode extends RootNode {
                                     continuation.accept(
                                             t,
                                             failure == null
-                                                    ? unaryValue(
-                                                            unary.operator(),
-                                                            value)
+                                                    ? checkWidth(arithmeticWidth(unary, env),
+                                                            unaryValue(unary.operator(), value))
                                                     : null,
                                             failure));
                     return;
@@ -8363,10 +8432,7 @@ public final class OresEvalRootNode extends RootNode {
                                             } else {
                                                 try {
                                                     Object result =
-                                                            binary(
-                                                                    binary.operator(),
-                                                                    left,
-                                                                    right);
+                                                            checkedBinary(binary, env, left, right);
                                                     continuation.accept(
                                                             t2,
                                                             result,
@@ -11091,6 +11157,13 @@ public final class OresEvalRootNode extends RootNode {
             return (int) raw;
         }
 
+        private static int sliceBound(Object value, int length) {
+            int index = sequenceIndex(value);
+            if (index < -length || index > length)
+                throw new SequenceIndexDenial("slice bound " + index + " outside length " + length);
+            return index < 0 ? length + index : index;
+        }
+
         private static int checkedSequenceIndex(Object value, int length) {
             int index = sequenceIndex(value);
             if (index < 0 || index >= length) {
@@ -11098,6 +11171,11 @@ public final class OresEvalRootNode extends RootNode {
                         "array/list/tuple index " + index + " outside length " + length);
             }
             return index;
+        }
+
+        // Keep char distinct from both integer values and one-scalar strings.
+        private record UnicodeScalar(int codePoint) {
+            @Override public String toString() { return Character.toString(codePoint); }
         }
 
         private Object indexValue(
@@ -11113,6 +11191,15 @@ public final class OresEvalRootNode extends RootNode {
                     throw new IllegalArgumentException(
                             "structural computed field key outside checked domain: " + index);
                 }
+            }
+
+            if (receiver instanceof String text) {
+                int slot = checkedSequenceIndex(index, text.codePointCount(0, text.length()));
+                int scalar = text.codePointAt(text.offsetByCodePoints(0, slot));
+                if (scalar >= Character.MIN_SURROGATE && scalar <= Character.MAX_SURROGATE) {
+                    throw new IllegalArgumentException("invalid Unicode scalar in string");
+                }
+                return new UnicodeScalar(scalar);
             }
 
             // A scoped readonly view reads value[key] exactly as value.key: the
@@ -14942,7 +15029,8 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
             if (expr instanceof Ast.UnaryExpr unary) {
-                return unaryValue(unary.operator(), eval(unary.operand(), env));
+                Object result = unaryValue(unary.operator(), eval(unary.operand(), env));
+                return checkWidth(arithmeticWidth(unary, env), result);
             }
             if (expr instanceof Ast.BinaryExpr binary) {
                 if (binary.operator().equals("pipe")) {
@@ -14962,7 +15050,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (binary.operator().equals("|") && left instanceof Boolean lb && right instanceof Boolean rb) {
                     return lb || rb;
                 }
-                return binary(binary.operator(), left, right);
+                return checkedBinary(binary, env, left, right);
             }
             if (expr instanceof Ast.TypeTestExpr test) {
                 Object value = eval(test.value(), env);
@@ -17515,6 +17603,36 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (receiver instanceof List<?> rawList) {
                 return switch (name) {
+                    case "len" -> (Invokable) args -> {
+                        requireZero(args, "collection.len");
+                        return (long) rawList.size();
+                    };
+                    case "is_empty" -> (Invokable) args -> {
+                        requireZero(args, "collection.is_empty");
+                        return rawList.isEmpty();
+                    };
+                    case "first", "last" -> (Invokable) args -> {
+                        requireZero(args, "collection." + name);
+                        return rawList.isEmpty() ? new OptionValue(false, null)
+                                : new OptionValue(true, name.equals("first") ? rawList.getFirst() : rawList.getLast());
+                    };
+                    case "to_array" -> (Invokable) args -> {
+                        requireZero(args, "collection.to_array");
+                        return new ArrayList<>(rawList);
+                    };
+                    case "contains" -> (Invokable) args -> {
+                        requireOne(args, "collection.contains");
+                        return rawList.contains(args.getFirst());
+                    };
+                    case "#slice", "#sliceFrom", "slice", "slice_mut" -> (Invokable) args -> {
+                        boolean open = name.equals("#sliceFrom");
+                        if (open) requireOne(args, "slice");
+                        else requireTwo(args, "slice");
+                        int size = rawList.size();
+                        int start = sliceBound(args.getFirst(), size);
+                        int end = open ? size : sliceBound(args.get(1), size);
+                        return new SliceView(rawList, start, end, name.equals("slice_mut"));
+                    };
                     // Run the matching, checked guest .atto function body.
                     // Its result type is never Future, so a scheduled body is
                     // awaited by the calling source continuation.
@@ -17526,6 +17644,11 @@ public final class OresEvalRootNode extends RootNode {
                     case "get" -> (Invokable) args -> {
                         requireOne(args, "List.get");
                         Object index = args.getFirst();
+                        if (rawList instanceof SliceView && index instanceof Number n) {
+                            long i = n.longValue();
+                            return i < 0 || i >= rawList.size() ? new OptionValue(false, null)
+                                    : new OptionValue(true, rawList.get((int) i));
+                        }
                         return rawList.get(checkedSequenceIndex(index, rawList.size()));
                     };
                     case "get_copy" -> (Invokable) args -> {
@@ -17544,6 +17667,7 @@ public final class OresEvalRootNode extends RootNode {
                             return new OptionValue(false, null);
                         }
                         Object value = rawList.get((int) index);
+                        if (rawList instanceof SliceView) return new OptionValue(true, value);
                         if (!(value instanceof Byte || value instanceof Short
                                 || value instanceof Integer || value instanceof Long)) {
                             throw new IllegalArgumentException(
@@ -19800,6 +19924,7 @@ public final class OresEvalRootNode extends RootNode {
 
         private boolean isScalarEqualityCarrier(Object value) {
             return value instanceof String
+                    || value instanceof UnicodeScalar
                     || value instanceof Boolean
                     || value instanceof Character
                     || value instanceof Enum<?>
@@ -20390,7 +20515,11 @@ public final class OresEvalRootNode extends RootNode {
                 Object value,
                 Ast.BindingKind kind,
                 Ast.ClassDecl staticClassView) {
-            insertSlot(name, new Slot(value, kind, staticClassView));
+            define(name, value, kind, staticClassView, null);
+        }
+        private void define(String name, Object value, Ast.BindingKind kind,
+                Ast.ClassDecl staticClassView, String integerWidth) {
+            insertSlot(name, new Slot(value, kind, staticClassView, integerWidth));
         }
         private void insertSlot(String name, Slot slot) {
             if (slots.isEmpty()) {
@@ -20409,7 +20538,7 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("duplicate binding " + name);
         }
         private void reserve(String name, Ast.BindingKind kind) {
-            insertSlot(name, new Slot(MISSING, kind, null));
+            insertSlot(name, new Slot(MISSING, kind, null, null));
         }
         private void initialize(String name, Object value) {
             Slot slot = slots.get(name);
@@ -20476,7 +20605,7 @@ public final class OresEvalRootNode extends RootNode {
             Slot slot = slots.get(name);
             if (slot != null) {
                 if (slot.kind != Ast.BindingKind.LET) throw new IllegalArgumentException("cannot reassign " + slot.kind.name().toLowerCase() + " binding " + name);
-                slot.value = value;
+                slot.value = Evaluator.checkWidth(slot.integerWidth, value);
                 return;
             }
             if (parent != null) { parent.assign(name, value); return; }
@@ -20637,7 +20766,7 @@ public final class OresEvalRootNode extends RootNode {
                         new Slot(
                                 captured,
                                 source.kind,
-                                source.staticClassView));
+                                source.staticClassView, source.integerWidth));
             }
             return cp;
         }
@@ -20826,10 +20955,12 @@ public final class OresEvalRootNode extends RootNode {
         private Object value;
         private final Ast.BindingKind kind;
         private final Ast.ClassDecl staticClassView;
+        private final String integerWidth;
         private Slot(
                 Object value,
                 Ast.BindingKind kind,
-                Ast.ClassDecl staticClassView) {
+                Ast.ClassDecl staticClassView, String integerWidth) {
+            this.integerWidth = integerWidth;
             this.value = value;
             this.kind = kind;
             this.staticClassView = staticClassView;
