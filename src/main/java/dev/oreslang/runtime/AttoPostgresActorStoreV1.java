@@ -89,6 +89,10 @@ public final class AttoPostgresActorStoreV1 implements SharedDurableActorStore {
               tenant TEXT COLLATE "C" NOT NULL, workflow TEXT COLLATE "C" NOT NULL, run TEXT COLLATE "C" NOT NULL,
               process TEXT COLLATE "C" NOT NULL, shards INTEGER NOT NULL, until_ms BIGINT NOT NULL, lease_ms BIGINT NOT NULL,
               PRIMARY KEY(tenant, workflow, run, process));
+            CREATE TABLE IF NOT EXISTS atto_durable_actor_claims (
+              tenant TEXT NOT NULL, workflow TEXT NOT NULL, run TEXT NOT NULL, node TEXT NOT NULL,
+              actor_epoch BIGINT NOT NULL, shard INTEGER NOT NULL, owner TEXT NOT NULL, shard_epoch BIGINT NOT NULL,
+              PRIMARY KEY(tenant, workflow, run, node));
             CREATE TABLE IF NOT EXISTS atto_durable_shards (
               tenant TEXT COLLATE "C" NOT NULL, workflow TEXT COLLATE "C" NOT NULL, run TEXT COLLATE "C" NOT NULL,
               shard INTEGER NOT NULL, owner TEXT COLLATE "C" NOT NULL, epoch BIGINT NOT NULL CHECK(epoch > 0),
@@ -157,6 +161,14 @@ public final class AttoPostgresActorStoreV1 implements SharedDurableActorStore {
         Stored requireActive(Address a, long epoch) throws SQLException {
             Stored stored = stored(a);
             if (stored == null || stored.epoch() != epoch || !stored.active())
+                throw new IllegalStateException("epoch " + epoch + " no longer owns " + a.nodeId());
+            // stored() locked the actor. Activations replace its binding under
+            // that lock. Hold the matched shard row until commit as well, so
+            // a transfer cannot fit between this check and the guarded write.
+            var claims = rows("SELECT owner,shard,shard_epoch FROM atto_durable_actor_claims WHERE "
+                    + KEY + " AND actor_epoch=?", r -> new ShardClaim(r.getString(1), r.getInt(2), r.getLong(3)),
+                    of(a, epoch));
+            if (!claims.isEmpty() && !holdsNow(this, a.tenantId(), a.workflowId(), a.runId(), claims.get(0), " FOR SHARE"))
                 throw new IllegalStateException("epoch " + epoch + " no longer owns " + a.nodeId());
             return stored;
         }
@@ -278,7 +290,15 @@ public final class AttoPostgresActorStoreV1 implements SharedDurableActorStore {
             // The shard keeps its owner until this commits, so no new owner can be overtaken.
             if (!holdsNow(t, a.tenantId(), a.workflowId(), a.runId(), claim, " FOR SHARE"))
                 throw new IllegalStateException("another process has shard " + claim.shard());
-            return activateNow(t, a);
+            Activation active = activateNow(t, a);
+            t.change("""
+                    INSERT INTO atto_durable_actor_claims
+                      (tenant,workflow,run,node,actor_epoch,shard,owner,shard_epoch) VALUES (?,?,?,?,?,?,?,?)
+                    ON CONFLICT (tenant,workflow,run,node) DO UPDATE SET
+                      actor_epoch=excluded.actor_epoch, shard=excluded.shard,
+                      owner=excluded.owner, shard_epoch=excluded.shard_epoch""",
+                    of(a, active.epoch(), claim.shard(), claim.process(), claim.epoch()));
+            return active;
         });
     }
 
@@ -445,6 +465,11 @@ public final class AttoPostgresActorStoreV1 implements SharedDurableActorStore {
             // A lease that ends later than it can was made before the clock was set back.
             t.change("DELETE FROM atto_durable_processes WHERE " + TYPE + " AND (until_ms<=? OR until_ms>?+lease_ms)",
                     tenantId, workflowId, runId, now, now);
+            // Revoke every expired process, including shards outside a smaller
+            // replacement layout. Keep epoch rows so later growth cannot replay a claim.
+            t.change("UPDATE atto_durable_shards SET owner='' WHERE " + TYPE
+                    + " AND owner<>'' AND owner NOT IN (SELECT process FROM atto_durable_processes WHERE " + TYPE + ")",
+                    tenantId, workflowId, runId, tenantId, workflowId, runId);
             t.change("""
                     INSERT INTO atto_durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms) VALUES (?,?,?,?,?,?,?)
                     ON CONFLICT (tenant,workflow,run,process) DO UPDATE

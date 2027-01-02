@@ -19,7 +19,7 @@ final class SourceActorSpawnExecutionTest {
     void spawnRunsOnStartReceiveAndDoneAcrossActorKinds() throws Exception {
         String program = """
                 define serial actor SharedWorker as
-                  let int started;
+                  state { let int started; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.started = 1; });
@@ -80,7 +80,7 @@ final class SourceActorSpawnExecutionTest {
     void sharedActorsReuseCodeWithoutSharingMutableActorState() throws Exception {
         String program = """
                 define serial actor Counter as
-                  let int count;
+                  state { let int count; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.count = 0; });
@@ -128,7 +128,7 @@ final class SourceActorSpawnExecutionTest {
     void actorPrivateActorRefFieldOwnsChildAndSurvivesReceiveAwait() throws Exception {
         String program = resource("/parity/actorref-child-capability-v1.ores");
         assertEquals(
-                "87c5c95b8bba7ed87ba6b4e44bbaa6fbac6a988c5eeea8b0e16d908192fb1acd",
+                "ee4ad7fc2cf932b11ef3b8565ea2f3aad13816230c5878743082bd93858cfc5e",
                 sha256(program),
                 "fixture bytes: ActorRef child capability v1, with Producer marked serial and Parent's receive marked susp");
 
@@ -167,7 +167,7 @@ final class SourceActorSpawnExecutionTest {
     void readyFailsWhenOnStartLeavesActorStateUninitialized() throws Exception {
         String program = """
                 define actor Worker as
-                  val int required;
+                  state { val int required; }
 
                   on_start(): void {
                     return;
@@ -201,7 +201,7 @@ final class SourceActorSpawnExecutionTest {
     void suspendingReceiveResumesBeforeLaterUserMail() throws Exception {
         String program = """
                 define serial actor Worker as
-                  let int phase;
+                  state { let int phase; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.phase = 0; });
@@ -267,7 +267,7 @@ final class SourceActorSpawnExecutionTest {
     void awaitSpawnIsAReadinessBarrierThatReturnsTheActorRef() throws Exception {
         String program = """
                 define serial actor WorkerActor as
-                  let int initialized;
+                  state { let int initialized; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.initialized = 1; });
@@ -299,7 +299,7 @@ final class SourceActorSpawnExecutionTest {
     void awaitSpawnFailsWhenOnStartFails() throws Exception {
         String program = """
                 define actor WorkerActor as
-                  val int required;
+                  state { val int required; }
 
                   on_start(): void {
                     return;
@@ -453,7 +453,7 @@ final class SourceActorSpawnExecutionTest {
     void emptyGroupedSpawnUsesRealActorReadinessReceiveAndTermination() throws Exception {
         String source = """
                 define serial actor Worker as
-                  let int initialized;
+                  state { let int initialized; }
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.initialized = 42; });
                     return;

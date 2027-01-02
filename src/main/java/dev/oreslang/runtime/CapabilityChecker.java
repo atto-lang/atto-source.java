@@ -197,6 +197,8 @@ public final class CapabilityChecker {
                     }
                     for (Ast.TypeRef parent : klass.parents()) checkType(parent, actorPolicy);
                     for (Ast.TypeRef iface : klass.interfaces()) checkType(iface, actorPolicy);
+                    // State that stays sealed (a serial actor's slots) is not among the fields.
+                    for (Ast.ProtectedStateField field : klass.sealedStateFields()) checkType(field.type(), actorPolicy);
                     for (Ast.FieldDecl field : klass.fields()) {
                         checkType(field.type(), actorPolicy);
                         if (field.initializer() != null) {

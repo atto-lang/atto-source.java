@@ -4042,7 +4042,7 @@ public final class TypeChecker {
                             for (Type option : cases) checkedUnaryRequestActorReply(actorRef, option);
                         } else if (klass.actorMessageContract().emits() != null) {
                             verifyPipeActor(klass);
-                        } else validateActorCallableBoundaryType(received, klass.actorKind(), false,
+                        } else validateMailPayload(received, klass,
                                 "mailbox payload of actor '" + klass.name() + ".receive'");
                     }
                 }
@@ -4092,10 +4092,23 @@ public final class TypeChecker {
             boolean previousTaskHandoff = currentTaskHandoff;
             currentTaskHandoff = handsBackTasks(returns);
             Set<Ast.CallExpr> previousReplySites = checkedReplySites;
+            Type previousRequestReply = narrowedRequestReply;
+            String previousRequestMail = narrowedRequestMail;
             try {
                 checkedReplySites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-                if (actorReceiveHook && method.parameters().size() == 1 && containsReplyStage(method.body()))
-                    countReplyStages(method.body(), method.parameters().getFirst().name(), checkedReplySites);
+                if (actorReceiveHook && method.parameters().size() == 1 && containsReplyStage(method.body())) {
+                    Ast.Param mail = method.parameters().getFirst();
+                    countReplyStages(method.body(), mail.name(), checkedReplySites, 0);
+                    // One message type already says what the reply is. Mail that can
+                    // hold several needs a checked match arm first.
+                    Type request = checkedReplySites.isEmpty() || mail.type().arguments().size() != 1 ? null
+                            : resolve(mail.type().arguments().getFirst(), generics, callableSelf);
+                    if (request != null && unaryRequestReply(request) != null) {
+                        narrowedRequestReply = checkedUnaryRequestActorReply(
+                                new Named("ActorRef", List.of(nominalClassType(klass))), request);
+                        narrowedRequestMail = mail.name();
+                    }
+                }
                 List<Ast.Stmt> body = method.body();
                 if (actorStartupHook && !klass.actorMessageContract().initInts().isEmpty()) {
                     Ast.BindingStmt take = Ast.ActorMessageContract.startupBinding(method);
@@ -4120,6 +4133,8 @@ public final class TypeChecker {
                 }
             } finally {
                 checkedReplySites = previousReplySites;
+                narrowedRequestReply = previousRequestReply;
+                narrowedRequestMail = previousRequestMail;
                 strictCallableReturnSource = previousStrictReturnSource;
                 receiverReturningMethod = previousReceiverReturn;
                 currentActorKind = previousActorKind;
@@ -5520,6 +5535,10 @@ public final class TypeChecker {
                     // Inferring Unknown for a multi-statement block could
                     // otherwise hide a nested value-return from deferred
                     // cleanup, and defer must not publish any result.
+                    if (defer.waits()) {
+                        requireAwaitContext();
+                        suspendingValue = lambda;
+                    }
                     validateLambdaAgainstExpected(lambda,
                             new Function(List.of(), Primitive.VOID), env, generics, self);
                 } else {
@@ -7449,9 +7468,8 @@ public final class TypeChecker {
             // A uniquely linked, concrete named import can be invoked
             // directly when no lexical/local callable family owns the name.
             // Reuse the explicit-import type/effect path, not a local AOT slot
-            // or an opaque first-class callable. Actor calls remain explicit.
-            if (currentActorKind == Ast.ActorKind.NONE
-                    && call.origin() == Ast.CallOrigin.DIRECT
+            // or an opaque first-class callable.
+            if (call.origin() == Ast.CallOrigin.DIRECT
                     && call.callee() instanceof Ast.NameExpr importedName
                     && env.lookup(importedName.name()) == null
                     && !functions.containsKey(importedName.name())
@@ -8616,10 +8634,7 @@ public final class TypeChecker {
                                 expectedPayload = actorMailboxPayloadType(actorRef);
                                 if (assignable(payload, expectedPayload)) payload = expectedPayload;
                             }
-                            validateActorCallableBoundaryType(
-                                    payload,
-                                    actorClass.actorKind(),
-                                    false,
+                            validateMailPayload(payload, actorClass,
                                     "ActorRef." + member.member() + " mailbox value");
                             if (expectedPayload == null) expectedPayload = actorMailboxPayloadType(actorRef);
                             requireAssignable(
@@ -13241,40 +13256,63 @@ public final class TypeChecker {
     private String narrowedRequestMail;
     private Set<Ast.CallExpr> checkedReplySites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
 
-    /** Only direct statement settlement is admitted. Structural recursion counts
-     * stages along every possible branch, and excludes escape via callback/loop. */
-    private int countReplyStages(List<Ast.Stmt> body, String mail, Set<Ast.CallExpr> sites) {
-        int count = 0;
+    /** No path gets past this point. */
+    private static final int NO_PATH = -1;
+
+    /** Only direct statement settlement is admitted: a reply inside a loop or callback
+     * is refused. Returns the most replies on any path that runs on after {@code body},
+     * or {@link #NO_PATH} when every path leaves the receive. {@code before} replies
+     * were staged on the way in. */
+    private int countReplyStages(List<Ast.Stmt> body, String mail, Set<Ast.CallExpr> sites, int before) {
+        int count = before;
         for (Ast.Stmt statement : body) {
-            if (statement instanceof Ast.ExprStmt expression && expression.expression() instanceof Ast.CallExpr unwrap
-                    && unwrap.callee() instanceof Ast.MemberExpr outer && outer.member().equals("unwrap")
-                    && outer.receiver() instanceof Ast.CallExpr reply && reply.callee() instanceof Ast.MemberExpr stage
-                    && stage.member().equals("respond_with") && stage.receiver() instanceof Ast.NameExpr name
-                    && name.name().equals(mail) && unwrap.arguments().isEmpty() && reply.arguments().size() == 1) {
+            if (directReply(statement, mail) instanceof Ast.CallExpr reply) {
                 if (containsReplyStage(reply.arguments())) throw new IllegalArgumentException("E_TYPED_REQUEST: nested response stage");
                 sites.add(reply);
-                count++;
+                if (++count > 1) throw new IllegalArgumentException("E_TYPED_REQUEST: more than one reply on a possible receive path");
+            } else if (statement instanceof Ast.BlockStmt block) {
+                count = countReplyStages(block.body(), mail, sites, count);
             } else if (statement instanceof Ast.IfStmt conditional) {
-                int most = countReplyStages(conditional.elseBody(), mail, sites);
+                int most = countReplyStages(conditional.elseBody(), mail, sites, count);
                 for (Ast.IfBranch arm : conditional.branches()) {
                     if (containsReplyStage(arm.condition())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in condition");
-                    most = Math.max(most, countReplyStages(arm.body(), mail, sites));
+                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
                 }
-                count += most;
+                count = most;
             } else if (statement instanceof Ast.MatchStmt matched) {
-                int most = 0;
                 if (containsReplyStage(matched.subject())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in match subject");
+                int most = NO_PATH;
                 for (Ast.MatchArm arm : matched.arms()) {
                     if (containsReplyStage(arm.guard())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in guard");
-                    most = Math.max(most, countReplyStages(arm.body(), mail, sites));
+                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
                 }
-                count += most;
+                count = most;
+            } else if (statement instanceof Ast.SwitchStmt switched) {
+                if (containsReplyStage(switched.subject())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in switch subject");
+                int most = countReplyStages(switched.defaultBody(), mail, sites, count);
+                for (Ast.SwitchCase arm : switched.cases()) {
+                    if (containsReplyStage(arm.constants())) throw new IllegalArgumentException("E_TYPED_REQUEST: response in switch case");
+                    most = Math.max(most, countReplyStages(arm.body(), mail, sites, count));
+                }
+                count = most;
             } else if (containsReplyStage(statement)) {
                 throw new IllegalArgumentException("E_TYPED_REQUEST: reply must be a direct checked statement, outside loops/callbacks");
+            } else if (definitelyReturns(List.of(statement))) {
+                count = NO_PATH;
             }
-            if (count > 1) throw new IllegalArgumentException("E_TYPED_REQUEST: more than one reply on a possible receive path");
+            // What follows never runs; the reachability check reports it.
+            if (count == NO_PATH) return NO_PATH;
         }
         return count;
+    }
+
+    /** The reply in {@code mail.respond_with(value).unwrap();}, or null for any other statement. */
+    private static Ast.CallExpr directReply(Ast.Stmt statement, String mail) {
+        if (!(statement instanceof Ast.ExprStmt expression) || !(expression.expression() instanceof Ast.CallExpr call)) return null;
+        return call.arguments().isEmpty() && call.callee() instanceof Ast.MemberExpr outer && outer.member().equals("unwrap")
+                && outer.receiver() instanceof Ast.CallExpr reply && reply.callee() instanceof Ast.MemberExpr stage && stage.member().equals("respond_with")
+                && stage.receiver() instanceof Ast.NameExpr name && name.name().equals(mail)
+                && reply.arguments().size() == 1 ? reply : null;
     }
 
     private boolean containsReplyStage(Object node) {
@@ -14077,6 +14115,24 @@ public final class TypeChecker {
         }
     }
 
+    /** The classes of the message that is being checked, or null where an object may not cross. */
+    private Set<Type> mailedClasses;
+
+    /**
+     * A message may also be an object, or hold one: it moves to the receiver, so at no
+     * time can two actors reach it. A message to an untrusted or saved actor stays data.
+     */
+    private void validateMailPayload(Type type, Ast.ClassDecl receiver, String where) {
+        Set<Type> outer = mailedClasses;
+        mailedClasses = receiver.actorKind() == Ast.ActorKind.UNTRUSTED || isDurable(receiver)
+                ? null : new java.util.HashSet<>();
+        try {
+            validateActorCallableBoundaryType(type, receiver.actorKind(), false, where);
+        } finally {
+            mailedClasses = outer;
+        }
+    }
+
     private void validateActorCallableBoundaryType(
             Type type,
             Ast.ActorKind actorKind,
@@ -14274,15 +14330,21 @@ public final class TypeChecker {
                     where + " cannot transport an actor instance by value; pass an actor capability/reference");
         }
 
-        /*
-         * Ordinary class instances are mutable identity-bearing objects. The
-         * runtime transport deliberately rejects OresObject/unknown host
-         * objects instead of sharing their identity or inventing an implicit
-         * deep copy. Keep the compiler aligned with that fail-closed runtime
-         * rule. A future explicit serializer/copy trait may opt a class in;
-         * until then actor mail/output must use data-only records/tuples/lists,
-         * scalars or explicit capabilities.
-         */
+        // A request waits for its answer, so it is sent with request(...) only.
+        if (mailedClasses != null && !klass.isAbstract() && unaryRequestReply(named) == null) {
+            // A class that holds itself, as in a list, is checked once.
+            if (!mailedClasses.add(named)) return;
+            for (ResolvedField field : effectiveFieldTargets(klass, named, new LinkedHashSet<>())) {
+                validateActorCallableBoundaryType(
+                        substituteGenerics(classFieldType(field.owner(), field.field()),
+                                classGenericBindings(field.owner(), field.ownerType())),
+                        actorKind, false, where + " field '" + klass.name() + "." + field.field().name() + "'",
+                        depth + 1, budget);
+            }
+            return;
+        }
+
+        // Anywhere else an object would be shared or silently copied.
         throw new IllegalArgumentException(
                 where + " cannot transport class instance '" + klass.name()
                         + "' by value; actor boundaries require data-only values "
@@ -17619,6 +17681,19 @@ public final class TypeChecker {
             return strictNumericSource(unary.operand(), env);
         }
         if (expr instanceof Ast.AwaitExpr awaited && !awaited.coreAdapter()) {
+            // A direct closed call preserves its declared Future payload width.
+            if (closedAotNominals && awaited.expression() instanceof Ast.CallExpr call
+                    && call.origin() == Ast.CallOrigin.DIRECT && !call.typeArgumentsPresent()
+                    && call.callee() instanceof Ast.NameExpr name && env.lookup(name.name()) == null
+                    && !lexicalMethodOwnsCallName(call, env, name.name())) {
+                Ast.FunctionDecl target = findFunction(name.name(), call.arguments().size());
+                if (target != null && target.genericParameters().isEmpty() && !target.async()
+                        && !target.generator() && !target.trapped() && target.returnType() != null
+                        && target.returnType().name().equals("Future")
+                        && target.returnType().arguments().size() == 1) {
+                    return strictNumericName(target.returnType().arguments().getFirst());
+                }
+            }
             // Immediate int await is identity, but erased INT alone is not
             // an exact width witness. Do not claim Future or projection width.
             return "int".equals(strictNumericSource(awaited.expression(), env)) ? "int" : null;
@@ -17684,6 +17759,13 @@ public final class TypeChecker {
                 return null;
             }
             return common;
+        }
+        if (expr instanceof Ast.BinaryExpr xor && xor.operator().equals("^^")) {
+            // XOR preserves a known signed 64-bit width. Erased integer types
+            // and mixed widths cannot establish the width of an assignment.
+            String left = strictNumericSource(xor.left(), env);
+            if (!"int".equals(left) && !"i64".equals(left)) return null;
+            return left.equals(strictNumericSource(xor.right(), env)) ? left : null;
         }
         if (expr instanceof Ast.BinaryExpr arithmetic
                 && Set.of("+", "-", "*", "/").contains(arithmetic.operator())) {

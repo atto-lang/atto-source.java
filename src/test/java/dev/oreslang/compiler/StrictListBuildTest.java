@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.parser.Parser;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -95,7 +96,17 @@ public final class StrictListBuildTest {
         return Files.readString(Files.isRegularFile(regular) ? regular : root.resolve(id + ".atto"));
     }
 
+    private static void checkOrdinaryPasses() {
+        for (String source : List.of(
+                "pub fnc main(): int { const cell = Signal<int>(7); return cell.get(); }",
+                "define struct Point { int x; } pub fnc main(): int { const Point p = Point::make{7}; return p.x; }")) {
+            var ordinary = Parser.parseStrictAtto(source);
+            require(ordinary.equals(Parser.parseForStrictBuild(source)), source);
+        }
+    }
+
     void verify(Path cases) throws Exception {
+        checkOrdinaryPasses();
         compareLoops();
         for (String name : List.of("LC01", "LC02", "LC03", "LC04", "LC05", "LC06", "LC07", "LC27",
                                    "LC28", "LC30", "LC31"))

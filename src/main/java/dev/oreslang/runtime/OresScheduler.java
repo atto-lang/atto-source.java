@@ -887,6 +887,22 @@ public final class OresScheduler implements AutoCloseable {
         notifyActorStopQuiescent();
     }
 
+    /** The program has to stop: cancel every task, except what a running cleanup waits for. */
+    void cancelProgramTasks() {
+        for (TaskRunner<?> runner : Set.copyOf(tasks)) {
+            if (!runner.partOfCleanup) runner.completion.cancel(false);
+        }
+    }
+
+    /** Waits until no task is left, also none that is cancelled and still cleans up. */
+    boolean awaitNoTasks(long deadline) throws InterruptedException {
+        while (!tasks.isEmpty()) {
+            if (System.nanoTime() - deadline >= 0) return false;
+            Thread.sleep(1);
+        }
+        return true;
+    }
+
     /**
      * What the cleanups that already run wait for, and the tasks they started. A
      * restart or a stop of the actor does not cancel these.

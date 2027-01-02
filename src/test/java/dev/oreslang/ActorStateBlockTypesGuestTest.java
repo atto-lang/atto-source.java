@@ -93,7 +93,7 @@ final class ActorStateBlockTypesGuestTest {
                 """, 0, List.of("sink 11", "sink 13"), List.of("actor Worker restarted after a failure: two"));
     }
 
-    @Test void anActorWithAnArrayEndsAtAFailure() throws Exception {
+    @Test void anActorWithAnArrayGoesOnAfterAFailure() throws Exception {
         check("""
                 
                 define actor Worker as
@@ -111,7 +111,7 @@ final class ActorStateBlockTypesGuestTest {
                   await process.sleep_async(300);
                   return 0;
                 }
-                """, 0, List.of("1"), List.of("actor Worker ended after a failure: two"));
+                """, 0, List.of("1", "2"), List.of("actor Worker restarted after a failure: two"));
     }
 
     @Test void receivesOverlapWhileOneWaits() throws Exception {
@@ -278,7 +278,35 @@ final class ActorStateBlockTypesGuestTest {
                   receive(ActorMail<int> mail): void { stdio.println("x"); }
                 end
                 pub fnc main(): int { return 0; }
-                """, "cannot mix ordinary actor fields");
+                """, "E_ACTOR_FIELD: actor 'Worker' has the plain field 'other'");
+    }
+
+    /** A plain field could start without a value too. */
+    @Test void initOrOnStartSetsAFieldWithoutAStartValue() throws Exception {
+        for (String kind : List.of("actor", "serial actor", "isolated actor")) {
+            check("""
+                    define %s Ledger as
+                      state { let int count; let String name; }
+                      init(int first): void { self.handle_state(critical-write |s| -> { set s.count <- first; set s.name <- "n"; }); }
+                      receive(ActorMail<int> mail): void {
+                        self.handle_state(critical-write |s| -> { set s.count <- s.count + mail.value; });
+                        stdio.println(self.handle_state(critical-read |s| -> s.name) + to_string(self.handle_state(critical-read |s| -> s.count)));
+                      }
+                    end
+                    pub susp fnc main(): int {
+                      val a = spawn Ledger(40); a.send(2); a.send(1);
+                      stop! a; await a.get_done();
+                      return 42;
+                    }
+                    """.formatted(kind), 42, List.of("n42", "n43"), List.of());
+        }
+        refused("""
+                define actor Ledger as
+                  state { let int count; }
+                  receive(ActorMail<int> mail): void { stdio.println("x"); }
+                end
+                pub fnc main(): int { return 0; }
+                """, "needs a literal initializer");
     }
 
     @Test void theTypeOfAStartValueIsChecked() {
