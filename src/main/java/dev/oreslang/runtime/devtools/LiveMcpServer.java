@@ -360,8 +360,14 @@ public final class LiveMcpServer implements AutoCloseable {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        if (status >= 400 && mayLeaveBodyUnread(exchange)) {
-            exchange.getResponseHeaders().set("Connection", "close");
+        if (status >= 400) {
+            if (mayLeaveBodyUnread(exchange)) {
+                exchange.getResponseHeaders().set("Connection", "close");
+            } else {
+                // How much the HTTP server itself discards is a setting of the whole process,
+                // and NativeHttp makes it one byte. So read the small rest of the body here.
+                exchange.getRequestBody().readNBytes(MAX_REQUEST_BYTES);
+            }
         }
         exchange.sendResponseHeaders(status, bytes.length);
         try (var out = exchange.getResponseBody()) { out.write(bytes); }
