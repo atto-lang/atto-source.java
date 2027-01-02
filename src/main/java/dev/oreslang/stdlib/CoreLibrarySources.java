@@ -106,7 +106,6 @@ public final class CoreLibrarySources {
             "core/html_text_width_v1.atto",
             "core/utf8_width_v1.atto",
             "index_bounds.atto",
-            "log.atto",
             "log_sink.atto",
             "net/http3_frames.atto",
             "net/http_policy.atto",
@@ -116,7 +115,6 @@ public final class CoreLibrarySources {
             "net/udp.atto",
             "net/udp_loopback.atto",
             "net/udp_stream_budget.atto",
-            "perf.atto",
             "perf_ids.atto",
             "policy/alloc/arena_lifecycle.atto",
             "policy/core/arena_limits.atto",
@@ -349,6 +347,38 @@ public final class CoreLibrarySources {
         return readPackagedSource(unit.resource(), unit.layer().label() + "/" + unit.name());
     }
 
+    private static final java.util.regex.Pattern MODULE_HEADER =
+            java.util.regex.Pattern.compile("(?m)^\\s*(?:pub\\s+)?define\\s+(?:pub\\s+)?module\\s+([A-Za-z0-9_.]+)");
+
+    private static final java.util.Map<String, Boolean> OTHER_MODULE_NAME = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether a registered unit calls its modules something other than the unit,
+     * as std.task does with {@code task_api}. Such a unit has no module that
+     * {@code import task from std.task;} could select, only a namespace.
+     */
+    public static boolean namesItsModuleDifferently(String importPath) {
+        return OTHER_MODULE_NAME.computeIfAbsent(importPath, path -> {
+            String source;
+            try {
+                if (isLayeredLibraryImport(path)) source = linkedLibrarySource(libraryUnit(path));
+                else if (isStdImport(path)) source = source(path);
+                else if (isOresCoreImport(path)) source = oresCoreSource(path);
+                else return false;
+            } catch (IllegalArgumentException | IOException unknown) {
+                return false; // the linker reports an unknown unit
+            }
+            String unit = path.substring(path.lastIndexOf('/') + 1);
+            var modules = MODULE_HEADER.matcher(source);
+            boolean any = false;
+            while (modules.find()) {
+                if (modules.group(1).equals(unit)) return false;
+                any = true;
+            }
+            return any;
+        });
+    }
+
     /** Extensions and methods outside their class must stay at the top of the file. */
     private static final java.util.regex.Pattern STAYS_A_FILE =
             java.util.regex.Pattern.compile("(?m)^\\s*(pub )?(define (pub )?module|extension|mtd \\()");
@@ -451,9 +481,15 @@ public final class CoreLibrarySources {
         return null;
     }
 
-    /** core -> core; alloc -> core|alloc; std -> core|alloc|std. */
+    /** Hosted std and actor are siblings in atto-common-source's library graph. */
     public static boolean layerMayDependOn(Layer importer, Layer dependency) {
-        return dependency.ordinal() <= importer.ordinal();
+        Objects.requireNonNull(dependency, "dependency");
+        return switch (importer) {
+            case CORE -> dependency == Layer.CORE;
+            case ALLOC -> dependency == Layer.CORE || dependency == Layer.ALLOC;
+            case STD, ACTOR -> dependency == Layer.CORE || dependency == Layer.ALLOC
+                    || dependency == importer;
+        };
     }
 
     /** Canonical freestanding library namespace. */

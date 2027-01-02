@@ -217,6 +217,7 @@ public final class ActorProgramAotCompiler {
         if (!actor.sealedStateFields().isEmpty()) SealedScalarState.validateActor(actor);
         for (Ast.MethodDecl method : actor.methods())
             if (method.name().equals("tear_down")) throw unsupported("tear_down of " + name);
+            else if (method.name().equals("on_start") && method.suspends()) throw unsupported("on_start of " + name + ", which waits");
         Ast.MethodDecl receive = receive(actor);
         if (receive.parameters().size() != 1 || receive.isStatic()
                 || receive.parameters().stream().anyMatch(p -> p.structural() || p.mutable() || p.consuming())

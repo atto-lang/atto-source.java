@@ -94,7 +94,7 @@ final class CleanupReturnFinalityTest {
         rejected("""
                 fnc make(): Box {
                   let mut Box result = new Box();
-                  defer result = new Box();
+                  defer { set result <- new Box(); }
                   return result;
                 }
                 """, "defer cannot reassign returned binding 'result'");
@@ -118,7 +118,7 @@ final class CleanupReturnFinalityTest {
                   let mut Box result = new Box();
                   if (true) {
                     let mut int result = 0;
-                    defer result = 1;
+                    defer { set result <- 1; }
                   }
                   return result;
                 }
@@ -131,7 +131,7 @@ final class CleanupReturnFinalityTest {
                 fnc make(): Box {
                   let mut Box result = new Box();
                   let mut int cleanupCount = 0;
-                  defer cleanupCount = 1;
+                  defer { set cleanupCount <- 1; }
                   return result;
                 }
                 """);

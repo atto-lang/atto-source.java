@@ -1,0 +1,21 @@
+pub susp fnc run(string place): void {
+  val long = task<int> {
+    defer { stdio.println(place + " cleanup"); };
+    await process.sleep_async(60000);
+    return 1;
+  };
+  await process.sleep_async(5);
+  long.cancel_task();
+  val settled = await Future.settle(long);
+  stdio.println(place + " settled");
+  val bad = task<int> { await process.sleep_async(1); throw! new Error("bad"); };
+  val Result<int, Error> r = trap! await bad;
+  match r over
+    on Ok(n) -> { stdio.println(place + " ok"); }
+    on Err(e) -> { stdio.println(place + " caught " + e.message); }
+  end
+  val seventh = cpu task { return 7; };
+  val int seven = await seventh;
+  stdio.println(place + " after cpu " + seven.to_string());
+  return;
+}

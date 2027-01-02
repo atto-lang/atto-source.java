@@ -46,10 +46,10 @@ final class ImmutableDefaultScalarLocalTest {
 
     @Test void implicitScalarLocalNeverGrantsRebindingOrMutableBorrow() {
         for (String body : new String[] {
-                "int x = 7; x = 8; return x;",
+                "int x = 7; set x <- 8; return x;",
                 "int x = 7; x += 1; return x;",
-                "bool flag = true; flag = false; return 7;",
-                "string label = \"hi\"; label = \"bye\"; return 7;",
+                "bool flag = true; set flag <- false; return 7;",
+                "string label = \"hi\"; set label <- \"bye\"; return 7;",
                 "int x = 7; rt mut borrow x; return x;",
                 "int x = 7; int x = 8; return x;",
                 "int x = 7; const x = 8; return x;"
@@ -129,10 +129,10 @@ final class ImmutableDefaultScalarLocalTest {
         // Failing the lexer/parser is not evidence that the compiler resolved
         // an immutable binding and correctly denied its reassignment.
         for (String body : new String[] {
-                "int x = 7; x = 8; return x;",
-                "const x = 7; x = 8; return x;",
-                "const int x = 7; x = 8; return x;",
-                "bool flag = true; flag = false; return 7;"
+                "int x = 7; set x <- 8; return x;",
+                "const x = 7; set x <- 8; return x;",
+                "const int x = 7; set x <- 8; return x;",
+                "bool flag = true; set flag <- false; return 7;"
         }) {
             var ast = assertDoesNotThrow(() -> Parser.parse(program(body)),
                     "readonly negative must pass parsing: " + body);
@@ -163,8 +163,8 @@ final class ImmutableDefaultScalarLocalTest {
     }
 
     @Test void explicitMutableLetSemanticsRemainSeparate() {
-        accepted("let int x = 7; x = 8; return x;");
-        rejected("const int x = 7; x = 8; return x;");
+        accepted("let int x = 7; set x <- 8; return x;");
+        rejected("const int x = 7; set x <- 8; return x;");
         // Existing lexical function calls must not be reclassified as
         // declarations merely because the callee resembles a type.
         rejected("int(7); return 7;");

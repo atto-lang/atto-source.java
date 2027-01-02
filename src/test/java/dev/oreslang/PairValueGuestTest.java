@@ -67,7 +67,7 @@ final class PairValueGuestTest {
         assertEquals("12", run(main("val y = 7; val x = y := 5; return x.key == \"y\" ? x.value + y : 99;")));
         assertEquals("42", run(main("val n = 21; val x := n + n; return x.value;")));
         assertEquals("3", run(main("val x := 1 < 2 ? 3 : 4; return x.value;")));
-        assertEquals("6", run(main("let x := 5; x = y := 6; return x.key == \"y\" ? x.value : 99;")));
+        assertEquals("6", run(main("let x := 5; set x <- y := 6; return x.key == \"y\" ? x.value : 99;")));
     }
 
     @Test void aPairIsPassedReturnedAndEvaluatedOnce() throws Exception {
@@ -195,7 +195,7 @@ final class PairValueGuestTest {
         refused(main("const x := 5; const int n = x; return n;"), "expected INT");
         refused(main("const x := 5; return x + 1;"), "operator '+'");
         refused(main("const Pair<bool> x = x := 5; return 0;"), "initializer for x");
-        refused(main("let x := 5; x = 6; return 0;"), "assignment to x");
+        refused(main("let x := 5; set x <- 6; return 0;"), "assignment to x");
         refused("fnc f(int n): int { return n; } " + main("return f(x := 5);"), "expected INT");
     }
 

@@ -1211,7 +1211,7 @@ pub actor fnc worker(int value): int {
 }
 
 define shared serial actor Account {
-  let int balance = 100;
+  state { let int balance = 100; }
 
   pub fnc withdraw(int amount): void {
     self.handle_state(critical-write |s| -> { s.balance = s.balance - amount; });

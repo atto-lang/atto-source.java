@@ -43,7 +43,7 @@ final class ExplicitSourceWorkersGuestTest {
         Files.writeString(file, """
                 define actor Worker as
                   init { int seed; int step; }
-                  let int count;
+                  state { let int count; }
                   on_start(): void {
                     const data = self.take_init();
                     self.handle_state(critical-write |s| -> { s.count = data.seed + data.step; });

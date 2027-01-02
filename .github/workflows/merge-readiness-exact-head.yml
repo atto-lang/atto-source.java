@@ -33,8 +33,8 @@ jobs:
       - name: Verify repository identity and exact checked-out head
         shell: bash
         env:
-          EXPECTED_REPOSITORY: ores-truffle-oreslang/oreslang-source.java
-          EXPECTED_REPOSITORY_ID: '1400792274'
+          EXPECTED_REPOSITORY: atto-lang/atto-source.java
+          EXPECTED_REPOSITORY_ID: '1448697198'
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail

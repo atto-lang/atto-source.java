@@ -1,0 +1,15 @@
+// Reads a pipe that is empty at first, up to its end.
+pub susp fnc main(): int {
+  val first = readch stdio.in;
+  if first.is_err() do return 1; fi
+  val blank = (take! first).unwrap();
+  if blank.is_none() || blank.unwrap() neq "" do return 2; fi
+  val second = readch stdio.in;
+  if second.is_err() do return 3; fi
+  val line = (take! second).unwrap();
+  if line.is_none() || line.unwrap() neq "café" do return 4; fi
+  val none = readch stdio.in;
+  if none.is_err() do return 5; fi
+  if !(take! none).unwrap().is_none() do return 6; fi
+  return 42;
+}

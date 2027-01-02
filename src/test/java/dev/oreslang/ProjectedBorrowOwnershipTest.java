@@ -181,7 +181,7 @@ final class ProjectedBorrowOwnershipTest {
     void actorOwnedProjectionCannotEscapeThroughBorrowReturn() {
         String source = """
                 define serial actor Worker as
-                  let int value = 1;
+                  state { let int value = 1; }
                   peek(): borrow int { return borrow! self.value; }
                   receive(ActorMail<int> mail): void { return; }
                 end

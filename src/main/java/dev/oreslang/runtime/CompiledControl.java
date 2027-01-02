@@ -23,17 +23,22 @@ import java.util.concurrent.TimeUnit;
  */
 final class CompiledControl implements AutoCloseable {
     private static final String SOCKET = "--actor-control-socket=", SERVICE = "--actor-control-service=", STORE = "--actor-control-store=",
-            TRUST = "--actor-control-trust=", DRAIN = "--actor-drain-ms=", LATE = "--actor-drain-policy=";
+            TRUST = "--actor-control-trust=", DRAIN = "--actor-drain-ms=", LATE = "--actor-drain-policy=",
+            TRIAL_RECEIVES = "--actor-trial-receives=", TRIAL_TIME = "--actor-trial-ms=";
     private static final Duration CONFIRM = Duration.ofSeconds(10);
     private static final long PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     private final AttoDeployEndpointV1 endpoint;
     private final Duration drain;
     private final boolean cancels;
+    private final int trialReceives;
+    private final Duration trialTime;
     private long last = System.nanoTime() - PAUSE_NANOS;
     private boolean broken;
 
-    private CompiledControl(AttoDeployEndpointV1 endpoint, Duration drain, boolean cancels) {
+    private CompiledControl(AttoDeployEndpointV1 endpoint, Duration drain, boolean cancels, int trialReceives, Duration trialTime) {
+        this.trialReceives = trialReceives;
+        this.trialTime = trialTime;
         this.endpoint = endpoint;
         this.drain = drain;
         this.cancels = cancels;
@@ -41,10 +46,12 @@ final class CompiledControl implements AutoCloseable {
 
     static boolean isOption(String argument) {
         return argument.startsWith(SOCKET) || argument.startsWith(SERVICE) || argument.startsWith(STORE) || argument.startsWith(TRUST)
-                || isDrainOption(argument);
+                || isOrdinaryOption(argument);
     }
-    /** For ordinary actors. A worker pool has its own time. */
-    static boolean isDrainOption(String argument) { return argument.startsWith(DRAIN) || argument.startsWith(LATE); }
+    /** For ordinary actors. A worker pool has its own time, and its workers have no trial. */
+    static boolean isOrdinaryOption(String argument) {
+        return argument.startsWith(DRAIN) || argument.startsWith(LATE) || argument.startsWith(TRIAL_RECEIVES) || argument.startsWith(TRIAL_TIME);
+    }
 
     /** The value of the option, or null without it. */
     private static String value(List<String> options, String name) {
@@ -57,12 +64,16 @@ final class CompiledControl implements AutoCloseable {
     static CompiledControl open(List<String> options, Class<?> program) throws IOException {
         if (options.isEmpty()) return null;
         String socket = value(options, SOCKET), service = value(options, SERVICE), store = value(options, STORE), trust = value(options, TRUST),
-                time = value(options, DRAIN), late = value(options, LATE);
+                time = value(options, DRAIN), late = value(options, LATE),
+                trialReceives = value(options, TRIAL_RECEIVES), trialTime = value(options, TRIAL_TIME);
         if ((socket == null) == (service == null))
             throw new IllegalArgumentException("a program has one actor control socket, or the name of its service");
         if (time != null && !time.matches("[1-9][0-9]{0,8}")) throw new IllegalArgumentException("--actor-drain-ms needs a number of milliseconds");
         if (late != null && !late.equals("cancel") && !late.equals("roll-back"))
             throw new IllegalArgumentException("--actor-drain-policy is cancel or roll-back");
+        for (String number : new String[] {trialReceives, trialTime})
+            if (number != null && !number.matches("[0-9]{1,9}"))
+                throw new IllegalArgumentException("--actor-trial-receives and --actor-trial-ms need a number, and both 0 is no trial");
         AttoDeployEndpointV1 endpoint = socket != null ? AttoDeployEndpointV1.open(Path.of(socket)) : AttoDeployEndpointV1.openService(service);
         try {
             if (trust != null) endpoint.trust(Path.of(trust));
@@ -72,13 +83,17 @@ final class CompiledControl implements AutoCloseable {
             endpoint.close();
             throw failure;
         }
-        return new CompiledControl(endpoint, Duration.ofMillis(time == null ? 30_000 : Long.parseLong(time)), "cancel".equals(late));
+        return new CompiledControl(endpoint, Duration.ofMillis(time == null ? 30_000 : Long.parseLong(time)), "cancel".equals(late),
+                trialReceives == null ? 100 : Integer.parseInt(trialReceives),
+                Duration.ofMillis(trialTime == null ? 60_000 : Long.parseLong(trialTime)));
     }
 
     /** How long an ordinary actor may take to finish its old work. */
     Duration drain() { return drain; }
     /** Whether that work is cancelled then, unless the deploy says something else. */
     boolean cancels() { return cancels; }
+    /** After so many receives and so much time without a failure, new code of an actor counts as proven. */
+    void setTrial(ActorRuntime runtime) { runtime.upgradeTrial(trialReceives, trialTime); }
 
     /** Names and bytes of all classes next to the program's root, so a program that is compiled again without a change is the same build. */
     private static String build(Class<?> program) throws IOException {

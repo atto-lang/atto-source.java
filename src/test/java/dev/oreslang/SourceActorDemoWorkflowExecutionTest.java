@@ -78,7 +78,7 @@ final class SourceActorDemoWorkflowExecutionTest {
     @Test
     @Timeout(value = 30, unit = TimeUnit.SECONDS)
     void rejectsForeignDuplicateAndOutOfOrderMessages() throws Exception {
-        assertGuest("coordinator-state", "workflow:state-guarded", "ea898a6a5c73a827efbd52a2f8998cd2a2ebd69b");
+        assertGuest("coordinator-state", "workflow:state-guarded", "63cdb366ac2501df5885d6e61f6988ccaecf0b0d");
     }
 
     @Test

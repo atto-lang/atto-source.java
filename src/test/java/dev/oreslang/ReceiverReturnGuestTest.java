@@ -171,7 +171,7 @@ class ReceiverReturnGuestTest {
         refused(method("pub static fnc f(): this { return new C(1); }"), "a static function has no receiver");
         refused(method("pub async mtd f(): this { return self; }"), "a method that can wait");
         refused(method("pub suspends mtd f(): this { return self; }"), "a method that can wait");
-        refused("define actor A as let int n = 0; pub mtd f(): this { return self; } end\n"
+        refused("define actor A as state { let int n = 0; } pub mtd f(): this { return self; } end\n"
                 + "pub fnc main(): int { return 1; }", "E_RETURN_THIS");
     }
 

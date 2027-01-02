@@ -85,7 +85,7 @@ final class CanonicalConditionalJoinCurrentMainTest {
         assertTrue(diagnostic.getMessage().contains("E_IF_EFFECT"), diagnostic::getMessage);
         String imperative = source.replace(
                 "val int answer = if condition() then return selected(); else ^ other(); fi;",
-                "let int answer = 0; if condition() do answer = selected(); else do answer = other(); fi");
+                "let int answer = 0; if condition() do set answer <- selected(); else do set answer <- other(); fi");
         // Execute each program under its own latest ownership admission.
         // Optimization creates a new AST identity; it cannot inherit a lease.
         assertConditionalOutput(imperative, OresCompiler.parseAndTypeCheckStrictAtto(imperative));

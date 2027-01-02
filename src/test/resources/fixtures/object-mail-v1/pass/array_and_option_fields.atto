@@ -1,0 +1,21 @@
+// The receiver can change an array inside the object.
+// say: 3 45 hi
+// say: 7 87 -
+import class Node from "../types.atto";
+define actor Keeper as
+  state { let int sum = 0; }
+  receive(ActorMail<Node> mail): void using state.read, state.write {
+    let mut n = take! mail.value;
+    n.add(40); n.add(2);
+    let int total = 0;
+    for (val x of n.xs) { set total <- total + x; }
+    self.handle_state(critical-write |s| -> { set s.sum <- s.sum + total; });
+    stdio.println(to_string(n.n) + " " + to_string(self.handle_state(critical-read |s| -> s.sum)) + " " + match n.note over on Some(t) -> t, on None -> "-" end);
+  }
+end
+pub susp fnc main(): int {
+  val k = await spawn Keeper();
+  k.send(new Node(1, [1, 2], Some("hi")));
+  k.send(new Node(5, [], None));
+  return 0;
+}

@@ -6,7 +6,7 @@
 // A generic enum of plain values is a message and a state field.
 define enum Poll<T> { Ready { value: T }, Pending }
 define actor Keeper receives Poll<Poll<int>> as
-  let Poll<Poll<int>> last = Poll.Pending;
+  state { let Poll<Poll<int>> last = Poll.Pending; }
   receive(ActorMail<Poll<Poll<int>>> mail): void using state.read, state.write {
     val next = mail.value;
     val before = self.handle_state(critical-read |s| -> s.last);

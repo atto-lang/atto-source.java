@@ -2,7 +2,7 @@
 // but cannot reach directly into an actor-owned field via ActorRef. The same
 // compiled class/method code does not confer heap-object capabilities.
 define serial actor Counter as
-  let int total;
+  state { let int total; }
 
   on_start(): void {
     self.handle_state(critical-write |s| -> { s.total = 0; });

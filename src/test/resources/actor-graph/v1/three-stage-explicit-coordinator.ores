@@ -1,5 +1,5 @@
 define serial actor SourceStage implements StreamOperator<int, int> as
-  let int count;
+  state { let int count; }
   on_start(): void {
     self.handle_state(critical-write |s| -> { s.count = 0; });
     return;

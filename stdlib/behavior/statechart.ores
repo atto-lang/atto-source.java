@@ -16,7 +16,7 @@ pub define class Chart as
 end
 
 fnc index_of(borrow Array<Symbol> states, Symbol target): int {
-  for (let i = 0; i < states.size; i = i + 1) {
+  for (let i = 0; i < states.size; set i <- i + 1) {
     if states.get(i) eq target {
       return i;
     }
@@ -38,8 +38,8 @@ pub fnc validate(borrow Chart chart): void {
     throw! new Error("Statechart: invalid transition tables");
   }
 
-  for (let i = 0; i < count; i = i + 1) {
-    for (let j = 0; j < i; j = j + 1) {
+  for (let i = 0; i < count; set i <- i + 1) {
+    for (let j = 0; j < i; set j <- j + 1) {
       if chart.states.get(i) eq chart.states.get(j) {
         throw! new Error("Statechart: duplicate state Symbol");
       }
@@ -52,20 +52,20 @@ pub fnc validate(borrow Chart chart): void {
       if cursor < 0 | cursor >= count {
         throw! new Error("Statechart: unknown parent index");
       }
-      cursor = chart.parent_index.get(cursor);
-      hops = hops + 1;
+      set cursor <- chart.parent_index.get(cursor);
+      set hops <- hops + 1;
       if hops > count {
         throw! new Error("Statechart: cyclic parent hierarchy");
       }
     }
   }
 
-  for (let i = 0; i < edges; i = i + 1) {
+  for (let i = 0; i < edges; set i <- i + 1) {
     if index_of(rt borrow chart.states, chart.sources.get(i)) == -1 |
        index_of(rt borrow chart.states, chart.targets.get(i)) == -1 {
       throw! new Error("Statechart: unknown source or target");
     }
-    for (let j = 0; j < i; j = j + 1) {
+    for (let j = 0; j < i; set j <- j + 1) {
       if chart.sources.get(i) eq chart.sources.get(j) {
         if chart.event_keys.get(i) eq chart.event_keys.get(j) {
           throw! new Error("Statechart: duplicate state/event transition");
@@ -93,9 +93,9 @@ pub fnc step(borrow Chart chart, Symbol active, Symbol event): Symbol {
   // Resolve active state without consuming this move-sensitive Symbol: it
   // must remain available for the stutter result on an unhandled event.
   let cursor = -1;
-  for (let i = 0; i < chart.states.size; i = i + 1) {
+  for (let i = 0; i < chart.states.size; set i <- i + 1) {
     if chart.states.get(i) eq active {
-      cursor = i;
+      set cursor <- i;
       break;
     }
   }
@@ -105,14 +105,14 @@ pub fnc step(borrow Chart chart, Symbol active, Symbol event): Symbol {
 
   while cursor != -1 {
     val Symbol candidate = chart.states.get(cursor);
-    for (let i = 0; i < chart.sources.size; i = i + 1) {
+    for (let i = 0; i < chart.sources.size; set i <- i + 1) {
       if chart.sources.get(i) eq candidate {
         if chart.event_keys.get(i) eq event {
           return chart.targets.get(i);
         }
       }
     }
-    cursor = chart.parent_index.get(cursor);
+    set cursor <- chart.parent_index.get(cursor);
   }
   return active;
 }

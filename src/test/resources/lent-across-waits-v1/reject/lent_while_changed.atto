@@ -1,0 +1,12 @@
+// expect: E_BORROW
+// The object may not change while an earlier argument lends it.
+define class Job as
+  pub let mut int size;
+  constructor(int size) { self.size = size; }
+  pub fnc grow(mut self)(): int { self.size = self.size + 1; return self.size; }
+end
+susp fnc pair(Job job, int more): int { await sleep(1); return job.size + more; }
+pub susp fnc main(): int {
+  let mut Job job = new Job(20);
+  return await pair(job, job.grow());
+}

@@ -14,11 +14,11 @@ define module LayoutAdvice as
       let mut int chunk = b;
       let mut int count = 1;
       while chunk <= rest - chunk do
-        chunk = chunk + chunk;
-        count = count + count;
+        set chunk <- chunk + chunk;
+        set count <- count + count;
       done
-      rest = rest - chunk;
-      quotient = quotient + count;
+      set rest <- rest - chunk;
+      set quotient <- quotient + count;
     done
     return quotient;
   }

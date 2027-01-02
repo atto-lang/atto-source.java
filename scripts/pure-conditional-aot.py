@@ -35,15 +35,16 @@ def check(cmd, **kwargs):
 def qualify(root):
     classes = root / "classes"
     classes.mkdir()
-    # Compile the dependency closure of the two probes in classpath mode.
-    # The application module descriptor also requires unrelated runtime libraries.
-    source = root / "source"
-    source.mkdir()
-    (source / "dev").symlink_to((MAIN / "dev").resolve(strict=True), target_is_directory=True)
-    check(JAVAC + ["-proc:none", "-classpath", classes, "-sourcepath", source, "-d", classes,
+    # Only the compiler probes use the host dependency closure. The emitted
+    # programs below are compiled separately and run with java.base alone.
+    deps = root / "dependencies"
+    check(["mvn", "-B", "-ntp", "-Dmaven.test.skip=true", "compile",
+           "dependency:build-classpath", "-Dmdep.outputFile=" + str(deps)])
+    host = os.pathsep.join([str(classes), "target/classes", deps.read_text().strip()])
+    check(JAVAC + ["-proc:none", "-classpath", host, "-d", classes,
                    TEST/"PureConditionalProbe.java", TEST/"PureConditionalAotProbe.java"])
     for name in ("PureConditionalProbe", "PureConditionalAotProbe"):
-        check(["java", "-cp", classes, "dev.oreslang."+name, root])
+        check(["java", "-cp", host, "dev.oreslang."+name, root])
     java_files = []
     for i in range(16):
         d = root / str(i)
@@ -69,11 +70,18 @@ int main(int argc, char **argv) {
     return 0;
 }
 """)
-    check(JAVAC + ["-proc:none", "-d", classes, *java_files])
+    # The guest jar has neither compiler classes nor Truffle dependencies.
+    # A fallback to the source interpreter must fail compilation or linkage.
+    guests = root / "guests"
+    guests.mkdir()
+    jar = root / "direct-guests.jar"
+    check(JAVAC + ["-proc:none", "--limit-modules", "java.base",
+                   "-classpath", guests, "-sourcepath", guests, "-d", guests, *java_files])
+    check(["jar", "--create", "--file", jar, "-C", guests, "."])
     for i in range(16):
         d = root / str(i)
         oracle = [expected(i,x) for x in INPUTS]
-        result = run(["java", "-cp", classes, f"g{i}.Runner", *map(str,INPUTS)],
+        result = run(["java", "--limit-modules", "java.base", "-cp", jar, f"g{i}.Runner", *map(str,INPUTS)],
                      text=True, capture_output=True, check=True)
         if result.stdout.splitlines() != ["overflow" if v is None else str(v) for v in oracle]:
             raise RuntimeError((i, "JVM", result.stdout, oracle))
@@ -86,7 +94,7 @@ int main(int argc, char **argv) {
                 want = (70,"","ORES_I64_OVERFLOW\n") if v is None else (0,f"{v}\n","")
                 if (r.returncode,r.stdout,r.stderr) != want:
                     raise RuntimeError((i,x,opt,r,want))
-    print("528 JVM and 1056 native UBSan cases passed")
+    print("backend=java mode=direct-jar passed=528; auxiliary C11 UBSan passed=1056")
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
