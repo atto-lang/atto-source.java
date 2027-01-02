@@ -15549,6 +15549,14 @@ public final class TypeChecker {
                         return true;
                     }
                 }
+                return false;
+            }
+            // Two arms for one variant, such as Ok(Some(v)) and Ok(None), cannot both
+            // match when their payloads cannot.
+            if (a.arguments().size() != b.arguments().size()) return false;
+            for (int i = 0; i < a.arguments().size(); i++) {
+                if (patternsProvablyDisjoint(a.arguments().get(i), b.arguments().get(i),
+                        matchedPayload(a.constructor(), i, subject), generics, self)) return true;
             }
             return false;
         }
@@ -15558,6 +15566,23 @@ public final class TypeChecker {
             return !typesMayOverlap(at, bt);
         }
         return false;
+    }
+
+    /** The type of the value inside a variant of {@code subject}, or Unknown. */
+    private Type matchedPayload(String constructor, int index, Type subject) {
+        if (index != 0 || !(subject instanceof Named named)) return Unknown.INSTANCE;
+        int argument = switch (constructor) {
+            case "Some" -> named.name().equals("Option") ? 0 : -1;
+            case "Ok" -> named.name().equals("Result") ? 0 : -1;
+            case "Err" -> named.name().equals("Result") ? 1 : -1;
+            default -> -1;
+        };
+        if (argument >= 0) {
+            return argument < named.arguments().size() ? named.arguments().get(argument) : Unknown.INSTANCE;
+        }
+        NominalEnumRegistry.Case variant = nominalEnums == null ? null : nominalEnums.caseOrNull(constructor);
+        return variant == null || variant.payload() == null || !variant.owner().equals(named.name())
+                ? Unknown.INSTANCE : variantPayload(variant, named);
     }
 
     /**
@@ -15669,16 +15694,18 @@ public final class TypeChecker {
                 && nominalEnums.enums().containsKey(enumSubject.name())) {
             NominalEnumRegistry.EnumType enumeration =
                     nominalEnums.requireEnum(enumSubject.name());
-            return enumeration.cases().stream().allMatch(enumCase ->
-                    patterns.stream().map(each -> variantPattern(each, subject)).anyMatch(pattern ->
-                            pattern instanceof Ast.ConstructorPattern constructor
-                                    && constructor.constructor().equals(enumCase.qualifiedName())
-                                    && enumConstructorCoversPayload(
-                                            constructor,
-                                            enumCase,
-                                            enumSubject,
-                                            generics,
-                                            self)));
+            return enumeration.cases().stream().allMatch(enumCase -> {
+                List<Ast.ConstructorPattern> arms = patterns.stream().map(each -> variantPattern(each, subject))
+                        .filter(Ast.ConstructorPattern.class::isInstance).map(Ast.ConstructorPattern.class::cast)
+                        .filter(arm -> arm.constructor().equals(enumCase.qualifiedName())).toList();
+                if (arms.stream().anyMatch(arm -> enumConstructorCoversPayload(
+                        arm, enumCase, enumSubject, generics, self))) return true;
+                // Several arms for one variant cover it together, as Side(Some(n)) and Side(None) do.
+                return enumCase.payload() != null && patternsProvablyExhaustive(
+                        arms.stream().filter(arm -> arm.arguments().size() == 1)
+                                .map(arm -> arm.arguments().getFirst()).toList(),
+                        variantPayload(enumCase, enumSubject), generics, self, depth + 1);
+            });
         }
 
         // Finite unions are exhaustively covered when every alternative is
