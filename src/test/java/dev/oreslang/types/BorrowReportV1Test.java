@@ -112,13 +112,25 @@ class BorrowReportV1Test {
     }
 
     @Test
-    void methodCallsBorrowTheReceiverAfterTheArguments() {
+    void methodCallsBorrowTheReceiver() {
         String report = BorrowReportV1.report(
                 "define class C as pub let int x = 1; pub get(): int { return self.x; } end\n"
                 + "pub fnc main(): int { val c = new C(); return c.get(); }\n", "c.atto", SHA);
         String main = line(report, "main");
         assertTrue(main.contains("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Shared\"}"), main);
         assertTrue(main.contains("{\"op\":\"EndBorrow\",\"loan\":1}"), main);
+    }
+
+    @Test
+    void methodCallsBorrowTheReceiverBeforeTheArguments() {
+        String report = BorrowReportV1.report(
+                "define class C as pub let int x = 1; pub put(int v): int { self.x = self.x + v; return self.x; } end\n"
+                + "pub fnc main(): int { let mut c = new C(); return c.put(c.x); }\n", "c.atto", SHA);
+        String main = line(report, "main");
+        assertTrue(main.contains("\"verdict\":\"reject\",\"code\":\"E_BORROW\""), main);
+        int lent = main.indexOf("{\"op\":\"Borrow\",\"owner\":1,\"loan\":1,\"kind\":\"Mutable\"}");
+        int read = main.indexOf("{\"op\":\"Read\",\"owner\":1}");
+        assertTrue(0 <= lent && lent < read, main);
     }
 
     @Test
