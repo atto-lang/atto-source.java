@@ -10,6 +10,7 @@ susp fnc total(Array<int> all): int {
 susp fnc passes_on(Array<int> all): int { val a = await total(all); return a + await total(all); }
 susp fnc apply((susp fnc(Box) => int) f, Box box): int { val a = await f(box); return a + await f(box); }
 susp fnc measure((susp fnc(Array<int>) => int) f, Array<int> all): int { val a = await f(all); return a + all.size; }
+susp fnc head<T: Sendable>(Array<T> all): T { await process.sleep_async(1); return all.get(0); }
 susp fnc held(Option<Box> o): int {
   match o over
     on Some(b) -> { await process.sleep_async(1); return b.n; }
@@ -47,6 +48,9 @@ pub susp fnc main(): int {
   val first = await steps[0](4);
   val second = await steps[1](first);
   stdio.println(to_string(second));
+  val k = await head(all);
+  val l = await head(all);
+  stdio.println(to_string(k + l + all.size));
   val Option<Box> maybe = Some(new Box(4));
   val g = await held(maybe);
   val h = await held(maybe);

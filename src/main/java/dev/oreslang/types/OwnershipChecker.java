@@ -1598,14 +1598,9 @@ public final class OwnershipChecker {
             implicitBorrowParams.put(param, readLoan(param));
             return;
         }
-        if (isLendableValue(type) && !containsSuspension(body)) {
-            Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-            if (readsOnly(body, Map.of(param.name(), type), false, forwards)) {
-                implicitBorrowParams.put(param, readLoan(param));
-                if (!forwards.isEmpty()) readForwards.put(param, forwards);
-                if (isGenericElement(elementOf(type)) && getsElement(body, param.name())) copyingFormals.add(param);
-                return;
-            }
+        if (!containsSuspension(body) && onlyReadsValue(param, body)) {
+            implicitBorrowParams.put(param, readLoan(param));
+            return;
         }
         // Shared<T> is one owner of a frozen value. Reading it, or Bytes, needs no new owner.
         boolean shared = isFrozenSharedType(type) || isBuiltinBytes(type);
@@ -1664,13 +1659,7 @@ public final class OwnershipChecker {
         // (atto-spec decisions/2027-01-01-stored-function-values.md).
         if (param.receives() == null && isFunctionValueType(type)) return true;
         if (isReadOnlyArrayFormal(param, body)) return true;
-        if (isLendableValue(type)) {
-            Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-            if (readsOnly(body, Map.of(param.name(), type), false, forwards)) {
-                if (!forwards.isEmpty()) readForwards.put(param, forwards);
-                return true;
-            }
-        }
+        if (onlyReadsValue(param, body)) return true;
         if (param.receives() != null || type.isRecordType() || type.isUnion() || type.isTupleType()
                 || type.inferArguments() || isCopyType(type)) return false;
         Ast.ClassDecl klass = findClass(type.name());
@@ -1852,6 +1841,16 @@ public final class OwnershipChecker {
         Ast.ClassDecl klass = findClass(type.name());
         if (klass != null) return klass.actorKind() == Ast.ActorKind.NONE;
         return Set.of("Array", "Option", "Result").contains(type.name()) && !hasLocalTypeAliasNamed(type.name());
+    }
+
+    /** Whether {@code body} only reads the record, tuple, Array, Option or Result in {@code param}. */
+    private boolean onlyReadsValue(Ast.Param param, List<Ast.Stmt> body) {
+        Ast.TypeRef type = param.type();
+        Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!isLendableValue(type) || !readsOnly(body, Map.of(param.name(), type), false, forwards)) return false;
+        if (!forwards.isEmpty()) readForwards.put(param, forwards);
+        if (isGenericElement(elementOf(type)) && getsElement(body, param.name())) copyingFormals.add(param);
+        return true;
     }
 
     /** The type at the end of a field, index or Array.get path that starts at a lent name, or null. */

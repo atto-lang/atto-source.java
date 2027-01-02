@@ -121,6 +121,9 @@ final class SuspendingFunctionValueTest {
                     + "# val Option<Leaf> o = Some(new Leaf(1)); val a = await bad(o); val b = await bad(o); return a.n + b.n; # moved",
             "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): int { match o over on Some(b) -> { val t = task<int> { return b.n; }; return await t; } on None -> { return 0; } end } "
                     + "# return 0; # cannot capture borrowed",
+            // `get` copies an element, so an array of elements that have an owner is given away.
+            "susp fnc first<T: Sendable>(Array<T> all): T { sleep(1); return all.get(0); } "
+                    + "# val Array<Array<int>> a = [[1, 2]]; val b = await first(a); val c = await first(a); return b.size + c.size; # moved",
             "susp fnc bad(Array<int> all): int { all.add(3); sleep(1); return all.size; } # return 0; # read-only binding",
             // An array that the function returns is given to it, and so is one in a call that starts later.
             "susp fnc same(Array<int> all): Array<int> { sleep(1); return all; } "
