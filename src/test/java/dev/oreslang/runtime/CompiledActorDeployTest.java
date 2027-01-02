@@ -213,6 +213,59 @@ final class CompiledActorDeployTest {
         running.countWithoutGaps();
     }
 
+    /** Fails on each message before it has done anything. */
+    private static final String BROKEN = PROGRAM.replace("    val int total = self", "    if mail.value > -1 do throw! new Error(\"broken\"); fi\n    val int total = self").replace(" v1 ", " v2 ");
+
+    /** The program, whose carts have many messages waiting from the start. */
+    private static String busy(String program) {
+        return program.replace("  for (let int i = 0;", "  for (let int k = 0; k < 200; set k <- k + 1) { a1.send(k); b1.send(k); c1.send(k); d1.send(k); }\n  for (let int i = 0;");
+    }
+
+    @Test void aVersionThatFailsAtOnceEndsNoActor() throws Exception {
+        Running running = start(busy(PROGRAM).replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        Image broken = image(busy(BROKEN), "Cart");
+        operator.operate(0, "stage", stage(broken));
+        operator.operate(1, "canary", "--steps", "100", "--samples", "1000000", "--step-timeout", "30");
+        assertEquals("rolled-back", operator.own("canary"));
+        assertEquals("8", operator.own("members"));
+        int then = running.lines().size();
+        await(() -> running.lines().stream().skip(then).map(line -> line.split(" ")[0]).distinct().count() == 8);
+        running.countWithoutGaps();
+        assertFalse(Files.readString(root.resolve("err0")).contains(" ended "), Files.readString(root.resolve("err0")));
+    }
+
+    @Test void withoutACanaryEachActorGoesBackByItself() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        Image broken = image(BROKEN, "Cart");
+        operator.operate(0, "stage", stage(broken));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("candidate_unhealthy").equals("8"));
+        int then = running.lines().size();
+        await(() -> running.lines().size() > then + 800); // some seconds, in which nobody tries it again
+        running.countWithoutGaps();
+        String errors = Files.readString(root.resolve("err0"));
+        assertEquals(8, errors.lines().filter("actor Cart went back to its earlier code"::equals).count(), errors);
+        assertFalse(errors.contains(" ended "), errors);
+        operator.operate(0, "rollback");
+        operator.operate(0, "abort");
+        assertEquals("0", operator.own("stable_unhealthy"));
+    }
+
+    @Test void aTrialCanBeTurnedOff() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"), "--actor-trial-receives=0", "--actor-trial-ms=0");
+        var operator = running.operator("Cart");
+        operator.operate(0, "stage", stage(image(BROKEN, "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        Path errors = root.resolve("err0");
+        await(() -> {
+            try { return Files.readString(errors).contains("actor Cart ended after a failure: broken"); }
+            catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        });
+        assertFalse(Files.readString(errors).contains("went back"));
+    }
+
     /** One actor whose first message takes a minute. */
     private static final String SLOW = """
             define serial actor Slow as

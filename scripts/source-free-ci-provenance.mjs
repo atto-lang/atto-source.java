@@ -9,11 +9,11 @@ import {pathToFileURL} from "node:url";
 const SHA40=/^[0-9a-f]{40}$/;
 const SHA256=/^[0-9a-f]{64}$/;
 const repoIds=new Map([
-  ["ores-truffle-oreslang/oreslang-source.java",1400792274],
-  ["ores-truffle-oreslang/oreslang-source.llvm",1410897874],
-  ["ores-truffle-oreslang/oreslang-source.wasm",1419858954],
-  ["ores-truffle-oreslang/oreslang-source.net",1419704375],
-  ["ores-truffle-oreslang/oreslang-source.forge",1419703674],
+  ["atto-lang/atto-source.java",1448697198],
+  ["atto-lang/atto-source.llvm",1448700962],
+  ["atto-lang/atto-runtime.wasm",1448701355],
+  ["atto-lang/atto-source.net",1448702222],
+  ["atto-lang/atto-source.forge",1448701874],
 ]);
 const repos=new Set(repoIds.keys());
 export const fixtureType="oreslang-ci-public-synthetic-v2";

@@ -40,6 +40,7 @@ final class PackageGraphTest {
             "name-upper-case", "name-two-parts", "path-absolute", "path-backslash",
             "path-variable", "path-letter-case", "path-missing", "path-missing-unused",
             "wrong-name", "wrong-version", "self", "cycle",
+            "cycle-through-root", "cycles-that-share-a-package", "cycle-not-listed", "cycle-locked",
             "two-folders", "path-and-version", "two-versions", "lock-missing",
             "lock-other-root", "lock-entry-missing", "lock-other-version", "lock-unused-entry",
             "lock-registry-not-vendored", "lock-deps-differ", "lock-vendor-leaves-root", "locked-package-with-path",
@@ -160,7 +161,10 @@ final class PackageGraphTest {
                     if (c.get("lock") != null) write(app.resolve(".atto.lock"), lock(app, map(c.get("lock"))));
                     if (c.get("locks") != null) write(base.resolve("baz/.atto.lock"), "ignored\n");
                     if (c.get("error") == null) {
-                        assertEquals(c.get("graph"), load(app).order());
+                        PackageGraph graph = load(app);
+                        assertEquals(c.get("graph"), graph.order());
+                        assertEquals(c.getOrDefault("cycles", List.of()), graph.cycles());
+                        assertEquals(graph.cycles().size(), graph.warnings().size());
                     } else {
                         var failure = assertThrows(IllegalArgumentException.class, () -> load(app));
                         assertTrue(failure.getMessage().startsWith(c.get("error") + ": "), failure.getMessage());
@@ -259,6 +263,22 @@ final class PackageGraphTest {
             write(outer.resolve(".atto.pkg.toml"), "[package]\nname = \"outer\"\nversion = \"1.0.0\"\n"
                     + "[dependencies]\ninner = { path = \"inner\" }\n");
             var failure = assertThrows(IllegalArgumentException.class, () -> load(outer));
+            assertTrue(failure.getMessage().startsWith("E_PACKAGE_MISSING: "), failure.getMessage());
+        }
+    }
+
+    @Test
+    void onlyLibrariesCanBeReachedAgainInACycle() throws IOException {
+        Path base = temp.toRealPath().resolve("kinds");
+        write(base.resolve("lib/.atto.pkg.toml"), "[package]\nname = \"lib\"\nversion = \"1.0.0\"\n"
+                + "[dependencies]\nroot = { path = \"../root\" }\n");
+        String root = "[package]\nname = \"root\"\nversion = \"1.0.0\"\nkind = \"%s\"\n"
+                + "[dependencies]\nlib = { path = \"../lib\" }\n";
+        write(base.resolve("root/.atto.pkg.toml"), root.formatted("library"));
+        assertEquals(List.of(List.of("root", "lib", "root")), load(base.resolve("root")).cycles());
+        write(base.resolve("root/.atto.pkg.toml"), root.formatted("app"));
+        for (String start : List.of("root", "lib")) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> load(base.resolve(start)));
             assertTrue(failure.getMessage().startsWith("E_PACKAGE_MISSING: "), failure.getMessage());
         }
     }

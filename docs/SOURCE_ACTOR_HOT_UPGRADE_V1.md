@@ -40,7 +40,36 @@ move an actor between generations.
    with its state untouched.
 
 The commit point is the per-actor publication in step 3 (CBC21, atto-spec
-#680). The old state is not held after commit.
+#680). After that, an actor that a program started itself keeps its old state for a
+while: see [Trial of new code](#trial-of-new-code). Any other actor does not.
+
+## Trial of new code
+
+The rules are atto-spec chapter 27, section 3.5. They hold for the actors that a program
+starts with `spawn`, which are also the ones that restart after a failure.
+
+After a switch the actor keeps the last state of its old code, with that code. A trial
+begins.
+
+- **New code that fails for good:** the actor goes back to the old code and starts again,
+  with a new restart count. Without a trial it would end. "For good" means the fourth
+  failure within ten seconds, or a start of the next incarnation that fails.
+- **Which state it gets:** if the new code has changed nothing, exactly the kept one.
+  Otherwise its present state is carried back, as in any upgrade. If there is no way back,
+  it gets the kept state, and the number of lost changes is reported.
+- **If the old code then fails for good too:** the actor gets the kept state once. After
+  that the trial is over, and the next such failure ends the actor.
+- **Messages:** the message that failed is lost, as in any restart. So are waiting messages
+  that only the new code can read, and they are counted.
+- **Going back on request:** while nothing has changed, the kept state is installed. No way
+  back has to be declared. Later, `ActorUpgrade.orKeptState(n)` takes the kept state if the
+  present one cannot be carried back and at most `n` changes are lost.
+- **Another upgrade during a trial:** the actor still keeps its oldest state.
+- **End of the trial:** 100 finished messages and 60 seconds without a failure, or the
+  version is promoted.
+
+The kept state is charged to the actor. It is given up when the actor itself needs the
+memory, and that is reported. It is not given up for another actor.
 
 ## Changed messages
 
@@ -226,10 +255,12 @@ atto-deploy canary  --service shop --cohort Cart --steps 1,10,100 --samples 500 
   `inspect` counts it.
 - **Canary:** a good sample is a message that was finished on the new version. A failure
   is a message that failed on it, or an actor whose state could not be moved.
-- **Limit:** an actor ends if it fails a fourth time within ten seconds, also on a new
-  version. A canary normally takes the version back before that, but on a very busy machine
-  it may be too late. Keeping such an actor on its old version (atto-spec chapter 27, rule
-  24) is not built yet.
+- **A version that fails at once:** each actor on it goes back by itself before it would end,
+  and writes that to standard error ([trial of new code](#trial-of-new-code)). It tries the
+  version again only when the traffic changes, and counts as `candidate_unhealthy` until
+  then. `--actor-trial-receives=100` and `--actor-trial-ms=60000` say when a version has
+  proven itself. With both 0 there is no trial, and such an actor ends.
+- **Actors that started on the new version:** they have no earlier code to go back to.
 - **Refused by `stage`:** an actor with other start values, a state that cannot be carried
   over, and a version that uses an actor which the program does not have or has with other
   messages or start values.

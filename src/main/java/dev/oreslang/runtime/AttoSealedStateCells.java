@@ -86,6 +86,9 @@ final class AttoSealedStateCells implements AutoCloseable {
         stepWrote = true;
     }
 
+    /** Whether the running step has written anything. */
+    boolean stepChanged() { return stepWrote; }
+
     void commitStep() {
         if (!stepWrote) return;
         stepWrote = false;

@@ -4294,8 +4294,8 @@ public final class TypeChecker {
     /**
      * Ordinary modules/classes retain normal same-source-unit visibility.
      * Actor classes are the hard executable dependency boundary: actor code may
-     * use only actor-owned declarations, explicit cross-unit imports and
-     * compiler/runtime intrinsics admitted by policy.
+     * use only actor-owned declarations, the functions of its file, explicit
+     * cross-unit imports and compiler/runtime intrinsics admitted by policy.
      */
     private boolean insideActorLexicalBoundary() {
         return lexicalClassOrigin != null
@@ -4307,12 +4307,11 @@ public final class TypeChecker {
         return lexicalClassOrigin.actorKind() == Ast.ActorKind.NONE ? "class" : "actor";
     }
 
-    private void rejectImplicitClassCallable(String name) {
-        if (!insideActorLexicalBoundary()) return;
+    /** An actor may call the functions of its file (atto-spec, 2027-01-01), but not start the program again. */
+    private void rejectEntryPointInActor(Ast.FunctionDecl function) {
+        if (!insideActorLexicalBoundary() || !function.name().equals("main")) return;
         throw new IllegalArgumentException(
-                "actor '" + lexicalClassOrigin.name()
-                        + "' cannot implicitly access file/module callable '" + name
-                        + "'; move the dependency to another source unit and import it explicitly");
+                "actor '" + lexicalClassOrigin.name() + "' cannot implicitly access the entry point 'main'");
     }
 
     private void rejectUnimportedModuleNamespace(String name) {
@@ -6102,7 +6101,7 @@ public final class TypeChecker {
                     && !importedFunctions.containsKey(name.name())) return Unknown.INSTANCE;
             Ast.FunctionDecl fn = findSingleFunction(name.name());
             if (fn != null) {
-                rejectImplicitClassCallable(name.name());
+                rejectEntryPointInActor(fn);
                 requireBareModuleFunctionVisible(fn);
                 if (fn.actorKind() != Ast.ActorKind.NONE) {
                     throw new IllegalArgumentException("actor callable '" + fn.name()
@@ -7329,10 +7328,15 @@ public final class TypeChecker {
             // generic, actor-turn, loan and suspension requirements.
             if (call.callee() instanceof Ast.NameExpr implicit
                     && lexicalMethodOwnsCallName(call, env, implicit.name())) {
-                return typeOfRewritten(call, call.rewrite(
-                                new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
-                                call.typeArguments(), call.typeArgumentsPresent(), call.arguments()),
-                        env, generics, self);
+                Ast.CallExpr qualified = call.rewrite(
+                        new Ast.MemberExpr(new Ast.NameExpr("self"), implicit.name()),
+                        call.typeArguments(), call.typeArgumentsPresent(), call.arguments());
+                Type result = typeOfRewritten(call, qualified, env, generics, self);
+                // Strict assignment checks visit the original syntax. Only carry
+                // a width already proved for this exact qualified call.
+                String width = checkedFreshMethodWidths.get(qualified);
+                if (width != null) recordMethodWidth(call, width);
+                return result;
             }
             // A lexical value shadows all method overloads. A non-callable
             // shadow is an error, not a reason to search another namespace.
@@ -7380,7 +7384,7 @@ public final class TypeChecker {
                         "function " + functionName.name());
                 Ast.FunctionDecl target = findFunction(functionName.name(), arity);
                 if (target != null) {
-                    rejectImplicitClassCallable(functionName.name());
+                    rejectEntryPointInActor(target);
                     requireBareModuleFunctionVisible(target);
                     if (target.actorKind() != Ast.ActorKind.NONE
                             && currentActorKind != Ast.ActorKind.NONE) {
@@ -9079,11 +9083,7 @@ public final class TypeChecker {
                                     && !method.returnType().inferArguments()
                                     && Set.of("int","i8","i16","i32","i64","u8","u16","u32","u64","uint",
                                             "float","f32","f64").contains(method.returnType().name())) {
-                                String width = method.returnType().name();
-                                String previous = checkedFreshMethodWidths.putIfAbsent(call, width);
-                                if (previous != null && !previous.equals(width)) {
-                                    throw new IllegalStateException("checked fresh method width changed");
-                                }
+                                recordMethodWidth(call, method.returnType().name());
                             }
                         }
                         return result;
@@ -11237,6 +11237,13 @@ public final class TypeChecker {
         requireAssignable(typeOfAgainstExpected(param.defaultValue(), expected, none, generics, self), expected, where);
         if (strictNumericName(param.type()) != null) {
             requireStrictNumericSourceAssignment(param.type(), param.defaultValue(), none, where);
+        }
+    }
+
+    private void recordMethodWidth(Ast.CallExpr call, String width) {
+        String previous = checkedFreshMethodWidths.putIfAbsent(call, width);
+        if (previous != null && !previous.equals(width)) {
+            throw new IllegalStateException("checked fresh method width changed");
         }
     }
 
@@ -17807,7 +17814,7 @@ public final class TypeChecker {
         for (int i = 0; strictAttoEquality && i < values.size(); i++) {
             requireNamedProductSource(params.get(i).type(), values.get(i), env);
         }
-        rejectImplicitClassCallable(target.name());
+        rejectEntryPointInActor(target);
         recordStaticFunctionCall(call, target);
         var dispatch = new CheckedDispatchPlansV1.Plan(AotDispatchPlannerV1.CallKind.FREE_FUNCTION,
                 AotDispatchPlannerV1.Strategy.DIRECT_SYMBOL, target.name(), target.parameters().size(),

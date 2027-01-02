@@ -4283,6 +4283,11 @@ public final class ActorRuntime implements AutoCloseable {
          * All three run on the owning actor's turn.
          */
         default boolean trackSteps() { return false; }
+        /** Whether the unfinished step has written to the state. True also if this state cannot tell. */
+        default boolean stepChanged() {
+            SealedActorStateRegion region = sealedRegion(this);
+            return region == null || region.stepChanged();
+        }
         default void commitStep() { }
         default void rollbackStep() { }
     }
@@ -4374,6 +4379,26 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Tells the program's operator that a cleanup before a restart failed, on the actor's own turn. */
         default void reportCleanupFailure(String actorTypeName, Throwable failure) { }
+
+        /**
+         * This code is on trial (atto-spec chapter 27 section 3.5): the actor keeps the state that it had under
+         * {@code earlier}, and can go back to it. Null: it no longer does. May come from any thread.
+         */
+        default void trialKeeps(String actorTypeName, ActorCodeExecutor earlier) { }
+
+        /**
+         * This code failed for good, so the actor starts again on {@code earlier}, or, if this is that code,
+         * with the state it had before its upgrade. On the actor's own turn.
+         *
+         * @param lostChanges how many steps had changed the state since, if that could not be carried back
+         */
+        default void wentBack(String actorTypeName, ActorCodeExecutor earlier, Throwable cause, long lostChanges) { }
+
+        /** Memory is short, so the actor keeps no earlier state and cannot go back to it. */
+        default void keepsNoState(String actorTypeName) { }
+
+        /** So many messages waited that the code the actor went back to cannot read. They are lost. */
+        default void lostMail(String actorTypeName, long messages) { }
 
         /** A panic, or what counts as one, skips the cleanup of an actor. */
         default boolean isPanic(Throwable failure) { return false; }
@@ -4779,6 +4804,7 @@ public final class ActorRuntime implements AutoCloseable {
         boolean sameMessages;
         // Written on the actor's own turn only.
         long rejected;
+        long lostChanges;
         boolean heapMigrated;
         long generation;
 
@@ -4788,7 +4814,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         void settle(ActorUpgrade.Outcome outcome, long installedGeneration, boolean migrated, String failureType) {
             result.completeFromRuntime(new ActorUpgrade.Result(
-                    outcome, installedGeneration, rejected, migrated, failureType, cancelledWork));
+                    outcome, installedGeneration, rejected, migrated, failureType, cancelledWork, lostChanges));
         }
 
         void settleCommitted() {
@@ -11152,6 +11178,13 @@ public final class ActorRuntime implements AutoCloseable {
         return ref.done();
     }
 
+    /** The operator accepts the actor's present code: it is no longer on trial, and keeps no earlier state. */
+    void acceptUpgrade(ActorRef<?> ref) {
+        requireSupervisorContext("accept an upgrade");
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell != null && (cell.ref == ref || cell.ref.generation() == ref.generation())) cell.endTrial(cell.trial);
+    }
+
     /**
      * Hot-upgrade one actor incarnation (spec chapter 27, section 3): keep its
      * identity and refs, drain generation N, then switch code, and optionally
@@ -13827,7 +13860,64 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean overdue;
         private boolean dropped;
         private volatile long cleanupTimer;
+        /** The code has failed for good, and the actor goes back to what it had before its upgrade. */
+        private boolean back;
+        /** Then: only the kept state will do. The present one is damaged, or has failed under the earlier code too. */
+        private boolean keptOnly;
+        /** The present state, taken while the actor is on trial. */
+        private CarriedState present;
+        /** Set with {@link #back}: what the actor goes back to, even if it has been given up for memory since. */
+        private UpgradeTrial trial;
         private PendingRestart(Throwable cause) { this.cause = cause; }
+    }
+
+    /** @param migratesFrom the schema these bytes have, or null if it is that of the code that will read them */
+    private record CarriedState(byte[] bytes, String migratesFrom, ActorUpgradeReferences references) { }
+
+    /** Atto-spec chapter 27 section 3.5: new code is on trial until it has proven itself. */
+    private static final class UpgradeTrial {
+        /** The last code that had proven itself, its last state, and what it read. */
+        private final ActorCodeExecutor code;
+        private final CarriedState state;
+        private final Predicate<Object> reads;
+        /** Steps that have changed the state since. Own turn only. */
+        private long changes;
+        // Since the present code was installed or last failed. Guarded by lifecycleLock.
+        private int receives;
+        private long since = System.nanoTime();
+        private long timer;
+        private boolean timed;
+
+        private UpgradeTrial(ActorCodeExecutor code, CarriedState state, Predicate<Object> reads) {
+            this.code = code;
+            this.state = state;
+            this.reads = reads;
+        }
+    }
+
+    private volatile int trialReceives = 100;
+    private volatile long trialNanos = TimeUnit.SECONDS.toNanos(60);
+
+    /**
+     * When new code of a program's actor counts as proven: after so many receives and so much time without a
+     * failure. Until then the actor keeps its earlier state and can go back to it. Both 0: it keeps nothing.
+     */
+    void upgradeTrial(int receives, java.time.Duration time) {
+        if (receives < 0 || time.isNegative()) throw new IllegalArgumentException("a trial is not negative");
+        trialReceives = receives;
+        trialNanos = time.toNanos();
+    }
+
+    public static String wentBackText(boolean earlierCode, long lostChanges) {
+        return (earlierCode ? " went back to its earlier code" : " went back to the state it had before its upgrade")
+                + (lostChanges == 0 ? "" : ", and " + lostChanges + (lostChanges == 1 ? " change" : " changes") + " of its state since then "
+                + (lostChanges == 1 ? "is" : "are") + " lost");
+    }
+
+    public static final String NO_KEPT_STATE = " has no memory to keep its state from before the upgrade, so it cannot go back by itself";
+
+    public static String lostMailText(long messages) {
+        return " lost " + messages + (messages == 1 ? " message" : " messages") + " that its earlier code cannot read";
     }
 
     private final class ActorCell<M> implements MailTarget {
@@ -13972,6 +14062,8 @@ public final class ActorRuntime implements AutoCloseable {
         private PendingRestart restart;
         /** When this actor failed within the last {@link #RESTART_WINDOW_NANOS}. Own turn only. */
         private final ArrayDeque<Long> failures = new ArrayDeque<>();
+        /** Null unless the installed code is on trial. Set on this actor's own turn, cleared by {@link #endTrial} only. */
+        private volatile UpgradeTrial trial;
         /** The message whose receive last began, until it is settled, or -1. Own turn only. */
         private long startedReceive = -1L;
         /** Guarded by lifecycleLock: a requested upgrade waiting for generation N to drain. */
@@ -14221,11 +14313,20 @@ public final class ActorRuntime implements AutoCloseable {
                     policy.maxHeapBytes(),
                     this::requireHeapOwner,
                     bytes -> {
-                        actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, bytes,
-                                n -> reserveSharedRuntimeBytes(n, "actor heap"));
+                        try { chargeHeap(bytes); }
+                        catch (RuntimeException full) {
+                            // The state kept for a trial goes before an allocation has to fail for it.
+                            if (!endTrial(trial)) throw full;
+                            codeExecutor.keepsNoState(codeActorType);
+                            chargeHeap(bytes);
+                        }
                         return () -> actorChargeLedger.release(ActorChargeLedger.Kind.HEAP,
                                 bytes, ActorRuntime.this::releaseSharedRuntimeBytes);
                     });
+        }
+
+        private void chargeHeap(long bytes) {
+            actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, bytes, n -> reserveSharedRuntimeBytes(n, "actor heap"));
         }
 
         /** Guarded by lifecycleLock: nothing of the current generation is in flight. */
@@ -14322,7 +14423,8 @@ public final class ActorRuntime implements AutoCloseable {
             SourceUpgradeIdentity installed = current.upgradeIdentity(codeActorType);
             SourceUpgradeIdentity next = candidate.upgradeIdentity(codeActorType);
             String mismatch = installed.incompatibilityWith(next);
-            if (mismatch != null) {
+            // The way back to the code whose state is kept needs no declaration. Without one, only that state will do.
+            if (mismatch != null && !returnsToKept(candidate)) {
                 throw new IllegalArgumentException(
                         "source upgrade of " + codeActorType + " changes its " + mismatch);
             }
@@ -14344,6 +14446,231 @@ public final class ActorRuntime implements AutoCloseable {
             };
         }
 
+        private CarriedState checkpointOf(ActorCodeExecutor code, ActorOwnedGuestState state,
+                ActorContext<Object> context) throws Exception {
+            ActorUpgradeReferences references = new ActorUpgradeReferences();
+            return new CarriedState(bounded(code.snapshotActorState(
+                    codeActorType, state, upgradeContext(context, context.codeImage(), references))), null, references);
+        }
+
+        private static byte[] bounded(byte[] checkpoint) {
+            if (Objects.requireNonNull(checkpoint, "source actor checkpoint").length > MAX_SOURCE_CHECKPOINT_BYTES) {
+                throw new IllegalStateException("source actor checkpoint exceeds " + MAX_SOURCE_CHECKPOINT_BYTES + " bytes");
+            }
+            return checkpoint;
+        }
+
+        /** {@code from}'s checkpoint on its way to {@code to}: through the downgrade block of {@code from}, if that is the way. */
+        private CarriedState carriedTo(ActorCodeExecutor to, ActorCodeExecutor from, CarriedState state,
+                ActorContext<Object> context) throws Exception {
+            SourceUpgradeIdentity old = from.upgradeIdentity(codeActorType), next = to.upgradeIdentity(codeActorType);
+            String mismatch = old.incompatibilityWith(next);
+            if (mismatch != null) throw new IllegalStateException("the state has no way to this version: it changes the " + mismatch);
+            if (!old.migratesStateTo(next)) return state;
+            if (old.upgradesByBlockTo(next) || !old.downgradesByBlockTo(next))
+                return new CarriedState(state.bytes(), old.stateDescriptor(), state.references());
+            return new CarriedState(bounded(from.downgradeActorState(codeActorType, next.stateDescriptor(), state.bytes().clone(),
+                    upgradeContext(context, context.codeImage(), state.references()))), null, state.references());
+        }
+
+        /** The state as {@code code} has it, in the actor's present heap. */
+        private ActorOwnedGuestState restoredState(ActorCodeExecutor code, CarriedState state,
+                ActorContext<Object> context) throws Exception {
+            ActorOwnedGuestState restored = Objects.requireNonNull(underCodeOf(code, context, state.references(), on ->
+                    state.migratesFrom() != null
+                            ? code.migrateActorState(codeActorType, state.migratesFrom(), state.bytes().clone(), on)
+                            : code.restoreActorState(codeActorType, state.bytes().clone(), on)), "restored source actor state");
+            try {
+                if (!ref.id().equals(restored.ownerActorId())) {
+                    throw new SecurityException("restored source actor state names a different owner");
+                }
+                boolean reentrant = kind != ActorKind.UNTRUSTED && !restored.serialReceive() && restored.reentrantSourceReceive();
+                if (restored.serialReceive() != receiveAdmission.isSerialReceive() || reentrant != reentrantSourceReceives) {
+                    throw new SecurityException("source upgrade changes the receive admission contract");
+                }
+                return restored;
+            } catch (RuntimeException | Error failure) {
+                closeSourceStateQuietly(restored);
+                throw failure;
+            }
+        }
+
+        // ---- Trial of an upgrade ----
+
+        private boolean returnsToKept(ActorCodeExecutor candidate) {
+            UpgradeTrial onTrial = trial;
+            return onTrial != null && onTrial.code.codeImage() == candidate.codeImage();
+        }
+
+        /** Own turn, between two steps. */
+        private boolean changedOnTrial(UpgradeTrial onTrial) {
+            // Of an object in a field, only its owner can tell whether it has changed.
+            return onTrial.changes != 0 || codeExecutor.committedState(codeActorType, codeActorState) == null;
+        }
+
+        /** The actor has just left {@code code} with the state {@code before}. Without memory for that, it goes on without a trial. */
+        private void beginTrial(ActorCodeExecutor code, CarriedState before, Predicate<Object> reads) {
+            try {
+                actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, before.bytes().length,
+                        n -> reserveSharedRuntimeBytes(n, "state kept for an upgrade's trial"));
+            } catch (RuntimeException full) {
+                codeExecutor.keepsNoState(codeActorType);
+                return;
+            }
+            trial = new UpgradeTrial(code, before, reads);
+            codeExecutor.trialKeeps(codeActorType, code);
+        }
+
+        /** Forgets the earlier state. False if that has happened already. */
+        private boolean endTrial(UpgradeTrial ended) {
+            if (ended == null) return false;
+            long timer;
+            synchronized (lifecycleLock) {
+                if (trial != ended) return false;
+                trial = null;
+                timer = ended.timer;
+            }
+            if (timer != 0) MonotonicTimerDriver.shared().cancel(timer);
+            actorChargeLedger.release(ActorChargeLedger.Kind.HEAP, ended.state.bytes().length,
+                    ActorRuntime.this::releaseSharedRuntimeBytes);
+            if (codeExecutor != null) codeExecutor.trialKeeps(codeActorType, null);
+            return true;
+        }
+
+        /** The present code has to prove itself from now on. */
+        private void restartTrial(UpgradeTrial onTrial) {
+            synchronized (lifecycleLock) {
+                onTrial.receives = 0;
+                onTrial.since = System.nanoTime();
+            }
+        }
+
+        private void finishedOnTrial(UpgradeTrial onTrial) {
+            long left;
+            synchronized (lifecycleLock) {
+                if (++onTrial.receives < trialReceives) return;
+                left = onTrial.since + trialNanos - System.nanoTime();
+                if (left > 0 && onTrial.timed) return;
+                onTrial.timed = left > 0;
+            }
+            if (left <= 0) {
+                endTrial(onTrial);
+                return;
+            }
+            try {
+                onTrial.timer = MonotonicTimerDriver.shared().armAfter(left, () -> trialTimePassed(onTrial));
+            } catch (RejectedExecutionException timersFull) {
+                synchronized (lifecycleLock) { onTrial.timed = false; } // the next receive looks again
+            }
+        }
+
+        private void trialTimePassed(UpgradeTrial onTrial) {
+            synchronized (lifecycleLock) {
+                onTrial.timed = false;
+                if (onTrial.receives < trialReceives || onTrial.since + trialNanos - System.nanoTime() > 0) return;
+            }
+            endTrial(onTrial);
+        }
+
+        /**
+         * The next incarnation of an actor whose code has failed for good: on the earlier code, with the present
+         * state carried back if that works, or else with the kept one. The heap is new and empty.
+         */
+        private ActorOwnedGuestState startEarlier(PendingRestart pending, UpgradeTrial onTrial,
+                ActorContext<Object> context) throws Exception {
+            ActorCodeExecutor failed = codeExecutor, code = onTrial.code;
+            boolean sameCode = failed.codeImage() == code.codeImage();
+            Object committed = null;
+            if (!sameCode && !pending.keptOnly && onTrial.changes != 0) {
+                try {
+                    committed = startValues(code, carriedTo(code, failed, pending.present, context), context);
+                } catch (VirtualMachineError | ThreadDeath fatal) {
+                    throw fatal;
+                } catch (Throwable noWayBack) {
+                    // The kept state it is.
+                }
+            }
+            boolean exact = committed == null;
+            if (exact) {
+                pending.keptOnly = true;
+                committed = Objects.requireNonNull(startValues(code, onTrial.state, context), "kept actor state");
+            }
+            if (!sameCode) installEarlier(failed, onTrial);
+            if (exact) endTrial(onTrial);
+            else {
+                restartTrial(onTrial);
+                code.trialKeeps(codeActorType, code);
+            }
+            long lost = exact ? onTrial.changes : 0;
+            underCodeOf(failed, context, on -> { failed.wentBack(codeActorType, code, pending.cause, lost); return null; });
+            Object start = committed;
+            return underCodeOf(code, context, on -> code.restartActor(codeActorType, start, on));
+        }
+
+        /** What {@code code} starts an incarnation from, given such a state. */
+        private Object startValues(ActorCodeExecutor code, CarriedState state, ActorContext<Object> context) throws Exception {
+            ActorOwnedGuestState restored = restoredState(code, state, context);
+            try { return code.committedState(codeActorType, restored); }
+            finally { closeSourceStateQuietly(restored); }
+        }
+
+        /** Puts the earlier code in place of the one that failed, and looks which waiting mail it can read. */
+        @SuppressWarnings("unchecked")
+        private void installEarlier(ActorCodeExecutor failed, UpgradeTrial onTrial) {
+            ActorCodeExecutor code = onTrial.code;
+            PendingUpgrade<M> back = new PendingUpgrade<>((ActorUpgrade<M>) ActorUpgrade.source_checkpoint(code)
+                    .admits_queued(onTrial.reads == null ? mail -> true : onTrial.reads));
+            back.sameMessages = sameMessages(failed, code);
+            back.result.whenCompleteRuntime((result, ignored) -> {
+                if (result != null && result.rejectedMail() != 0) failed.lostMail(codeActorType, result.rejectedMail());
+            });
+            synchronized (lifecycleLock) {
+                codeExecutor = code;
+                codeImage = code.codeImage();
+                codeGeneration++;
+                turnFence++;
+                if (directorSourceSlot != null) directorSourceSlot.commit(ref.generation(), code);
+                installedReads = (Predicate<? super M>) (Predicate<?>) onTrial.reads;
+                PendingUpgrade<M> filtering = filteringUpgrade;
+                if (filtering != null) ActorUpgrade.TIMERS.execute(filtering::settleCommitted);
+                back.generation = codeGeneration;
+                upgradeFilterRemaining = back.leftMail = mailbox.lastQueued(mail -> !readByNext(back, mail));
+                filteringUpgrade = back.leftMail == 0 ? null : back;
+                PendingUpgrade<M> next = pendingUpgrade;
+                if (next != null && !next.plan.handOff) {
+                    // It was asked for while the other code was installed.
+                    next.sameMessages = sameMessages(code, next.plan.sourceCandidate);
+                    next.oldMail = Math.max(back.leftMail, mailbox.lastQueued(mail -> !readByNext(next, mail)));
+                }
+            }
+        }
+
+        private boolean sameMessages(ActorCodeExecutor one, ActorCodeExecutor other) {
+            return one.upgradeIdentity(codeActorType).messageAbiSha256().equals(other.upgradeIdentity(codeActorType).messageAbiSha256());
+        }
+
+        /** The next incarnation did not start. On trial that is a failure for good (rule 24), and not the actor's end. */
+        private boolean startsEarlierInstead(PendingRestart failed, UpgradeTrial onTrial, Throwable failure) {
+            if (onTrial == null || failed.back && failed.keptOnly || actorFailureKind(failure) != ActorFailureKind.FAILURE
+                    || refusedByProgramEnd(failure)) return false;
+            PendingRestart next = new PendingRestart(failure);
+            next.back = true;
+            next.trial = onTrial;
+            next.keptOnly = failed.back || failed.keptOnly;
+            next.present = failed.present;
+            List<OresFuture<?>> pending;
+            OresScheduler scheduler;
+            synchronized (lifecycleLock) {
+                if (stopped.get() || finalized || forceKillFenced || closed.get() || endRequested || trial != onTrial) return false;
+                restart = next;
+                turnFence++;
+                pending = List.copyOf(pendingOperations);
+                scheduler = sourceScheduler;
+            }
+            failures.clear();
+            return endIncarnation(next, pending, scheduler);
+        }
+
         /**
          * Source actor switch: checkpoint generation N's state with its own
          * executor, restore it under the candidate, then publish executor,
@@ -14355,50 +14682,29 @@ public final class ActorRuntime implements AutoCloseable {
             ActorOwnedGuestState previousState = codeActorState;
             ActorOwnedGuestState restored = null;
             boolean undoable = false;
+            UpgradeTrial onTrial = trial;
+            boolean exact = false;
+            CarriedState before = null;
             @SuppressWarnings("unchecked")
             ActorContext<Object> sourceContext = (ActorContext<Object>) (ActorContext<?>) context;
             try {
                 requireCompatibleSourceCandidate(previous, candidate);
-                SourceUpgradeIdentity installedIdentity = previous.upgradeIdentity(codeActorType);
-                SourceUpgradeIdentity candidateIdentity = candidate.upgradeIdentity(codeActorType);
-                boolean migrates = installedIdentity.migratesStateTo(candidateIdentity);
                 Objects.requireNonNull(previousState, "source actor state");
-                ActorUpgradeReferences references = new ActorUpgradeReferences();
-                ActorContext<Object> checkpointContext =
-                        upgradeContext(sourceContext, sourceContext.codeImage(), references);
-                byte[] checkpoint = Objects.requireNonNull(
-                        previous.snapshotActorState(codeActorType, previousState, checkpointContext),
-                        "source actor checkpoint");
-                if (checkpoint.length > MAX_SOURCE_CHECKPOINT_BYTES) {
-                    throw new IllegalStateException(
-                            "source actor checkpoint exceeds " + MAX_SOURCE_CHECKPOINT_BYTES + " bytes");
-                }
-                if (migrates && !installedIdentity.upgradesByBlockTo(candidateIdentity)
-                        && installedIdentity.downgradesByBlockTo(candidateIdentity)) {
-                    checkpoint = previous.downgradeActorState(codeActorType,
-                            candidateIdentity.stateDescriptor(), checkpoint.clone(), checkpointContext);
-                    migrates = false; // the checkpoint now has the candidate's own schema
-                    if (checkpoint.length > MAX_SOURCE_CHECKPOINT_BYTES) {
-                        throw new IllegalStateException(
-                                "source actor checkpoint exceeds " + MAX_SOURCE_CHECKPOINT_BYTES + " bytes");
+                boolean returns = onTrial != null && returnsToKept(candidate);
+                exact = returns && !changedOnTrial(onTrial);
+                if (!exact) {
+                    try {
+                        before = checkpointOf(previous, previousState, sourceContext);
+                        restored = restoredState(candidate, carriedTo(candidate, previous, before, sourceContext), sourceContext);
+                    } catch (VirtualMachineError | ThreadDeath fatal) {
+                        throw fatal;
+                    } catch (Throwable noWayBack) {
+                        if (!returns || onTrial.changes > pending.plan.mayLose) throw noWayBack;
+                        exact = true;
+                        pending.lostChanges = onTrial.changes;
                     }
                 }
-                byte[] saved = checkpoint;
-                boolean migrate = migrates;
-                restored = Objects.requireNonNull(underCodeOf(candidate, sourceContext, references, restoreContext -> migrate
-                                ? candidate.migrateActorState(codeActorType,
-                                        installedIdentity.stateDescriptor(), saved.clone(), restoreContext)
-                                : candidate.restoreActorState(codeActorType, saved.clone(), restoreContext)),
-                        "restored source actor state");
-                if (!ref.id().equals(restored.ownerActorId())) {
-                    throw new SecurityException("restored source actor state names a different owner");
-                }
-                boolean restoredReentrant = kind != ActorKind.UNTRUSTED && !restored.serialReceive()
-                        && restored.reentrantSourceReceive();
-                if (restored.serialReceive() != receiveAdmission.isSerialReceive()
-                        || restoredReentrant != reentrantSourceReceives) {
-                    throw new SecurityException("source upgrade changes the receive admission contract");
-                }
+                if (exact) restored = restoredState(candidate, onTrial.state, sourceContext);
                 undoable = restartable && restored.trackSteps();
             } catch (VirtualMachineError | ThreadDeath fatal) {
                 closeSourceStateQuietly(restored);
@@ -14418,6 +14724,11 @@ public final class ActorRuntime implements AutoCloseable {
             }
             boolean settleNow = false;
             boolean terminated;
+            @SuppressWarnings("unchecked")
+            Predicate<Object> readBefore = (Predicate<Object>) (Predicate<?>) installedReads;
+            boolean begins = onTrial == null && undoable && !pending.plan.handOff && (trialReceives != 0 || trialNanos != 0)
+                    && previous.codeImage() != candidate.codeImage()
+                    && previous.committedState(codeActorType, previousState) != null;
             synchronized (lifecycleLock) {
                 terminated = stopped.get() || finalized;
                 if (!terminated) {
@@ -14448,13 +14759,22 @@ public final class ActorRuntime implements AutoCloseable {
             }
             // Generation N is drained, so nothing can still hold its state.
             closeSourceStateQuietly(previousState);
+            if (begins) beginTrial(previous, before, readBefore);
+            else if (exact) endTrial(onTrial);
+            else if (onTrial != null && trial == onTrial) {
+                restartTrial(onTrial);
+                candidate.trialKeeps(codeActorType, onTrial.code);
+            }
             if (settleNow) pending.settleCommitted();
             schedule();
         }
 
         /** Ends a step: what it changed is no longer undone by a failure (atto-spec S-67). */
         private void commitStep() {
-            if (restartable && codeActorState != null) codeActorState.commitStep();
+            if (!restartable || codeActorState == null) return;
+            UpgradeTrial onTrial = trial;
+            if (onTrial != null && codeActorState.stepChanged()) onTrial.changes++;
+            codeActorState.commitStep();
         }
 
         /** A turn of a cancelled receive or task has ended. What its cleanup wrote is there after the restart. */
@@ -14507,13 +14827,19 @@ public final class ActorRuntime implements AutoCloseable {
             while (!failures.isEmpty() && now - failures.peekFirst() > RESTART_WINDOW_NANOS) failures.removeFirst();
             // A failed start is not repeated. Nor is a pipe stage: its message
             // is lost, and the pipe has to report that.
-            boolean again = restartable && failures.size() < MAX_RESTARTS
-                    && restart == null && codeActorState != null && sourcePipe == null;
-            if (again) {
-                codeActorState.rollbackStep();
-                again = codeExecutor.committedState(codeActorType, codeActorState) != null;
-            }
+            boolean again = restartable && restart == null && codeActorState != null && sourcePipe == null;
             PendingRestart started = new PendingRestart(failure);
+            UpgradeTrial onTrial = trial;
+            if (again) {
+                started.back = failures.size() >= MAX_RESTARTS;
+                if (!started.back || onTrial != null) {
+                    codeActorState.rollbackStep();
+                    started.keptOnly = codeExecutor.committedState(codeActorType, codeActorState) == null;
+                    started.back |= started.keptOnly;
+                }
+                again = !started.back || onTrial != null;
+                if (started.back) started.trial = onTrial;
+            }
             List<OresFuture<?>> pending;
             OresScheduler scheduler;
             SourceReplyReceipt reply;
@@ -14533,10 +14859,18 @@ public final class ActorRuntime implements AutoCloseable {
                 codeExecutor.reportFailure(codeActorType, failure, false);
                 return false;
             }
-            failures.addLast(now);
+            if (onTrial != null) restartTrial(onTrial);
+            if (started.back) failures.clear();
+            else failures.addLast(now);
             if (reply != null) reply.failReply("Receiver failed and was restarted");
+            return endIncarnation(started, pending, scheduler);
+        }
+
+        /** Cancels what is left of a failed incarnation. {@link #runRestart} follows once that and the delay are over. */
+        private boolean endIncarnation(PendingRestart started, List<OresFuture<?>> pending, OresScheduler scheduler) {
+            Throwable failure = started.cause;
             try {
-                long delay = RESTART_BACKOFF_NANOS << (failures.size() - 1);
+                long delay = RESTART_BACKOFF_NANOS << Math.max(0, failures.size() - 1);
                 MonotonicTimerDriver.shared().armAfter(delay, () -> restartDelayPassed(started));
             } catch (RejectedExecutionException timersFull) {
                 restartDelayPassed(started);
@@ -14586,6 +14920,11 @@ public final class ActorRuntime implements AutoCloseable {
             return true;
         }
 
+        /** It has run before. Its state is gone, and a later turn makes the next one. */
+        private boolean betweenIncarnations() {
+            synchronized (lifecycleLock) { return restart != null; }
+        }
+
         private void restartDelayPassed(PendingRestart waiting) {
             synchronized (lifecycleLock) { waiting.delayPassed = true; }
             schedule();
@@ -14626,10 +14965,22 @@ public final class ActorRuntime implements AutoCloseable {
             if (pending.cleanupTimer != 0) MonotonicTimerDriver.shared().cancel(pending.cleanupTimer);
             if (oldScheduler != null && oldScheduler.hasIncompleteCleanup()) throw rethrowable(pending.cause);
             synchronized (lifecycleLock) { pending.starting = true; }
-            // What a cleanup wrote counts. A cleanup that failed has undone its own step.
-            codeActorState.commitStep();
-            Object committed = codeExecutor.committedState(codeActorType, codeActorState);
-            if (committed == null) throw rethrowable(pending.cause);
+            UpgradeTrial onTrial = pending.trial != null ? pending.trial : trial;
+            Object committed = null;
+            if (codeActorState != null) {
+                // What a cleanup wrote counts. A cleanup that failed has undone its own step.
+                commitStep();
+                committed = codeExecutor.committedState(codeActorType, codeActorState);
+                if (committed == null) {
+                    if (onTrial == null) throw rethrowable(pending.cause);
+                    pending.back = pending.keptOnly = true;
+                }
+                if (onTrial != null && !pending.keptOnly) {
+                    try { pending.present = checkpointOf(codeExecutor, codeActorState, sourceContext); }
+                    catch (VirtualMachineError | ThreadDeath fatal) { throw fatal; }
+                    catch (Throwable unreadable) { pending.keptOnly = true; }
+                }
+            }
             ActorNativeArena oldHeap = heap;
             java.util.TreeSet<Long> abandoned = new java.util.TreeSet<>();
             synchronized (lifecycleLock) {
@@ -14655,13 +15006,25 @@ public final class ActorRuntime implements AutoCloseable {
                                 : topologyReceipt.auxiliary("actor_scheduler_close_virtual", close));
             }
             retireQuietly(oldHeap);
-            heap = newHeap();
             codeExecutor.reportFailure(codeActorType, pending.cause, true);
-            ActorOwnedGuestState created = Objects.requireNonNull(
-                    codeExecutor.restartActor(codeActorType, committed, sourceContext), "restarted source actor state");
-            if (!created.ownerActorId().equals(ref.id()) || !created.trackSteps()
-                    || created.serialReceive() != receiveAdmission.isSerialReceive())
-                throw new SecurityException("restarted source actor state differs from the state it replaces");
+            ActorOwnedGuestState created;
+            try {
+                heap = newHeap();
+                created = Objects.requireNonNull(pending.back ? startEarlier(pending, onTrial, sourceContext)
+                        : codeExecutor.restartActor(codeActorType, committed, sourceContext), "restarted source actor state");
+                if (!created.ownerActorId().equals(ref.id()) || !created.trackSteps()
+                        || created.serialReceive() != receiveAdmission.isSerialReceive())
+                    throw new SecurityException("restarted source actor state differs from the state it replaces");
+            } catch (VirtualMachineError | ThreadDeath fatal) {
+                throw fatal;
+            } catch (Throwable failure) {
+                if (!startsEarlierInstead(pending, onTrial, failure)) throw failure;
+                for (long sequence : abandoned) markMessageProcessed(sequence);
+                return;
+            }
+            // What on_start has written is a change too.
+            if (onTrial != null && trial == onTrial && !pending.back
+                    && !committed.equals(codeExecutor.committedState(codeActorType, created))) onTrial.changes++;
             synchronized (lifecycleLock) {
                 codeActorState = created;
                 turnFence++; // the cleanup may have left continuations of its own
@@ -15154,6 +15517,8 @@ public final class ActorRuntime implements AutoCloseable {
                     throw new IllegalStateException("actor executor failed after a receive", failure);
                 }
             }
+            UpgradeTrial onTrial = trial;
+            if (onTrial != null) finishedOnTrial(onTrial);
             markMessageProcessed(sequence);
         }
 
@@ -15739,6 +16104,7 @@ public final class ActorRuntime implements AutoCloseable {
                 shardLeases.clear();
                 shardSnapshotLeases.clear();
             }
+            endTrial(trial);
             // The heap closes only here, after turns, tasks, loans and leases
             // have quiesced; outstanding read leases make close fail, which
             // quarantines the identity instead of freeing pinned memory.
@@ -16451,7 +16817,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // their defers/guards. The loop below admits only those.
                 if (stopped.get() && !sourceStopCleanupActive) return;
 
-                if (!stopped.get() && behavior == null && codeActorState == null) {
+                if (!stopped.get() && behavior == null && codeActorState == null && !betweenIncarnations()) {
                     checkTenantEntry();
                     if (codeExecutor != null) {
                         @SuppressWarnings("unchecked")

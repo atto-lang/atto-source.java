@@ -106,7 +106,6 @@ public final class CoreLibrarySources {
             "core/html_text_width_v1.atto",
             "core/utf8_width_v1.atto",
             "index_bounds.atto",
-            "log.atto",
             "log_sink.atto",
             "net/http3_frames.atto",
             "net/http_policy.atto",

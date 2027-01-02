@@ -919,6 +919,33 @@ class RunContract(unittest.TestCase):
                              self.run_id, [job["name"]], [job["steps"][1]["name"]])
         self.assertEqual(result["successful_non_housekeeping_steps"], 1)
 
+    def test_padded_runner_identity_is_rejected_as_evidence(self):
+        page = self.prefix + "/actions/runs/17/attempts/2/jobs?per_page=100&page=1"
+        baseline = copy.deepcopy(self.values[page])
+        for label in (" GitHub Actions 1", "GitHub Actions 1 ",
+                      "GitHub\u00a0Actions 1"):
+            with self.subTest(label=repr(label)):
+                self.values[page] = copy.deepcopy(baseline)
+                self.values[page]["jobs"][0]["runner_name"] = label
+                self.rejected()
+        self.values[page] = baseline
+
+    def test_padded_job_or_step_does_not_pass_exact_evidence(self):
+        page = self.prefix + "/actions/runs/17/attempts/2/jobs?per_page=100&page=1"
+        baseline = copy.deepcopy(self.values[page])
+        for key, label in (("job", "unit "), ("job", " unit"),
+                           ("step", "Execute  test suite"),
+                           ("step", "Execute\u00a0test suite")):
+            with self.subTest(key=key, label=repr(label)):
+                self.values[page] = copy.deepcopy(baseline)
+                job = self.values[page]["jobs"][0]
+                if key == "job":
+                    job["name"] = label
+                else:
+                    job["steps"][1]["name"] = label
+                self.rejected()
+        self.values[page] = baseline
+
 
 class StrictApiJSONContract(unittest.TestCase):
     """API transport must not silently reinterpret ambiguous run metadata."""
@@ -1041,33 +1068,6 @@ class StrictApiJSONContract(unittest.TestCase):
             with self.subTest(label=repr(label)):
                 self.assertFalse(module.executable_step_name(label))
         self.assertTrue(module.executable_step_name("Execute native guest suite"))
-
-    def test_padded_runner_identity_is_rejected_as_evidence(self):
-        page = self.prefix + "/actions/runs/17/attempts/2/jobs?per_page=100&page=1"
-        baseline = copy.deepcopy(self.values[page])
-        for label in (" GitHub Actions 1", "GitHub Actions 1 ",
-                      "GitHub\u00a0Actions 1"):
-            with self.subTest(label=repr(label)):
-                self.values[page] = copy.deepcopy(baseline)
-                self.values[page]["jobs"][0]["runner_name"] = label
-                self.rejected()
-        self.values[page] = baseline
-
-    def test_padded_job_or_step_does_not_pass_exact_evidence(self):
-        page = self.prefix + "/actions/runs/17/attempts/2/jobs?per_page=100&page=1"
-        baseline = copy.deepcopy(self.values[page])
-        for key, label in (("job", "unit "), ("job", " unit"),
-                           ("step", "Execute  test suite"),
-                           ("step", "Execute\u00a0test suite")):
-            with self.subTest(key=key, label=repr(label)):
-                self.values[page] = copy.deepcopy(baseline)
-                job = self.values[page]["jobs"][0]
-                if key == "job":
-                    job["name"] = label
-                else:
-                    job["steps"][1]["name"] = label
-                self.rejected()
-        self.values[page] = baseline
 
 
 class WorkflowIsolationContract(unittest.TestCase):

@@ -307,10 +307,8 @@ final class ActorDeclarationLexicalBoundaryTest {
 
 
     @Test
-    void actorLexicalBoundarySurvivesNonlexicalLambda() {
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorLambdaMayCallAFunctionOfItsFile() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 4; }
 
                         define actor Worker as
@@ -319,7 +317,6 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("actor 'Worker'"), failure.getMessage());
     }
 
     @Test
@@ -664,10 +661,8 @@ final class ActorDeclarationLexicalBoundaryTest {
     }
 
     @Test
-    void actorInsideModuleCannotReadItsContainingModuleCallableImplicitly() {
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorInsideModuleMayCallAFunctionOfThatModule() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         define module services as
                           fnc helper(): int { return 7; }
 
@@ -678,16 +673,12 @@ final class ActorDeclarationLexicalBoundaryTest {
                           end
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("actor 'Worker'"),
-                failure.getMessage());
     }
 
 
     @Test
-    void actorBoundaryAlsoAppliesToFieldInitializersAndStaticFunctions() {
-        IllegalArgumentException fieldInitializer = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorFieldInitializersAndStaticFunctionsMayCallFunctionsOfTheFile() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 7; }
 
                         define actor Worker as
@@ -699,12 +690,8 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(fieldInitializer.getMessage().contains("actor 'Worker'"),
-                fieldInitializer.getMessage());
 
-        IllegalArgumentException staticFunction = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 7; }
 
                         define actor Worker as
@@ -713,8 +700,6 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(staticFunction.getMessage().contains("actor 'Worker'"),
-                staticFunction.getMessage());
     }
 
     @Test

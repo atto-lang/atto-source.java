@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "879c6b45309a144a115f7e81b001749b5c51248e",
-    "tree": "f8857a5d1c5bd18283f8b7d277bf67745caffa1b"
+    "commit": "8a698e4b827ec2715a0fb8e4c4db564de724e603",
+    "tree": "fb9eed20aaa9b0ed875536c2c2b7670718d0effd"
   },
   "units": [
     {
@@ -112,8 +112,8 @@
     {
       "source": "stdlib/alloc/data_pool.atto",
       "output": "stdlib/alloc/data_pool.atto",
-      "source_sha256": "eb816c420e7165308b11e993930a0eef59bce9bb0f6eff05597f828b54ca53b0",
-      "output_sha256": "eb816c420e7165308b11e993930a0eef59bce9bb0f6eff05597f828b54ca53b0"
+      "source_sha256": "deaf9ce9baebcfd4d5fa6e9230dde95c3161b1ebeee780732c3ec8b72ac5d9fd",
+      "output_sha256": "deaf9ce9baebcfd4d5fa6e9230dde95c3161b1ebeee780732c3ec8b72ac5d9fd"
     },
     {
       "source": "stdlib/alloc/db_pool.atto",
@@ -358,6 +358,12 @@
       "output_sha256": "fd7064cc89f408de31b01c69d34ca860e151849a175bb95194d359590d343575"
     },
     {
+      "source": "stdlib/core/backoff.atto",
+      "output": "library/core/backoff.atto",
+      "source_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53",
+      "output_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53"
+    },
+    {
       "source": "stdlib/core/bits.atto",
       "output": "library/core/bits.atto",
       "source_sha256": "b3b0483284d72421651b7a2303fa76fce1dde2d02da8a13a5d05fc02ad96e8e3",
@@ -465,8 +471,8 @@
     {
       "source": "stdlib/core/deploy_upgrade.atto",
       "output": "library/core/deploy_upgrade.atto",
-      "source_sha256": "87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25",
-      "output_sha256": "87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25"
+      "source_sha256": "69a80cea57639ef3d6118a88a9f8a8c49531df3bfd62f9b331727a0222d9ca52",
+      "output_sha256": "69a80cea57639ef3d6118a88a9f8a8c49531df3bfd62f9b331727a0222d9ca52"
     },
     {
       "source": "stdlib/core/distributed/delivery.atto",
@@ -907,8 +913,8 @@
     {
       "source": "stdlib/std/env.atto",
       "output": "stdlib/env.atto",
-      "source_sha256": "6328164ac785a5e849277cd567b6f69d8b83072f464efdb2f461efa608129728",
-      "output_sha256": "6328164ac785a5e849277cd567b6f69d8b83072f464efdb2f461efa608129728"
+      "source_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf",
+      "output_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf"
     },
     {
       "source": "stdlib/std/fs.atto",
@@ -1017,8 +1023,8 @@
     {
       "source": "stdlib/std/observable.atto",
       "output": "library/std/observable.atto",
-      "source_sha256": "3507863fdb7795bb0798200fad81ae0f247466f61f2f19b4341f18287a7f38c1",
-      "output_sha256": "3507863fdb7795bb0798200fad81ae0f247466f61f2f19b4341f18287a7f38c1"
+      "source_sha256": "33dd59bca561142e6b1e836ca855a9ae8f5bf0af6531fba0d66bfb172765cb35",
+      "output_sha256": "33dd59bca561142e6b1e836ca855a9ae8f5bf0af6531fba0d66bfb172765cb35"
     },
     {
       "source": "stdlib/std/path_posix.atto",
@@ -1061,8 +1067,8 @@
     {
       "source": "stdlib/std/stream.atto",
       "output": "library/std/stream.atto",
-      "source_sha256": "c239b902eff83b4c2546680dd2bcba8c1eb0d9614b70fbda2f46b90d9e69904e",
-      "output_sha256": "c239b902eff83b4c2546680dd2bcba8c1eb0d9614b70fbda2f46b90d9e69904e"
+      "source_sha256": "4802a73a644c9467f435a81474861880d95f272166d22e3ec46cca4cf93e9c3c",
+      "output_sha256": "4802a73a644c9467f435a81474861880d95f272166d22e3ec46cca4cf93e9c3c"
     },
     {
       "source": "stdlib/std/string_builder.atto",
@@ -1093,8 +1099,8 @@
     {
       "source": "stdlib/std/timer.atto",
       "output": "library/std/timer.atto",
-      "source_sha256": "f342656ca7ee4ec7dde5261f9bec716804c2531c693addf0b75b383f9264aa34",
-      "output_sha256": "f342656ca7ee4ec7dde5261f9bec716804c2531c693addf0b75b383f9264aa34"
+      "source_sha256": "14845344bc0e23c4c0467c90fe5e20e898bfc5b848b076fb45164dd69e16a5fc",
+      "output_sha256": "14845344bc0e23c4c0467c90fe5e20e898bfc5b848b076fb45164dd69e16a5fc"
     },
     {
       "source": "stdlib/std/zorde.atto",

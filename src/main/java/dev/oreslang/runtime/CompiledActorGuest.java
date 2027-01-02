@@ -57,6 +57,7 @@ public final class CompiledActorGuest {
             if (actors.putIfAbsent(descriptor.name(), new Registration(descriptor.kind(), code, cohort)) != null)
                 throw new IllegalArgumentException("two actors with the name " + descriptor.name());
         }
+        if (control != null) control.setTrial(runtime);
         // Every name is known now, which a stored version needs.
         if (control != null) actors.forEach((name, actor) -> control.offer(name, name, actor.cohort()));
     }
@@ -154,6 +155,15 @@ public final class CompiledActorGuest {
         if (!restarts) actorEnded = true;
         synchronized (stderr) {
             stderr.print("actor " + actor + (restarts ? " restarted" : " ended") + " after a failure: " + text(failure) + "\n");
+            stderr.flush();
+        }
+    }
+
+    /** What became of an actor whose new version is on trial. */
+    void reportTrial(String actor, String what) {
+        if (programEnded) return;
+        synchronized (stderr) {
+            stderr.print("actor " + actor + what + "\n");
             stderr.flush();
         }
     }
