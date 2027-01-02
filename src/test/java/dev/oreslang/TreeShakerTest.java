@@ -272,7 +272,7 @@ final class TreeShakerTest {
                   local.foo = "b";
 
                   for let mut item of arr[1] do
-                    item = 2;
+                    set item <- 2;
                   done
 
                   val Channel<int> input = Channel.new<int>(1);

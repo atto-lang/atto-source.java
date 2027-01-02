@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 final class SuspendableIntrinsicRegressionTest {
     private static final String LOOP = """
-            fnc looped(int n): int { let int total = 0; for const i of [1, 2] { total = total + n; } return total; }
+            fnc looped(int n): int { let int total = 0; for const i of [1, 2] { set total <- total + n; } return total; }
             """;
 
     private static String run(String source) throws Exception {

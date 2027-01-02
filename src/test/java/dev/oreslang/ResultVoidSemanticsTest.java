@@ -29,6 +29,22 @@ final class ResultVoidSemanticsTest {
     }
 
     @Test
+    void okWithAWildcardMatchesAResultWithoutAValue() {
+        String program = """
+                fnc accept(Result<void, String> result): int {
+                  match result over
+                    on Ok(%s) -> { return 7; }
+                    on Err(message) -> { return 9; }
+                  end
+                }
+                """;
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(program.formatted("_"))));
+        IllegalArgumentException named = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(program.formatted("value"))));
+        assertTrue(named.getMessage().contains("expects 0 argument(s), got 1"), named::getMessage);
+    }
+
+    @Test
     void noImplicitOkPayloadConversionOrMissingErrPayload() {
         IllegalArgumentException notInt = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""

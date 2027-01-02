@@ -53,7 +53,7 @@ final class AttoDurableKeyedActorsGuestTest {
                 let int i = 0 - add;
                 loop {
                   if i <= 0 then break; fi
-                  i = i - 1;
+                  set i <- i - 1;
                 }
                 self.handle_state(critical-write |s| -> { set s.count <- s.count + add; });
                 self.send(self.handle_state(critical-read |s| -> s.count) + Integer.div_trunc(0, add));
@@ -269,6 +269,84 @@ final class AttoDurableKeyedActorsGuestTest {
         for (int i : new int[] {1, 256, 257, 300}) assertEquals(Status.OK, h.tell("x", "m" + i, 1L));
         h.awaitOut("x", "m1/0=301", "m256/0=302", "m257/0=303", "m300/0=304");
         h.awaitOut("y", "m2/0=3", "m3/0=6", "m2/0=8");
+    }
+
+    @Test void keysThatWereIdleForLongestAreDropped() throws Exception {
+        Host h = new Host();
+        h.table.keepIdle(2);
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; keys.size() < 6; i++) if (h.table.shardOf("i" + i) == 0) keys.add("i" + i);
+        for (long round = 1; round <= 3; round++)
+            for (String key : keys) {
+                h.tell(key, "m" + round, round);
+                h.awaitOut(key, java.util.stream.LongStream.rangeClosed(1, round)
+                        .mapToObj(n -> "m" + n + "/0=" + (n * (n + 1) / 2)).toArray(String[]::new));
+            }
+        await(() -> keys.stream().filter(key -> active(h, key)).toList().equals(keys.subList(4, 6)));
+        h.tell(keys.get(4), "m4", 1L);
+        h.awaitOut(keys.get(4), "m1/0=1", "m2/0=3", "m3/0=6", "m4/0=7");
+        h.tell(keys.get(0), "m4", 1L);
+        h.awaitOut(keys.get(0), "m1/0=1", "m2/0=3", "m3/0=6", "m4/0=7");
+        await(() -> keys.stream().filter(key -> active(h, key)).toList().equals(List.of(keys.get(0), keys.get(4))));
+    }
+
+    @Test void savesThatWaitShareATransaction() throws Exception {
+        Path file = folder.resolve("together.db");
+        try (SqliteDurableActorStore store = SqliteDurableActorStore.open(file);
+                var other = java.sql.DriverManager.getConnection("jdbc:sqlite:" + file); var sql = other.createStatement()) {
+            List<String> keys = java.util.stream.IntStream.range(0, 20).mapToObj(i -> "k" + i).toList();
+            for (String key : keys) store.bootstrap(new DurableActorStore.Address("t", "f", "r", key), new DurableActorStore.Snapshot(0, 0, "s", 0, new byte[0]));
+            assertTrue(tell(store, "k7", "m0", "a"));
+
+            // While another process writes, the first save waits for it and the rest wait for the first.
+            sql.execute("BEGIN IMMEDIATE");
+            List<CompletableFuture<Boolean>> told = tellTogether(store, keys, key -> key.equals("k7") ? "m0" : "m1");
+            sql.execute("COMMIT");
+            var refused = assertThrows(java.util.concurrent.ExecutionException.class, () -> told.get(7).get(60, TimeUnit.SECONDS));
+            assertInstanceOf(IllegalArgumentException.class, refused.getCause(), "the same ID with other contents");
+            for (int i = 0; i < 20; i++) if (i != 7) assertTrue(told.get(i).get(60, TimeUnit.SECONDS), "k" + i);
+            for (int i = 0; i < 20; i++) assertFalse(tell(store, "k" + i, i == 7 ? "m0" : "m1", i == 7 ? "a" : "b"), "k" + i);
+
+            // A failure that ends the transaction fails all that are in it, and none of them is saved.
+            sql.execute("CREATE TRIGGER ends BEFORE INSERT ON durable_inbox WHEN NEW.node='k9' BEGIN SELECT RAISE(ROLLBACK,'disk full'); END");
+            sql.execute("BEGIN IMMEDIATE");
+            List<CompletableFuture<Boolean>> lost = tellTogether(store, keys, key -> "m2");
+            sql.execute("COMMIT");
+            assertTrue(lost.get(0).get(60, TimeUnit.SECONDS), "it was alone");
+            for (var one : lost.subList(1, 20)) {
+                var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> one.get(60, TimeUnit.SECONDS));
+                assertTrue(String.valueOf(failure.getCause().getCause()).contains("disk full"), "" + failure.getCause().getCause());
+            }
+            sql.execute("DROP TRIGGER ends");
+            assertFalse(tell(store, "k0", "m2", "b"));
+            for (String key : keys.subList(1, 20)) assertTrue(tell(store, key, "m2", "b"), key);
+        }
+    }
+
+    /** The first is alone in its transaction, and the others wait until it ends. */
+    private static List<CompletableFuture<Boolean>> tellTogether(SqliteDurableActorStore store, List<String> keys,
+            java.util.function.UnaryOperator<String> id) throws Exception {
+        List<CompletableFuture<Boolean>> told = new ArrayList<>();
+        for (String key : keys) {
+            var one = new CompletableFuture<Boolean>();
+            Thread thread = new Thread(() -> {
+                try { one.complete(tell(store, key, id.apply(key), "b")); } catch (RuntimeException failure) { one.completeExceptionally(failure); }
+            });
+            thread.start();
+            told.add(one);
+            if (told.size() == 1) Thread.sleep(200);
+            else await(() -> thread.getState() == Thread.State.WAITING);
+        }
+        return told;
+    }
+
+    private static boolean tell(SqliteDurableActorStore store, String key, String id, String text) {
+        return store.enqueue(new DurableActorStore.Address("t", "f", "r", key),
+                new DurableActorStore.Inbound(id, text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private static boolean active(Host h, String key) {
+        return h.table.keyStatus(key).join().state() == AttoDurableKeyedActorsV1.KeyState.ACTIVE;
     }
 
     private static void until(BooleanSupplier done, Host... hosts) throws Exception {

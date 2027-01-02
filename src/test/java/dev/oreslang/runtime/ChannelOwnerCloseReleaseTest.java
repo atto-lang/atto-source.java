@@ -26,7 +26,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 final class ChannelOwnerCloseReleaseTest {
     private static final String SPIN = """
               let mut int i = 0;
-              while i < 300 { rt cooperate; i = i + 1; }
+              while i < 300 { rt cooperate; set i <- i + 1; }
               stdio.stdout.write("end");
             }
             """;

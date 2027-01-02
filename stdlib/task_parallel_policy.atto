@@ -22,9 +22,9 @@ define module task_parallel_policy as
     fi
     let int allowed = input_count - already_admitted;
     val int free_slots = concurrency - active_children;
-    if free_slots < allowed; do allowed = free_slots; fi
+    if free_slots < allowed; do set allowed <- free_slots; fi
     val int turn_remaining = 32 - admitted_this_turn;
-    if turn_remaining < allowed; do allowed = turn_remaining; fi
+    if turn_remaining < allowed; do set allowed <- turn_remaining; fi
     return allowed;
   }
 end

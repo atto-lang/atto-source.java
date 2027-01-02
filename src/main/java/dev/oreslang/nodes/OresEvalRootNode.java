@@ -1092,8 +1092,7 @@ public final class OresEvalRootNode extends RootNode {
                             : "|java.initInts=" + klass.actorMessageContract().initInts())
                     + (klass.actorConcurrency().serialReceive() ? "|java.serial" : "")
                     + (klass.actorConcurrency().unaryHttp() ? "|java.unaryHttp" : "")
-                    + (klass.fields().isEmpty() && klass.parents().isEmpty()
-                            && !klass.actorConcurrency().serialReceive() ? "|java.reentrant" : "")
+                    + (dev.oreslang.ast.SealedActorState.overlapsReceives(klass) ? "|java.reentrant" : "")
                     + (teardown != null ? "|java.tear_down" : "");
             String descriptor = canonicalStateDescriptor(actorTypeName, klass);
             return new ActorRuntime.SourceUpgradeIdentity(
@@ -1775,6 +1774,16 @@ public final class OresEvalRootNode extends RootNode {
                     + (restarts ? " restarted after a failure: " : " ended after a failure: ") + failure.getMessage());
         }
 
+        @Override
+        public void reportCleanupFailure(String actorTypeName, Throwable failure) {
+            context.reportActorFailure("actor " + actorTypeName + " failed in a cleanup: " + failure.getMessage());
+        }
+
+        @Override
+        public boolean isPanic(Throwable failure) {
+            return dev.oreslang.runtime.TrapFailurePolicy.isPanic(failure, OresPanic.class);
+        }
+
         private ActorRuntime.ActorOwnedGuestState startActor(
                 String actorTypeName, ActorRuntime.ActorContext<Object> actorContext,
                 List<Object> startupArguments, Map<String, Long> inputs) {
@@ -2201,6 +2210,8 @@ public final class OresEvalRootNode extends RootNode {
             OresFuture<Object> completion = context.actors().startActorReceiveTask(
                     new OresScheduler.CleanupAwareTask<>() {
                         private boolean responding;
+
+                        @Override public boolean cleanupRunning() { return source.cleanupRunning(); }
 
                         @Override public OresScheduler.Step<Object> resume(OresScheduler.Resume resume)
                                 throws Exception {
@@ -3468,6 +3479,8 @@ public final class OresEvalRootNode extends RootNode {
             private int inlineSuspendsDepth;
 
             private SourceValueCont awaitingContinuation;
+            /** Cleanups that this task runs now because its own code came to them, one inside the other. */
+            private volatile int runningCleanups;
             // Heap-owned cancellation unwind state survives suspension and
             // never exposes the internal cancellation marker to catch/trap.
             private final ArrayDeque<SourceCleanupFrame> activeCleanup =
@@ -3798,6 +3811,11 @@ public final class OresEvalRootNode extends RootNode {
                 return body;
             }
 
+            @Override
+            public boolean cleanupRunning() {
+                return runningCleanups > 0;
+            }
+
             private SourceCleanupFrame registerSourceCleanup(SourceCleanupAction action) {
                 SourceCleanupFrame frame = new SourceCleanupFrame(action);
                 activeCleanup.addLast(frame);
@@ -3819,6 +3837,8 @@ public final class OresEvalRootNode extends RootNode {
 
             private void noteCancelledCleanupFailure(Throwable failed) {
                 if (failed == cancellationCause) return;
+                context.actors().noteCurrentActorCleanupFailure(failed,
+                        dev.oreslang.runtime.TrapFailurePolicy.isPanic(failed, OresPanic.class));
                 if (fatalCleanupFailure == null && (failed instanceof Error
                         || failed instanceof dev.oreslang.runtime.UntrappableTaskFailure
                         || failed instanceof java.util.concurrent.RejectedExecutionException)) {
@@ -4627,15 +4647,18 @@ public final class OresEvalRootNode extends RootNode {
                     : context.vm().rootScheduler()).start(task);
         }
 
-        /** Ends an await: a plain value is the result, anything else may suspend. */
+        /**
+         * Ends an await: a plain value is the result, anything else may suspend.
+         * Commits first, also when the result is there already (atto-spec S-67).
+         */
         private void completeAwait(
                 SourceTask task,
                 Object value,
                 boolean ready,
                 Env env,
                 SourceValueCont continuation) {
+            context.actors().commitCurrentActorStep();
             if (ready) {
-                context.actors().commitCurrentActorStep();
                 continuation.accept(task, value, null);
             } else suspendOnAwaitable(task, value, env, (t, result, failure) -> continuation.accept(t, result,
                     // The cancellation of this task itself never arrives here, but in a cleanup turn.
@@ -5792,10 +5815,11 @@ public final class OresEvalRootNode extends RootNode {
          */
         private SourceFlowCont shieldCleanup(SourceTask task, SourceFlowCont continuation) {
             final int floor = task.openScopeFloor;
-            if (task.openScopes.size() == floor) return continuation;
             task.openScopeFloor = task.openScopes.size();
+            task.runningCleanups++;
             return (t, flow) -> {
                 t.openScopeFloor = floor;
+                t.runningCleanups--;
                 continuation.accept(t, flow);
             };
         }
@@ -6759,6 +6783,7 @@ public final class OresEvalRootNode extends RootNode {
                 runSelectedArmSuspendable(t, select, chosen, env, continuation);
             };
             if (drained.isDone()) {
+                context.actors().commitCurrentActorStep();
                 Throwable failure = null;
                 try { drained.join(); }
                 catch (RuntimeException | Error failed) { failure = failed; }
@@ -7755,9 +7780,10 @@ public final class OresEvalRootNode extends RootNode {
                         return;
                     }
                     if (future.isDone()) {
+                        context.actors().commitCurrentActorStep();
                         Object chosen;
                         try {
-                            chosen = future.join();
+                            chosen = finished(future);
                         } catch (RuntimeException | Error failure) {
                             continuation.accept(task, null, failure);
                             return;
@@ -7826,11 +7852,12 @@ public final class OresEvalRootNode extends RootNode {
                                         return;
                                     }
                                     if (future.isDone()) {
+                                        context.actors().commitCurrentActorStep();
                                         continuation.accept(
                                                 t,
                                                 new OptionValue(
                                                         true,
-                                                        future.join()),
+                                                        finished(future)),
                                                 null);
                                         return;
                                     }
@@ -8705,6 +8732,21 @@ public final class OresEvalRootNode extends RootNode {
             return future;
         }
 
+        /**
+         * The result of a Future that is done. Its failure is thrown as it is,
+         * like a suspended await receives it; join() alone would wrap it, and
+         * then trap and a typed catch do not recognise the error.
+         */
+        private static Object finished(OresFuture<?> future) {
+            try {
+                return future.join();
+            } catch (java.util.concurrent.CompletionException wrapped) {
+                if (wrapped.getCause() instanceof RuntimeException failure) throw failure;
+                if (wrapped.getCause() instanceof Error failure) throw failure;
+                throw wrapped;
+            }
+        }
+
         private void suspendOnAwaitable(
                 SourceTask task,
                 Object value,
@@ -8764,7 +8806,7 @@ public final class OresEvalRootNode extends RootNode {
             PendingSourceRequest request = task.pendingRequests.get(future);
             if (future.isDone()) {
                 try {
-                    Object result = future.join();
+                    Object result = finished(future);
                     continuation.accept(task,
                             request == null ? result : request.consume(task, result), null);
                 } catch (RuntimeException | Error failure) {
@@ -8935,10 +8977,11 @@ public final class OresEvalRootNode extends RootNode {
                             }
 
                             if (future.isDone()) {
+                                context.actors().commitCurrentActorStep();
                                 try {
                                     continuation.accept(
                                             t,
-                                            future.join(),
+                                            finished(future),
                                             null);
                                 } catch (RuntimeException | Error failure) {
                                     continuation.accept(t, null, failure);
@@ -9049,8 +9092,9 @@ public final class OresEvalRootNode extends RootNode {
                                     }
 
                                     if (future.isDone()) {
+                                        context.actors().commitCurrentActorStep();
                                         try {
-                                            future.join();
+                                            finished(future);
                                             continuation.accept(
                                                     t2,
                                                     null,
@@ -10436,7 +10480,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (future.isDone()) {
                     Object completed;
                     try {
-                        completed = future.join();
+                        completed = finished(future);
                     } catch (RuntimeException | Error completedFailure) {
                         task.dispatchImmediateSourceCallback(
                                 () -> continuation.accept(task, null, completedFailure));
@@ -12595,6 +12639,7 @@ public final class OresEvalRootNode extends RootNode {
                     finish(task, winner, null, error);
                     return;
                 }
+                context.actors().commitCurrentActorStep();
                 finish(task, winner, chosen, null);
             }
 
@@ -14332,6 +14377,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("stdio")) return new StdioFacade(context);
                 if (name.name().equals("std")) return new StdFacade(context);
                 if (name.name().equals("fs") || name.name().equals("File")) return new FileSystemFacade(context);
+                if (dev.oreslang.runtime.HostOperations.mayUse(name.name(), codeUnitId)) return new HostFilesFacade(context);
                 if (name.name().equals("network") || name.name().equals("net")) return new NetworkFacade(context);
                 if (name.name().equals("http")) return new HttpFacade(context);
                 if (name.name().equals("env")) return new EnvFacade(context);
@@ -15562,6 +15608,20 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "read_line" -> (Invokable) stdin::readLine;
                     default -> throw new IllegalArgumentException("unknown stdin member " + name);
+                };
+            }
+            if (receiver instanceof HostFilesFacade) {
+                return switch (name) {
+                    case "read_text" -> (Invokable) args -> {
+                        requireOne(args, "host_fs.read_text");
+                        return context.hostFiles().readText(requireString(args.getFirst(), "host_fs.read_text path"));
+                    };
+                    case "write_text" -> (Invokable) args -> {
+                        requireTwo(args, "host_fs.write_text");
+                        return context.hostFiles().writeText(requireString(args.get(0), "host_fs.write_text path"),
+                                requireString(args.get(1), "host_fs.write_text text"));
+                    };
+                    default -> throw new IllegalArgumentException("unknown host operation host_fs." + name);
                 };
             }
             if (receiver instanceof FileSystemFacade fs) {
@@ -19068,6 +19128,8 @@ public final class OresEvalRootNode extends RootNode {
 
             if (value instanceof OresObject object) {
                 Ast.ClassDecl targetClass = findClass(name);
+                if (targetClass == null && importedConstructibleClass(name) instanceof ClassFacade imported)
+                    targetClass = imported.klass();
                 if (targetClass != null) return object.owner.classIsA(object.klass, targetClass, classVisitSet());
                 Ast.InterfaceDecl targetInterface = findInterface(name);
                 if (targetInterface != null) {
@@ -20514,8 +20576,7 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         @Override public boolean reentrantSourceReceive() {
-            return !serialReceive() && object.klass.fields().isEmpty()
-                    && object.klass.parents().isEmpty();
+            return dev.oreslang.ast.SealedActorState.overlapsReceives(object.klass);
         }
 
         @Override public dev.oreslang.runtime.SealedScalarState sealedScalarState() { return object.sealed; }
@@ -21347,6 +21408,8 @@ public final class OresEvalRootNode extends RootNode {
         return args.stream().map(value -> (Object) requireString(value, "I/O argument")).toList();
     }
 
+    /** What std/fs.atto of the shared library calls. See HostOperations. */
+    private record HostFilesFacade(OresContext context) { }
     private record FileSystemFacade(OresContext context) {
         private Object readText(List<Object> args) {
             return NativeIo.readText(context, requireStringArg(args, "fs.read_text"));

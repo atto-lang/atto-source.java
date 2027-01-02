@@ -39,7 +39,7 @@ successful async queue admission. Admission is **not** physical durability;
 a writer can still fail after enqueuing.
 
 The `guardrails.sh` helper was copied from Java OTel PR #2876, SHA
-`f0ff0cd1c8068f44603bef556381a56f4835fd19`. It now also prints the error
+`75cf2d5c58af6e80f59a60c8dc94d7122b6d50cb`. It now also prints the error
 output of a guest that fails.
 The location-adapted Bash negative suite
 `test-guardrails.sh` Git blob is
@@ -102,7 +102,7 @@ followed by a second-fixture or final compiler artifact hash failure.
 `verification/otel/async/test-guardrails.sh` negative suite on exactly these
 GitHub blob IDs:
 
-- `guardrails.sh`: `f0ff0cd1c8068f44603bef556381a56f4835fd19`
+- `guardrails.sh`: `75cf2d5c58af6e80f59a60c8dc94d7122b6d50cb`
 - `test-guardrails.sh`: `5a4b551986033ec8b33042db404d95a594654e9b`
 - `execute-async-otel-guest.sh`: `d43965ad1cc8838f14d84aa00bac41797a45ef3d`
 

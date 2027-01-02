@@ -201,7 +201,7 @@ final class DynamicPropertyAccessBoundaryTest {
                 fnc reject_mutable_selector(): int {
                     const row = record{x: 7, box: new Box()};
                     let string field = "x";
-                    field = "box";
+                    set field <- "box";
                     return row[field];
                 }
                 """);

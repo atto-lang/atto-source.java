@@ -39,8 +39,8 @@ jobs:
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java)" = 18e9ef498673f0002cc158fe5c9cb657201cd017
           test "$(git hash-object verification/AttoIndexCfgReceiptBudgetOracle.java)" = c49d1a067380c096201f22b82429e8e478744e50
           test "$(git hash-object verification/formal/quoted-unit-prefix.smt2)" = a63f40030295e89d00e21b5d6a5edaf9dd52afd3
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = 2a4a0367b7e041d8c84c48d5a0af2274da2be162
-          test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 12122ee90ac11d71a1babd56e2ab10028a0de821
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = dc317bbd8a5c064103da11b4ee57d9ca976d3c40
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 9b96ea6af4529a129363dc59b3d859edf611bc82
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java)" = 57a3163c5ee1c4e779044c16c54d9416df83e4e6
           javac -version
           mkdir "$RUNNER_TEMP/cfg-classes"

@@ -127,4 +127,12 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
     @Override public void reportFailure(String type, Throwable failure, boolean restarts) {
         delegate.reportFailure(type, failure, restarts);
     }
+
+    @Override public void reportCleanupFailure(String type, Throwable failure) {
+        delegate.reportCleanupFailure(type, failure);
+    }
+
+    @Override public boolean isPanic(Throwable failure) {
+        return delegate.isPanic(failure);
+    }
 }

@@ -71,12 +71,18 @@ public final class ActorUpgrade<M> {
      * @param rejectedMail   queued mail that no generation handled; 0 unless the deadline policy is CANCEL
      * @param heapMigrated   whether a fresh heap replaced the old one
      * @param failureType    the failure's class name for a migration rollback, else empty
+     * @param cancelledWork  receives and other owned Futures that were cancelled; 0 unless the deadline policy is CANCEL
      */
     public record Result(Outcome outcome, long codeGeneration, long rejectedMail,
-                         boolean heapMigrated, String failureType) {
+                         boolean heapMigrated, String failureType, long cancelledWork) {
         public Result {
             Objects.requireNonNull(outcome, "outcome");
             Objects.requireNonNull(failureType, "failureType");
+        }
+
+        /** Nothing was cancelled. */
+        public Result(Outcome outcome, long codeGeneration, long rejectedMail, boolean heapMigrated, String failureType) {
+            this(outcome, codeGeneration, rejectedMail, heapMigrated, failureType, 0);
         }
     }
 

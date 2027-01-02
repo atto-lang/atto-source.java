@@ -55,8 +55,8 @@ final class CrossFileLinkedTypingTest {
 
               pub fnc total(borrow Array<int> values): int {
                 let mut int sum = 0;
-                for (let int i = 0; i < values.size; i = i + 1) {
-                  sum = sum + values.get(i);
+                for (let int i = 0; i < values.size; set i <- i + 1) {
+                  set sum <- sum + values.get(i);
                 }
                 return sum;
               }

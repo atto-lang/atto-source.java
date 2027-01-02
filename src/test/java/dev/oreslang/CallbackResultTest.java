@@ -24,7 +24,7 @@ final class CallbackResultTest {
             end
             fnc sum(int n): int {
               let mut int total = 0;
-              for (let mut int i = 1; i <= n; i = i + 1) { total = total + i; }
+              for (let mut int i = 1; i <= n; set i <- i + 1) { set total <- total + i; }
               return total;
             }
             fnc boxed(int n): Box { return new Box(sum(n)); }

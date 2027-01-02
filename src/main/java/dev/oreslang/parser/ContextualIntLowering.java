@@ -10,7 +10,7 @@ final class ContextualIntLowering {
     private static final int MAX_CONTEXT = 8, MAX_VARIANTS = 16, MAX_SLOTS = 64, MAX_EXPRESSION = 32768;
     private static final Set<Token.Type> ADMITTED = Set.of(DEFINE,CLASS,AS,PUB,STATIC,FNC,END,
         CONST,LET,RETURN,IDENT,INT,LPAREN,RPAREN,LBRACE,RBRACE,COMMA,DOT,SEMICOLON,
-        DOUBLE_COLON,COLON,ARROW,EQUAL,PLUS,MINUS,STAR,SLASH,EOF);
+        DOUBLE_COLON,COLON,ARROW,EQUAL,LT,PLUS,MINUS,STAR,SLASH,EOF);
     private static final Set<String> RESERVED = Set.of("main","int","bool","void","new","make",
         "self","super","constructor","mtd","with","set","copy","move","take","borrow","share","rt",
         "stdio","process","Pointer","Result","Option","Integer","Symbol");
@@ -187,7 +187,10 @@ final class ContextualIntLowering {
                     String n=name();
                     if(n.equals(owner)||aliases.containsKey(n)||(!declaration&&!locals.containsKey(n)))
                         throw deny("set requires existing scalar let; contextual aliases immutable");
-                    need(EQUAL);
+                    if(declaration||!eat(LT))need(EQUAL);
+                    else if(token().type()!=MINUS||token().column()!=input.get(at-1).column()+1
+                            ||token().line()!=input.get(at-1).line())throw deny("expected <-");
+                    else at++;
                     String value=plain(false);need(SEMICOLON);
                     String slot=nextSlot();
                     out.append("val int ").append(slot).append(" = ").append(value).append(";\n");
