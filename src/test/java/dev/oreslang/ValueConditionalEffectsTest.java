@@ -65,7 +65,7 @@ final class ValueConditionalEffectsTest {
     }
 
     @Test void refusesAnAssignmentInAnArm() {
-        refused("let mut int x = 1; val int y = true ? 42 : (x = 2); return y;", "assignment;");
+        refused("let mut int x = 1; val int y = true ? 42 : (x += 2); return y;", "assignment;");
     }
 
     @ParameterizedTest

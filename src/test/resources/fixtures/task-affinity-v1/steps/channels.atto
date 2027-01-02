@@ -1,0 +1,22 @@
+pub susp fnc run(string place): void {
+  val Channel<int> numbers = Channel.new<int>(1);
+  val writer = task<void> {
+    await process.sleep_async(3);
+    stdio.println(place + " writes");
+    writech numbers, 7;
+    writech numbers, 8;
+    stdio.println(place + " wrote");
+    return;
+  };
+  val reader = task<int> {
+    val int first = readch numbers;
+    stdio.println(place + " woken");
+    await process.sleep_async(3);
+    val int second = readch numbers;
+    return first + second;
+  };
+  val sum = await reader;
+  await writer;
+  stdio.println(place + " sum " + sum.to_string());
+  return;
+}

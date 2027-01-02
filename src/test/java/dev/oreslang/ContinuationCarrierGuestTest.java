@@ -97,8 +97,10 @@ final class ContinuationCarrierGuestTest {
     void actorsAwaitChannelsInsideReceiveAndReplyInOrder() throws Exception {
         String program = """
                 define serial actor Doubler as
-                  let Channel<int> feed;
-                  let int seen;
+                  state {
+                    let Channel<int> feed;
+                    let int seen;
+                  }
 
                   on_start(): void {
                     val fresh = Channel.new<int>(4);

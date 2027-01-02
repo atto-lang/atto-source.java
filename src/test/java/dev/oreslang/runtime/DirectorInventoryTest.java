@@ -139,7 +139,7 @@ final class DirectorInventoryTest {
     static Source counterSource(String name, int multiplier) {
         return Source.newBuilder(OresLanguage.ID, """
                 define serial actor Counter as
-                  let int total;
+                  state { let int total; }
                   on_start(): void { self.handle_state(critical-write |s| -> { s.total = 0; }); return; }
                   receive(ActorMail<int> mail): void {
                     if mail.value == 0; do

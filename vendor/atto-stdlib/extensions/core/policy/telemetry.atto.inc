@@ -58,24 +58,24 @@
       let int digit = 0;
       if remaining <= power; do
         if remaining <= power * 8; do
-          remaining = remaining - power * 8;
-          digit = digit + 8;
+          set remaining <- remaining - power * 8;
+          set digit <- digit + 8;
         fi
         if remaining <= power * 4; do
-          remaining = remaining - power * 4;
-          digit = digit + 4;
+          set remaining <- remaining - power * 4;
+          set digit <- digit + 4;
         fi
         if remaining <= power * 2; do
-          remaining = remaining - power * 2;
-          digit = digit + 2;
+          set remaining <- remaining - power * 2;
+          set digit <- digit + 2;
         fi
         if remaining <= power; do
-          remaining = remaining - power;
-          digit = digit + 1;
+          set remaining <- remaining - power;
+          set digit <- digit + 1;
         fi
       fi
       if digit > 0 || result != ""; do
-        result = result + digits.get(digit);
+        set result <- result + digits.get(digit);
       fi
     }
     return value < 0 ? "-" + result : result;
@@ -90,7 +90,7 @@
     for (const digit of arr[
         "0", "1", "2", "3", "4", "5", "6", "7",
         "8", "9", "a", "b", "c", "d", "e", "f"]) {
-      rest = rest.replace_literal(digit, "");
+      set rest <- rest.replace_literal(digit, "");
     }
     return rest == "";
   }
@@ -107,7 +107,7 @@
         "0", "1", "2", "3", "4", "5", "6", "7",
         "8", "9", "a", "b", "c", "d", "e", "f"]) {
       val pieces = input.split_literal(digit);
-      count = count + pieces.size - 1;
+      set count <- count + pieces.size - 1;
     }
     return count == expected_length && input.replace_literal("0", "") != "";
   }
@@ -226,8 +226,8 @@
       fi
       let String encoded = "";
       for (const item of self.entries) {
-        if encoded != ""; do encoded = encoded + ","; fi
-        encoded = encoded + item.to_otlp_span_json();
+        if encoded != ""; do set encoded <- encoded + ","; fi
+        set encoded <- encoded + item.to_otlp_span_json();
       }
       return "{\"resourceSpans\":[{\"resource\":{\"attributes\":["
           + "{\"key\":\"service.name\",\"value\":{\"stringValue\":\"atto\"}}"
@@ -281,13 +281,13 @@
        points.get(52) != 45 then return false; fi
     let mut bool trace_nonzero = false;
     let mut bool parent_nonzero = false;
-    for (let int i = 3; i <= 54; i = i + 1) {
+    for (let int i = 3; i <= 54; set i <- i + 1) {
       if i != 35 && i != 52; do
         let int scalar = points.get(i);
         if !lower_hex(scalar) then return false; fi
         if scalar != 48; do
-          if i >= 3 && i <= 34 then trace_nonzero = true; fi
-          if i >= 36 && i <= 51 then parent_nonzero = true; fi
+          if i >= 3 && i <= 34 then set trace_nonzero <- true; fi
+          if i >= 36 && i <= 51 then set parent_nonzero <- true; fi
         fi
       fi
     }

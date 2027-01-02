@@ -30,11 +30,11 @@ final class ActorCallableKeywordTest {
                 isoactor routine private_routine(): void { return; }
 
                 actor SharedBox {
-                  let int value = 1;
+                  state { let int value = 1; }
                 }
 
                 isoactor PrivateBox {
-                  let int value = 1;
+                  state { let int value = 1; }
                 }
                 """);
 

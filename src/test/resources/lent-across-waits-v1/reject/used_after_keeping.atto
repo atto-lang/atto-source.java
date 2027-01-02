@@ -1,0 +1,11 @@
+// expect: E_MOVED
+define class Job as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+end
+susp fnc keep(rebind Job job): Job { await sleep(1); return take! job; }
+pub susp fnc main(): int {
+  val Job job = new Job(21);
+  val Job kept = await keep(take! job);
+  return kept.size + job.size;
+}

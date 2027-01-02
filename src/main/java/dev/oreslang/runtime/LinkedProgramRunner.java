@@ -22,9 +22,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.FilterInputStream;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -159,8 +161,16 @@ public final class LinkedProgramRunner {
     public static IncrementalCompiler.BuildResult validate(
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto) throws IOException {
+        return validate(entryFile, environment, policy, permissionCheckMode, strictStandaloneAtto, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static IncrementalCompiler.BuildResult validate(
+            Path entryFile, Map<String, String> environment, IsolatePolicy policy,
+            PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto,
+            OutputStream err) throws IOException {
         return validateGraph(entryFile, environment, policy, permissionCheckMode,
-                strictStandaloneAtto, false, true).build();
+                strictStandaloneAtto, false, true, err).build();
     }
 
     /** The checked source graph and exact package edges used by offline emitters. */
@@ -169,7 +179,13 @@ public final class LinkedProgramRunner {
 
     public static StaticSourceGraph validateStaticSourceGraph(Path entryFile,
                                                               Map<String, String> environment) throws IOException {
-        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, true);
+        return validateStaticSourceGraph(entryFile, environment, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static StaticSourceGraph validateStaticSourceGraph(
+            Path entryFile, Map<String, String> environment, OutputStream err) throws IOException {
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, true, err);
     }
 
     /**
@@ -180,13 +196,19 @@ public final class LinkedProgramRunner {
      */
     public static StaticSourceGraph validateCheckedSourceGraph(Path entryFile,
                                                                Map<String, String> environment) throws IOException {
-        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false);
+        return validateCheckedSourceGraph(entryFile, environment, null);
+    }
+
+    /** Warnings go to {@code err}, or to the host process's error stream when it is null. */
+    public static StaticSourceGraph validateCheckedSourceGraph(
+            Path entryFile, Map<String, String> environment, OutputStream err) throws IOException {
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false, err);
     }
 
     private static StaticSourceGraph validateGraph(
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto,
-            boolean staticSourceOnly, boolean strictStatic) throws IOException {
+            boolean staticSourceOnly, boolean strictStatic, OutputStream err) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -203,6 +225,7 @@ public final class LinkedProgramRunner {
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
             else {
                 PackageGraph packages = PackageGraph.load(projectConfig);
+                printWarnings(packages, err);
                 collectImportClosure(entry, units, projectConfig, packages,
                         packages == null ? null : packages.root(), importResolutions,
                         new SourceAdmissionBudget(), 0);
@@ -480,6 +503,7 @@ public final class LinkedProgramRunner {
             if (strictStandaloneAtto) collectStrictStandaloneAtto(entry, units);
             else {
                 PackageGraph packages = PackageGraph.load(projectConfig);
+                printWarnings(packages, err);
                 collectImportClosure(entry, units, projectConfig, packages,
                         packages == null ? null : packages.root(), importResolutions,
                         new SourceAdmissionBudget(), 0);
@@ -547,7 +571,8 @@ public final class LinkedProgramRunner {
                     @Override public void close() { /* host retains ownership */ }
                 });
 
-                try (GuestProcessArguments.Scope guestScope = guestArguments.isEmpty()
+                try (ProgramStop.Running running = ProgramStop.enter();
+                     GuestProcessArguments.Scope guestScope = guestArguments.isEmpty()
                             ? () -> {} : GuestProcessArguments.provision(guestArguments);
                      Context context = builder.build()) {
                     // Provision only the intended Oreslang context, before any
@@ -624,9 +649,29 @@ public final class LinkedProgramRunner {
                         } else {
                             Value entryPoint = parsedUnits.get(entryId);
                             if (entryPoint == null) throw new IllegalStateException("entry unit was not linked: " + entryId);
-                            exitStatus = requireExitStatus(entryPoint.execute(OresEvalRootNode.MAIN_ONLY_COMMAND));
+                            OresContext program;
+                            context.enter();
+                            try { program = OresContext.get(null); }
+                            finally { context.leave(); }
+                            running.stopWith(program::stopProgram);
+                            Value mainResult;
+                            try {
+                                mainResult = entryPoint.execute(OresEvalRootNode.MAIN_ONLY_COMMAND);
+                            } catch (RuntimeException failure) {
+                                try {
+                                    entryPoint.execute(OresEvalRootNode.FAILED_EXIT_COMMAND);
+                                } catch (RuntimeException cleanup) {
+                                    failure.addSuppressed(cleanup);
+                                }
+                                program.writeOutput();
+                                running.cleaned();
+                                throw failure;
+                            }
+                            exitStatus = requireExitStatus(mainResult);
                             boolean workerFailure = entryPoint.execute(OresEvalRootNode.LINKED_EXIT_COMMAND).asBoolean();
                             if (workerFailure && exitStatus == 0) exitStatus = 2;
+                            program.writeOutput();
+                            running.cleaned();
                         }
                     }
                 }
@@ -657,6 +702,14 @@ public final class LinkedProgramRunner {
             throw new IllegalArgumentException("Oreslang process exit status must be in 0..255: " + code);
         }
         return code;
+    }
+
+    /** The embedder's error stream, and the host process's only when none was given. */
+    private static void printWarnings(PackageGraph packages, OutputStream err) {
+        if (packages == null) return;
+        PrintStream warnings = err == null ? System.err
+                : new PrintStream(forwardingStream(err), true, StandardCharsets.UTF_8);
+        packages.warnings().forEach(warnings::println);
     }
 
     /**
@@ -727,7 +780,7 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Ast.Program> programs = new LinkedHashMap<>();
         for (Map.Entry<String, String> source : sources.entrySet()) {
             programs.put(source.getKey(), strictStandaloneAtto
-                    ? Parser.parseStrictAtto(source.getValue()) : Parser.parse(source.getValue()));
+                    ? Parser.parseStrictAtto(source.getValue()) : Parser.parseSourceUnit(source.getValue(), source.getKey()));
         }
         return programs;
     }
@@ -789,7 +842,7 @@ public final class LinkedProgramRunner {
 
         final Ast.Program program;
         try {
-            program = Parser.parse(mixed.oresSource());
+            program = Parser.parseSourceUnit(mixed.oresSource(), id);
         } catch (IllegalArgumentException malformedSource) {
             throw new SourceUnitDiagnosticException(id, "", "", malformedSource);
         }
@@ -1057,7 +1110,7 @@ public final class LinkedProgramRunner {
         }
     }
 
-    private static String unitId(Path path) {
+    public static String unitId(Path path) {
         return path.toAbsolutePath().normalize().toString().replace('\\', '/');
     }
 }

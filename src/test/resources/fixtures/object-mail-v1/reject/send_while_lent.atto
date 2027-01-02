@@ -1,0 +1,6 @@
+// expect: E_BORROW: cannot move 'c' while it is borrowed
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Cell<int>> mail): void { stdio.println(to_string(mail.value.item)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); val c = new Cell<int>(6); val l = borrow! c; a.send(take! c); stdio.println(to_string(l.item)); return 0; }

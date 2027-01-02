@@ -137,7 +137,7 @@ jobs:
           mkdir -p -- "$ATTO_DEMO_DIR"
           git -C "$ATTO_DEMO_DIR" init -q
           git -C "$ATTO_DEMO_DIR" remote add origin \
-            https://github.com/ores-truffle-oreslang/oreslang-demos.git
+            https://github.com/atto-lang/atto-demos.git
           git -C "$ATTO_DEMO_DIR" -c core.hooksPath=/dev/null \
             -c credential.helper= fetch --no-tags --depth=1 origin \
             "$ATTO_EXPECTED_DEMO_SHA"

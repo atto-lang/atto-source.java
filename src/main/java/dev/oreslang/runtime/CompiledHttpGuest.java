@@ -113,7 +113,7 @@ public final class CompiledHttpGuest {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(stdout);
         List<String> control = new ArrayList<>(), grants = new ArrayList<>();
-        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isDrainOption(argument) ? control : grants).add(argument);
+        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
         RuntimePermissions permissions = listenerPermissions(grants.toArray(String[]::new));
         // The closed source root can use stdout, spawn its compiled actors
         // and listen under the separately checked exact operator scope. No

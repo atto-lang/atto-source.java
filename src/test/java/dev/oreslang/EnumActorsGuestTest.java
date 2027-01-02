@@ -21,7 +21,7 @@ import org.junit.jupiter.params.provider.MethodSource;
  * Actors with enums declared in their own file (atto-spec S-73). The programs
  * are the ones that atto-source.cranelift runs, so that the compilers agree on
  * what an enum may hold, where an actor may use it and who owns it. One of them,
- * isolated_actor, is not here: this compiler has no isolated actor with state yet.
+ * isolated_actor, is not here: it has a plain field, and an isolated actor keeps its state in state { }.
  */
 @Timeout(120)
 final class EnumActorsGuestTest {

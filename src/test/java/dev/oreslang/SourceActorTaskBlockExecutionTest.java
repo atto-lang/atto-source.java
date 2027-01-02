@@ -139,7 +139,7 @@ final class SourceActorTaskBlockExecutionTest {
     void actorStateCannotEscapeThroughTaskCapture() {
         PolyglotException error = assertThrows(PolyglotException.class, () -> run("""
                 define serial actor Worker as
-                  let int count;
+                  state { let int count; }
                   on_start(): void { self.handle_state(critical-write |s| -> { s.count = 7; }); return; }
                   susp receive(ActorMail<String> mail): void {
                     let Future<int> child = task {

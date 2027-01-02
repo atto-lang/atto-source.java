@@ -24,7 +24,7 @@ import java.util.Set;
  * of different Java classes use an {@code Object[]}. Not synchronized: like the
  * array that owns it, it is used by one task at a time.</p>
  */
-public final class InvertedRows {
+public final class InvertedRows implements StepUndo.Part {
     private static final int FIRST_CAPACITY = 8;
 
     private final String[] names;
@@ -34,6 +34,9 @@ public final class InvertedRows {
     private int capacity;
     private int size;
     private int generation;
+    private StepUndo undo;
+    /** The rows before the running step, or null if it has changed none. */
+    private StepUndo.Positions before;
 
     public InvertedRows(List<String> fields) {
         names = fields.toArray(String[]::new);
@@ -64,6 +67,8 @@ public final class InvertedRows {
         if (index < 0 || index > size) throw outside(index);
         // Read every value first: they may come from a row of this store.
         Object[] cells = valuesOf(values);
+        changing(index, size);
+        adopt(cells);
         if (size == capacity) reserve(Math.max(FIRST_CAPACITY, Math.addExact(capacity, capacity >> 1)));
         for (int i = 0; i < cells.length; i++) {
             Object column = column(i, cells[i]);
@@ -77,6 +82,8 @@ public final class InvertedRows {
     public void replace(int index, Map<String, Object> values) {
         check(index);
         Object[] cells = valuesOf(values);
+        changing(index, index + 1);
+        adopt(cells);
         for (int i = 0; i < cells.length; i++) store(column(i, cells[i]), index, cells[i]);
         generation++;
     }
@@ -84,6 +91,7 @@ public final class InvertedRows {
     /** Removes a row and moves the later ones down. */
     public void remove(int index) {
         check(index);
+        changing(index, size);
         for (Object column : columns) System.arraycopy(column, index + 1, column, index, size - index - 1);
         dropLast();
     }
@@ -91,11 +99,14 @@ public final class InvertedRows {
     /** Removes a row and puts the last one in its place. */
     public void eraseSwap(int index) {
         check(index);
+        changing(index, index + 1);
+        changing(size - 1, size);
         for (Object column : columns) System.arraycopy(column, size - 1, column, index, 1);
         dropLast();
     }
 
     public void clear() {
+        changing(0, size);
         Arrays.fill(columns, null);
         capacity = 0;
         size = 0;
@@ -110,6 +121,58 @@ public final class InvertedRows {
 
     /** True if {@code fields} is a view of a stored row rather than an object's own fields. */
     public static boolean isRow(Map<String, Object> fields) { return fields instanceof Row; }
+
+    private void changing(int from, int to) {
+        if (undo == null) return;
+        if (before == null) {
+            undo.first(this);
+            before = new StepUndo.Positions(size);
+        }
+        before.changing(from, to, size, this::cells);
+    }
+
+    private void adopt(Object[] cells) { if (undo != null) for (Object cell : cells) undo.adopt(cell); }
+
+    private Object[] cells(int index) {
+        Object[] cells = new Object[columns.length];
+        for (int i = 0; i < cells.length; i++) cells[i] = load(columns[i], index);
+        return cells;
+    }
+
+    @Override public StepUndo undoneBy() { return undo; }
+    @Override public void undoneBy(StepUndo undo) {
+        this.undo = undo;
+        before = null;
+    }
+
+    /** Only a column of references can hold anything that changes. */
+    @Override public Iterable<?> parts() {
+        java.util.ArrayList<Object> parts = new java.util.ArrayList<>();
+        for (Object column : columns) {
+            if (column instanceof Object[] references) parts.addAll(Arrays.asList(references).subList(0, size));
+        }
+        return parts;
+    }
+
+    @Override public void commitStep() { before = null; }
+
+    @Override public void rollbackStep() {
+        int length = before.length();
+        reserve(length);
+        for (int at = length; at < size; at++) {
+            for (Object column : columns) if (column instanceof Object[] references) references[at] = null;
+        }
+        // While there is no row, column() gives each column the type of the first value put back, as on insert.
+        if (size > 0) size = length;
+        for (var row : before.values().entrySet()) {
+            Object[] cells = (Object[]) row.getValue();
+            for (int i = 0; i < cells.length; i++) store(column(i, cells[i]), row.getKey(), cells[i]);
+            size = length;
+        }
+        size = length;
+        before = null;
+        generation++;
+    }
 
     private void dropLast() {
         size--;
@@ -219,6 +282,8 @@ public final class InvertedRows {
             Integer at = positions.get(name);
             if (at == null) throw new IllegalArgumentException("unknown field " + name);
             Object old = cell(at);
+            changing(index, index + 1);
+            if (undo != null) undo.adopt(value);
             store(column(at, value), index, value);
             return old;
         }

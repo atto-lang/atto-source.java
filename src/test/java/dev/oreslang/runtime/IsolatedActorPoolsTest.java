@@ -48,6 +48,7 @@ final class IsolatedActorPoolsTest {
         private final SharedCodeImageStore.CodeImage image;
         final Map<ActorRuntime.ActorId, Set<Thread>> threads = new ConcurrentHashMap<>();
         private final List<Runnable> jobs = java.util.Collections.synchronizedList(new ArrayList<>());
+        final java.util.concurrent.CompletableFuture<List<?>> received = new java.util.concurrent.CompletableFuture<>();
 
         Code(SharedCodeImageStore.CodeImage image) { this.image = image; }
 
@@ -66,6 +67,7 @@ final class IsolatedActorPoolsTest {
                 ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> context) throws Exception {
             record(context);
             if (mail.value() instanceof Long job) jobs.get(job.intValue()).run();
+            if (mail.value() instanceof List<?> list) received.complete(list);
         }
         private void record(ActorRuntime.ActorContext<Object> context) {
             threads.computeIfAbsent(context.self().id(), ignored -> ConcurrentHashMap.newKeySet())
@@ -105,6 +107,27 @@ final class IsolatedActorPoolsTest {
         } catch (InterruptedException interrupted) {
             throw new AssertionError(interrupted);
         }
+    }
+
+    /** atto-spec chapter 27: with an isolated actor on either side, the receiver gets its own copy. */
+    @ParameterizedTest @ValueSource(strings = {"PRIVATE to SHARED", "SHARED to PRIVATE", "PRIVATE to PRIVATE"})
+    void mailIsCopiedWhenEitherSideIsIsolated(String kinds) throws Exception {
+        String[] kind = kinds.split(" to ");
+        withRuntime((runtime, code) -> {
+            var from = runtime.spawnCodeActor(ActorRuntime.ActorKind.valueOf(kind[0]), code, "From");
+            var to = runtime.spawnCodeActor(ActorRuntime.ActorKind.valueOf(kind[1]), code, "To");
+            List<Object> inner = new ArrayList<>(List.of(1L));
+            List<Object> sent = new ArrayList<>(List.of(inner, "text"));
+            from.send(code.job(() -> {
+                to.send(sent);
+                inner.set(0, 2L);
+                sent.add("later");
+            }));
+            List<?> received = code.received.get(20, TimeUnit.SECONDS);
+            assertEquals(List.of(List.of(1L), "text"), received);
+            assertNotSame(sent, received);
+            assertNotSame(inner, received.getFirst());
+        });
     }
 
     @ParameterizedTest @ValueSource(strings = {"auto", "java"})
