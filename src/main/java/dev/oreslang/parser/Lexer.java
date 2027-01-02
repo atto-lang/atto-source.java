@@ -99,7 +99,7 @@ public final class Lexer {
             scanToken();
             if (gaps != null && tokens.size() > priorSize) {
                 Token first = tokens.get(priorSize);
-                if ((first.type() == IDENT || first.type() == COLON) && start > previousEnd) {
+                if (start > previousEnd) {
                     int i = previousEnd;
                     while (i < start && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) i++;
                     if (i == start) gaps.add(first);

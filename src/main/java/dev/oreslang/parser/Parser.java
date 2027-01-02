@@ -737,7 +737,10 @@ public final class Parser {
     }
 
     public static Ast.Program parse(String source) {
-        return new Parser(ContextualIntLowering.lower(new Lexer(source).scan())).parseProgram();
+        var gaps = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Token, Boolean>());
+        Parser parser = new Parser(ContextualIntLowering.lower(new Lexer(source).scanWithLabelGaps(gaps)));
+        parser.labelGaps = gaps;
+        return parser.parseProgram();
     }
 
     /** Explicit draft v1/v2 source grammar. This is a real parser entrypoint,
@@ -14054,11 +14057,18 @@ public final class Parser {
     }
 
     // Recognize a new item only after a complete argument at the call's depth.
-    private boolean startsNamedLineItem(int at) {
+    private boolean moreNamedItems(int line, int indent) {
+        if (previous().line() != line) throw error(previous(), "E_NAMED_LINE: argument spans lines");
+        return startsNamedLineItem(current, indent);
+    }
+
+    private boolean startsNamedLineItem(int at, int indent) {
         if (at + 1 >= tokens.size()) return false;
         Token before = tokens.get(at - 1), first = tokens.get(at), next = tokens.get(at + 1);
-        if (before.line() != first.line() || first.line() != next.line()
-                || !labelGaps.contains(first)) return false;
+        if (first.line() != next.line()) return false;
+        if (indent > 0) {
+            if (first.line() <= before.line() || first.column() != indent) return false;
+        } else if (before.line() != first.line() || !labelGaps.contains(first)) return false;
         if (first.type() == COLON) return next.type() == IDENT && adjacent(first, next);
         return first.type() == IDENT && (next.type() == EQUAL
                 || (next.type() == COLON && adjacent(first, next)));
@@ -14068,26 +14078,38 @@ public final class Parser {
     // statement/group roots. Leave identifier-led, generic and signed-first
     // ambiguities to the existing expression grammar until qualified.
     private Ast.Expr parseBareInvocationRoot(boolean grouped) {
-        if (!canonicalAttoSource || (commaBodyMode && !grouped)
+        if ((commaBodyMode && !grouped)
                 || peek().type() != IDENT) return parseExpression();
         int root = current;
-        if (startsNamedLineItem(root + 1)) {
-            Token head = advance();
-            Token.Type end = grouped ? RPAREN : SEMICOLON;
-            Ast.Expr result = parseOrdinaryCall(new Ast.NameExpr(head.lexeme()), end, head, true);
-            if (previous().line() != head.line() || !(check(end)
-                    || (!grouped && (check(EOF) || isImplicitNewlineTerminator())))) {
-                throw error(peek(), "E_NAMED_LINE: expected another label or end of single-line call");
-            }
-            return result;
-        }
         int last = root;
         if (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
                 && tokens.get(root + 2).type() == IDENT) last = root + 2;
         if (last + 1 >= tokens.size()) return parseExpression();
         Token head = tokens.get(last);
         Token first = tokens.get(last + 1);
-        if (!java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
+        int indent = 0;
+        if (first.line() > head.line()) {
+            int start = root;
+            while (start > 0 && tokens.get(start - 1).line() == head.line()) start--;
+            if (first.column() > tokens.get(start).column()) indent = first.column();
+        }
+        boolean mixed = first.line() == head.line() && labelGaps.contains(first)
+                && java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
+                && startsNamedLineItem(last + 2, 0);
+        if (mixed || startsNamedLineItem(last + 1, indent)) {
+            Ast.Expr target = new Ast.NameExpr(advance().lexeme());
+            if (last != root) {
+                advance();
+                target = new Ast.MemberExpr(target, advance().lexeme());
+            }
+            Token.Type end = grouped ? RPAREN : SEMICOLON;
+            Ast.Expr result = parseOrdinaryCall(target, end, head, true);
+            if (!(check(end) || (!grouped && (check(EOF) || isImplicitNewlineTerminator())))) {
+                throw error(peek(), "E_NAMED_LINE: expected another label or end of call");
+            }
+            return result;
+        }
+        if (!canonicalAttoSource || !java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
                 || (first.line() == head.line()
                     && first.column() <= head.column() + head.lexeme().length())) return parseExpression();
         Ast.Expr callee = parsePostfix();
@@ -16605,7 +16627,10 @@ public final class Parser {
         List<Ast.Expr> args = new ArrayList<>();
         java.util.Set<String> seenLabels = new java.util.LinkedHashSet<>();
         boolean namedStarted = false;
+        int indent = namedLine && peek().line() > previous().line() ? peek().column() : 0;
+        int argumentLine;
         do {
+            argumentLine = peek().line();
             if (check(terminator)) throw error(peek(), "empty call argument");
             if (match(ELLIPSIS)) {
                 // A record may follow a label; the type checker refuses a tuple there.
@@ -16639,7 +16664,7 @@ public final class Parser {
                 throw error(peek(), "positional arguments cannot follow named arguments");
             }
             args.add(parseCallArgumentValue(false));
-        } while (namedLine ? startsNamedLineItem(current) : match(COMMA));
+        } while (namedLine ? moreNamedItems(argumentLine, indent) : match(COMMA));
         return List.copyOf(args);
     }
 

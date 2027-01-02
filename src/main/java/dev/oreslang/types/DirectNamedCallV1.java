@@ -108,7 +108,7 @@ public final class DirectNamedCallV1 {
         return parameters.stream().map(Ast.Param::name).toList();
     }
     /** The binding of a call the type checker has accepted, for passes that know its parameters. */
-    static CheckedCallPlan accepted(List<String> parameters, List<Ast.Expr> arguments) {
+    public static CheckedCallPlan accepted(List<String> parameters, List<Ast.Expr> arguments) {
         return bind(parameters, arguments, pun -> true);
     }
     /** Argument {@code i} of the result fills parameter {@code i}; null when a label does not fit. */
