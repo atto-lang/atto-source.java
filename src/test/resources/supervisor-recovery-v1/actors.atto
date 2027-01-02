@@ -1,0 +1,22 @@
+define actor Store as
+    receive(ActorMail<int> m) -> void {
+        self.send(Integer.div_trunc(42, m.value));
+        return;
+    }
+end
+
+define actor Worker as
+    receive(ActorMail<int> m) -> void {
+        self.send(Integer.div_trunc(42, m.value));
+        return;
+    }
+end
+
+define actor Sink as
+    receive(ActorMail<int> m) -> void {
+        self.send(Integer.div_trunc(42, m.value));
+        return;
+    }
+end
+
+pub routine main() -> void { return; }

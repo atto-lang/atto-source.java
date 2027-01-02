@@ -1,0 +1,13 @@
+define supervisor Service as
+    policy{
+        strategy: #one_for_one,
+        max_restarts: 0,
+        within_ms: 10000
+    }
+
+    async on_start() -> void {
+        await other.spawn_actor(Store(), restart: #permanent);
+        await other.spawn_actor(Worker(), restart: #permanent);
+        await other.spawn_actor(Sink(), restart: #permanent);
+    }
+end

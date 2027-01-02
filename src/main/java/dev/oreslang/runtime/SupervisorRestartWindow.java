@@ -61,8 +61,8 @@ public final class SupervisorRestartWindow {
             int maxRestarts,
             long windowNanos,
             long diagnosticKey) {
-        if (maxRestarts < 1 || maxRestarts > 4096) {
-            throw new IllegalArgumentException("maxRestarts must be 1..4096");
+        if (maxRestarts < 0 || maxRestarts > 4096) {
+            throw new IllegalArgumentException("maxRestarts must be 0..4096");
         }
         if (windowNanos < 1) {
             throw new IllegalArgumentException("windowNanos must be positive");
@@ -116,11 +116,12 @@ public final class SupervisorRestartWindow {
         nextSequence();
 
         if (size >= maxRestarts) {
-            long oldest = admittedAt[head];
             // expire(now) guarantees the oldest admission is still within
             // the window. Compute remaining duration rather than saturating
             // an absolute deadline, which becomes incorrect near Long.MAX_VALUE.
-            lastRetryAfterNanos = windowNanos - (now - oldest);
+            // A disabled budget has no oldest entry and never reopens.
+            lastRetryAfterNanos = maxRestarts == 0 ? Long.MAX_VALUE
+                    : windowNanos - (now - admittedAt[head]);
             suppressed = saturatingIncrement(suppressed);
             if (isPowerOfTwo(suppressed)) {
                 CoreLog.record(

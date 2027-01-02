@@ -721,7 +721,7 @@ final class SupervisorStrategyTest {
         assertThrows(IllegalArgumentException.class, () -> SupervisorStrategy.supervisor(
                 Mode.ONE_FOR_ONE, 1, Duration.ofSeconds(1), List.of(), new Children()));
         assertThrows(IllegalArgumentException.class, () -> SupervisorStrategy.supervisor(
-                Mode.ONE_FOR_ONE, 0, Duration.ofSeconds(1), List.of(worker("x", Restart.PERMANENT)),
+                Mode.ONE_FOR_ONE, -1, Duration.ofSeconds(1), List.of(worker("x", Restart.PERMANENT)),
                 new Children()));
     }
 
