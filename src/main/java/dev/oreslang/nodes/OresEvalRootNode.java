@@ -479,6 +479,14 @@ public final class OresEvalRootNode extends RootNode {
             return new OresObject(rowOwner.owner, rowOwner.klass, new LinkedHashMap<>(rows.row(index)));
         }
 
+        private void sort(dev.oreslang.runtime.RowKeys keys) {
+            acquireWrite();
+            try {
+                if (rows != null) rows.reorder(keys.order());
+                modCount++;
+            } finally { releaseWrite(); }
+        }
+
         private void eraseSwap(int index) {
             acquireWrite();
             try {
@@ -15187,6 +15195,12 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.RuntimeCallExpr runtime) {
                 if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) return evalSealedState(runtime, env);
+                if (runtime.operation().equals("$sort_keys")) return new dev.oreslang.runtime.RowKeys();
+                if (runtime.operation().equals("$sort_key")) {
+                    var keys = (dev.oreslang.runtime.RowKeys) eval(runtime.arguments().getFirst(), env);
+                    keys.add(eval(runtime.arguments().get(1), env));
+                    return null;
+                }
                 if (runtime.operation().equals(Ast.VerifiedI64.CHECK_REFINEMENT)) {
                     return checkedRefinement(runtime, eval(runtime.arguments().getFirst(), env));
                 }
@@ -17881,6 +17895,10 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "InvertedArray.erase_swap");
                         int index = checkedSequenceIndex(args.getFirst(), rawList.size());
                         ((NativeAttoSequence) rawList).eraseSwap(index);
+                        return null;
+                    };
+                    case "$sort_rows" -> (Invokable) args -> {
+                        ((NativeAttoSequence) rawList).sort((dev.oreslang.runtime.RowKeys) args.getFirst());
                         return null;
                     };
                     case "insert" -> (Invokable) args -> {

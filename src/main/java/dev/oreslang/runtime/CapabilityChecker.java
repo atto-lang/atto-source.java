@@ -529,7 +529,7 @@ public final class CapabilityChecker {
             // Denied or missing, it is "": the permission of the program decides at run time.
             if (runtime.operation().equals(dev.oreslang.compiler.FileConstants.ENVIRONMENT)) return;
             if (!Set.of("copy", "copy!!", "$binding_transfer", "take", "borrow", "share", "cooperate", "fail",
-                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate", Ast.VerifiedI64.CHECK_REFINEMENT).contains(runtime.operation())) {
+                    "throw", "raise", "panic", "recover", "typeof", "detach", "propagate", "$sort_keys", "$sort_key", Ast.VerifiedI64.CHECK_REFINEMENT).contains(runtime.operation())) {
                 throw new SecurityException(
                         "runtime intrinsic 'rt " + runtime.operation() + "' is not admitted on this compiler head");
             }

@@ -2431,7 +2431,7 @@ public final class OwnershipChecker {
     }
 
     private static final Set<String> COLLECTION_WRITES =
-            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at");
+            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at", "$sort_rows");
 
     /** True when {@code call} writes what {@code name} holds; otherwise adds the method it calls on it. */
     private boolean callMutates(
@@ -5238,6 +5238,12 @@ public final class OwnershipChecker {
             return checkExpr(unary.operand(), scope, false);
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals("$sort_keys"))
+                return new ValueInfo(Ast.TypeRef.simple("$SortKeys"), ValueKind.COPY, null);
+            if (runtime.operation().equals("$sort_key")) {
+                for (Ast.Expr operand : runtime.arguments()) checkExpr(operand, scope, false);
+                return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+            }
             if (runtime.operation().equals("$source_actor_pipe")) {
                 if (currentInstanceMethodOwner != null || lambdaBodyDepth != 0)
                     throw error(E_BORROW, "actor pipeline requires root source callable");
@@ -7439,7 +7445,7 @@ public final class OwnershipChecker {
             // add/set or Vector's push/pop/reserve entry points. Reserve is
             // also a write effect because it can relocate backing storage.
             boolean mutatingCollectionMember = java.util.Set.of(
-                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at")
+                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at", "$sort_rows")
                     .contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
             requireWritableStream(member, memberReceiverType, scope);
@@ -7564,7 +7570,7 @@ public final class OwnershipChecker {
                     requireChangeableReceiver(
                             member.receiver(),
                             scope,
-                            "collection method '" + member.member() + "'");
+                            "collection method '" + (member.member().equals("$sort_rows") ? "sort_by_key" : member.member()) + "'");
                 }
             }
 

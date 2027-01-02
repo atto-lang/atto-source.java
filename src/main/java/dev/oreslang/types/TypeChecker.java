@@ -6713,6 +6713,15 @@ public final class TypeChecker {
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
             if (runtime.operation().equals("$source_actor_pipe"))
                 return checkSourcePipe(runtime, env, generics, self);
+            if (runtime.operation().equals("$sort_keys")) return SORT_KEYS;
+            if (runtime.operation().equals("$sort_key")) {
+                Type key = typeOf(runtime.arguments().get(1), env, generics, self);
+                if (key instanceof Borrow loan) key = loan.target();
+                if (key != Primitive.INT && key != Primitive.FLOAT && key != Primitive.BOOL && !isStringLike(key)
+                        && !(key instanceof Types.BoolLiteral))
+                    throw new IllegalArgumentException("E_SORT_KEY: the key of sort_by_key is an int, double, bool or String, not " + key);
+                return Primitive.VOID;
+            }
             if (runtime.operation().equals("$stdin_flow_subscribe")) {
                 if (!currentMaySuspend || currentFunction == null || !currentFunction.suspends()
                         || currentClassOwner != null || currentActorKind != Ast.ActorKind.NONE
@@ -16853,6 +16862,7 @@ public final class TypeChecker {
                 case "set", "insert" -> new Function(List.of(Primitive.INT, list.element()), Primitive.VOID);
                 case "pop" -> new Function(List.of(), new Named("Option", List.of(list.element())));
                 case "reserve", "erase_swap", "remove_at" -> new Function(List.of(Primitive.INT), Primitive.VOID);
+                case "$sort_rows" -> new Function(List.of(SORT_KEYS), Primitive.VOID);
                 case "snapshot" -> new Function(List.of(Primitive.INT), list.element());
                 case WITH_CAPACITY -> new Function(List.of(Primitive.INT), list);
                 case "get" -> throw new IllegalArgumentException("E_INVERTED_ESCAPE: a stored row has no object of"
@@ -16922,6 +16932,9 @@ public final class TypeChecker {
         return null;
     }
 
+
+    /** The keys that one `sort_by_key` has read. */
+    private static final Named SORT_KEYS = new Named("$SortKeys", List.of());
 
     private Type builtinIteratorMember(Type receiver, String member) {
         if (!(receiver instanceof Named named) || named.arguments().size() != 1) return null;

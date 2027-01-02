@@ -209,6 +209,10 @@ public final class GuardedStateEffects {
                 && Set.of("take", "borrow", "copy!!", "$binding_transfer").contains(ownership.operation())) {
             return expression(ownership.arguments().getFirst(), env, self, write);
         }
+        if (expr instanceof Ast.RuntimeCallExpr sort && Set.of("$sort_keys", "$sort_key").contains(sort.operation())) {
+            for (Ast.Expr argument : sort.arguments()) expression(argument, env, self, write);
+            return sort.operation().equals("$sort_key") ? VOID : Ast.TypeRef.simple("$SortKeys");
+        }
         if (expr instanceof Ast.MemberExpr member) {
             Ast.TypeRef receiver = concrete(expression(member.receiver(), env, self, write));
             if (array(receiver) && member.member().equals("size")
@@ -253,11 +257,11 @@ public final class GuardedStateEffects {
                 for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
                 if (array(receiver)) {
                     if (!writablePlace(member.receiver(), env, write)
-                            && Set.of("add", "push", "set", "erase_swap", "insert", "remove_at").contains(member.member()))
+                            && Set.of("add", "push", "set", "erase_swap", "insert", "remove_at", "$sort_rows").contains(member.member()))
                         throw denied("read-only call cannot mutate state Array");
                     return switch (member.member()) {
                         case "get", "get_copy", "snapshot" -> receiver.arguments().getFirst();
-                        case "add", "push", "set", "erase_swap", "insert", "remove_at" -> VOID;
+                        case "add", "push", "set", "erase_swap", "insert", "remove_at", "$sort_rows" -> VOID;
                         default -> throw denied("unverified Array operation " + member.member());
                     };
                 }
