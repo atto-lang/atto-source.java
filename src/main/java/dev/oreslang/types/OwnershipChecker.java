@@ -2431,7 +2431,7 @@ public final class OwnershipChecker {
     }
 
     private static final Set<String> COLLECTION_WRITES =
-            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at");
+            Set.of("add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at", "$sort_rows");
 
     /** True when {@code call} writes what {@code name} holds; otherwise adds the method it calls on it. */
     private boolean callMutates(
@@ -3310,9 +3310,12 @@ public final class OwnershipChecker {
                             || typed.binding() == null || arm.guard() != null)
                         throw error(E_BORROW, "typed request: use unguarded nominal readonly request arms");
                     beginPersistentBorrow(requestMail, false);
+                    // The receive keeps its mail for as long as it runs, so it may wait in the arm.
+                    ownershipRoot(requestMail).waitingBorrows++;
                     VarState view = new VarState(loanType(typed.type(), false), false, ValueKind.IMM_BORROW, Origin.LOCAL);
                     view.borrowSource = ownershipRoot(requestMail);
                     view.borrowLease = true;
+                    view.waitsInLambda = lambdaBodyDepth;
                     armScope.define(typed.binding(), view);
                 } else lends = openArm(arm.pattern(), matched.subject(), subject.type, source, armScope);
                 Map<VarState, StateSnapshot> afterGuard = nextArm;
@@ -3326,6 +3329,7 @@ public final class OwnershipChecker {
                     if (lends) lentPlaces.removeLast();
                 }
                 armScope.close();
+                if (requestMail != null) ownershipRoot(requestMail).waitingBorrows--;
                 if (!leaves(arm.body())) exits.add(stateSnapshot(scope));
                 if (arm.guard() != null) {
                     nextArm = joinGuardFalsePathMoves(nextArm, afterGuard);
@@ -3970,8 +3974,8 @@ public final class OwnershipChecker {
     private Ast.CallExpr admittedRequestCall;
 
     private boolean directSourceRequest(Ast.Expr value, Scope scope) {
-        return value instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
-                && member.member().equals("request") && isVerifiedActorReference(syntacticType(member.receiver(), scope));
+        return dev.oreslang.ast.ActorRequest.is(value) && value instanceof Ast.CallExpr call
+                && call.callee() instanceof Ast.MemberExpr member && isVerifiedActorReference(syntacticType(member.receiver(), scope));
     }
 
     // Deliberately restricted effect proof: exactly one direct scalar field
@@ -5234,6 +5238,12 @@ public final class OwnershipChecker {
             return checkExpr(unary.operand(), scope, false);
         }
         if (expr instanceof Ast.RuntimeCallExpr runtime) {
+            if (runtime.operation().equals("$sort_keys"))
+                return new ValueInfo(Ast.TypeRef.simple("$SortKeys"), ValueKind.COPY, null);
+            if (runtime.operation().equals("$sort_key")) {
+                for (Ast.Expr operand : runtime.arguments()) checkExpr(operand, scope, false);
+                return new ValueInfo(Ast.TypeRef.simple("void"), ValueKind.COPY, null);
+            }
             if (runtime.operation().equals("$source_actor_pipe")) {
                 if (currentInstanceMethodOwner != null || lambdaBodyDepth != 0)
                     throw error(E_BORROW, "actor pipeline requires root source callable");
@@ -6901,9 +6911,10 @@ public final class OwnershipChecker {
             }
             if (receiver != null) requireNoLinePlanAlias(receiver, scope);
         }
-        if (call.callee() instanceof Ast.MemberExpr member && call.arguments().size() == 1) {
+        Ast.Expr timeout = dev.oreslang.ast.ActorRequest.timeout(call);
+        if (call.callee() instanceof Ast.MemberExpr member && (call.arguments().size() == 1 || timeout != null)) {
             Ast.TypeRef owner = syntacticType(member.receiver(), scope);
-            if (member.member().equals("request") && isVerifiedActorReference(owner)) {
+            if (dev.oreslang.ast.ActorRequest.is(call) && isVerifiedActorReference(owner)) {
                 if (admittedRequestCall != call || !(member.receiver() instanceof Ast.NameExpr))
                     throw error(E_LIFETIME, "typed request: directly await a request or retain one task-local pending val");
                 checkExpr(member.receiver(), scope, false);
@@ -6912,6 +6923,7 @@ public final class OwnershipChecker {
                 ValueInfo message = checkExpr(call.arguments().getFirst(), scope, true);
                 if (isBorrowValue(message) || containsBorrowType(message.type))
                     throw error(E_BORROW, "typed request: request requires the owned message");
+                if (timeout != null) checkExpr(timeout, scope, false);
                 Ast.TypeRef reply = requestReply(message.type);
                 if (reply == null) throw error(E_UNSUPPORTED, "typed request: required nominal request marker");
                 Ast.TypeRef result = new Ast.TypeRef("Result", List.of(reply, Ast.TypeRef.simple("RequestError")), false);
@@ -7433,7 +7445,7 @@ public final class OwnershipChecker {
             // add/set or Vector's push/pop/reserve entry points. Reserve is
             // also a write effect because it can relocate backing storage.
             boolean mutatingCollectionMember = java.util.Set.of(
-                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at")
+                    "add", "set", "push", "pop", "reserve", "sort", "sort_desc", "erase_swap", "insert", "remove_at", "$sort_rows")
                     .contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
             requireWritableStream(member, memberReceiverType, scope);
@@ -7558,7 +7570,7 @@ public final class OwnershipChecker {
                     requireChangeableReceiver(
                             member.receiver(),
                             scope,
-                            "collection method '" + member.member() + "'");
+                            "collection method '" + (member.member().equals("$sort_rows") ? "sort_by_key" : member.member()) + "'");
                 }
             }
 
@@ -8125,12 +8137,17 @@ public final class OwnershipChecker {
                         if (exclusive) root.mutableBorrowed = false;
                         else root.immutableBorrows--;
                     }
+                } else if (exclusive && firstField(lent) != null
+                        && usesOnlyOtherFields(call.arguments(), firstField(lent), scope)) {
+                    // a.d.put(a.n) lends a.d, and no argument can reach that field.
+                    validateBorrow(borrowPlace(lent, scope).owner(), true);
+                    checkArguments(call.arguments(), signature.parameters(), scope, "method " + method.name(), method.suspends());
                 } else if (lent instanceof Ast.MemberExpr
                         || lent instanceof Ast.IndexExpr) {
                     // The implicit receiver is a live loan even when its place
                     // is projected. Reserve the containing owner for the whole
-                    // argument evaluation; root tracking conservatively prevents
-                    // sibling writes too, until path-exclusive loans are proven.
+                    // argument evaluation, also when an argument uses the owner
+                    // in a way that does not name one of its other fields.
                     BorrowPlace place = borrowPlace(lent, scope);
                     beginPersistentBorrow(place.owner(), exclusive);
                     VarState root = ownershipRoot(place.owner());
@@ -8962,11 +8979,12 @@ public final class OwnershipChecker {
         int temporaryReadLoans = 0;
         boolean onlyWaitingLoans = true;
         try {
-            for (Ast.Expr written : arguments) {
-                Ast.Expr argument = receiverPlace(written, scope);
-                if (argument instanceof Ast.NewExpr) argument = written;
+            for (int written = 0; written < arguments.size(); written++) {
+                Ast.Expr source = arguments.get(written);
+                Ast.Expr argument = receiverPlace(source, scope);
+                if (argument instanceof Ast.NewExpr) argument = source;
                 // f(c.same()) lends c, which the ': this' call gives back.
-                if (argument != written) checkExpr(written, scope, false);
+                if (argument != source) checkExpr(source, scope, false);
                 if (argument instanceof Ast.SpreadExpr spread) {
                     Ast.TypeRef spreadType = syntacticType(spread.expression(), scope);
                     if (spreadType.isBorrow()) spreadType = spreadType.borrowedTarget();
@@ -9023,6 +9041,12 @@ public final class OwnershipChecker {
                     }
                 }
                 checkArgument(argument, param, scope, callable, parameterIndex + 1);
+                if (mutable && !suspends && loanOwner != null
+                        && firstField(borrowOperand(argument)) instanceof Ast.MemberExpr lentField
+                        && usesOnlyOtherFields(arguments.subList(written + 1, arguments.size()), lentField, scope)) {
+                    // f(borrow! a.d, a.n) lends a.d, and no later argument can reach that field.
+                    loanOwner = null;
+                }
                 // Of a suspending callable, only the loans of lendsAcrossWaits are implicit.
                 boolean crossesWait = suspends && !mutable && isImplicitBorrowParam(param);
                 if (!crossesWait) onlyWaitingLoans &= !param.type().isBorrow() && !param.structural();
@@ -9701,6 +9725,66 @@ public final class OwnershipChecker {
      */
     private BorrowPlace borrowPlace(Ast.Expr operand, Scope scope, boolean wholeOwnerForUnlinked) {
         return borrowPlace(operand, scope, wholeOwnerForUnlinked, false);
+    }
+
+    /** What `borrow! place` lends; any other argument is its own place. */
+    private static Ast.Expr borrowOperand(Ast.Expr argument) {
+        if (argument instanceof Ast.UnaryExpr unary) return unary.operand();
+        return argument instanceof Ast.RuntimeCallExpr runtime && runtime.operation().equals("borrow")
+                && runtime.arguments().size() == 1 ? runtime.arguments().getFirst() : argument;
+    }
+
+    /** The {@code local.field} that {@code place} is or is inside of, or null. */
+    private static Ast.MemberExpr firstField(Ast.Expr place) {
+        Ast.Expr part = place;
+        while (true) {
+            Ast.Expr receiver = part instanceof Ast.MemberExpr member ? member.receiver()
+                    : part instanceof Ast.IndexExpr indexed ? indexed.receiver() : null;
+            if (receiver == null) return null;
+            if (receiver instanceof Ast.NameExpr) return part instanceof Ast.MemberExpr field ? field : null;
+            part = receiver;
+        }
+    }
+
+    /**
+     * Whether {@code node} uses the local of {@code lent} only through its other
+     * fields, which do not overlap with the lent one (atto-spec
+     * language/field-sensitive-borrow-effects-v1.md, rule 1). A call of its
+     * method, a lambda and every use that is not understood count as a use of all of it.
+     */
+    private boolean usesOnlyOtherFields(Object node, Ast.MemberExpr lent, Scope scope) {
+        String owner = ((Ast.NameExpr) lent.receiver()).name();
+        switch (node) {
+            case null -> { return true; }
+            case List<?> parts -> { return parts.stream().allMatch(part -> usesOnlyOtherFields(part, lent, scope)); }
+            case Ast.NameExpr name -> { return !name.name().equals(owner); }
+            case Ast.LambdaExpr ignored -> { return false; }
+            case Ast.CallExpr call when implicitSelfCall(call, scope) != call -> {
+                return !owner.equals("self") && usesOnlyOtherFields(call.arguments(), lent, scope);
+            }
+            case Ast.CallExpr call when call.callee() instanceof Ast.MemberExpr method
+                    && method.receiver() instanceof Ast.NameExpr -> {
+                return usesOnlyOtherFields(method.receiver(), lent, scope)
+                        && usesOnlyOtherFields(call.arguments(), lent, scope);
+            }
+            case Ast.MemberExpr field when field.receiver() instanceof Ast.NameExpr name && name.name().equals(owner) -> {
+                return !field.member().equals(lent.member());
+            }
+            case Record record -> {
+                for (var component : record.getClass().getRecordComponents()) {
+                    try {
+                        if (!usesOnlyOtherFields(component.getAccessor().invoke(record), lent, scope)) return false;
+                    } catch (ReflectiveOperationException unreadable) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            // Some nodes hold the name of a local as text.
+            case String text -> { return !text.equals(owner); }
+            case Map<?, ?> ignored -> { return false; }
+            default -> { return true; }
+        }
     }
 
     private BorrowPlace mutableBorrowPlace(Ast.Expr operand, Scope scope) {

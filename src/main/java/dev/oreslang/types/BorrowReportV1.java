@@ -1201,16 +1201,21 @@ public final class BorrowReportV1 {
             if (call.callee() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr receiver) {
                 Ast.MethodDecl method = method(receiver.name(), member.member(), call.arguments().size());
+                // The object is lent before the arguments, as in the production
+                // checker (atto-spec language/implicit-argument-borrow-v1.md).
+                boolean mutating = mutatesReceiver(method);
+                boolean lent = loans.containsKey(receiver.name());
+                if (lent && mutating && referencedNames(call.arguments()).contains(receiver.name())) {
+                    throw new Unsupported("argument reads the lent object that its method writes");
+                }
+                int loan = lent ? 0 : borrow(owner(receiver.name()), mutating);
                 CallLoans temporary = DirectNamedCallV1.hasNamed(call)
                         ? arguments(DirectNamedCallV1.sourceParameters(method.parameters(), DirectNamedCallV1.accepted(
                                 DirectNamedCallV1.names(method.parameters()), call.arguments())),
                                 DirectNamedCallV1.sourceArguments(call))
                         : arguments(method.parameters(), call.arguments());
-                // Two-phase receiver borrow: arguments are evaluated first, as in
-                // the production checker (receiver reads in arguments are allowed).
-                boolean mutating = mutatesReceiver(method);
-                if (loans.containsKey(receiver.name())) throughLoan(receiver.name(), mutating);
-                else temporary.loans.add(borrow(owner(receiver.name()), mutating));
+                if (lent) throughLoan(receiver.name(), mutating);
+                else temporary.loans.add(loan);
                 temporary.finish();
                 return method.returnType();
             }

@@ -37,7 +37,7 @@ public final class SealedActorState {
     private static final Set<String> COLLECTION_READS = Set.of("get", "get_copy", "get_optional");
     private static final Set<String> COLLECTION_WRITES =
             Set.of("set", "put", "delete", "add", "push", "pop", "reserve", "sort", "sort_desc",
-                    "erase_swap", "insert", "remove_at");
+                    "erase_swap", "insert", "remove_at", "$sort_rows");
 
     private SealedActorState() { }
 
@@ -138,7 +138,7 @@ public final class SealedActorState {
                     yield new Ast.BindingStmt(binding.kind(), binding.declaredType(), binding.name(),
                             initializer, binding.mutableReferent(), binding.inferredTypeName());
                 }
-                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals));
+                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals), false, nested.stateGuard());
                 case Ast.IfStmt choice -> {
                     List<Ast.IfBranch> branches = new ArrayList<>();
                     for (Ast.IfBranch branch : choice.branches()) {
@@ -250,6 +250,9 @@ public final class SealedActorState {
                 case Ast.RuntimeCallExpr arrow when Set.of("$binding_transfer", "copy!!").contains(arrow.operation())
                         && arrow.arguments().size() == 1 -> new Ast.RuntimeCallExpr(arrow.operation(),
                                 List.of(expression(arrow.arguments().getFirst(), locals)));
+                // The steps of `s.rows.sort_by_key(key)`.
+                case Ast.RuntimeCallExpr sort when sort.operation().startsWith("$sort_") -> new Ast.RuntimeCallExpr(
+                        sort.operation(), sort.arguments().stream().map(argument -> expression(argument, locals)).toList());
                 default -> throw unsupported(expr);
             };
         }
