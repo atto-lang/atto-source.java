@@ -132,9 +132,9 @@ class DefaultArgumentGuestTest {
                     return 0;
                 }
                 pub fnc main(): int {
-                    const port=42;
-                    const off=read enabled: false :port;
-                    return off + (read :port);
+                    const int port=42;
+                    const off=read enabled: false port=port;
+                    return off + (read port: port);
                 }
                 """));
         assertEquals(3, program(DECLARATIONS + "pub async fnc main(): int { return await (wait_for a: 1); }"));
