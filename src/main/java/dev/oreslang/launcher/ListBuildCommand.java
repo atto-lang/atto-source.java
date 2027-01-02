@@ -6,6 +6,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import javax.tools.ToolProvider;
 import java.util.concurrent.TimeUnit;
 
 /** Explicit local Linux list profile. Never retry with an interpreter or another backend. */
@@ -42,18 +45,43 @@ final class ListBuildCommand {
         }
     }
 
+    private static void packageGuest(Path generated, Path output) throws IOException {
+        var javac = ToolProvider.getSystemJavaCompiler();
+        if (javac == null) throw new IOException("a full JDK is required for --list-jar");
+        int rc = javac.run(null, null, null, "-proc:none", "-g:none", "-classpath",
+                generated.toString(), "-d", generated.toString(), generated.resolve("Guest.java").toString());
+        if (rc != 0) throw new IOException("guest compilation failed with exit " + rc);
+        try (var jar = new JarOutputStream(Files.newOutputStream(output))) {
+            // Only the entry class and manifest are runtime inputs. Normalize timestamps.
+            JarEntry manifest = new JarEntry("META-INF/MANIFEST.MF");
+            manifest.setTime(0);
+            jar.putNextEntry(manifest);
+            jar.write("Manifest-Version: 1.0\r\nMain-Class: Guest\r\n\r\n"
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            jar.closeEntry();
+            JarEntry entry = new JarEntry("Guest.class");
+            entry.setTime(0);
+            jar.putNextEntry(entry);
+            Files.copy(generated.resolve("Guest.class"), jar);
+            jar.closeEntry();
+        }
+    }
+
+    private static boolean target(String arg) {
+        return "--list-native".equals(arg) || "--list-jar".equals(arg) || "--list-llvm".equals(arg);
+    }
+
     static boolean handles(String[] args) {
-        return args.length >= 2 && "build".equals(args[0]) && ("--list-llvm".equals(args[1])
-                || "--list-native".equals(args[1]) || (args.length == 3 && args[1].endsWith(".atto")));
+        return args.length >= 2 && "build".equals(args[0]) && (target(args[1]) || (args.length == 3 && args[1].endsWith(".atto")));
     }
 
     static int run(String[] args) throws InterruptedException {
         // The existing three-argument device build only accepts .ores.
         if (handles(args) && args.length == 3 && args[1].endsWith(".atto"))
-            args = new String[]{"build", "--list-llvm", args[1], args[2]};
+            args = new String[]{"build", args[2].endsWith(".jar") ? "--list-jar" : "--list-native", args[1], args[2]};
         if (args.length != 4 || !"build".equals(args[0])
-                || !("--list-native".equals(args[1]) || "--list-llvm".equals(args[1]))) {
-            System.err.println("usage: build [--list-native|--list-llvm] SOURCE.atto NEW_OUTPUT");
+                || !target(args[1])) {
+            System.err.println("usage: build [--list-native|--list-jar|--list-llvm] SOURCE.atto NEW_OUTPUT");
             return 2;
         }
         try {
@@ -79,14 +107,18 @@ final class ListBuildCommand {
                 } else {
                     Path generated = temp.resolve("generated");
                     ListAot.main(new String[]{source.toString(), generated.toString()});
-                    Path bin = configured("GRAALVM_HOME").resolve("bin");
-                    runTool(temp, bin.resolve("javac").toString(), "-proc:none", "-d", generated.toString(),
-                            generated.resolve("Guest.java").toString());
-                    runTool(temp, bin.resolve("native-image").toString(), "--no-fallback", "-Ob",
-                            "-cp", generated.toString(), "-o", guest.toString(), "Guest");
+                    if ("--list-jar".equals(args[1])) {
+                        packageGuest(generated, guest);
+                    } else {
+                        Path bin = configured("GRAALVM_HOME").resolve("bin");
+                        runTool(temp, bin.resolve("javac").toString(), "-proc:none", "-d", generated.toString(),
+                                generated.resolve("Guest.java").toString());
+                        runTool(temp, bin.resolve("native-image").toString(), "--no-fallback", "-Ob",
+                                "-cp", generated.toString(), "-o", guest.toString(), "Guest");
+                    }
                 }
                 if (!Files.isRegularFile(guest, LinkOption.NOFOLLOW_LINKS)
-                        || !Files.isExecutable(guest) || Files.size(guest) == 0)
+                        || (!"--list-jar".equals(args[1]) && !Files.isExecutable(guest)) || Files.size(guest) == 0)
                     throw new IOException("compiler produced no executable");
                 Files.createLink(output, guest);
             } finally {

@@ -9,7 +9,14 @@ mvn -B -ntp -q test-compile
 mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$dir/classpath"
 classes="target/classes:target/test-classes:$(cat "$dir/classpath")"
 java -cp "$classes" dev.oreslang.parser.ListComprehensionParserV1Test
+java -cp "$classes" dev.oreslang.compiler.StrictListBuildEntryTest ci/list-aot
 java -cp "$classes" dev.oreslang.parser.ListAotTest ci/list-aot/cases "$dir"
+bash ci/list-aot/test-jar.sh "$classes"
+# Exercise actual launcher dispatch for implicit JVM and native destinations.
+java -cp "$classes" dev.oreslang.launcher.OresMain build ci/list-aot/cases/pairs.atto "$dir/pairs.jar"
+status=0
+env -i "$(command -v java)" -Xverify:all -jar "$dir/pairs.jar" || status=$?
+test "$status" -eq 42
 expect_rejection() {
     local source=$1 target=$2 diagnostic=$3
     if java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \
@@ -34,13 +41,17 @@ check_exit() {
     echo "$case_id $1 returned $actual, expected $expected"
     test "$actual" -eq "$expected"
 }
-for case_id in LC01 LC02 LC03 LC04 LC05 LC06 LC07 flags filter empty_flags pairs shadow nested inferred ownership moved_empty reversed; do
+for case_id in LC01 LC02 LC03 LC04 LC05 LC06 LC07 LC30 LC31 flags filter empty_flags pairs shadow nested inferred ownership moved_empty reversed; do
     expected=42
     if [[ $case_id == reversed ]]; then expected=1; fi
     guest="$dir/$case_id"
     clang -O2 -x ir "$guest/guest.ll" -o "$guest/llvm"
-    java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \
-        build --list-native "ci/list-aot/cases/$case_id.atto" "$guest/native"
+    if [[ $case_id == pairs ]]; then
+        java -cp "$classes" dev.oreslang.launcher.OresMain build "ci/list-aot/cases/$case_id.atto" "$guest/native"
+    else
+        java -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest \
+            build --list-native "ci/list-aot/cases/$case_id.atto" "$guest/native"
+    fi
     mkdir "$guest/run"
     mv "$guest/llvm" "$guest/native" "$guest/run/"
     (cd "$guest/run"; check_exit ./llvm; check_exit ./native)

@@ -135,6 +135,8 @@ public final class TypeChecker {
     private final Set<String> inferredTypeNames = new HashSet<>();
     /** Short named inference is resolved only for otherwise unbound capitalized row type names. */
     private final IdentityHashMap<Ast.BindingStmt, String> shortInferredTypeNames = new IdentityHashMap<>();
+    // Preserve the checked projection type even for an empty or filtered result.
+    private final IdentityHashMap<Ast.ComprehensionExpr, Ast.TypeRef> comprehensionTypes = new IdentityHashMap<>();
     private NominalEnumRegistry.Registry nominalEnums;
     /** The enums whose fields a task-safety proof is looking at, so that a recursive enum ends. */
     private final Set<Named> enumsInProof = new HashSet<>();
@@ -435,7 +437,13 @@ public final class TypeChecker {
             List<String> warnings,
             Map<Ast.BindingStmt, String> shortInferredAliases,
             BufferedStdioParkingProof typedStdioSites,
-            RequestEffectFacts requestEffects) {
+            RequestEffectFacts requestEffects,
+            Map<Ast.ComprehensionExpr, Ast.TypeRef> comprehensionTypes) {
+        public TypeCheckResult(Ast.Program program, List<String> warnings,
+                               Map<Ast.BindingStmt, String> aliases, BufferedStdioParkingProof typedSites,
+                               RequestEffectFacts effects) {
+            this(program, warnings, aliases, typedSites, effects, Map.of());
+        }
         public TypeCheckResult(Ast.Program program, List<String> warnings,
                                Map<Ast.BindingStmt, String> aliases, BufferedStdioParkingProof typedSites) {
             this(program, warnings, aliases, typedSites, null);
@@ -451,6 +459,8 @@ public final class TypeChecker {
             // Retain AST identity instead of collapsing them in Map.copyOf().
             shortInferredAliases = java.util.Collections.unmodifiableMap(
                     new IdentityHashMap<>(shortInferredAliases));
+            comprehensionTypes = comprehensionTypes.isEmpty() ? Map.of()
+                    : java.util.Collections.unmodifiableMap(new IdentityHashMap<>(comprehensionTypes));
         }
 
         public TypeCheckResult(Ast.Program program, List<String> warnings) {
@@ -927,7 +937,8 @@ public final class TypeChecker {
             CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
             CheckedDispatchPlansV1.publishNamedArguments(program, checker.namedBindings);
         }
-        return new Attempt(new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames),
+        return new Attempt(new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames,
+                null, null, checker.comprehensionTypes),
                 checker.extensionCalls);
     }
 
@@ -5238,6 +5249,11 @@ public final class TypeChecker {
             env.lookup(binding.name()).exactOkInt = exactOkInt;
             env.lookup(binding.name()).exactSumInt = exactSumInt;
             env.lookup(binding.name()).strictTupleWidths = Map.copyOf(tupleWidths);
+            if (strictAttoEquality && binding.initializer() instanceof Ast.ListExpr literal
+                    && binding.kind() != Ast.BindingKind.LET && LIST_INT.equals(binding.declaredType())
+                    && !literal.explicitArrayConstructor() && !literal.elements().isEmpty()
+                    && literal.elements().stream().allMatch(e -> e instanceof Ast.LiteralExpr l && l.value() instanceof Long))
+                env.lookup(binding.name()).freshListInt = true;
             // Inferred fresh literal arrays carry an exact int witness for a
             // single direct readonly traversal, only while never otherwise
             // referenced. Do not reconstruct container precision from erased INT.
@@ -5258,6 +5274,8 @@ public final class TypeChecker {
                         sourceType = op.operation().equals("take") ? nominal : Ast.TypeRef.borrowed(nominal, false);
                     }
                 }
+                if (sourceType == null && binding.initializer() instanceof Ast.ComprehensionExpr c)
+                    sourceType = comprehensionTypes.get(c);
                 if (sourceType == null) sourceType = inferredChannelSource;
                 if (sourceType == null && binding.kind() == Ast.BindingKind.VAL
                         && binding.initializer() instanceof Ast.CallExpr call)
@@ -5765,6 +5783,9 @@ public final class TypeChecker {
                     && loop.bindingKind() == Ast.BindingKind.CONST
                     && (freshIntArrayLiteral(loop.iterable()) || freshArray != null
                         && freshArray.strictFreshIntArray && freshArray.strictArrayReferences == 0);
+            Env.Binding listOwner = !loop.asyncIteration() && !loop.mutableReferent()
+                    && loop.bindingKind() == Ast.BindingKind.CONST
+                    ? freshIntList(loop.iterable(), env) : null;
             Type iterable = typeOf(loop.iterable(), env, generics, self);
             int referencesAtEntry = freshArray == null ? 0 : freshArray.strictArrayReferences;
             Map<Env.Binding, Set<String>> afterIterable = env.initializationSnapshot();
@@ -5795,10 +5816,13 @@ public final class TypeChecker {
                     element, loop.mutableReferent(),
                     "for-of binding '" + loop.bindingName() + "'");
             loopEnv.define(loop.bindingName(), element, loop.bindingKind());
+            ListWidthProof listWidth = element == Primitive.INT
+                    ? bindListWidth(listOwner, loop.bindingName(), loopEnv) : null;
             boolean provedIntElement = freshInt && iterable instanceof ListType list && list.element() == Primitive.INT
                     && element == Primitive.INT;
             if (provedIntElement) loopEnv.defineStrictSourceType(loop.bindingName(), Ast.TypeRef.simple("int"));
             checkLoopBlock(loop.body(), loopEnv, generics, expectedReturn, self);
+            if (listWidth != null) listWidth.verify();
             if (provedIntElement && freshArray != null && freshArray.strictArrayReferences != referencesAtEntry)
                 throw new IllegalArgumentException("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH: fresh literal traversal cannot reference its array owner");
             env.restoreInitialization(afterIterable);
@@ -6041,6 +6065,7 @@ public final class TypeChecker {
             Env.Binding local = env.lookup(name.name());
             if (local != null) {
                 if (local.strictFreshIntArray) local.strictArrayReferences++;
+                if (local.freshListInt) local.listReads++;
                 if (local.hasUninitializedFields()) {
                     throw new IllegalArgumentException(
                             "explicit struct binding '" + name.name()
@@ -10725,21 +10750,50 @@ public final class TypeChecker {
             };
         }
         if (expr instanceof Ast.ComprehensionExpr comprehension) {
+            if (comprehension.form() != Ast.ComprehensionForm.LIST_BANG && env.lookup("std") != null)
+                throw new IllegalArgumentException("E_LIST_STD_SHADOW");
             Env current = env;
+            ListWidthProof width = null;
             for (Ast.CompQualifier clause : comprehension.body().qualifiers()) {
                 if (clause instanceof Ast.CompFor generator) {
                     // The source sees the previous binding, including when shadowed.
+                    Env.Binding fresh = current == env ? freshIntList(generator.source(), current) : null;
                     Type source = typeOf(generator.source(), current, generics, self);
                     if (source instanceof Borrow loan && !loan.mutable()) source = loan.target();
                     if (!(source instanceof ListType list))
                         throw new IllegalArgumentException("E_LIST_ITERABLE");
                     Type element = list.element();
+                    if (strictAttoEquality) {
+                        // The runtime list element type can erase a narrower declared
+                        // integer. Never infer List<int> from such an owner.
+                        Ast.Expr owner = generator.source();
+                        if (owner instanceof Ast.RuntimeCallExpr op && op.arguments().size() == 1
+                                && (op.operation().equals("take") || op.operation().equals("borrow")))
+                            owner = op.arguments().getFirst();
+                        if (owner instanceof Ast.ListExpr literal) {
+                            if (element == Primitive.INT) {
+                                for (var value : literal.elements())
+                                    if (!exactListInt(value, current))
+                                        throw new IllegalArgumentException("E_LIST_ELEMENT: expected int literal element width");
+                            }
+                        } else if (!(owner instanceof Ast.ComprehensionExpr)) {
+                            Ast.TypeRef ref = strictSourceRef(owner, current);
+                            if (ref != null && ref.isBorrow()) ref = ref.borrowedTarget();
+                            if (!LIST_INT.equals(ref) && !LIST_BOOL.equals(ref))
+                                throw new IllegalArgumentException("E_LIST_ELEMENT: expected List<int> or List<bool>");
+                        }
+                    }
                     if (element == Unknown.INSTANCE && generator.source() instanceof Ast.ListExpr lit
-                            && lit.elements().isEmpty()) element = Primitive.INT;
+                            && lit.elements().isEmpty())
+                        throw new IllegalArgumentException("E_LIST_EMPTY_SOURCE");
                     if (element != Primitive.INT && element != Primitive.BOOL)
                         throw new IllegalArgumentException("E_LIST_ELEMENT");
                     current = new Env(current);
                     current.define(generator.binder(), element, Ast.BindingKind.CONST);
+                    if (strictAttoEquality && element == Primitive.INT)
+                        current.bindings.get(generator.binder()).listIntElement = true;
+                    if (fresh != null && element == Primitive.INT)
+                        width = bindListWidth(fresh, generator.binder(), current);
                 } else if (clause instanceof Ast.CompWhen guard) {
                     requireAssignable(typeOf(guard.predicate(), current, generics, self),
                             Primitive.BOOL, "E_LIST_GUARD");
@@ -10749,6 +10803,11 @@ public final class TypeChecker {
                     current, generics, self));
             if (item != Primitive.INT && item != Primitive.BOOL)
                 throw new IllegalArgumentException("E_LIST_PROJECTION");
+            if (strictAttoEquality && item == Primitive.INT
+                    && !exactListInt(comprehension.body().projection().value(), current))
+                throw new IllegalArgumentException("E_LIST_PROJECTION: expected exact int width");
+            if (width != null) width.verify();
+            comprehensionTypes.put(comprehension, item == Primitive.BOOL ? LIST_BOOL : LIST_INT);
             return new ListType(item);
         }
         if (expr instanceof Ast.ListExpr list) {
@@ -17377,6 +17436,61 @@ public final class TypeChecker {
         return Ast.TypeRef.simple(named.name());
     }
 
+    // Erased INT alone is insufficient for strict equality. Only a fresh
+    // local initialized entirely by int literals supplies this witness.
+    private static final class ListWidthProof {
+        final Env.Binding owner;
+        final String binder;
+        final int reads;
+        boolean used;
+        ListWidthProof(Env.Binding owner, String binder) {
+            this.owner = owner;
+            this.binder = binder;
+            reads = owner.listReads;
+        }
+        void verify() {
+            if (used && owner.listReads != reads)
+                throw new IllegalArgumentException("ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH: list owner reused during traversal");
+        }
+    }
+
+    private static final Ast.TypeRef LIST_INT =
+            new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("int")), false);
+    private static final Ast.TypeRef LIST_BOOL =
+            new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("bool")), false);
+
+    // A checked generator can copy an int element into the result. This
+    // does not give it a new proof for strict numeric equality or casts.
+    private boolean exactListInt(Ast.Expr value, Env env) {
+        if (value instanceof Ast.NameExpr name) {
+            Env.Binding binding = env.lookup(name.name());
+            if (binding != null && binding.listIntElement) return true;
+        }
+        if (value instanceof Ast.BinaryExpr op && Set.of("+", "-", "*").contains(op.operator()))
+            return exactListInt(op.left(), env) && exactListInt(op.right(), env);
+        if (value instanceof Ast.UnaryExpr op && Set.of("+", "-", "~").contains(op.operator()))
+            return exactListInt(op.operand(), env);
+        if (value instanceof Ast.ConditionalExpr branch)
+            return exactListInt(branch.whenTrue(), env) && exactListInt(branch.whenFalse(), env);
+        return "int".equals(strictNumericSource(value, env));
+    }
+
+    private Env.Binding freshIntList(Ast.Expr source, Env env) {
+        if (!strictAttoEquality) return null;
+        if (source instanceof Ast.RuntimeCallExpr op && op.arguments().size() == 1
+                && (op.operation().equals("borrow") || op.operation().equals("take")))
+            source = op.arguments().getFirst();
+        if (!(source instanceof Ast.NameExpr name)) return null;
+        Env.Binding owner = env.bindings.get(name.name());
+        return owner != null && owner.freshListInt && owner.listReads == 0 ? owner : null;
+    }
+
+    private static ListWidthProof bindListWidth(Env.Binding owner, String binder, Env scope) {
+        if (owner == null) return null;
+        scope.defineStrictSourceType(binder, Ast.TypeRef.simple("int"));
+        return scope.listWidthProof = new ListWidthProof(owner, binder);
+    }
+
     private Ast.TypeRef strictSourceRef(Ast.Expr expr, Env env) {
         if (checkedAotBuiltinIntScopes.get(expr) == env) return Ast.TypeRef.simple("int");
         if (expr instanceof Ast.NameExpr name) {
@@ -22173,8 +22287,12 @@ public final class TypeChecker {
             }
             strictSourceTypes.put(name, source);
         }
+        private ListWidthProof listWidthProof;
         private Ast.TypeRef lookupStrictSourceType(String name) {
-            if (bindings.containsKey(name)) return strictSourceTypes.get(name);
+            if (bindings.containsKey(name)) {
+                if (listWidthProof != null && name.equals(listWidthProof.binder)) listWidthProof.used = true;
+                return strictSourceTypes.get(name);
+            }
             return parent == null ? null : parent.lookupStrictSourceType(name);
         }
         /** Literal integer constants used only for exact fixed-product index selection. */
@@ -22363,6 +22481,9 @@ public final class TypeChecker {
             private boolean exactOkInt;
             private boolean exactSumInt;
             private Map<Integer, String> strictTupleWidths = Map.of();
+            private boolean listIntElement;
+            private boolean freshListInt;
+            private int listReads;
             private boolean strictFreshIntArray;
             private int strictArrayReferences;
 

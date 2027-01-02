@@ -8,7 +8,7 @@ classes=${1:?Java compiler classpath including OresMain}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 build() {
-    java -cp "$classes" dev.oreslang.launcher.OresMain build "$@"
+    java -cp "$classes" dev.oreslang.launcher.OresMain build --list-llvm "$@"
 }
 for test in pairs flags filter nested shadow inferred ownership moved_empty reversed; do
     build "ci/list-aot/cases/$test.atto" "$out/$test"

@@ -1,11 +1,17 @@
 # Bounded list guest compiler
 
-On Linux, build SOURCE.atto OUTPUT selects the bounded LLVM profile.
+For a bounded .atto guest on Linux, a .jar output selects direct JVM
+compilation. Other outputs select Native Image. Use --list-llvm to
+request the independent LLVM compiler explicitly.
 The .ores device build and general execution route are unchanged. This is
 an extension-based route. It does not enable the general Atto compiler
 to lower comprehensions in arbitrary programs.
 
 ```sh
+# A full JDK suffices for the JVM route. --list-jar also works explicitly.
+oreslang build input.atto ./guest.jar
+java -jar ./guest.jar
+
 # Use a GraalVM JDK with native-image installed.
 export GRAALVM_HOME=/absolute/path/to/graalvm
 oreslang build --list-native input.atto ./guest-native
@@ -13,12 +19,11 @@ oreslang build --list-native input.atto ./guest-native
 # Use the independent C++ frontend from atto-source.llvm PR 2574.
 export ATTO_LIST_LLVM_DRIVER=/absolute/path/to/tools/list-aot/build_list_aot.py
 export ATTO_LIST_FRONTEND=/absolute/path/to/list_frontend
-oreslang build input.atto ./guest-llvm
-# The explicit --list-llvm spelling remains available.
+oreslang build --list-llvm input.atto ./guest-llvm
 ```
 
 Use trusted absolute tool paths. The LLVM route requires /usr/bin/python3,
-LLVM 19 and cc. Both routes accept regular non-symlink inputs up to
+LLVM 19 and cc. All routes accept regular non-symlink inputs up to
 128 KiB. They snapshot the input in a private temporary directory beside
 the requested output, require a new output path and publish by hard link.
 Missing tools and rejected guests fail without switching backends.
@@ -54,7 +59,7 @@ borrowed elements, arbitrary iterators, captures, escaping lists, or actor
 execution are accepted. Bound the profile to 32 qualifiers per comprehension,
 128 statements, 8192 aggregate element slots and 65536 generator visits.
 The element-slot bound counts static sites. The Java target may allocate
-temporary arrays repeatedly. These limits are compiler profile restrictions,
+temporary arrays repeatedly. A bare empty generator literal lacks an element type. Use a typed local such as `val List<bool> flags = [];` first. These limits are compiler profile restrictions,
 not language guarantees. The LLVM target assumes a 64-bit host with libc.
 
 The list profile retains an Ast.ComprehensionExpr with head location and
@@ -75,8 +80,9 @@ implicit integer truthiness, and arithmetic on Booleans are rejected.
 
 Run `bash ci/list-aot/test-cli-llvm.sh "$CLASSPATH"` with the complete
 launcher classpath and the LLVM tool variables above to test the real
-OresMain routing. The narrower Native Image workflow invokes the same
-ListBuildCommand handler directly without the full launcher dependencies.
+OresMain routing. The Native Image workflow checks implicit JAR
+and native output selection through OresMain for the products example.
+Other fixtures exercise the same ListBuildCommand handler directly.
 
 ## Generator ownership in the bounded profile
 
@@ -100,11 +106,12 @@ fixture corresponds to LC28. LC15 changes only the final read.
 
 ## Compiler checks before output
 
-The Java frontend runs the standard TypeChecker.check entry point on the
-parsed program, including the ownership checker. Bounded lowering first
-prepares text in memory and preserves its profile diagnostics. The public
-compiler returns no generated text and creates no output directory until
-both standard passes accept the program. The independent C++ driver
+ListPlan builds typed slots and nested generator, guard and append operations.
+It checks interval and work bounds, then runs the standard type and ownership
+passes. If the checker rewrites the program, it rebuilds the plan and
+rechecks the bounds on that tree. Both Java and LLVM emitters consume
+the checked plan. Run `bash ci/list-aot/test-jar.sh "$CLASSPATH"` with the
+compiled main and test classes to exercise standalone JARs without GraalVM. The independent C++ driver
 continues to enforce its own admission checks.
 
 Each generator source resolves in the preceding lexical scope. Its binder
@@ -117,3 +124,36 @@ without going through the bounded emitter.
 The normal parser still restricts these expressions to the list profile.
 The general backend visitors, arbitrary iterators and destructible
 element cleanup remain outside this change.
+
+## Strict single-unit build
+
+`OresCompiler.compileForBuildStrictAtto` also lowers a direct local
+`list!` initializer in an ordinary synchronous function. For example,
+
+```atto
+pub fnc squares(List<int> numbers): List<int> {
+    val result = list! for x in numbers, when x > 3, -> x * x;
+    return result;
+}
+```
+
+The original clauses pass strict type and ownership checking. The compiler
+uses the checked projection type for the new list, generates ordinary
+read-only loops and guards, appends surviving values, then transfers the
+completed list into the declared binding. Nested qualified generators
+allocate inside the enclosing guards. The compiler checks this new program
+again before tree shaking. The short form remains a direct initializer.
+The standalone parser and unaudited consumers keep their existing restrictions.
+
+This path handles scalar integer and Boolean lists in direct function-body
+bindings. It rejects imports, unsupported placements and unclear numeric
+widths. For equality on an integer element, a fresh, unobserved local
+`List<int>` initialized with integer literals supplies an exact width for
+a first read-only traversal. A runtime list parameter alone does not
+establish this evidence.
+
+Run `dev.oreslang.compiler.StrictListBuildEntryTest ci/list-aot` on the
+Maven test classpath. It checks 19 conformance programs and compares the
+generated loop to a hand-written loop. These are compiler checks through
+tree shaking. Executable tests below the separate bounded entry point
+cannot qualify runtime-input functions.

@@ -49,7 +49,11 @@ public final class ListAotTest {
         rejectInChecker(Files.readString(cases.resolve("LC15.atto")), "E_MOVED", true);
         rejectInChecker(prefix + "for x in borrow! xs, -> borrow! x" + suffix, "E_LIFETIME", true);
         rejectInChecker(prefix + "for x in take! xs, for y in xs, -> y" + suffix, "E_MOVED", true);
-        reject(prefix + "for x in [], -> x > 0" + suffix, "E_LIST_PROJECTION");
+        reject(prefix + "for x in [], -> x > 0" + suffix, "E_LIST_EMPTY_SOURCE");
+        rejectInChecker(prefix + "for x in [], -> x" + suffix, "E_LIST_EMPTY_SOURCE", false);
+        reject(prefix.replace("List<int> r", "r") + "for x in [], -> x" + suffix, "E_LIST_EMPTY_SOURCE");
+        reject(prefix + "for x in ([]), -> x" + suffix, "E_LIST_EMPTY_SOURCE");
+        reject(prefix + "for x in xs, when false, for y in [], -> y" + suffix, "E_LIST_EMPTY_SOURCE");
         reject(prefix + "for x in xs, when false, -> missing" + suffix, "E_LIST_SCOPE");
         reject(prefix + "for x in [x], -> x" + suffix, "E_LIST_SCOPE");
         reject(prefix + "for x in xs, -> x * 2147483647" + suffix, "E_LIST_RANGE");
@@ -87,6 +91,15 @@ public final class ListAotTest {
         reject(prefix + "for b in [false], -> b" + suffix, "E_LIST_PROJECTION");
         reject(prefix + "for x in xs, -> x; val List<bool> wrong = [1]" + suffix, "E_LIST_DESTINATION");
         reject(prefix + "for x in xs, -> x; val List<bool> flags = []; val List<int> bad = list! for b in flags, -> b + 1" + suffix, "E_LIST_OPERAND");
+        var plan = ListPlan.check(prefix + body + suffix);
+        var loop = plan.steps().stream().filter(ListPlan.Loop.class::isInstance)
+                .map(ListPlan.Loop.class::cast).findFirst().orElseThrow();
+        if (loop.source().kind() != ListPlan.Kind.LIST || loop.binder().kind() != ListPlan.Kind.INT
+                || loop.access() != ListPlan.Access.READ
+                || !(loop.body().getLast() instanceof ListPlan.Guard guard)
+                || guard.predicate().kind() != ListPlan.Kind.BOOL
+                || !(guard.body().getLast() instanceof ListPlan.Append append)
+                || append.list().capacity() != 2) throw new AssertionError(plan.steps());
         var shortForm = ListAot.compileSource(prefix + body + suffix);
         var inferred = prefix.replace("List<int> r", "r");
         if (!shortForm.equals(ListAot.compileSource(inferred + body + suffix)))
