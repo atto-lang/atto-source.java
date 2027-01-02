@@ -31,7 +31,7 @@ jobs:
           git rev-parse HEAD HEAD^{tree}
           source_hash="$(git hash-object stdlib/replay_stream.atto)"
           case "$source_hash" in
-            ec6927a7a76eab469908a033806e863416126fcd|86a042b83bf8897f506351c27515c6e4ddd41016) ;;
+            ec6927a7a76eab469908a033806e863416126fcd|86a042b83bf8897f506351c27515c6e4ddd41016|99048885a8ad361d8e70376f6d2d003cd4d107fa) ;;
             *) echo "Replay source changed; review reference assumptions"; exit 1;;
           esac
           sha256sum formal/ReplayWindowSequential.smt2

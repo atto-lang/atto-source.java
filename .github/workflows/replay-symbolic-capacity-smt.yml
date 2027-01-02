@@ -33,7 +33,7 @@ jobs:
           git rev-parse HEAD 'HEAD^{tree}'
           test "$(git hash-object formal/ReplayWindowSymbolicCapacity.smt2)" = 63b5015c34897ec5ce469ec215d65132b173ce58
           test "$(git hash-object tools/ci/ReplayWindowSymbolicCapacityCheck.java)" = f72f465625199395daafd6c1bcb4a4790866567c
-          test "$(git hash-object stdlib/replay_stream.atto)" = 86a042b83bf8897f506351c27515c6e4ddd41016
+          test "$(git hash-object stdlib/replay_stream.atto)" = 99048885a8ad361d8e70376f6d2d003cd4d107fa
           test -n "${JAVA_HOME_21_X64:-}"
           export PATH="$JAVA_HOME_21_X64/bin:$PATH"
           java -version

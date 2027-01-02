@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "08944878aae73494c9464f62ad14d3efd80bd914",
-    "tree": "c86134c19663d5aec7b5de5ab4dc2dc33001ad28"
+    "commit": "879c6b45309a144a115f7e81b001749b5c51248e",
+    "tree": "f8857a5d1c5bd18283f8b7d277bf67745caffa1b"
   },
   "units": [
     {
@@ -1063,6 +1063,14 @@
       "output": "stdlib/zorde.atto",
       "source_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df",
       "output_sha256": "dbb951b6db32f97867bed03f11025b746282028c55ddd02cba6361620ef363df"
+    },
+    {
+      "source": "stdlib/alloc/replay_stream.atto",
+      "output": "stdlib/replay_stream.atto",
+      "source_sha256": "c19ee608213c8ecc6c460fb1ba9dcc9ad3b5cc211c45cf3893f286fe3059d452",
+      "extension": "vendor/atto-stdlib/extensions/alloc/replay_stream.atto.inc",
+      "extension_sha256": "5ae8af47153ccc8cc60bbe842f1ffe474d3f0dd569bffbfc5b3e971781cdfd2a",
+      "output_sha256": "1ffce2c3801376630d5d80c82c3d2651f88750bc9bc43e3df309a8baad372ecc"
     }
   ]
 }

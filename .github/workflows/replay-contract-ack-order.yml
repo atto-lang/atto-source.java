@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object stdlib/replay_stream.atto)" = '86a042b83bf8897f506351c27515c6e4ddd41016'
+          test "$(git hash-object stdlib/replay_stream.atto)" = '99048885a8ad361d8e70376f6d2d003cd4d107fa'
           test "$(git hash-object examples/native-replay-stream-contract.atto)" = 'b37419cfb5c94bda87eb0bee297c6378a70ca118'
           test "$(git hash-object scripts/run-replay-contract-smoke.sh)" = 'a83d89aab4e6177b188f6dbfb13c5cf51292367c'
           test "$(git hash-object formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
