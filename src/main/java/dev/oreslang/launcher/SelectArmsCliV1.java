@@ -15,15 +15,16 @@ import org.graalvm.polyglot.Source;
  * {@code --select-arms-v1 run input.atto} runs the lowered program with the
  * Truffle evaluator and prints what main returned.
  * {@code --select-arms-v1 input.atto -o AttoGuest.java} writes the directly
- * compiled class instead.
+ * compiled class instead. A .jar destination builds the executable guest.
  */
 final class SelectArmsCliV1 {
     private SelectArmsCliV1() { }
 
-    static final String USAGE = "usage: --select-arms-v1 run input.atto | --select-arms-v1 input.atto -o AttoGuest.java";
+    static final String USAGE = "usage: --select-arms-v1 run input.atto | --select-arms-v1 input.atto -o AttoGuest.java | " + SelectArmsJarV1.USAGE;
 
     /** Returns the exit status, or -1 when the arguments are wrong. */
     static int run(String[] args) throws IOException {
+        if (args.length == 4 && args[3].endsWith(".jar")) return SelectArmsJarV1.run(args);
         boolean evaluate = args.length == 3 && args[1].equals("run");
         boolean emit = args.length == 4 && args[2].equals("-o")
                 && Path.of(args[3]).getFileName().toString().equals("AttoGuest.java");
