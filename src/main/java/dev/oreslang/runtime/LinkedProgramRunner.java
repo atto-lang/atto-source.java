@@ -264,7 +264,10 @@ public final class LinkedProgramRunner {
                         : strictSources
                             ? compiler.compileStrictAtto(sources, importResolutions, layout)
                             : compiler.compile(sources, importResolutions, layout);
-        if (programs == null) programs = parsePrograms(sources, strictSources);
+        if (programs == null) {
+            programs = policy == null ? parseJavaFacades(units, strictSources)
+                    : parsePrograms(sources, strictSources);
+        }
         if (policy != null) {
             for (Ast.Program program : programs.values()) {
                 CapabilityChecker.check(program, policy, permissionCheckMode);
@@ -530,7 +533,7 @@ public final class LinkedProgramRunner {
                 : strictStandaloneAtto
                         ? compiler.compileStrictAtto(sources, importResolutions, layout)
                         : compiler.compile(sources, importResolutions, layout);
-        Map<String, Ast.Program> programs = parsePrograms(sources, strictStandaloneAtto);
+        Map<String, Ast.Program> programs = parseJavaFacades(units, strictStandaloneAtto);
         Map<String, CheckedLinkedImportAdmission> checkedAdmissions = new LinkedHashMap<>();
         for (var unit : build.units().values()) {
             var admission = CheckedLinkedImportAdmission.forUnit(unit, build, units, importResolutions);
@@ -774,6 +777,20 @@ public final class LinkedProgramRunner {
         if (unit != null && unit.primaryLanguage() == MixedSourceUnit.PrimaryLanguage.JAVA && unit.foreignIslands().isEmpty()) {
             throw new IllegalArgumentException("a .java Oreslang entry must contain at least one ores { ... } island");
         }
+    }
+
+    // IncrementalCompiler has already checked the entire graph. MixedJavaCompiler
+    // needs a raw AST only for a unit that generates a Java-to-Atto facade.
+    // Policy checks and static import validation still inspect every source.
+    static Map<String, Ast.Program> parseJavaFacades(
+            Map<String, MixedSourceUnit> units, boolean strictStandaloneAtto) {
+        Map<String, String> mixed = new LinkedHashMap<>();
+        for (MixedSourceUnit unit : units.values()) {
+            if (unit.hasJavaSource() && unit.hasOresSource()) {
+                mixed.put(unit.unitId(), unit.oresSource());
+            }
+        }
+        return mixed.isEmpty() ? Map.of() : parsePrograms(mixed, strictStandaloneAtto);
     }
 
     private static Map<String, Ast.Program> parsePrograms(Map<String, String> sources, boolean strictStandaloneAtto) {
