@@ -4907,8 +4907,8 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
-    /** Runtime bound on one source actor checkpoint. */
-    static final int MAX_SOURCE_CHECKPOINT_BYTES = 1 << 20;
+    /** Runtime bound on the state that one live upgrade moves. A stored checkpoint has at most 1 MiB. */
+    static final int MAX_SOURCE_CHECKPOINT_BYTES = 1 << 26;
 
     public interface ActorContext<M> {
         ActorRef<M> self();

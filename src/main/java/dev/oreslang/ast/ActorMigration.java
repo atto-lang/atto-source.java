@@ -20,17 +20,22 @@ import java.util.Set;
  *
  * @param header   the other version's fields, in source order
  * @param computed fields the block assigns, in source order
- * @param dropped  fields the block discards with {@code drop!}
+ * @param dropped  fields the block discards with {@code drop!}, or moves with {@code take!}
+ * @param arrays   the assigned array fields: the old array that each one gets, or "" if it
+ *                 starts without elements. An array is carried whole, so it has no function.
  */
 public record ActorMigration(int index, boolean reverse, List<Field> header,
-                             List<String> computed, List<String> dropped) {
+                             List<String> computed, List<String> dropped, Map<String, String> arrays) {
     private static final String FUNCTION = "$migration_";
     private static final Set<String> PURE_INTEGER =
             Set.of("div_trunc", "rem", "mod", "bit_xor", "bit_and", "bit_or");
     private static final Set<String> PURE_BINARY = Set.of("+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>",
             "eq", "neq", "==", "!=", "<", "<=", ">", ">=", "and", "or", "&&", "||", "xor");
 
-    /** A state field. {@code type} is {@code int}, {@code bool}, {@code String}, {@code ActorRef<Name>} or the name of an enum. */
+    /**
+     * A state field. {@code type} is {@code int}, {@code bool}, {@code double}, {@code String},
+     * {@code ActorRef<Name>}, {@code Array<T>}, {@code InvertedArray<Name>} or the name of an enum.
+     */
     public record Field(String name, String type) { }
 
     /** {@code target.field = value;} */
@@ -40,6 +45,7 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
         header = List.copyOf(header);
         computed = List.copyOf(computed);
         dropped = List.copyOf(dropped);
+        arrays = Map.copyOf(arrays);
     }
 
     public String title() { return title(reverse); }
@@ -76,9 +82,16 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
             return actor.arguments().isEmpty() && !actor.isBorrow() && !actor.isRecordType() && !actor.isUnion()
                     && Character.isUpperCase(actor.name().charAt(0)) ? "ActorRef<" + actor.name() + ">" : null;
         }
+        if (Set.of("Array", "InvertedArray").contains(type.name()) && type.arguments().size() == 1) {
+            String element = fieldType(type.arguments().getFirst());
+            boolean nominal = element != null && !element.contains("<") && !Set.of("int", "bool", "double", "String").contains(element);
+            return element != null && !element.contains("<") && (nominal || type.name().equals("Array"))
+                    ? type.name() + "<" + element + ">" : null;
+        }
         if (!type.arguments().isEmpty()) return null;
         return switch (type.name()) {
             case "int" -> "int";
+            case "float" -> "double";
             case "bool", "boolean" -> "bool";
             case "String", "string" -> "String";
             default -> isCapitalized(type.name()) ? type.name() : null;
@@ -95,11 +108,68 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
         return fieldType.startsWith("ActorRef<") ? fieldType.substring("ActorRef<".length(), fieldType.length() - 1) : null;
     }
 
+    public static boolean isArray(String fieldType) {
+        return fieldType.startsWith("Array<") || fieldType.startsWith("InvertedArray<");
+    }
+
+    /** The element type of an array field. */
+    public static String element(String fieldType) {
+        return fieldType.substring(fieldType.indexOf('<') + 1, fieldType.length() - 1);
+    }
+
     /** The type that a canonical field type names. */
     public static Ast.TypeRef typeRef(String fieldType) {
-        String actor = referenced(fieldType);
-        return actor == null ? new Ast.TypeRef(fieldType, List.of(), false)
-                : new Ast.TypeRef("ActorRef", List.of(new Ast.TypeRef(actor, List.of(), false)), false);
+        int open = fieldType.indexOf('<');
+        if (open < 0) return new Ast.TypeRef(fieldType.equals("double") ? "float" : fieldType, List.of(), false);
+        return new Ast.TypeRef(fieldType.substring(0, open), List.of(typeRef(element(fieldType))), false);
+    }
+
+    /**
+     * The old array that an array field is given, or "" for a new one without elements.
+     *
+     * @param types   the types of the fields being read
+     * @param dropped gets the array if it moves
+     */
+    public static String array(String title, String field, String type, Ast.Expr value, String from,
+                               Map<String, String> types, List<String> dropped, Set<String> read) {
+        if (noElements(value)) {
+            if (value instanceof Ast.NewExpr made && !made.type().inferArguments() && !type.equals(fieldType(made.type()))) {
+                throw new IllegalArgumentException("E_TYPE: " + title + ": field '" + field + "' has another type than its new array");
+            }
+            return "";
+        }
+        boolean moves = value instanceof Ast.RuntimeCallExpr call && call.operation().equals("take");
+        boolean named = value instanceof Ast.RuntimeCallExpr call && (moves || call.operation().equals("copy"))
+                && call.arguments().size() == 1;
+        String old = oldField(named ? ((Ast.RuntimeCallExpr) value).arguments().getFirst() : value, from);
+        if (old == null) throw impure();
+        if (!named) {
+            throw new IllegalArgumentException("E_UPGRADE_MIGRATE_IMPURE: " + title + ": field '" + old
+                    + "' is an array: write take! " + from + "." + old + " to move it, or copy! " + from + "." + old);
+        }
+        if (!types.containsKey(old)) throw new IllegalArgumentException("unknown actor field '" + old + "'");
+        if (!type.equals(types.get(old))) {
+            throw new IllegalArgumentException("E_TYPE: " + title + ": field '" + old + "' has another type than '" + field + "'");
+        }
+        if (dropped.contains(old)) {
+            throw new IllegalArgumentException("E_UPGRADE_STATE_DUPLICATED: " + title + ": field '" + old
+                    + "' is read after drop! or take!");
+        }
+        read.add(old);
+        if (moves) dropped.add(old);
+        return old;
+    }
+
+    private static String oldField(Ast.Expr expr, String from) {
+        return expr instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr owner
+                && owner.name().equals(from) ? member.member() : null;
+    }
+
+    /** {@code new Array<T>()}, {@code new InvertedArray<T>()} or {@code []}. */
+    private static boolean noElements(Ast.Expr value) {
+        return value instanceof Ast.NewExpr made && made.arguments().isEmpty()
+                && Set.of("Array", "InvertedArray").contains(made.type().name())
+                || value instanceof Ast.ListExpr list && list.elements().isEmpty();
     }
 
     private static IllegalArgumentException impure() {
@@ -111,7 +181,7 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
      * Rewrites {@code from.field} to a parameter and refuses every form that is
      * not plain arithmetic: no call can be checked for effects here.
      */
-    public static Ast.Expr pure(Ast.Expr expr, String from, Set<String> source,
+    public static Ast.Expr pure(Ast.Expr expr, String from, Map<String, String> source,
                                 List<String> dropped, Set<String> read) {
         return new Purifier(from, source, dropped, read).pure(expr, Set.of());
     }
@@ -131,11 +201,11 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
 
     private static final class Purifier {
         private final String from;
-        private final Set<String> source;
+        private final Map<String, String> source;
         private final List<String> dropped;
         private final Set<String> read;
 
-        Purifier(String from, Set<String> source, List<String> dropped, Set<String> read) {
+        Purifier(String from, Map<String, String> source, List<String> dropped, Set<String> read) {
             this.from = from;
             this.source = source;
             this.dropped = dropped;
@@ -150,7 +220,11 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
                 case Ast.MemberExpr member when member.receiver() instanceof Ast.NameExpr owner
                         && owner.name().equals(from) -> {
                     String field = member.member();
-                    if (!source.contains(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
+                    if (!source.containsKey(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
+                    if (isArray(source.get(field))) {
+                        throw new IllegalArgumentException("E_UPGRADE_MIGRATE_IMPURE: field '" + field
+                                + "' is an array, and a block can only carry it whole: s.field = take! " + from + "." + field + ";");
+                    }
                     if (dropped.contains(field)) {
                         throw new IllegalArgumentException(
                                 "E_UPGRADE_STATE_DUPLICATED: field '" + field + "' is read after drop!");
@@ -238,6 +312,7 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
     public static Ast.MethodDecl function(String name, List<Field> source, String type, Ast.Expr value) {
         List<Ast.Param> parameters = new ArrayList<>();
         for (Field field : source) {
+            if (isArray(field.type())) continue;
             parameters.add(new Ast.Param(typeRef(field.type()), parameter(field.name())));
         }
         return new Ast.MethodDecl(name, Ast.Visibility.PRIVATE, true, false, false, false, null, List.of(),
@@ -286,17 +361,22 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
     /** Whether a live actor can start this new field from its declaration. */
     public static boolean isLiteral(Ast.Expr initializer, String type) {
         Ast.Expr literal = initializer instanceof Ast.UnaryExpr unary && "-".equals(unary.operator())
-                && "int".equals(type) ? unary.operand() : initializer;
+                && ("int".equals(type) || "double".equals(type)) ? unary.operand() : initializer;
+        if (type != null && isArray(type)) return noElements(initializer);
         if (type == null || !(literal instanceof Ast.LiteralExpr value)) return false;
         return switch (type) {
             case "int" -> value.value() instanceof Long || value.value() instanceof Integer;
             case "bool" -> value.value() instanceof Boolean;
+            case "double" -> value.value() instanceof Double;
             case "String" -> value.value() instanceof String;
             default -> false;
         };
     }
 
-    /** Fields with a literal that {@code on_start}, which an upgrade does not run, does not replace. */
+    /**
+     * Fields with a literal that {@code on_start}, which an upgrade does not run, does not replace.
+     * A new array counts unless {@code on_start} names it: it may add elements.
+     */
     public static Set<String> literals(List<Ast.FieldDecl> plain, List<Ast.ProtectedStateField> sealed,
                                        List<Ast.MethodDecl> methods) {
         Set<String> literals = new LinkedHashSet<>();
@@ -311,6 +391,13 @@ public record ActorMigration(int index, boolean reverse, List<Field> header,
         for (Ast.MethodDecl method : methods) {
             if (method.name().equals("on_start") && method.parameters().isEmpty()) {
                 literals.removeAll(SealedActorState.assignedFields(method, methods));
+                Set<String> named = SealedActorState.namedMembers(method, methods);
+                for (Ast.FieldDecl field : plain) {
+                    String type = fieldType(field.type());
+                    if (type != null && isArray(type) && named.contains(SealedActorState.sourceName(field.name()))) {
+                        literals.remove(SealedActorState.sourceName(field.name()));
+                    }
+                }
             }
         }
         return literals;

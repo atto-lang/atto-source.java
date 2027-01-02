@@ -258,8 +258,12 @@ public final class AttoActorStateMigratorV1 {
                 case "int" -> v instanceof Long;
                 case "bool" -> v instanceof Boolean;
                 case "String" -> v instanceof String;
+                case "double" -> v instanceof Double;
                 // NAME#DIGEST is an enum and its definition.
-                default -> f.type().startsWith("ActorRef<") ? v instanceof ActorRuntime.ActorRef<?>
+                // An array is a list, and an InvertedArray a map of columns.
+                default -> f.type().startsWith("Array<") ? v instanceof List<?>
+                        : f.type().startsWith("InvertedArray<") ? v instanceof Map<?, ?>
+                        : f.type().startsWith("ActorRef<") ? v instanceof ActorRuntime.ActorRef<?>
                         : v instanceof NominalEnumValue value
                         && f.type().startsWith(value.enumName() + "#");
             };

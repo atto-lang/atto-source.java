@@ -4899,7 +4899,7 @@ public final class Parser {
         do {
             Token at = peek();
             String type = dev.oreslang.ast.ActorMigration.fieldType(parseTypeRef());
-            if (type == null) throw error(at, title + ": state fields are int, bool, String, an enum or ActorRef<Name> here");
+            if (type == null) throw error(at, title + ": state fields are int, bool, double, String, an enum, an array of them, InvertedArray<Name> or ActorRef<Name> here");
             String name = consume(IDENT, "expected a field name").lexeme();
             if (!names.add(name)) throw error(previous(), title + ": duplicate field '" + name + "'");
             header.add(new dev.oreslang.ast.ActorMigration.Field(name, type));
@@ -4943,7 +4943,7 @@ public final class Parser {
         String title = dev.oreslang.ast.ActorMigration.title(block.reverse());
         List<dev.oreslang.ast.ActorMigration.Field> ownFields = dev.oreslang.ast.ActorMigration.fields(fields, sealed);
         if (ownFields == null || ownFields.isEmpty()) {
-            throw new IllegalArgumentException(title + ": the actor needs state fields of type int, bool, String or an enum");
+            throw new IllegalArgumentException(title + ": every state field of the actor must be an int, bool, double, String, enum, array of them, InvertedArray or ActorRef");
         }
         var ownSchema = dev.oreslang.ast.ActorMigration.schema(ownFields);
         var otherSchema = dev.oreslang.ast.ActorMigration.schema(block.header());
@@ -4958,29 +4958,37 @@ public final class Parser {
         }
         var source = block.reverse() ? ownFields : block.header();
         var target = block.reverse() ? otherSchema : ownSchema;
-        java.util.Set<String> readable = dev.oreslang.ast.ActorMigration.schema(source).keySet();
+        var readable = dev.oreslang.ast.ActorMigration.schema(source);
         java.util.Set<String> read = new java.util.HashSet<>();
         List<String> dropped = new ArrayList<>();
         java.util.LinkedHashMap<String, Ast.Expr> computed = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, String> arrays = new java.util.LinkedHashMap<>();
         for (Object step : block.steps()) {
             if (step instanceof dev.oreslang.ast.ActorMigration.Assignment assignment) {
                 String field = assignment.field();
                 if (!target.containsKey(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
-                if (computed.containsKey(field)) {
+                if (computed.containsKey(field) || arrays.containsKey(field)) {
                     throw new IllegalArgumentException(
                             "E_UPGRADE_STATE_DUPLICATED: field '" + field + "' is assigned twice");
+                }
+                if (dev.oreslang.ast.ActorMigration.isArray(target.get(field))) {
+                    arrays.put(field, dev.oreslang.ast.ActorMigration.array(title, field, target.get(field),
+                            assignment.value(), block.from(), readable, dropped, read));
+                    continue;
                 }
                 computed.put(field, dev.oreslang.ast.ActorMigration.pure(
                         assignment.value(), block.from(), readable, dropped, read));
             } else {
                 String field = (String) step;
-                if (!readable.contains(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
-                if (dropped.contains(field)) throw new IllegalArgumentException("field '" + field + "' is dropped twice");
+                if (!readable.containsKey(field)) throw new IllegalArgumentException("unknown actor field '" + field + "'");
+                if (dropped.contains(field)) throw new IllegalArgumentException("field '" + field + "' is dropped twice, or after take!");
                 dropped.add(field);
             }
         }
+        List<String> assigned = new ArrayList<>(computed.keySet());
+        assigned.addAll(arrays.keySet());
         var migration = new dev.oreslang.ast.ActorMigration(index, block.reverse(), block.header(),
-                List.copyOf(computed.keySet()), dropped);
+                assigned, dropped, arrays);
         migration.requireDisposed(ownFields, read, block.from());
         migration.requireSourced(ownFields, dev.oreslang.ast.ActorMigration.literals(fields, sealed, own));
         computed.forEach((field, value) -> functions.add(dev.oreslang.ast.ActorMigration.function(
