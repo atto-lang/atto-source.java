@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "aefc06540fe2ae81ef425e0c9724b78f5b9dfd8f",
-    "tree": "4110c8828a9a217bca7e242e4b8cf91520327374"
+    "commit": "b84a853e9b9f4bd2a6610f49d6068940dfcc6dbb",
+    "tree": "9944e97507542ea63c95fe234c4e072bc02078a5"
   },
   "units": [
     {
@@ -40,6 +40,12 @@
       "output": "stdlib/actor/policy.atto",
       "source_sha256": "44e9dfb560bb108ea500b2e4f6a312e5ef32a8f314a5911d07c7c4ff243396ce",
       "output_sha256": "44e9dfb560bb108ea500b2e4f6a312e5ef32a8f314a5911d07c7c4ff243396ce"
+    },
+    {
+      "source": "stdlib/actor/request.atto",
+      "output": "library/actor/request.atto",
+      "source_sha256": "bb6b965646ab1ecd7e89af6cdb1e885739c7c5e97c9a179bc5fe46140b4bc0a2",
+      "output_sha256": "bb6b965646ab1ecd7e89af6cdb1e885739c7c5e97c9a179bc5fe46140b4bc0a2"
     },
     {
       "source": "stdlib/alloc/allocator.atto",
@@ -1169,8 +1175,8 @@
     {
       "source": "stdlib/std/stream.atto",
       "output": "library/std/stream.atto",
-      "source_sha256": "fabb43b4e97db58c81917326741536c105cadc130afb7c1fbcb67042665f3b9e",
-      "output_sha256": "fabb43b4e97db58c81917326741536c105cadc130afb7c1fbcb67042665f3b9e"
+      "source_sha256": "298e4195c48fc346dbdb2c927523848dc20f897a771bb18df6ac8b9b3ad21a7d",
+      "output_sha256": "298e4195c48fc346dbdb2c927523848dc20f897a771bb18df6ac8b9b3ad21a7d"
     },
     {
       "source": "stdlib/std/stream_io.atto",

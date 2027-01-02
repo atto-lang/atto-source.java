@@ -9610,6 +9610,18 @@ public final class TypeChecker {
                                 "unknown ProcessOutput member '" + member.member() + "'");
                     };
                 }
+                if (processType.name().equals("RequestError") && findClass("RequestError") == null) {
+                    return switch (member.member()) {
+                        case "code" -> Primitive.INT;
+                        case "message" -> Primitive.STRING;
+                        default -> throw new IllegalArgumentException("unknown RequestError member " + member.member());
+                    };
+                }
+                // The parser adds the class only to programs that name it. What catch gives has a text in any program.
+                if (processType.name().equals("Error") && member.member().equals("message")
+                        && findClass("Error") == null) {
+                    return Primitive.STRING;
+                }
                 if (processType.name().equals("IoError")) {
                     return switch (member.member()) {
                         case "code" -> Primitive.INT;
