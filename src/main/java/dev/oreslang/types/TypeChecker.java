@@ -1421,6 +1421,9 @@ public final class TypeChecker {
                         fn.returnType(), fn.annotations(), fn.body(), fn.genericSpecs(),
                         fn.effects(), fn.namedLifetimes());
             }
+            Ast.ImportDecl enumImport = importedEnumOf(program, local);
+            // No source name has a `$`, so this entry is only found for a call of the enum's method.
+            if (enumImport != null) checker.importedFunctions.put(local, enumImport);
             if (fn == null || !checker.importedFunctions.containsKey(local)
                     || fn.visibility() != Ast.Visibility.PUBLIC
                     || !linkableSignature(fn, linkedClasses.keySet())) continue;
@@ -1581,6 +1584,8 @@ public final class TypeChecker {
     private final Map<String, Ast.ModuleDecl> linkedModuleDeclarations = new HashMap<>();
     /** Calls that a second check sees in another form: extension calls, and calls that spread a record or leave out arguments. */
     private final IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls = new IdentityHashMap<>();
+    /** Rows that a push makes without type arguments: the array gives them. */
+    private final IdentityHashMap<Ast.Expr, Named> pushedRowTypes = new IdentityHashMap<>();
     private final Set<Ast.Param> checkedDefaults = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Calls that may name an active extension, on receivers whose type was unknown when they were checked. */
     private final Map<Ast.CallExpr, String> undecidedExtensionCalls = new IdentityHashMap<>();
@@ -1781,7 +1786,8 @@ public final class TypeChecker {
                     { localNames.add(alias.name()); userDeclaredNames.add(alias.name()); }
                     nonFunctionDeclarations.add(alias.name());
                 }
-                else if (declaration instanceof Ast.EnumDecl enumeration) localNames.add(enumeration.name());
+                else if (declaration instanceof Ast.EnumDecl enumeration && enumeration.origin() == null)
+                    localNames.add(enumeration.name());
             }
         }
 
@@ -1845,6 +1851,17 @@ public final class TypeChecker {
                 }
             }
         }
+    }
+
+    /** The {@code import enum} behind a method {@code Status$label}, or null if {@code local} is something else. */
+    private static Ast.ImportDecl importedEnumOf(Ast.Program program, String local) {
+        int end = local.indexOf('$');
+        if (end <= 0) return null;
+        for (Ast.ImportDecl imported : program.imports()) {
+            if (imported.kind() == Ast.ImportKind.ENUM && !imported.wildcard()
+                    && ImportRules.exposedBindings(imported).contains(local.substring(0, end))) return imported;
+        }
+        return null;
     }
 
     private void collect(Ast.Program program) {
@@ -8172,7 +8189,8 @@ public final class TypeChecker {
                             ? -1 : lowered.lastIndexOf('.', enumReceiver.name().length());
                     Ast.ModuleDecl home = alias < 0 ? null : linkedModuleDeclarations.get(lowered.substring(0, alias));
                     String imported = lowered.substring(alias + 1);
-                    if (alias < 0 ? findSingleFunction(lowered) == null
+                    boolean named = alias < 0 && linkedImportCallables.contains(lowered); // `import enum`
+                    if (alias < 0 ? !named && findSingleFunction(lowered) == null
                             : home == null || home.declarations().stream().noneMatch(declaration ->
                                     declaration instanceof Ast.FunctionDecl fn && fn.name().equals(imported))) {
                         throw new IllegalArgumentException("enum " + enumReceiver.name()
@@ -8181,7 +8199,8 @@ public final class TypeChecker {
                     List<Ast.Expr> bound = new ArrayList<>();
                     bound.add(member.receiver());
                     bound.addAll(call.arguments());
-                    Ast.Expr callee = alias < 0 ? new Ast.NameExpr(lowered)
+                    Ast.Expr callee = named ? new Ast.MemberExpr(new Ast.NameExpr(Parser.IMPORTS_NAMESPACE), lowered)
+                            : alias < 0 ? new Ast.NameExpr(lowered)
                             : new Ast.MemberExpr(new Ast.NameExpr(lowered.substring(0, alias)), imported);
                     return typeOf(new Ast.CallExpr(callee, call.typeArguments(),
                             call.typeArgumentsPresent(), bound, call.origin()), env, generics, self);
@@ -10183,7 +10202,8 @@ public final class TypeChecker {
                 if (!created.type().arguments().isEmpty()) {
                     throw new IllegalArgumentException("inferred constructor type arguments must use an empty <> marker");
                 }
-                nominal = inferConstructedClassType(klass, arguments, env, generics, self);
+                Named row = pushedRowTypes.get(created);
+                nominal = row != null ? row : inferConstructedClassType(klass, arguments, env, generics, self);
             } else {
                 Type resolvedCreated = resolve(created.type(), generics, self);
                 if (!(resolvedCreated instanceof Named named)) {
@@ -13611,6 +13631,8 @@ public final class TypeChecker {
                     new Named("Future", List.of(Primitive.STRING)));
             case "host_fs.write_text" -> new Function(List.of(Primitive.STRING, Primitive.STRING),
                     new Named("Future", List.of(Primitive.VOID)));
+            case "host_actors.call" -> new Function(List.of(Primitive.STRING),
+                    new Named("Future", List.of(Primitive.STRING)));
             default -> throw new IllegalArgumentException("unknown host operation " + host + "." + operation);
         };
     }
@@ -15530,6 +15552,14 @@ public final class TypeChecker {
                         return true;
                     }
                 }
+                return false;
+            }
+            // Two arms for one variant, such as Ok(Some(v)) and Ok(None), cannot both
+            // match when their payloads cannot.
+            if (a.arguments().size() != b.arguments().size()) return false;
+            for (int i = 0; i < a.arguments().size(); i++) {
+                if (patternsProvablyDisjoint(a.arguments().get(i), b.arguments().get(i),
+                        matchedPayload(a.constructor(), i, subject), generics, self)) return true;
             }
             return false;
         }
@@ -15539,6 +15569,23 @@ public final class TypeChecker {
             return !typesMayOverlap(at, bt);
         }
         return false;
+    }
+
+    /** The type of the value inside a variant of {@code subject}, or Unknown. */
+    private Type matchedPayload(String constructor, int index, Type subject) {
+        if (index != 0 || !(subject instanceof Named named)) return Unknown.INSTANCE;
+        int argument = switch (constructor) {
+            case "Some" -> named.name().equals("Option") ? 0 : -1;
+            case "Ok" -> named.name().equals("Result") ? 0 : -1;
+            case "Err" -> named.name().equals("Result") ? 1 : -1;
+            default -> -1;
+        };
+        if (argument >= 0) {
+            return argument < named.arguments().size() ? named.arguments().get(argument) : Unknown.INSTANCE;
+        }
+        NominalEnumRegistry.Case variant = nominalEnums == null ? null : nominalEnums.caseOrNull(constructor);
+        return variant == null || variant.payload() == null || !variant.owner().equals(named.name())
+                ? Unknown.INSTANCE : variantPayload(variant, named);
     }
 
     /**
@@ -15650,16 +15697,18 @@ public final class TypeChecker {
                 && nominalEnums.enums().containsKey(enumSubject.name())) {
             NominalEnumRegistry.EnumType enumeration =
                     nominalEnums.requireEnum(enumSubject.name());
-            return enumeration.cases().stream().allMatch(enumCase ->
-                    patterns.stream().map(each -> variantPattern(each, subject)).anyMatch(pattern ->
-                            pattern instanceof Ast.ConstructorPattern constructor
-                                    && constructor.constructor().equals(enumCase.qualifiedName())
-                                    && enumConstructorCoversPayload(
-                                            constructor,
-                                            enumCase,
-                                            enumSubject,
-                                            generics,
-                                            self)));
+            return enumeration.cases().stream().allMatch(enumCase -> {
+                List<Ast.ConstructorPattern> arms = patterns.stream().map(each -> variantPattern(each, subject))
+                        .filter(Ast.ConstructorPattern.class::isInstance).map(Ast.ConstructorPattern.class::cast)
+                        .filter(arm -> arm.constructor().equals(enumCase.qualifiedName())).toList();
+                if (arms.stream().anyMatch(arm -> enumConstructorCoversPayload(
+                        arm, enumCase, enumSubject, generics, self))) return true;
+                // Several arms for one variant cover it together, as Side(Some(n)) and Side(None) do.
+                return enumCase.payload() != null && patternsProvablyExhaustive(
+                        arms.stream().filter(arm -> arm.arguments().size() == 1)
+                                .map(arm -> arm.arguments().getFirst()).toList(),
+                        variantPayload(enumCase, enumSubject), generics, self, depth + 1);
+            });
         }
 
         // Finite unions are exhaustively covered when every alternative is
@@ -19008,6 +19057,11 @@ public final class TypeChecker {
             throw new IllegalArgumentException("E_STRUCT: " + klass.name() + " is a struct; build it with "
                     + klass.name() + "{field: value}");
         }
+        if (!klass.genericParameters().isEmpty() && created.type().arguments().isEmpty()
+                && !created.type().inferArguments()) {
+            throw new IllegalArgumentException("E_GENERIC: write the type arguments, as in " + klass.name() + "<"
+                    + String.join(", ", klass.genericParameters()) + "> { field: value }");
+        }
         Map<String, Ast.FieldDecl> missing = new LinkedHashMap<>();
         for (Ast.FieldDecl field : klass.fields()) missing.put(field.name(), field);
         for (Ast.Expr argument : created.arguments()) {
@@ -19039,9 +19093,15 @@ public final class TypeChecker {
                 || inserts && call.arguments().isEmpty()
                 || !(receiver instanceof ListType list) || !isInverted(list.element())
                 || DirectNamedCallV1.hasNamed(call.arguments())) return null;
-        Ast.ClassDecl klass = findClass(((Named) deref(list.element())).name());
+        Named element = (Named) deref(list.element());
+        Ast.ClassDecl klass = findClass(element.name());
         List<Ast.Expr> fields = call.arguments().subList(inserts ? 1 : 0, call.arguments().size());
         int given = fields.size();
+        if (given == 1 && fields.getFirst() instanceof Ast.NewExpr made && made.type().inferArguments()
+                && findClass(made.type().name()) == klass) {
+            pushedRowTypes.put(made, element);
+            return null;
+        }
         if (klass.constructor() != null || given == 1 && (klass.fields().size() != 1
                 || deref(typeOf(fields.getFirst(), env, generics, self)) instanceof Named whole
                         && findClass(whole.name()) == klass)) return null;
@@ -19130,8 +19190,7 @@ public final class TypeChecker {
         if (Set.of("int", "float", "bool", "string", "String").contains(type.name())
                 || klass.genericParameters().contains(type.name())) return true;
         NominalEnumRegistry.EnumType nominal = nominalEnums == null ? null : nominalEnums.enums().get(type.name());
-        return nominal != null && nominal.cases().stream().allMatch(each ->
-                each.payload() == null || each.payload().name().equals("void"));
+        return nominal != null && hasNoPayloads(nominal);
     }
 
     /** Compiler-reserved class markers recorded by the parser as annotations. */
@@ -20043,7 +20102,35 @@ public final class TypeChecker {
                         "Channel payload '" + parameter + "' of class " + klass.name());
             }
         }
+        if (isInverted(klass)) {
+            for (Ast.FieldDecl field : klass.fields()) {
+                int given = field.type() == null ? -1 : klass.genericParameters().indexOf(field.type().name());
+                if (given >= 0 && given < arguments.size() && !isColumnType(arguments.get(given))) {
+                    throw new IllegalArgumentException("E_INVERTED_FIELD: field '" + klass.name() + "." + field.name()
+                            + "' cannot be a column with this type argument; use int, double, bool, String or an enum "
+                            + "without payloads");
+                }
+            }
+        }
         return new Named(qualifiedClassName(klass), arguments);
+    }
+
+    /** A type parameter is checked where its type argument is written. */
+    private boolean isColumnType(Type type) {
+        if (type instanceof Primitive) {
+            return Set.of(Primitive.INT, Primitive.FLOAT, Primitive.BOOL, Primitive.STRING).contains(type);
+        }
+        if (type instanceof Named named) {
+            NominalEnumRegistry.EnumType nominal = nominalEnums == null ? null : nominalEnums.enums().get(named.name());
+            return nominal != null && hasNoPayloads(nominal);
+        }
+        return !(type instanceof ListType || type instanceof Tuple || type instanceof Record || type instanceof Function
+                || type instanceof Borrow || type instanceof DiscardFunction);
+    }
+
+    private static boolean hasNoPayloads(NominalEnumRegistry.EnumType nominal) {
+        return nominal.cases().stream().allMatch(each ->
+                each.payload() == null || each.payload().name().equals("void"));
     }
 
     private Type checkGenericCallable(

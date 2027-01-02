@@ -44,6 +44,7 @@ import types ServiceApi, UserId from "../xyz";
 import types (ServiceApi, UserId) from "../xyz";
 import trait Retryable from "../xyz";
 import struct Point from "../xyz";
+import enum Status from "../xyz";
 ```
 
 Comma-separated and parenthesized named selections are equivalent, so
@@ -60,7 +61,9 @@ Wildcard imports always require a namespace alias. A single named import may use
 resolution. `import fnc` specifically imports a **reifiable non-generic,
 non-actor `fnc` value**. Generic `fnc<T>` declarations require direct-call
 specialization and therefore are not valid `import fnc` targets until Oreslang
-gains polymorphic function values. `class` and `actor` are deliberately
+gains polymorphic function values. An enum comes with its methods. If a variant
+holds another type of that file, import that type too, because the variant keeps
+its name. `class` and `actor` are deliberately
 distinct selectors: an actor class does not satisfy an `import class`, and an
 ordinary class does not satisfy an `import actor`. Import paths are part of the
 AST/compiler contract; filesystem/package resolution is a host build/bundling

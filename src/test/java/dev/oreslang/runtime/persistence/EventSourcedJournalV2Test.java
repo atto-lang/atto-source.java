@@ -1,13 +1,9 @@
 package dev.oreslang.runtime.persistence;
 
-import com.fasterxml.jackson.core.JsonFactory;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Effect;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Reply;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Status;
 import dev.oreslang.runtime.persistence.EventSourcedTestKit.Counting;
-import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,7 +14,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -39,8 +34,6 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(60)
 final class EventSourcedJournalV2Test {
-    private static final Map<String, String> ORDER = Map.of("streams", "id", "events", "stream,sequence",
-        "operations", "stream,head,operation", "outbox", "entry", "snapshots", "stream");
     private static final String COUNTER = """
         use namespace demo.count;
         define enum Ev { Added { amount: int }, Reset }
@@ -58,37 +51,11 @@ final class EventSourcedJournalV2Test {
 
     @BeforeAll
     static void prepare() throws Exception {
-        try (JsonParser json = new JsonFactory().createParser(resource("storage-vectors-v2.json"))) {
-            json.nextToken();
-            vectors = map(json(json));
-        }
+        vectors = vectors("storage-vectors-v2.json");
         bank = compile(guests, resource("publishing_account.atto"));
         counter = compile(guests, COUNTER);
         firstCounter = compile(guests, COUNTER.replace(", Reset }", " }").replace("if (change == 0) { return Ok([Ev.Reset]); } ", "").replace("on Ev.Reset -> { return 0; } ", ""));
     }
-
-    private static Object json(JsonParser in) throws IOException {
-        switch (in.currentToken()) {
-            case START_OBJECT -> {
-                Map<String, Object> out = new LinkedHashMap<>();
-                while (in.nextToken() != JsonToken.END_OBJECT) {
-                    String name = in.currentName();
-                    in.nextToken();
-                    out.put(name, json(in));
-                }
-                return out;
-            }
-            case START_ARRAY -> {
-                List<Object> out = new ArrayList<>();
-                while (in.nextToken() != JsonToken.END_ARRAY) out.add(json(in));
-                return out;
-            }
-            case VALUE_TRUE, VALUE_FALSE -> { return in.getBooleanValue(); }
-            default -> { return in.getText(); }
-        }
-    }
-    @SuppressWarnings("unchecked") private static Map<String, Object> map(Object json) { return (Map<String, Object>) json; }
-    @SuppressWarnings("unchecked") private static List<Map<String, Object>> list(Object json) { return (List<Map<String, Object>>) json; }
 
     /** The vectors write an int as text. */
     private static Object value(EventSourcedTypeV1 type, Object json) {
@@ -100,31 +67,6 @@ final class EventSourcedJournalV2Test {
     }
 
     private Path fresh() { return folder.toAbsolutePath().resolve("journal-" + ++files + ".db"); }
-    private static void sql(Path file, String... statements) throws SQLException {
-        try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
-            for (String statement : statements) sql.execute(statement);
-        }
-    }
-
-    /** Every row, in the form of the vectors. */
-    private static Map<String, Object> rows(Path file) throws SQLException {
-        Map<String, Object> out = new HashMap<>();
-        try (Connection db = DriverManager.getConnection("jdbc:sqlite:" + file); var sql = db.createStatement()) {
-            for (var table : ORDER.entrySet()) try (var rows = sql.executeQuery("SELECT * FROM " + table.getKey() + " ORDER BY " + table.getValue())) {
-                List<Object> found = new ArrayList<>();
-                while (rows.next()) {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    for (int i = 1; i <= rows.getMetaData().getColumnCount(); i++)
-                        row.put(rows.getMetaData().getColumnName(i), rows.getObject(i) instanceof byte[] bytes
-                            ? Map.of("blob", HexFormat.of().formatHex(bytes)) : rows.getObject(i).toString());
-                    found.add(row);
-                }
-                out.put(table.getKey(), found);
-            }
-        }
-        return out;
-    }
-
     /** The shared rows have made-up replay rules, because every compiler has its own. */
     private static EventSourcedProgramV1 withRules(EventSourcedProgramV1 program, String rules) {
         return (EventSourcedProgramV1) Proxy.newProxyInstance(EventSourcedJournalV2Test.class.getClassLoader(),
@@ -186,9 +128,18 @@ final class EventSourcedJournalV2Test {
              var found = db.createStatement().executeQuery("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type DESC,name")) {
             List<Object> schema = new ArrayList<>();
             while (found.next()) schema.add(found.getString(1));
-            assertEquals(vectors.get("schema"), schema);
+            // Transactions between journals came later. They have a table and a trigger of their own.
+            List<Object> expected = new ArrayList<>((List<?>) vectors.get("schema"));
+            expected.addAll(PROMISES);
+            expected.sort(Comparator.comparing(Object::toString));
+            schema.sort(Comparator.comparing(Object::toString));
+            assertEquals(expected, schema);
         }
     }
+
+    private static final List<String> PROMISES = List.of(
+        "CREATE TABLE prepared( stream BLOB PRIMARY KEY REFERENCES streams(id), operation TEXT NOT NULL, request BLOB NOT NULL, expected INTEGER NOT NULL, home BLOB NOT NULL, change BLOB NOT NULL, digest BLOB NOT NULL ) WITHOUT ROWID",
+        "CREATE TRIGGER prepared_streams_wait BEFORE UPDATE OF head ON streams WHEN NEW.head<>OLD.head AND EXISTS(SELECT 1 FROM prepared WHERE stream=NEW.id) BEGIN SELECT RAISE(ABORT,'the stream waits for a transaction'); END");
 
     /** Writes the shared rows without the code under test. */
     private Path load(Map<String, Object> stream) throws SQLException {
@@ -240,17 +191,6 @@ final class EventSourcedJournalV2Test {
 
     private static Object command(String name, long amount) { return bank.commandType().value(name, Map.of("amount", amount)); }
     private static Object account(String owner, long balance) { return bank.stateType().value("", Map.of("owner", owner, "balance", balance)); }
-
-    /** Fails some commits, before or after they happen. */
-    private static final class Failing extends EventSourcedJournalV2 {
-        private volatile int lose, hide;
-        Failing(Path file) { super(file, "tenant-a"); }
-        @Override void commit() throws SQLException {
-            if (lose > 0) { lose--; throw new SQLException("lost"); }
-            super.commit();
-            if (hide > 0) { hide--; throw new SQLException("hidden"); }
-        }
-    }
 
     @Test
     void aCommitWithAnUnknownOutcomeIsSettledBeforeTheAnswer() throws Exception {
