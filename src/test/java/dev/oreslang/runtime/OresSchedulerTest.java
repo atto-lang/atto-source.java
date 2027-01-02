@@ -17,6 +17,23 @@ final class OresSchedulerTest {
 
     @Test
     @org.junit.jupiter.api.Timeout(15)
+    void programEndCancelsATaskBeforeTheTasksItStarted() {
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            var started = new java.util.ArrayList<Integer>();
+            var cancelled = java.util.Collections.synchronizedList(new java.util.ArrayList<Integer>());
+            for (int i = 0; i < 50; i++) {
+                int number = i;
+                started.add(number);
+                OresScheduler.Task<Integer> waits = resume -> OresScheduler.await(new OresFuture<Integer>());
+                scheduler.start(waits).whenCompleteRuntimeCancellable((value, failure) -> cancelled.add(number));
+            }
+            scheduler.cancelProgramTasks();
+            assertEquals(started, cancelled);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(15)
     void deferredCancellationAfterPublisherSampleCannotLoseTerminalReceipt() throws Exception {
         try (OresScheduler scheduler = new OresScheduler(1)) {
             CountDownLatch enter = new CountDownLatch(1), finish = new CountDownLatch(1);

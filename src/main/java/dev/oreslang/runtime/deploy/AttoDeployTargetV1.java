@@ -27,6 +27,12 @@ public interface AttoDeployTargetV1 {
 
     State state();
 
+    /**
+     * What its compiler says that the code of the version in use is, or of the candidate: a SHA-256 that the same
+     * source always gives. Null if it is not known. The version in use is never an old one that still has actors.
+     */
+    default String code(boolean candidate) { return null; }
+
     /** Whether {@link Change.Stage} may have a key argument and a drain policy here. */
     default boolean choosesAndDrains() { return false; }
 

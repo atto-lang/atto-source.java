@@ -269,6 +269,10 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
 
     @Override public boolean choosesAndDrains() { return true; }
 
+    @Override public synchronized String code(boolean ofCandidate) {
+        return (ofCandidate ? candidate : stable).code.upgradeIdentity(name).codeSha256();
+    }
+
     @Override public CompletableFuture<Object> load(Path path, String sha256) {
         try {
             ActorImageV1.Loaded image = ActorImageV1.load(path, sha256, images, host);

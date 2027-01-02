@@ -1045,7 +1045,7 @@ public final class ActorRuntime implements AutoCloseable {
     public interface SendError {
         enum Reason {
             TERMINATED, MAILBOX_FULL, INVALID_REFERENCE, SEALED, MESSAGE_CLOSED,
-            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK
+            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK, UNHEALTHY
         }
         Reason reason();
     }
@@ -1084,6 +1084,69 @@ public final class ActorRuntime implements AutoCloseable {
             super("awaitable self-send would deadlock actor " + id);
         }
         @Override public Reason reason() { return Reason.WOULD_DEADLOCK; }
+    }
+
+    public static final class ActorUnhealthyException
+            extends IllegalStateException implements SendError {
+        private ActorUnhealthyException(ActorId id) {
+            super("actor " + id + " is unhealthy for ordinary messages");
+        }
+        @Override public Reason reason() { return Reason.UNHEALTHY; }
+    }
+
+    /** Trusted runtime policy only. Neither the monitor nor its decisions are guest capabilities. */
+    enum DataHealth { UNKNOWN, HEALTHY, DEGRADED, UNHEALTHY }
+
+    private static void requireHealthHost() {
+        if (currentActorKind() != null) throw new SecurityException("only the host can change actor health");
+    }
+
+    /** Bind to a successfully started incarnation. Do not retain its ActorCell or private heap. */
+    final class DataHealthControl {
+        private final ActorRef<?> ref;
+        private final long fence;
+
+        private DataHealthControl(ActorRef<?> ref, long fence) {
+            this.ref = ref;
+            this.fence = fence;
+        }
+
+        boolean update(DataHealth next) { return change(Objects.requireNonNull(next), false); }
+        boolean quarantine() { return change(DataHealth.UNHEALTHY, true); }
+
+        private boolean change(DataHealth next, boolean quarantine) {
+            requireHealthHost();
+            ActorCell<?> cell = actors.get(ref.id());
+            if (cell == null || cell.ref != ref) return false;
+            Runnable reject = null;
+            synchronized (cell.lifecycleLock) {
+                if (cell.turnFence != fence || !cell.canMonitorData() || cell.dataQuarantined) return false;
+                cell.dataQuarantined = quarantine;
+                cell.dataHealth = next;
+                // A suspended producer owns a reservation, never an admission.
+                if (next != DataHealth.HEALTHY)
+                    reject = cell.detachAsyncSenders(new ActorUnhealthyException(ref.id()), false);
+            }
+            // An admission predicate can call back into the trusted monitor. In that
+            // case the enclosing publication still holds runtime locks here.
+            if (reject != null) {
+                if (Thread.holdsLock(cell.lifecycleLock) || Thread.holdsLock(runtimeLifecycleLock))
+                    ActorUpgrade.TIMERS.execute(reject);
+                else reject.run();
+            }
+            return true;
+        }
+    }
+
+    DataHealthControl monitorDataHealth(ActorRef<?> ref) {
+        requireHealthHost();
+        if (!ref.ownedBy(this)) throw new ActorInvalidReferenceException("foreign health monitor");
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell == null || cell.ref != ref) throw terminated(ref);
+        synchronized (cell.lifecycleLock) {
+            if (!cell.canMonitorData()) throw new IllegalStateException("actor is not running");
+            return new DataHealthControl(ref, cell.turnFence);
+        }
     }
 
     public static final class ActorSealedException
@@ -11412,6 +11475,7 @@ public final class ActorRuntime implements AutoCloseable {
             cell.hotRouteIngress.require(routePermit);
             if (cell.stopped.get() || cell.finalized) throw terminated(ref);
             if (cell.sealing) throw new ActorSealedException(ref.id());
+            cell.requireHealthyData();
             if (!cell.reserveMailboxSlot()) {
                 throw new ActorMailboxFullException(ref.id());
             }
@@ -11516,6 +11580,7 @@ public final class ActorRuntime implements AutoCloseable {
                                         + " is fenced while force cancellation is pending");
                     }
                     cell.requireReadable(prepared, sourceReply);
+                    cell.requireHealthyData();
                     if (held != null) {
                         held.mutexes = sharedMutexReservations;
                         cell.reservedMail.add(held);
@@ -11821,6 +11886,7 @@ public final class ActorRuntime implements AutoCloseable {
                                             + " is fenced while force cancellation is pending");
                         }
                         cell.requireReadable(prepared, null);
+                        cell.requireHealthyData();
                         cell.validateTransferredMailboxSlot();
                         long sequence = cell.nextUserMessageSequence;
                         long nextSequence;
@@ -14267,6 +14333,21 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile long codeGeneration = 1;
         /** Changes with every code generation and every restart: older continuations no longer run. */
         private volatile long turnFence = 1;
+        // The existing spawn contract allows queued mail before readiness. A
+        // health monitor can only attach after startup. Degraded defaults to deny.
+        private volatile DataHealth dataHealth = DataHealth.HEALTHY;
+        private boolean dataQuarantined;
+
+        private boolean canMonitorData() {
+            return !closed.get() && !stopped.get() && !finalized && !sealing && !forceKillFenced
+                    && !endRequested && restart == null
+                    && ref.readyFuture.isDone() && !ref.readyFuture.isCompletedExceptionally();
+        }
+
+        private void requireHealthyData() {
+            if (dataHealth != DataHealth.HEALTHY) throw new ActorUnhealthyException(ref.id());
+        }
+
         /** A program's own actor: its failure stays its own. Set before publication. */
         private boolean programActor;
         /** Its state can undo a failed step, so that it can restart. Own turn only. */
@@ -15432,7 +15513,11 @@ public final class ActorRuntime implements AutoCloseable {
             synchronized (lifecycleLock) {
                 codeActorState = created;
                 turnFence++; // the cleanup may have left continuations of its own
-                if (restart == pending) restart = null;
+                if (restart == pending) {
+                    restart = null;
+                    dataQuarantined = false;
+                    dataHealth = DataHealth.HEALTHY;
+                }
                 unwindingPanic = null;
             }
             // What on_start sent goes out before anyone can see this actor as idle.
@@ -15780,6 +15865,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // which have already reached pendingAsyncSends. Otherwise a
                 // burst of concurrent producers could all freeze/copy payloads
                 // before the waiter cap was observed.
+                requireHealthyData();
                 if (activeAsyncSendAdmissions >= maxPendingAsyncSends) {
                     throw new ActorSendBackpressureException(
                             ref.id(), maxPendingAsyncSends);
@@ -15814,6 +15900,8 @@ public final class ActorRuntime implements AutoCloseable {
                     Throwable failure = asyncSendAdmissionFailure;
                     return OresFuture.failed(failure == null ? terminated(ref) : failure);
                 }
+                if (dataHealth != DataHealth.HEALTHY)
+                    return OresFuture.failed(new ActorUnhealthyException(ref.id()));
                 if (queuedUserMessages < policy.maxMailboxMessages()
                         && queuedMessages < mailboxCapacityWithControlHeadroom()) {
                     queuedUserMessages++;
@@ -15852,11 +15940,17 @@ public final class ActorRuntime implements AutoCloseable {
          * accounting locks have both been released.
          */
         private Runnable sealAsyncSendAdmission(Throwable failure) {
+            return detachAsyncSenders(failure, true);
+        }
+
+        private Runnable detachAsyncSenders(Throwable failure, boolean seal) {
             Objects.requireNonNull(failure, "failure");
             final List<MailboxAdmissionWaiter> detached;
             synchronized (mailboxAccountingLock) {
-                asyncSendAdmissionSealed = true;
-                if (asyncSendAdmissionFailure == null) asyncSendAdmissionFailure = failure;
+                if (seal) {
+                    asyncSendAdmissionSealed = true;
+                    if (asyncSendAdmissionFailure == null) asyncSendAdmissionFailure = failure;
+                }
                 if (pendingAsyncSends.isEmpty()) return () -> { };
                 ArrayList<MailboxAdmissionWaiter> copy =
                         new ArrayList<>(pendingAsyncSends.size());

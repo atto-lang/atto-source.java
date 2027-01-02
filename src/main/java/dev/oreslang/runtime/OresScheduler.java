@@ -842,11 +842,11 @@ public final class OresScheduler implements AutoCloseable {
 
     Runnable sealActorStopAdmission(Runnable onPhysicallyQuiescent) {
         Objects.requireNonNull(onPhysicallyQuiescent, "onPhysicallyQuiescent");
-        final Set<TaskRunner<?>> snapshot;
+        final List<TaskRunner<?>> snapshot;
         synchronized (taskAdmissionLock) {
             if (!actorStopSealed.compareAndSet(false, true)) return () -> { };
             actorStopQuiescenceListener = onPhysicallyQuiescent;
-            snapshot = Set.copyOf(tasks);
+            snapshot = oldestFirst();
         }
         AtomicBoolean cancellationPublished = new AtomicBoolean();
         return () -> {
@@ -875,11 +875,11 @@ public final class OresScheduler implements AutoCloseable {
      * cleanup of a cancelled task may itself start one.
      */
     void cancelActorTasks(Runnable onPhysicallyQuiescent) {
-        final Set<TaskRunner<?>> snapshot;
+        final List<TaskRunner<?>> snapshot;
         synchronized (taskAdmissionLock) {
             if (actorStopSealed.get()) return;
             actorRestartQuiescenceListener = onPhysicallyQuiescent;
-            snapshot = Set.copyOf(tasks);
+            snapshot = oldestFirst();
         }
         for (TaskRunner<?> runner : snapshot) {
             if (!runner.partOfCleanup || runningCleanupsEnd) runner.completion.cancel(false);
@@ -887,9 +887,18 @@ public final class OresScheduler implements AutoCloseable {
         notifyActorStopQuiescent();
     }
 
+    /**
+     * A task before those it started. In the other order a scope whose only task is
+     * cancelled ends normally, and its body goes on until its own cancellation comes.
+     */
+    private List<TaskRunner<?>> oldestFirst() {
+        return tasks.stream().sorted(java.util.Comparator.comparingLong(
+                runner -> runner.executionContext.id().execution())).toList();
+    }
+
     /** The program has to stop: cancel every task, except what a running cleanup waits for. */
     void cancelProgramTasks() {
-        for (TaskRunner<?> runner : Set.copyOf(tasks)) {
+        for (TaskRunner<?> runner : oldestFirst()) {
             if (!runner.partOfCleanup) runner.completion.cancel(false);
         }
     }

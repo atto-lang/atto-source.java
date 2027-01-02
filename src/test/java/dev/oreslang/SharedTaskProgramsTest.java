@@ -38,7 +38,8 @@ import org.junit.jupiter.params.provider.MethodSource;
  * <li>the wording of refusals, and of the report about a failed cleanup;
  * <li>which of two waiting receives cleans up first when their actor restarts;
  * <li>shorter loops in the programs that keep a thread busy, because this is an interpreter;
- * <li>no variable with the name {@code done}, which is a keyword.
+ * <li>another shared actor need not wait for a long loop, which gives way from time to time here;
+ * <li>a longer wait before {@code stopped-cleanup} is stopped, for a busy machine.
  * </ul>
  */
 // A program that never ends is given up, so that the others still run.
@@ -63,13 +64,7 @@ final class SharedTaskProgramsTest {
         gap("SIGTERM cuts off the cleanup of a scope body that is already running.",
                 List.of("no line 'child'", "no line 'cleanup one'", "no line 'waiting'", "no line 'cleaning'"),
                 "task-scope-v1/pass/actor-stopped");
-        gap("Rarely, SIGTERM cancels the task of a scope before its body, which then goes on.",
-                List.of("'late'"),
-                "task-scope-v1/pass/cleanup-scopes-main");
-        gap("Rarely, the program ends before a task that was cancelled after the cleanup of its parent.",
-                List.of("no line 'inner closed'"),
-                "actor-tasks-v1/pass/stopped-cleanup");
-        gap("handle_state cannot use an ActorRef that is in the state yet.",
+        gap("handle_state cannot read mail.value inside its block yet.",
                 List.of("critical-state body admits only bounded scalar expressions"),
                 "actor-tasks-v1/pass/sends", "task-scope-v1/pass/actors", "task-scope-v1/pass/isolated",
                 "actor-pools-v1/pass/many");

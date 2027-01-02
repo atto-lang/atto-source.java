@@ -66,8 +66,9 @@ public final class CompiledActorGuest {
         if (control != null) actors.forEach((name, actor) -> control.offer(name, name, actor.cohort()));
     }
 
-    public static int run(String[] arguments, List<ActorDescriptor> actors, Main main) throws Exception {
-        return run(arguments, actors, main, utf8(FileDescriptor.out), utf8(FileDescriptor.err));
+    /** @param mainCode the SHA-256 of the code outside the actors, as the compiler prints it */
+    public static int run(String[] arguments, List<ActorDescriptor> actors, Main main, String mainCode) throws Exception {
+        return run(arguments, actors, main, mainCode, utf8(FileDescriptor.out), utf8(FileDescriptor.err));
     }
 
     /** Host entry for a suspending scalar program with no actor declarations.
@@ -103,7 +104,7 @@ public final class CompiledActorGuest {
         return new PrintStream(new FileOutputStream(descriptor), false, StandardCharsets.UTF_8);
     }
 
-    static int run(String[] arguments, List<ActorDescriptor> descriptors, Main main,
+    static int run(String[] arguments, List<ActorDescriptor> descriptors, Main main, String mainCode,
                    PrintStream stdout, PrintStream stderr) throws Exception {
         for (String argument : arguments)
             if (!CompiledControl.isOption(argument)) throw new IllegalArgumentException("unknown option " + argument);
@@ -115,6 +116,7 @@ public final class CompiledActorGuest {
         try (SharedCodeImageStore images = new SharedCodeImageStore(); OresVM vm = OresVM.create(Runnable::run);
              OresTimers timers = new OresTimers(vm.nioReadiness());
              CompiledControl control = CompiledControl.open(List.of(arguments), main.getClass())) {
+            if (control != null) control.mainCode(mainCode);
             ActorRuntime runtime = vm.createActorRuntime(policy, ActorRuntime.DispatcherConfig.defaults(),
                     ActorRuntime.TurnExecutor.direct());
             CompiledActorGuest host = new CompiledActorGuest(runtime, timers, images, descriptors, control, stdout, stderr);

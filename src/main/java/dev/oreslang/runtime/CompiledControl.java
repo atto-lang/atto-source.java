@@ -88,6 +88,8 @@ final class CompiledControl implements AutoCloseable {
                 Duration.ofMillis(trialTime == null ? 60_000 : Long.parseLong(trialTime)));
     }
 
+    void mainCode(String sha256) { endpoint.mainCode(sha256); }
+
     /** How long an ordinary actor may take to finish its old work. */
     Duration drain() { return drain; }
     /** Whether that work is cancelled then, unless the deploy says something else. */

@@ -216,6 +216,10 @@ public final class StaticNominalAotCompiler {
 
     private final LinkedProgramRunner.StaticSourceGraph graph;
     private SpawnDemand spawns;
+    /** What the compiled code sends to actors. */
+    private final Set<Type> sent = new java.util.LinkedHashSet<>();
+    /** The actors that the compiled code spawns, not those that it only has references to. */
+    private final Set<String> started = new java.util.TreeSet<>();
     private final ActorDemand actorDemand;
     private final Ast.FunctionDecl rootEntry;
     private final Map<ClassId, Layout> classes = new LinkedHashMap<>();
@@ -345,6 +349,12 @@ public final class StaticNominalAotCompiler {
             this.module = module;
             this.actor = actor == null ? null : new ClassId(module, actor);
         }
+
+        /** The types of all messages that the code compiled so far can send. */
+        Set<Type> sent() { return compiler.sent; }
+
+        /** The actors that the code compiled so far can start. */
+        Set<String> started() { return compiler.started; }
 
         Type type(Ast.TypeRef ref) { return compiler.type(module, ref); }
 
@@ -2479,6 +2489,7 @@ public final class StaticNominalAotCompiler {
                 var selection = dev.oreslang.runtime.ActorStartupProfile.selection(op);
                 if (selection.init() != null) throw unsupported("named startup fields");
                 Spawned actor = spawns.register(callable.module, selection.target().type().name());
+                started.add(actor.key());
                 List<Ast.Expr> given = selection.target().arguments();
                 if (given.size() != actor.arguments.size()) throw unsupported("spawn arity mismatch");
                 List<Value> values = new ArrayList<>();
@@ -2526,6 +2537,7 @@ public final class StaticNominalAotCompiler {
             return copy(type, type == VOID ? "CompiledActorGuest.done" + code : code.toString());
         }
         private Value actorCall(Value actor, String name, Ast.CallExpr call, int depth) {
+            if (name.equals("send") || name.equals("try_send")) sent.add(actor.type.element);
             return switch (name) {
                 case "send" -> copy(VOID, actor.code + ".send(" + exactArguments(call, depth, actor.type.element).getFirst().code + ")");
                 case "try_send" -> copy(BOOL, actor.code + ".trySend(" + exactArguments(call, depth, actor.type.element).getFirst().code + ")");
