@@ -1,0 +1,18 @@
+// exit: 0
+// A type argument means the same in every file. Both files declare a Color.
+// Each case answers with a number; the exit status is the first wrong case.
+import namespace lib from "../shapes/lib.atto";
+define enum Color as Blue, Green end
+fnc case_1(): int { return lib.is_green(lib.Poll.Ready { value: lib.Color.Green }) ? 1 : 0; }
+fnc case_2(): int { return lib.is_green(lib.Poll<lib.Color>.Ready { value: lib.Color.Green }) ? 1 : 0; }
+fnc case_3(): int { let lib.Poll<Color> p = lib.Poll.Ready { value: Color.Green };
+  return match p over on lib.Poll.Ready { value } -> value eq Color.Green ? 1 : 0, on Pending -> 0 end; }
+fnc case_4(): int { val o = lib.Outer.Wrap { inner: lib.Poll.Ready { value: 1 } };
+  return match o over on Wrap { inner } -> (match inner over on Ready { value } -> value, on Pending -> 0 end) end; }
+pub fnc main(): int {
+  if case_1() != 1 do return 1; fi
+  if case_2() != 1 do return 2; fi
+  if case_3() != 1 do return 3; fi
+  if case_4() != 1 do return 4; fi
+  return 0;
+}

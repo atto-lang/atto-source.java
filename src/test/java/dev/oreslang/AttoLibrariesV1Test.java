@@ -90,18 +90,38 @@ class AttoLibrariesV1Test {
         assertFalse(CoreLibrarySources.isLayeredLibraryImport("ores.core/num"));
         assertFalse(CoreLibrarySources.isLayeredLibraryImport("ores.std/io"));
         // atto.std/<legacy> reaches the pre-v1 module.
-        assertFalse(CoreLibrarySources.isLayeredLibraryImport("atto.std/assert"));
-        assertTrue(CoreLibrarySources.isStdImport("atto.std/assert"));
+        assertFalse(CoreLibrarySources.isLayeredLibraryImport("atto.std/trace"));
+        assertTrue(CoreLibrarySources.isStdImport("atto.std/trace"));
+        // Two shared modules have the name of an older one, which stays at std/<name>.
+        for (String name : List.of("assert", "compute")) {
+            assertEquals("@atto.std/" + name + ".atto", CoreLibrarySources.libraryUnit("atto.std/" + name).unitId());
+            assertFalse(CoreLibrarySources.isLayeredLibraryImport("std/" + name));
+        }
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.libraryUnit("core/../num"));
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.libraryUnit("alloc/x/arena"));
-        assertTrue(CoreLibrarySources.layerMayDependOn(
-                CoreLibrarySources.Layer.ALLOC, CoreLibrarySources.Layer.CORE));
-        assertFalse(CoreLibrarySources.layerMayDependOn(
-                CoreLibrarySources.Layer.CORE, CoreLibrarySources.Layer.ALLOC));
-        assertFalse(CoreLibrarySources.layerMayDependOn(
-                CoreLibrarySources.Layer.ALLOC, CoreLibrarySources.Layer.STD));
+    }
+
+    @Test
+    void libraryDependenciesFollowTheSharedProfileGraph() {
+        var core = CoreLibrarySources.libraryUnit("atto.core/mem").layer();
+        var alloc = CoreLibrarySources.libraryUnit("atto.alloc/arena").layer();
+        var std = CoreLibrarySources.libraryUnit("atto.std/io").layer();
+        var actor = CoreLibrarySources.libraryUnit("atto.actor/deployment").layer();
+        var allowed = java.util.Map.of(
+                core, Set.of(core),
+                alloc, Set.of(core, alloc),
+                std, Set.of(core, alloc, std),
+                actor, Set.of(core, alloc, actor));
+        assertEquals(Set.of(CoreLibrarySources.Layer.values()), allowed.keySet());
+        for (var importer : allowed.keySet()) {
+            for (var dependency : allowed.keySet()) {
+                assertEquals(allowed.get(importer).contains(dependency),
+                        CoreLibrarySources.layerMayDependOn(importer, dependency),
+                        () -> importer + " importing " + dependency);
+            }
+        }
     }
 
     @TestFactory

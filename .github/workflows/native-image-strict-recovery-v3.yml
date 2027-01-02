@@ -61,10 +61,10 @@ jobs:
           file "$RUNNER_TEMP/recovery-probe" | grep -F ELF
           sha256sum "$RUNNER_TEMP/recovery-probe"
           git init -q "$RUNNER_TEMP/corpus"
-          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git d48261082e95f1ca21c3a60913ea5e42bb24fe8f
           git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = d48261082e95f1ca21c3a60913ea5e42bb24fe8f
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = ef484f733fddd2d6395c36fe94877b29487c3a79
           "$RUNNER_TEMP/recovery-probe" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery/v3" | tee "$RUNNER_TEMP/native.log"
           grep -Fx 'JAVA_NATIVE_IMAGE_RECOVERY_PASS values=8 divide_zero=2 denied=4 host_aot=true guest_aot=NOT_ESTABLISHED' "$RUNNER_TEMP/native.log"
           git diff --exit-code HEAD --

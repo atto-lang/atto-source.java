@@ -40,27 +40,21 @@ public final class CoreLibrarySources {
             "numeric.atto",
             "protocols.atto",
             "collections.atto",
-            "math.atto",
-            "hash.atto",
-            "cell.atto",
-            "error.atto",
             "ptr.atto",
-            "atomic.atto",
-            "borrow_admission.atto");
+            "atomic.atto");
 
     // Preserve the complete existing hosted std registry. New hosted modules
     // remain explicit additions to this closed set.
     // Existing .ores modules migrated byte-for-byte to .atto; only these
     // names support .ores as a compatibility alias (not a second resource).
     private static final Set<String> MIGRATED_STD_STEMS = Set.of(
-            "core", "assert", "compute", "trace", "db_pool",
-            "http_wire", "actor_persistence");
+            "core", "assert", "compute", "trace",
+            "http_wire", "actor_persistence", "tensor");
 
     private static final Set<String> STD_SOURCES = Set.of(
             "core.atto", "testing.ores", "assert.atto", "trace.atto", "telemetry.atto",
-            "http_wire.atto", "compute.atto", "db_pool.atto", "db/sqlite.atto", "fs.atto",
+            "http_wire.atto", "compute.atto", "db/sqlite.atto", "fs.atto",
             "actor_persistence.atto",
-            "data_pool.ores",
             "otp/supervisor.ores",
             "bounds.atto",
             "text.atto",
@@ -83,7 +77,7 @@ public final class CoreLibrarySources {
             "sync.atto", "path_lexical.atto",
             "telemetry_otlp.atto",
             "metrics.atto", "json.atto", "zorde.atto",
-            "tensor.ores");
+            "tensor.atto");
 
     /**
      * Source units that ship under {@code stdlib/} but that no {@code std/}
@@ -93,13 +87,11 @@ public final class CoreLibrarySources {
      */
     private static final Set<String> UNSELECTABLE_STD_SOURCES = Set.of(
             "actor/future.atto",
-            "actor/guest_edges.atto",
             "actor/guest_namespace_only.atto",
-            "actor/guest_smoke.atto",
             "actor/policy.atto",
             "actor_event_sourcing.atto",
             "actors/durable_actors.atto",
-            "analysis/layout_advice.ores",
+            "analysis/layout_advice.atto",
             "behavior/statechart.ores",
             "core/atomic.atto",
             "core/borrow_ranges.atto",
@@ -111,7 +103,6 @@ public final class CoreLibrarySources {
             "core/html_text_width_v1.atto",
             "core/utf8_width_v1.atto",
             "index_bounds.atto",
-            "log.atto",
             "log_sink.atto",
             "net/http3_frames.atto",
             "net/http_policy.atto",
@@ -121,7 +112,6 @@ public final class CoreLibrarySources {
             "net/udp.atto",
             "net/udp_loopback.atto",
             "net/udp_stream_budget.atto",
-            "perf.atto",
             "perf_ids.atto",
             "policy/alloc/arena_lifecycle.atto",
             "policy/core/arena_limits.atto",
@@ -147,8 +137,8 @@ public final class CoreLibrarySources {
     // "<layer>/<unit>"; "atto.<layer>/<unit>" and a ".atto" suffix are aliases.
     // Sources are packaged from library/<layer>/<unit>.atto.
 
-    /** Library layers: freestanding core, allocator-backed alloc, hosted std. */
-    public enum Layer { CORE, ALLOC, STD;
+    /** Library layers: freestanding core, allocator-backed alloc, hosted std, and actors. */
+    public enum Layer { CORE, ALLOC, STD, ACTOR;
         public String label() { return name().toLowerCase(java.util.Locale.ROOT); }
     }
 
@@ -158,10 +148,40 @@ public final class CoreLibrarySources {
 
     private static final String LIB_RESOURCE_PREFIX = "dev/oreslang/lib/";
 
+    /**
+     * Every file that vendor/atto-stdlib/lock.json pins from atto-common-source, as
+     * {@code <layer>/<path>}. Programs import it as {@code atto.<layer>/<path>} and get
+     * the original text. {@link #V1_UNITS} and the older modules keep their names.
+     */
+    private static final class Shared {
+        private static final String RESOURCE_PREFIX = "dev/oreslang/shared/";
+        private static final Set<String> UNITS = read();
+
+        private static Set<String> read() {
+            try {
+                Set<String> units = new java.util.TreeSet<>();
+                var sources = java.util.regex.Pattern
+                        .compile("\"source\": \"stdlib/([a-z0-9_/]+)\\.atto\"")
+                        .matcher(readPackagedSource(RESOURCE_PREFIX + "lock.json", "the shared library lock"));
+                while (sources.find()) units.add(sources.group(1));
+                if (units.isEmpty()) throw new IllegalStateException("the shared library lock names no files");
+                return java.util.Collections.unmodifiableSet(units);
+            } catch (IOException unreadable) {
+                throw new java.io.UncheckedIOException(unreadable);
+            }
+        }
+    }
+
+    /** The names of all shared library files, such as {@code core/math}. */
+    public static Set<String> sharedUnitNames() {
+        return Shared.UNITS;
+    }
+
     private static final java.util.Map<Layer, Set<String>> V1_UNITS = java.util.Map.of(
             Layer.CORE, Set.of("num", "cmp", "slice", "iter", "ordering", "collection", "io", "option", "result", "mem", "range", "cell", "contracts", "utf8_width_v1", "budget_growth_v2", "html_text_width_v1"),
             Layer.ALLOC, Set.of("box", "vec", "string", "arena", "heap", "region", "bitset", "linked_list", "map", "allocator", "arc", "drop", "pool", "set", "weak", "actor_heap", "deque", "slab", "aligned", "secure", "stats", "json", "budget_growth_v2"),
-            Layer.STD, Set.of("io", "path", "future", "stream", "timer", "observable", "html_text_width_v1", "json_text_object"));
+            Layer.STD, Set.of("io", "path", "future", "stream", "timer", "observable", "html_text_width_v1", "json_text_object"),
+            Layer.ACTOR, Set.of());
 
     /** OS family for platform-variant units (std/path). */
     public static boolean targetIsWindows() {
@@ -172,21 +192,48 @@ public final class CoreLibrarySources {
     }
 
     private static final Set<String> MOVED_CORE_IMPORTS = Set.of(
-            "ores.core/slice", "ores.core/slice.atto", "ores.core/iter", "ores.core/iter.atto");
+            "ores.core/slice", "ores.core/slice.atto", "ores.core/iter", "ores.core/iter.atto",
+            "ores.core/math", "ores.core/math.atto", "ores.core/hash", "ores.core/hash.atto",
+            "ores.core/cell", "ores.core/cell.atto",
+            "ores.core/error", "ores.core/error.atto",
+            "ores.core/borrow_admission", "ores.core/borrow_admission.atto");
+
+    /** These need no operating system, so they moved from std to alloc. Old imports still work. */
+    private static final Set<String> MOVED_TO_ALLOC = Set.of("db_pool", "data_pool");
+
+    /**
+     * For these, std.x and atto.std/x give the shared module, and std/x the older module of
+     * this compiler: an Assert whose functions answer with a bool, and the compute descriptors.
+     */
+    private static final Set<String> SHARED_BEFORE_OLDER = Set.of(
+            "atto.std/assert", "atto.std/assert.atto", "atto.std/compute", "atto.std/compute.atto");
+
+    private static String movedToAlloc(String importPath) {
+        for (String prefix : new String[]{"std/", "atto.std/", "ores.std/"}) {
+            if (!importPath.startsWith(prefix)) continue;
+            String stem = importPath.substring(prefix.length());
+            if (stem.endsWith(".atto")) stem = stem.substring(0, stem.length() - ".atto".length());
+            return MOVED_TO_ALLOC.contains(stem) ? stem : null;
+        }
+        return null;
+    }
 
     private record Selector(Layer layer, String rest, boolean v1Root) { }
 
     private static Selector selector(String importPath) {
         if (importPath == null) return null;
-        // These two modules moved into the registry. Their old import names still work.
+        // These modules moved into the registry. Their old import names still work.
         if (MOVED_CORE_IMPORTS.contains(importPath)) {
             return new Selector(Layer.CORE, importPath.substring(CORE_IMPORT_PREFIX.length()), true);
         }
+        String moved = movedToAlloc(importPath);
+        if (moved != null) return new Selector(Layer.ALLOC, moved, true);
         String[][] prefixes = {
                 // AttoLang names only: no other ores.* name selects a v1 unit.
                 {"atto.core/", "CORE", "1"}, {"core/", "CORE", "1"},
                 {"atto.alloc/", "ALLOC", "1"}, {"alloc/", "ALLOC", "1"},
-                {"atto.std/", "STD", "1"}, {"std/", "STD", "0"}};
+                {"atto.std/", "STD", "1"}, {"std/", "STD", "0"},
+                {"atto.actor/", "ACTOR", "1"}};
         for (String[] prefix : prefixes) {
             if (importPath.startsWith(prefix[0])) {
                 return new Selector(Layer.valueOf(prefix[1]),
@@ -199,6 +246,13 @@ public final class CoreLibrarySources {
     private static String v1Stem(String rest) {
         String stem = rest.endsWith(".atto") ? rest.substring(0, rest.length() - 5) : rest;
         return stem.matches("[a-z][a-z0-9_]{0,63}") ? stem : null;
+    }
+
+    /** The name of a shared file that {@link #V1_UNITS} does not have, or null. */
+    private static String sharedName(Layer layer, String rest) {
+        String stem = rest.endsWith(".atto") ? rest.substring(0, rest.length() - 5) : rest;
+        String name = layer.label() + "/" + stem;
+        return !V1_UNITS.get(layer).contains(stem) && Shared.UNITS.contains(name) ? name : null;
     }
 
     /**
@@ -214,10 +268,11 @@ public final class CoreLibrarySources {
         boolean v1 = stem != null && V1_UNITS.get(selected.layer()).contains(stem);
         if (selected.v1Root()) {
             // atto.core/<x> and atto.std/<x> also name every pre-v1 legacy
-            // module that is not a v1 unit (e.g. atto.std/assert).
+            // module that is not a v1 unit (e.g. atto.std/trace).
             return v1 || !legacyHasAttoAlias(importPath);
         }
-        if (!v1) return false;
+        if (!v1) return sharedName(selected.layer(), selected.rest()) != null && !STD_SOURCES.contains(
+                selected.rest().endsWith(".atto") ? selected.rest() : selected.rest() + ".atto");
         // A module that already exists in the legacy registry keeps winning
         // on the shared legacy roots, so existing ores.core/std modules with a
         // v1 name are never shadowed.
@@ -249,6 +304,7 @@ public final class CoreLibrarySources {
 
     /** atto.core/<x> or atto.std/<x> naming an existing legacy module. */
     private static boolean legacyHasAttoAlias(String importPath) {
+        if (SHARED_BEFORE_OLDER.contains(importPath)) return false;
         try {
             if (importPath.startsWith("atto.core/"))
                 return CORE_SOURCES.contains(canonicalCoreRelativePath(importPath));
@@ -269,6 +325,12 @@ public final class CoreLibrarySources {
             throw new IllegalArgumentException("not a compiler-owned library import: " + importPath);
         }
         String stem = v1Stem(selected.rest());
+        String shared = sharedName(selected.layer(), selected.rest());
+        if (shared != null) {
+            String file = shared.substring(shared.lastIndexOf('/') + 1) + ".atto";
+            return new LibraryUnit(selected.layer(), shared.substring(shared.indexOf('/') + 1),
+                    Shared.RESOURCE_PREFIX + shared + ".atto", "@atto." + shared + ".atto", file);
+        }
         if (stem == null || !V1_UNITS.get(selected.layer()).contains(stem)) {
             throw new IllegalArgumentException("unknown compiler-owned atto."
                     + selected.layer().label() + " module '" + importPath + "' (" + selected.layer().label()
@@ -289,6 +351,65 @@ public final class CoreLibrarySources {
 
     public static String librarySource(LibraryUnit unit) throws IOException {
         return readPackagedSource(unit.resource(), unit.layer().label() + "/" + unit.name());
+    }
+
+    private static final java.util.regex.Pattern MODULE_HEADER =
+            java.util.regex.Pattern.compile("(?m)^\\s*(?:pub\\s+)?define\\s+(?:pub\\s+)?module\\s+([A-Za-z0-9_.]+)");
+
+    private static final java.util.Map<String, Boolean> OTHER_MODULE_NAME = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether a registered unit calls its modules something other than the unit,
+     * as std.task does with {@code task_api}. Such a unit has no module that
+     * {@code import task from std.task;} could select, only a namespace.
+     */
+    public static boolean namesItsModuleDifferently(String importPath) {
+        return OTHER_MODULE_NAME.computeIfAbsent(importPath, path -> {
+            String source;
+            try {
+                if (isLayeredLibraryImport(path)) source = linkedLibrarySource(libraryUnit(path));
+                else if (isStdImport(path)) source = source(path);
+                else if (isOresCoreImport(path)) source = oresCoreSource(path);
+                else return false;
+            } catch (IllegalArgumentException | IOException unknown) {
+                return false; // the linker reports an unknown unit
+            }
+            String unit = path.substring(path.lastIndexOf('/') + 1);
+            var modules = MODULE_HEADER.matcher(source);
+            boolean any = false;
+            while (modules.find()) {
+                if (modules.group(1).equals(unit)) return false;
+                any = true;
+            }
+            return any;
+        });
+    }
+
+    /** Extensions and methods outside their class must stay at the top of the file. */
+    private static final java.util.regex.Pattern STAYS_A_FILE =
+            java.util.regex.Pattern.compile("(?m)^\\s*(pub )?(define (pub )?module|extension|mtd \\()");
+
+    /**
+     * The source that the linker reads. `import module x from "atto.core/x"` also names a
+     * library file that declares no module, so such a file becomes the module x. The added
+     * words share a line with the first declaration, so positions keep their line.
+     * A file that cannot be a module is still imported by class or function name.
+     */
+    public static String linkedLibrarySource(LibraryUnit unit) throws IOException {
+        String source = librarySource(unit);
+        String name = unit.fileName().substring(0, unit.fileName().length() - ".atto".length());
+        // `types` is a word of the import syntax, so it cannot name a module.
+        if (name.equals("types") || STAYS_A_FILE.matcher(source).find()
+                || source.contains("import module " + name + " ")) return source;
+        int at = 0;
+        while (at < source.length()) {
+            int end = source.indexOf('\n', at) + 1;
+            String line = source.substring(at, end == 0 ? source.length() : end).strip();
+            if (!line.isEmpty() && !line.startsWith("//") && !line.startsWith("import ")) break;
+            if (end == 0) return source;
+            at = end;
+        }
+        return source.substring(0, at) + "define module " + name + " as " + source.substring(at) + "\nend\n";
     }
 
     // ---- alloc layer convenience API (layered registry backed) ----------
@@ -366,9 +487,15 @@ public final class CoreLibrarySources {
         return null;
     }
 
-    /** core -> core; alloc -> core|alloc; std -> core|alloc|std. */
+    /** Hosted std and actor are siblings in atto-common-source's library graph. */
     public static boolean layerMayDependOn(Layer importer, Layer dependency) {
-        return dependency.ordinal() <= importer.ordinal();
+        Objects.requireNonNull(dependency, "dependency");
+        return switch (importer) {
+            case CORE -> dependency == Layer.CORE;
+            case ALLOC -> dependency == Layer.CORE || dependency == Layer.ALLOC;
+            case STD, ACTOR -> dependency == Layer.CORE || dependency == Layer.ALLOC
+                    || dependency == importer;
+        };
     }
 
     /** Canonical freestanding library namespace. */
@@ -402,7 +529,7 @@ public final class CoreLibrarySources {
     public static boolean isReservedOresLibraryImport(String importPath) {
         if (importPath == null) return false;
         String normalized = importPath.replace('\\', '/');
-        for (String root : new String[] {"ores.core", "ores.std", "atto.core", "atto.alloc", "atto.std", "atto.runtime.actor", "alloc"}) {
+        for (String root : new String[] {"ores.core", "ores.std", "atto.core", "atto.alloc", "atto.std", "atto.actor", "atto.runtime.actor", "alloc"}) {
             if (normalized.equals(root) || normalized.startsWith(root + "/")) return true;
         }
         // Bare layer names are never package or project selectors, and a

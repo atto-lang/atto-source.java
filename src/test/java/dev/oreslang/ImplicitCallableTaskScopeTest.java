@@ -211,9 +211,9 @@ final class ImplicitCallableTaskScopeTest {
                 susp fnc slow(): int { await process.sleep_async(200); return 42; }
                 pub susp fnc main(): int {
                   let int caught = 0;
-                  for (let int i = 0; i < 100; i = i + 1) {
+                  for (let int i = 0; i < 100; set i <- i + 1) {
                     let Future<int> a = task { return bad("boom"); };
-                    try { val int v = await a; } catch (e) { caught = caught + 1; }
+                    try { val int v = await a; } catch (e) { set caught <- caught + 1; }
                   }
                   stdio.stdout.write(caught);
                   return 42;

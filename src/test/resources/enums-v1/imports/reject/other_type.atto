@@ -1,0 +1,3 @@
+// expect: initializer for p has type
+import namespace lib from "../shapes/lib.atto";
+pub fnc main(): int { let lib.Poll<int> p = lib.Poll.Ready { value: true }; return 0; }

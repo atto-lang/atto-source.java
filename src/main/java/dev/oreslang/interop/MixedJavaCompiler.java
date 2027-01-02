@@ -148,7 +148,7 @@ public final class MixedJavaCompiler {
     private static void appendReturn(StringBuilder out, String returnType, String call) {
         switch (returnType) {
             case "void" -> out.append(call).append(';');
-            case "int" -> out.append("return ((Number) ").append(call).append(").intValue();");
+            case "int" -> out.append("return Math.toIntExact(((Number) ").append(call).append(").longValue());");
             case "long" -> out.append("return ((Number) ").append(call).append(").longValue();");
             case "double" -> out.append("return ((Number) ").append(call).append(").doubleValue();");
             case "boolean" -> out.append("return (Boolean) ").append(call).append(';');
@@ -173,7 +173,7 @@ public final class MixedJavaCompiler {
         return switch (type.name()) {
             case "void" -> "void";
             case "int" -> "int";
-            case "uint" -> "long";
+            case "uint", "u64" -> "long";
             case "float", "decimal" -> "double";
             case "bool" -> "boolean";
             case "String" -> "String";

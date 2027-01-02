@@ -46,4 +46,20 @@ final class TypedReadyExpressionSelectGuestTest {
                 "pub susp fnc main(): int { const Future<int> f = nb select<int> { default: -> 7 }; return (await f) + 35; }"
         }) assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(code), code);
     }
+
+    @Test void uponAndReadyAreReadinessArmsLikeWhenAndCase() {
+        for (String word : new String[]{"when", "case", "upon", "ready"}) {
+            assertEquals(42L, run("""
+                    pub susp fnc main(): int {
+                      val Channel<int> ch = Channel.new<int>(1);
+                      writech ch, 41;
+                      return await select { %s readch ch: val v -> v + 1 };
+                    }
+                    """.formatted(word)), word);
+        }
+        // `once` carries a lifetime commit limit this select does not implement.
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                "pub susp fnc main(): int { val Channel<int> ch = Channel.new<int>(1); writech ch, 42; "
+                        + "return await select { once readch ch: val v -> v }; }"));
+    }
 }

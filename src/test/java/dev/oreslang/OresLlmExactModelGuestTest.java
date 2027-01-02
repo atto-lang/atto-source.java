@@ -26,7 +26,7 @@ final class OresLlmExactModelGuestTest {
         Path.of("src/test/resources/oresllm-private-mirror").toAbsolutePath().normalize();
     private static final Path MODULE = ROOT.resolve("src/llm_models.ores");
     private static final Path ENTRY = ROOT.resolve("tests/native-contract-smoke.ores");
-    private static final String SOURCE_SHA = "02398b2d75f904d53a7104ebc95fe807d00d1306";
+    private static final String SOURCE_SHA = "3f96dc96cfdef9331d1fad34b14f76995aad065a";
     private static final String GUEST_SHA = "afadf8226523aec89b39f94bd643dbed2e176c16";
 
     private static String gitBlob(Path path) throws Exception {

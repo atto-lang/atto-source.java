@@ -63,7 +63,7 @@ final class SourceBoundaryTraceTest {
                 // #1223: the awaiting task sees the failure snapshot with its own
                 // frames; the failed actor's receive frames stay with that actor.
                 assertTrue(text.toString().contains("source task main"), text.toString());
-                assertTrue(text.toString().contains("terminated: FAILURE"), text.toString());
+                assertTrue(text.toString().contains("actor Broken failed"), text.toString());
                 assertFalse(text.toString().contains("source task receive"), text.toString());
             }
         }

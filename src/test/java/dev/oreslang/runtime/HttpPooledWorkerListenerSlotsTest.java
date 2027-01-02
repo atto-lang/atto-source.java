@@ -57,6 +57,33 @@ final class HttpPooledWorkerListenerSlotsTest {
     }
 
     @Test
+    void aBusyWorkerIsPassedOverAndIdleOnesTakeTurns() {
+        int size = HttpPooledWorkerListenerSlots.WARM + 2;
+        var slots = new HttpPooledWorkerListenerSlots<Object, Integer>(size);
+        Object listener = new Object();
+        var busy = new java.util.HashSet<Integer>();
+        for (int worker = 0; worker < HttpPooledWorkerListenerSlots.WARM; worker++) {
+            var empty = slots.next(listener, each -> !busy.contains(each));
+            assertNull(empty.previous(), "the listener starts its warm workers first");
+            slots.replace(listener, empty, worker);
+        }
+        busy.add(1);
+        var seen = new ArrayList<Integer>();
+        for (int i = 0; i < HttpPooledWorkerListenerSlots.WARM - 1; i++)
+            seen.add(slots.next(listener, each -> !busy.contains(each)).previous());
+        assertFalse(seen.contains(1));
+        assertEquals(HttpPooledWorkerListenerSlots.WARM - 1, new java.util.HashSet<>(seen).size());
+        for (int worker = 0; worker < size; worker++) busy.add(worker);
+        for (int added = HttpPooledWorkerListenerSlots.WARM; added < size; added++) {
+            var empty = slots.next(listener, each -> !busy.contains(each));
+            assertNull(empty.previous(), "a busy listener adds a worker");
+            slots.replace(listener, empty, added);
+        }
+        assertNotEquals(slots.next(listener, each -> false).index(),
+                slots.next(listener, each -> false).index(), "a full one queues in turn");
+    }
+
+    @Test
     void staleReplacementAndInvalidPoolSizesFailClosed() {
         assertThrows(IllegalArgumentException.class,
                 () -> new HttpPooledWorkerListenerSlots<>(0));

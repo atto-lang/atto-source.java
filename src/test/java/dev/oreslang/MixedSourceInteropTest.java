@@ -243,6 +243,44 @@ final class MixedSourceInteropTest {
     }
 
     @Test
+    void everySpellingOfAWholeNumberKeepsItsValueOrFailsInJava() throws Exception {
+        for (String name : new String[] {"int", "i64", "int64"}) {
+            Path source = temp.resolve("WholeBridge.java");
+            Files.writeString(source, """
+                    public final class WholeBridge {
+                      public static void main(String[] args) {
+                        int top = Ores.top();
+                        int bottom = Ores.bottom();
+                        if (top != Integer.MAX_VALUE || bottom != Integer.MIN_VALUE) {
+                          throw new AssertionError("whole numbers changed: " + top + " " + bottom);
+                        }
+                        Object wide = Ores.call("past_top");
+                        if (((Number) wide).longValue() != 2147483648L) {
+                          throw new AssertionError("wide value changed: " + wide);
+                        }
+                        try {
+                          int lost = Ores.past_top();
+                          throw new AssertionError("2147483648 arrived as " + lost);
+                        } catch (ArithmeticException expected) {
+                          Ores.report();
+                        }
+                      }
+                      ores {
+                        pub fnc top(): @ { return 2147483647; }
+                        pub fnc bottom(): @ { return -2147483648; }
+                        pub fnc past_top(): @ { return 2147483648; }
+                        pub fnc report(): void { stdio.println("whole-bridge-ok"); return; }
+                      }
+                    }
+                    """.replace("@", name));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            LinkedProgramRunner.run(source, trustedMixedPolicy(), ExecutionProfile.serverJit(),
+                    Set.of(), out, new ByteArrayOutputStream());
+            assertTrue(out.toString(StandardCharsets.UTF_8).contains("whole-bridge-ok"), name);
+        }
+    }
+
+    @Test
     void mixedJavaSourceRequiresSeparateTrustedCapability() throws Exception {
         Path source = temp.resolve("capability.ores");
         Files.writeString(source, """

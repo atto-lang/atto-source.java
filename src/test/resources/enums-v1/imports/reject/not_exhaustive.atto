@@ -1,0 +1,3 @@
+// expect: non-exhaustive match
+import namespace lib from "../shapes/lib.atto";
+pub fnc main(): int { return match lib.green() over on lib.Poll.Ready { value } -> 1 end; }

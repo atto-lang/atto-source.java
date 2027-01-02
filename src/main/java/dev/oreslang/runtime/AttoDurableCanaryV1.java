@@ -30,6 +30,10 @@ import java.util.function.BooleanSupplier;
  * the old one. Then the keys that stopped on the new version are tried again.
  * What the new version saved stays, converted by the migration blocks.</p>
  *
+ * <p><b>At the end</b> of a rollout that passed, the keys that had stopped on the
+ * old version are tried again. Until then they wait, so that they do not count
+ * against the new one.</p>
+ *
  * <p>It has no thread and no clock: it acts only in {@link #tick}, which the
  * host's control loop calls with its own time. It is not stored. A host that
  * restarts makes a new table, which starts on the old version again.</p>
@@ -158,6 +162,8 @@ public final class AttoDurableCanaryV1 {
             case AttoCanaryControlV1.ADVANCE:
                 if (step + 1 == policy.stepsBps().size()) {
                     phase = Phase.PROMOTED;
+                    // The new version may have the cure for what stopped on the old one.
+                    moved.values().stream().map(Origin::node).distinct().filter(table.nodes()::contains).forEach(table::retryStopped);
                     break;
                 }
                 step++;

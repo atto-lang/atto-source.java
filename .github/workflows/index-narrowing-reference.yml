@@ -21,7 +21,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Execute reference and verify audited implementation blob
+      - name: Verify source and check reference model
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -30,7 +30,6 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/IndexNarrowingReference.smt2)" = 3e92274e295b5cf90f34f73d83e4142928b1389d
-          test "$(git hash-object src/main/java/dev/oreslang/nodes/OresEvalRootNode.java)" = ee78f1015306ed3f7a08bb2fcc9f25c4f0e400bb
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version

@@ -28,7 +28,7 @@ pub fnc copy_bytes(borrow List<int> bytes): List<int> {
   loop {
     if i == bytes.size then return copied; fi
     copied.add(bytes.get(i));
-    i = i + 1;
+    set i <- i + 1;
   }
 }
 
@@ -38,7 +38,7 @@ pub fnc same_bytes(borrow List<int> left, borrow List<int> right): bool {
   loop {
     if i == left.size then return true; fi
     if left.get(i) != right.get(i) then return false; fi
-    i = i + 1;
+    set i <- i + 1;
   }
 }
 
@@ -48,9 +48,9 @@ pub fnc ascii_command(borrow List<int> input, List<int> canonical): bool {
   loop {
     if i == input.size then return true; fi
     let int value = input.get(i);
-    if value >= 97 && value <= 122 then value = value - 32; fi
+    if value >= 97 && value <= 122 then set value <- value - 32; fi
     if value != canonical.get(i) then return false; fi
-    i = i + 1;
+    set i <- i + 1;
   }
 }
 
@@ -172,10 +172,12 @@ pub fnc reset_resp2(borrow mut RespReader r): void {
 // immutable byte snapshots is the interim storage index until the real
 // owned Bytes hashing primitive replaces this O(256) fingerprint scan.
 define serial actor BinaryKvActor as
-  let mut List<List<int>> keys;
-  let mut List<List<int>> values;
-  let mut List<bool> live;
-  let mut List<int> fingerprints;
+  state {
+    let List<List<int>> keys;
+    let List<List<int>> values;
+    let List<bool> live;
+    let List<int> fingerprints;
+  }
 
   on_start(): void {
     val List<List<int>> no_keys = [];
@@ -196,7 +198,7 @@ define serial actor BinaryKvActor as
     loop {
       if i == left.size then return true; fi
       if left.get(i) != right.get(i) then return false; fi
-      i = i + 1;
+      set i <- i + 1;
     }
   }
 
@@ -206,7 +208,7 @@ define serial actor BinaryKvActor as
     loop {
       if i == source.size then return out; fi
       out.add(source.get(i));
-      i = i + 1;
+      set i <- i + 1;
     }
   }
 
@@ -218,8 +220,8 @@ define serial actor BinaryKvActor as
     let int i = 0;
     loop {
       if i == key.size then return result; fi
-      result = result + (i + 1) * key.get(i);
-      i = i + 1;
+      set result <- result + (i + 1) * key.get(i);
+      set i <- i + 1;
     }
   }
 
@@ -244,15 +246,15 @@ define serial actor BinaryKvActor as
     loop {
       if i == self.handle_state(critical-read |s| -> s.keys.size) then break; fi
       if !self.handle_state(critical-read |s| -> s.live.get(i)); do
-        if free_index == -1 then free_index = i; fi
+        if free_index == -1 then set free_index <- i; fi
       elseif self.handle_state(critical-read |s| -> s.fingerprints.get(i)) == fingerprint; do
         val stored_key = self.handle_state(critical-read |s| -> s.keys.get(i));
         if self.bytes_equal(rt borrow stored_key, rt borrow key); do
-          match_index = i;
+          set match_index <- i;
           break;
         fi
       fi
-      i = i + 1;
+      set i <- i + 1;
     }
 
     if kind == 2; do
@@ -265,7 +267,7 @@ define serial actor BinaryKvActor as
 
     if kind == 3; do
       let int slot = match_index;
-      if slot == -1 then slot = free_index; fi
+      if slot == -1 then set slot <- free_index; fi
       if slot >= 0; do
         val key_copy = self.clone_bytes(rt borrow key);
         self.handle_state(critical-write |s| -> { s.keys.set(slot, key_copy); });
@@ -314,18 +316,18 @@ pub fnc encode_bulk(borrow List<int> value): List<int> {
     let int digit = 0;
     loop {
       if left < divisor then break; fi
-      left = left - divisor;
-      digit = digit + 1;
+      set left <- left - divisor;
+      set digit <- digit + 1;
     }
     if digit > 0 || started || divisor == 1; do
       out.add(48 + digit);
-      started = true;
+      set started <- true;
     fi
     if divisor == 1 then break; fi
-    if divisor == 10000 then divisor = 1000;
-    elseif divisor == 1000 then divisor = 100;
-    elseif divisor == 100 then divisor = 10;
-    else divisor = 1; fi
+    if divisor == 10000 then set divisor <- 1000;
+    elseif divisor == 1000 then set divisor <- 100;
+    elseif divisor == 100 then set divisor <- 10;
+    else set divisor <- 1; fi
   }
   out.add(13);
   out.add(10);
@@ -333,7 +335,7 @@ pub fnc encode_bulk(borrow List<int> value): List<int> {
   loop {
     if i == value.size then break; fi
     out.add(value.get(i));
-    i = i + 1;
+    set i <- i + 1;
   }
   out.add(13);
   out.add(10);
@@ -399,14 +401,14 @@ pub async routine main(): void {
         fi
         let List<int> key = [];
         let List<int> value = [];
-        if reader.args.size >= 2 then val selected_key = reader.args.get(1); key = copy_bytes(rt borrow selected_key); fi
-        if reader.args.size >= 3 then val selected_value = reader.args.get(2); value = copy_bytes(rt borrow selected_value); fi
+        if reader.args.size >= 2 then val selected_key = reader.args.get(1); set key <- copy_bytes(rt borrow selected_key); fi
+        if reader.args.size >= 3 then val selected_value = reader.args.get(2); set value <- copy_bytes(rt borrow selected_value); fi
         worker.send((kind, key, value));
         val output = (await worker.outputs.next()).value.unwrap();
         await socket.write_bytes_async(encode_reply(output.value));
         reset_resp2(rt mut borrow reader);
       fi
-      i = i + 1;
+      set i <- i + 1;
     }
   }
 }

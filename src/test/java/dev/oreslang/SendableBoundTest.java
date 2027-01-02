@@ -170,7 +170,7 @@ final class SendableBoundTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "fnc same<T: Eq>(T a): T { return a; } | the only bound is Sendable",
+            "fnc same<T: Ord>(T a): T { return a; } | the bounds are Sendable and Eq",
             "define class Box<T: Sendable> as pub T item; end | only on fnc declarations",
             "define interface Box<T: Sendable> as end | only on fnc declarations",
     })

@@ -81,6 +81,8 @@ final class HttpScalarGuardAotCompiler {
     }
 
     private Scalar expression(Ast.Expr expression, Map<String, Scalar> locals) {
+        String mail = SealedScalarState.mailValue(expression, binder, locals.keySet());
+        if (mail != null) return outer.apply(mail);
         if (expression instanceof Ast.LiteralExpr literal) {
             if (literal.value() instanceof Long integer) return new Scalar("int", integer + "L");
             if (literal.value() instanceof Boolean flag) return new Scalar("bool", flag.toString());
@@ -117,7 +119,8 @@ final class HttpScalarGuardAotCompiler {
             Scalar left = expression(binary.left(), locals), right = expression(binary.right(), locals);
             String args = left.java + ", " + right.java;
             return switch (binary.valueOperator()) {
-                case "+" -> new Scalar("int", "Math.addExact(" + args + ")");
+                case "+" -> left.type.equals("String") ? new Scalar("String", "(" + left.java + " + " + right.java + ")")
+                        : new Scalar("int", "Math.addExact(" + args + ")");
                 case "-" -> new Scalar("int", "Math.subtractExact(" + args + ")");
                 case "*" -> new Scalar("int", "Math.multiplyExact(" + args + ")");
                 case "/" -> throw denied("int / int gives a double, which this compiler does not lower");

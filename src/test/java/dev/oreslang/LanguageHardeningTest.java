@@ -508,7 +508,7 @@ final class LanguageHardeningTest {
                     val first = values[0];
                     [const left, let right] = (1, "two");
                     let n = first;
-                    n = 99;
+                    set n <- 99;
                     stdio.println(person.name);
                     stdio.println(right);
                     return;
@@ -523,7 +523,7 @@ final class LanguageHardeningTest {
                 define module app
                   fnc f(): void {
                     val x = 1;
-                    x = 2;
+                    set x <- 2;
                     return;
                   }
                 end
@@ -532,7 +532,7 @@ final class LanguageHardeningTest {
                 define module app
                   fnc f(): void {
                     const x = 1;
-                    x = 2;
+                    set x <- 2;
                     return;
                   }
                 end
@@ -685,7 +685,7 @@ final class LanguageHardeningTest {
     void strictFaasRejectsSharedActorDeclarationsAtAdmission() {
         Ast.Program sharedActor = TypeChecker.check(Parser.parse("""
                 define shared serial actor Account {
-                  let balance = 100;
+                  state { let int balance = 100; }
 
                   pub fnc current(): int {
                     return self.handle_state(critical-read |s| -> s.balance);

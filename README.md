@@ -16,19 +16,35 @@ The old Truffle interpreter is still in this repository. It belongs to the sibli
 | How a program runs | Truffle interprets it, then Graal optimizes hot code while it runs | Compiled to JVM classes before it runs |
 | Output | A Native Image containing the Atto runtime and Graal's optimizer | A Native Image of your program, or a jar |
 | Best for | Full language coverage and long-running programs that benefit from run-time optimization | Native Image: CLIs and Lambda functions. Jar: long-running servers |
-| Works today | Everything the Java backend runs on `main` | Small numeric programs on `main`; HTTP servers on an open branch |
-| Main gap | Graal can't optimize Atto code yet | Covers only part of the language |
+| Works today | Everything the Java backend runs on `main` | Direct class generation and a bounded scalar struct JAR target |
+| Main gap | Guest JIT coverage is partial | Covers only part of the language |
 
 **Use this repository** for programs that must start fast and use only the supported features. **Use [atto-source.graal](https://github.com/atto-lang/atto-source.graal)** for everything else.
 
 ## Current limits
 
-- **The main compiler isn't on `main` yet.** It is in a stack of open pull requests that ends at [#4064](https://github.com/atto-lang/atto-source.java/pull/4064). On `main`, only small numeric programs compile directly.
-- **It doesn't cover the whole language.** The open branch compiles Spin HTTP servers, including their actors. Other kinds of programs aren't proven.
-- **Speed so far, on that branch:** a one-minute Spin run handled 73,103 requests a second as a Native Image and 82,378 as classes on the JVM. The target is 60,000.
-- **The jar isn't packaged yet.** The compiler writes a class folder, which runs with the Atto runtime classes and a small native library. A compiled Spin server started and answered requests this way on standard Temurin 25, and loaded no Truffle or Graal classes. The classes target Java 22 or newer.
-- Startup time and memory for a small CLI haven't been measured.
-- **`main` still runs most programs with the old Truffle interpreter.** It stays until the direct compiler is on `main` and runs what the interpreter runs there today. Send new interpreter work to [atto-source.graal](https://github.com/atto-lang/atto-source.graal).
+- Direct entry points on `main` include `StaticNominalAotCompiler`, `ActorProgramAotCli` and `HttpRootAotCli`. Each accepts a subset. The former stack tip #4064 closed without merging. It is no longer the build reference.
+- The default launcher can still use the inherited Truffle evaluator. New interpreter work belongs in [atto-source.graal](https://github.com/atto-lang/atto-source.graal). A launcher result cannot establish direct JVM compilation.
+- General class-folder builds may need Atto runtime classes and native libraries. Only the closed struct target below promises a standalone JAR here.
+
+## Closed struct programs
+
+Run from the repository root on JDK 21 or newer. Supply a new destination file.
+
+```sh
+bash scripts/build-struct-aot.sh
+java -cp target/struct-compiler dev.oreslang.compiler.StructAotCli input.atto guest.jar
+java -Xint --limit-modules java.base -jar guest.jar
+```
+
+The compiler emits a JVM class with a static `long run()` and a main that prints the full result. It uses checked integer operations. The JAR contains only the class and its manifest. This path provides no Native Image or Truffle execution evidence.
+
+
+### Closed struct scope
+
+`A::make{}` constructs a fieldless value directly. `A::make()` selects a constructor. Populated brace forms follow declaration order. In one source file use a grouped `with` block, `define constructor on A with (int x)`, `define constructor on A(int x)` or `constructor (A)(int x): self`. Methods may use `define mtd on A read():int`. Detached declarations may precede the owner.
+
+This subset requires a zero-argument integer main, immutable nonescaping struct locals, scalar fields or earlier nominal products, straight-line initialization or a single conditional or delegation, and scalar-returning methods. Explicit Option arguments are literals. Specialization is bounded to int and bool, one owner parameter and up to two method parameters. No heap identity, cross-file access, arbitrary effects or general object ABI is provided. Use the [shared execution cases](https://github.com/atto-lang/atto-platform-conformance/tree/main/fixtures/virtual-construction-v1) for qualification.
 
 ## iPhone and Android
 
@@ -45,7 +61,7 @@ java --enable-native-access=ALL-UNNAMED \
   dev.oreslang.launcher.OresMain examples/together.ores
 ```
 
-That command runs a program with the Truffle interpreter, which is what `main` uses today. On the open branch, `dev.oreslang.compiler.HttpRootAotCli ENTRY.atto CLASS_DIRECTORY` compiles an HTTP server to classes. Run the tests with `mvn test`.
+That command runs a program with the Truffle interpreter, which is what `main` uses today. The direct entry point `dev.oreslang.compiler.HttpRootAotCli ENTRY.atto CLASS_DIRECTORY` compiles an HTTP server to classes. Run the tests with `mvn test`.
 
 ## Guest execution requirements
 
@@ -119,7 +135,10 @@ cargo run -q --manifest-path "$T" -- --compiler . check --upstream ../atto-commo
 cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fraction and largest local files
 ```
 
-Pinned at atto-common-source `34d0d9dc`: 40 shared units, 27.3% of library code lines.
+Programs can import every file in the lock by its name in atto-common-source, for example
+`import module dag from "atto.core/dag";` or `import module tcp_policy from "atto.core/net/tcp_policy";`.
+Two names have an older module of this compiler too. `std.assert` and `atto.std/assert` give the shared module,
+and `std/assert` the older one. The same holds for `compute`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

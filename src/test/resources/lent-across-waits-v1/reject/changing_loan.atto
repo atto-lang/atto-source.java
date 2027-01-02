@@ -1,0 +1,10 @@
+// expect: continuation-backed
+define class Job as
+  pub let mut int size;
+  constructor(int size) { self.size = size; }
+end
+susp fnc grow(mut Job job): int { await sleep(1); job.size = job.size + 1; return job.size; }
+pub susp fnc main(): int {
+  let mut Job job = new Job(41);
+  return await grow(borrow! job);
+}

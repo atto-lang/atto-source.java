@@ -23,12 +23,14 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * The files behind a deploy that survives a restart, as atto-source.llvm
  * writes them (AttoDeployStoreV1.h):
  *
  * <p>{@code COHORT.record} says which image the cohort was promoted to.
+ * {@code COHORT+SHA256.record} names one that is being tried and may have saved state.
  * {@code SHA256.image} is a copy of each image that is staged, current or
  * recorded. {@code +image} and {@code +record} are being written, and a crash
  * may leave them; no cohort has a name with a plus sign. {@code +lock} is
@@ -39,15 +41,20 @@ import java.util.concurrent.ConcurrentHashMap;
  * Every method waits for the disk. Any thread may call them.</p>
  */
 final class AttoDeployStoreV1 implements AutoCloseable {
+    /** The operation that promoted an image: its ID, its kind and the epoch that it expected. */
+    record Promotion(String operation, String kind, String epoch) { }
+
     /**
      * @param build     the build of the program that the image was promoted on
      * @param starts    starts with this image since the last good one, unsigned
      * @param signature empty if nobody had to sign the image
+     * @param by        null if it is not known
      */
-    record Promoted(String build, String type, String sha256, long starts, String signature) {
+    record Promoted(String build, String type, String sha256, long starts, String signature, Promotion by) {
         String text() {
             return "atto-deploy-record/1\nbase\t" + build + "\ntype\t" + type + "\nimage\t" + sha256
-                    + "\nstarts\t" + Long.toUnsignedString(starts) + (signature.isEmpty() ? "" : "\nsignature\t" + signature) + "\nend\n";
+                    + "\nstarts\t" + Long.toUnsignedString(starts) + (signature.isEmpty() ? "" : "\nsignature\t" + signature)
+                    + (by == null ? "" : "\noperation\t" + by.operation() + "\t" + by.kind() + "\t" + by.epoch()) + "\nend\n";
         }
     }
 
@@ -60,6 +67,8 @@ final class AttoDeployStoreV1 implements AutoCloseable {
     private static final long MAXIMUM_IMAGE = 256L << 20;
     private static final int CHUNK = 1 << 20, MAXIMUM_RECORD = 1023;
     private static final String RECORD = ".record", IMAGE = ".image";
+    /** Numbers as they are written: without leading zeros. */
+    private static final Pattern OPERATION = Pattern.compile("(0|[1-9][0-9]*):[1-9][0-9]* (promote|canary-start) (0|[1-9][0-9]*)");
     /** The lock is one of the whole process, and a second channel would end it when it is closed. */
     private static final Set<Object> OPEN = ConcurrentHashMap.newKeySet();
 
@@ -125,10 +134,15 @@ final class AttoDeployStoreV1 implements AutoCloseable {
             throw damaged;
         }
         String[] words = text.split("[\n\t]", -1);
-        if ((words.length == 11 || words.length == 13) && text.length() <= MAXIMUM_RECORD && digest(words[6]) && words[8].matches("[0-9]{1,20}")) {
+        // The signature may be missing, and so may the operation.
+        int next = words.length > 9 && words[9].equals("signature") ? 11 : 9;
+        boolean by = words.length == next + 6;
+        if ((words.length == next + 2 || by && OPERATION.matcher(words[next + 1] + " " + words[next + 2] + " " + words[next + 3]).matches()) && text.length() <= MAXIMUM_RECORD && digest(words[6]) && words[8].matches("[0-9]{1,20}")) {
             try {
                 // Only the exact bytes that write() produces are accepted.
-                Promoted record = new Promoted(words[2], words[4], words[6], Long.parseUnsignedLong(words[8]), words.length == 13 ? words[10] : "");
+                if (by) for (String number : (words[next + 1] + ":" + words[next + 3]).split(":")) Long.parseUnsignedLong(number);
+                Promoted record = new Promoted(words[2], words[4], words[6], Long.parseUnsignedLong(words[8]), next == 11 ? words[10] : "",
+                        by ? new Promotion(words[next + 1], words[next + 2], words[next + 3]) : null);
                 if (record.text().equals(text)) return record;
             } catch (NumberFormatException tooLarge) {
                 // Damaged.
@@ -201,6 +215,20 @@ final class AttoDeployStoreV1 implements AutoCloseable {
             }
         }
         for (String name : unused) if (!recorded.contains(name)) Files.deleteIfExists(image(name));
+    }
+
+    /** The name to read and write the record of a version that is being tried. */
+    static String triedName(String cohort, String sha256) { return cohort + "+" + sha256; }
+
+    /** The images that the cohort was trying, by their records. */
+    synchronized List<String> tried(String cohort) throws IOException {
+        return names(RECORD).stream().filter(name -> name.startsWith(cohort + "+")).map(name -> name.substring(cohort.length() + 1))
+                .filter(AttoDeployStoreV1::digest).sorted().toList();
+    }
+
+    /** Removes a record. It is gone for good before its image may go. */
+    synchronized void forget(String name) throws IOException {
+        if (Files.deleteIfExists(directory.resolve(name + RECORD))) flush();
     }
 
     private List<String> names(String extension) throws IOException {

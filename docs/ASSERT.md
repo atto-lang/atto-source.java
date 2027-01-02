@@ -1,6 +1,31 @@
-# Core assertions
+# Assertions
 
-Import the source-owned module with `import module Assert from "std/assert";`.
+Use `std.assert`, the module of atto-spec `language/standard-assert-module-v1.md`. Its source is in
+atto-common-source, so every compiler has the same one.
+
+```atto
+import assert from std.assert;
+
+pub fnc main(): void {
+  assert.true(1 eq 1);
+  assert.false(1 eq 2);
+  assert.equal(42, 42);      // expected, actual
+  assert.not_equal(42, 43);
+  return;
+}
+```
+
+A check that fails throws an `assert.AssertionError`, and `assert.fail(message)` always throws one. The two
+values of `equal` and `not_equal` must have the same type, and that type must have `Eq`.
+
+To recognise the error in a `catch`, write `is type`, because the name has a dot:
+`if e is type assert.AssertionError do … fi`.
+
+## The older module
+
+Programs written before that specification import another module, under the name `std/assert`. Its
+functions answer with a bool. New programs should not use it:
+`import module Assert from "std/assert";`.
 
 | Predicate | Meaning | Failure-producing counterpart |
 | --- | --- | --- |

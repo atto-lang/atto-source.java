@@ -15,6 +15,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Real HTTP requests against a real ActorRuntime; not a guest compiler execution test. */
 final class LiveMcpServerTest {
+    static {
+        // NativeHttp sets this for the whole process. Without it these tests depend on their order.
+        System.setProperty("sun.net.httpserver.drainAmount", "1");
+    }
+
     private static final String TOKEN = "local-test-only-token-with-at-least-32-bytes";
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();

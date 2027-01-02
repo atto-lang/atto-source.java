@@ -1,0 +1,11 @@
+// expect: cannot take 'k' from a match that only reads 's'
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+define enum Shape { Empty, One { box: Box } }
+fnc keep(mut Box b): Box { return b; }
+pub fnc main(): int {
+  val s = Shape.One { box: new Box(5) };
+  match s over
+    on One { box } -> { val k = box; return keep(take! k).value; }
+    on _ -> { return 0; }
+  end
+}

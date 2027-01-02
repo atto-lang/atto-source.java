@@ -49,7 +49,7 @@ final class SuspendingFunctionValueTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"suspending_lambdas", "suspending_streams", "lambdas_keep_objects", "probes_in_lambdas"})
+    @ValueSource(strings = {"suspending_lambdas", "suspending_streams", "lambdas_keep_objects", "probes_in_lambdas", "lends_across_waits"})
     void programsRun(String name) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         LinkedProgramRunner.run(PROGRAMS.resolve(name + ".atto"), IsolatePolicy.developer(),
@@ -113,6 +113,23 @@ final class SuspendingFunctionValueTest {
                     + "# val c = new Cell<Mutex<int>>(); val m = await c.same(new Mutex<int>(1)); return 0; # E_GENERIC_BOUND",
             "pub define class Cell as pub susp fnc same<T>(rebind T v): T { return v; } end "
                     + "# val c = new Cell(); val m = await c.same<Mutex<int>>(new Mutex<int>(1)); return 0; # E_GENERIC_BOUND",
+            // What a waiting function only borrows cannot be kept, given to a task, returned or changed.
+            "susp fnc bad((fnc(int) => int) f): fnc(int) => int { sleep(1); return f; } # return 0; # cannot return an incoming loan",
+            "susp fnc bad((fnc(int) => int) f): int { val t = task<int> { return f(1); }; return await t; } # return 0; # cannot capture borrowed",
+            "susp fnc bad(Array<int> all): int { val t = task<int> { return all.size; }; return await t; } # return 0; # cannot capture borrowed",
+            "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): Leaf { match take! o over on Some(b) -> { sleep(1); return b; } on None -> { return new Leaf(0); } end } "
+                    + "# val Option<Leaf> o = Some(new Leaf(1)); val a = await bad(o); val b = await bad(o); return a.n + b.n; # moved",
+            "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): int { match o over on Some(b) -> { val t = task<int> { return b.n; }; return await t; } on None -> { return 0; } end } "
+                    + "# return 0; # cannot capture borrowed",
+            // `get` copies an element, so an array of elements that have an owner is given away.
+            "susp fnc first<T: Sendable>(Array<T> all): T { sleep(1); return all.get(0); } "
+                    + "# val Array<Array<int>> a = [[1, 2]]; val b = await first(a); val c = await first(a); return b.size + c.size; # moved",
+            "susp fnc bad(Array<int> all): int { all.add(3); sleep(1); return all.size; } # return 0; # read-only binding",
+            // An array that the function returns is given to it, and so is one in a call that starts later.
+            "susp fnc same(Array<int> all): Array<int> { sleep(1); return all; } "
+                    + "# val Array<int> all = [1]; val b = await same(all); return all.size;  # moved",
+            "susp fnc total(Array<int> all): int { sleep(1); return all.size; } "
+                    + "# let mut Array<int> all = [1]; val t = task<int> { return await total(all); }; all.add(3); return await t; # moved",
             // A borrow that can write does not cross a wait.
             " # let mut Box b = new Box(1); await b.grow_later(); return b.get(); # E_LOAN_SUSPEND",
     })

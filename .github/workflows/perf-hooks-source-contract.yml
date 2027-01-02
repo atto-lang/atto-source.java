@@ -3,19 +3,15 @@ on:
   pull_request:
     paths:
       - 'library/core/perf_policy.atto'
-      - 'stdlib/perf.atto'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
-      - 'tests/perf_source_contract.test.mjs'
       - 'tests/perf_policy_source.test.mjs'
       - '.github/workflows/perf-hooks-source-contract.yml'
   push:
     paths:
       - 'library/core/perf_policy.atto'
-      - 'stdlib/perf.atto'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
-      - 'tests/perf_source_contract.test.mjs'
       - 'tests/perf_policy_source.test.mjs'
       - '.github/workflows/perf-hooks-source-contract.yml'
 permissions:
@@ -48,4 +44,4 @@ jobs:
           git rev-parse HEAD 'HEAD^{tree}'
           git hash-object library/core/perf_policy.atto tests/perf_policy_source.test.mjs
           node --version
-          node --test tests/perf_source_contract.test.mjs tests/perf_policy_source.test.mjs
+          node --test tests/perf_policy_source.test.mjs

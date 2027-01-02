@@ -1,0 +1,31 @@
+// Measures a piece of work and keeps the result in a bounded buffer, with the
+// shared files atto.std/perf and atto.alloc/perf_trace_buffer.
+import module Perf from "atto.std/perf";
+import module PerfIds from "atto.core/perf_ids";
+import module perf_trace_buffer from "atto.alloc/perf_trace_buffer";
+
+pub fnc main(): void {
+  // With hooks off, no clock is read.
+  if Perf.begin_ns(false) != 0; do throw! new Error("the clock was read with hooks off"); fi
+
+  let mut trace = perf_trace_buffer.buffer(2);
+  val int started = Perf.begin_ns(true);
+  let int sum = 0;
+  for (let int i = 0; i < 1000; set i <- i + 1) { set sum <- sum + i; }
+  val int elapsed = Perf.duration_ns(started);
+  if sum != 499500 || elapsed < 0; do throw! new Error("the measured work went wrong"); fi
+
+  if !trace.record_span(true, 11, 12, 0, PerfIds.map_set(), elapsed, 0); do
+    throw! new Error("the span was not kept");
+  fi
+  // A disabled hook keeps nothing, and a full buffer counts what it drops.
+  if trace.record_span(false, 11, 13, 12, PerfIds.map_set(), elapsed, 0); do
+    throw! new Error("a disabled hook kept a span");
+  fi
+  if !trace.record(true, 2, 11, 0, 0, PerfIds.map_delete(), 0, 5); do throw! new Error("the counter was not kept"); fi
+  if trace.record(true, 2, 11, 0, 0, PerfIds.map_delete(), 0, 6); do throw! new Error("a full buffer kept more"); fi
+
+  stdio.println("events=" + to_string(trace.count()) + " dropped=" + to_string(trace.dropped_count())
+      + " probe=" + to_string(trace.at(0).probe_id));
+  return;
+}

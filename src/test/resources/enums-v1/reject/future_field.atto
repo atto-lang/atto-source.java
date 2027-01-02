@@ -1,0 +1,40 @@
+// expect: E_ENUM_FIELD: Bad.A cannot hold Future, which has to be awaited or closed
+define pub class Box as
+  pub let int value;
+  pub constructor(int value) { self.value = value; }
+  pub grow(): void { set self.value <- self.value + 1; }
+end
+define enum Shape { Empty, One { box: Box }, Many { items: Array<int>, tag: String } }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define enum Json { Null, Num { n: int }, Str { s: String }, List { items: Array<Json> } }
+define enum Chain { End, Link { box: Box, next: Option<Chain> } }
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Res { Ok { box: Box }, Err }
+fnc keep(mut Box b): Box { return b; }
+fnc show(Box b): int { return b.value; }
+fnc area(Shape s): int {
+  return match s over
+    on Empty -> 0,
+    on One { box } -> box.value,
+    on Many { items, tag } -> items.size + tag.length
+  end;
+}
+fnc insert(mut Tree<int> tree, int key): Tree<int> {
+  return match take! tree over
+    on Leaf -> Tree<int>.Node { left: Tree<int>.Leaf, value: key, right: Tree<int>.Leaf },
+    on Node { left, value, right } -> key < value
+      ? Tree<int>.Node { left: insert(take! left, key), value: value, right: right }
+      : Tree<int>.Node { left: left, value: value, right: insert(take! right, key) }
+  end;
+}
+fnc total(Tree<int> tree): int {
+  return match tree over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end;
+}
+fnc depth(Tree<int> tree): int {
+  match tree over
+    on Leaf -> { return 0; }
+    on Node { left, right } -> { val int a = depth(left); val int b = depth(right); return 1 + (a > b ? a : b); }
+  end
+}
+define enum Bad { A { f: Future<int> }, B }
+pub fnc main(): int { return 0; }

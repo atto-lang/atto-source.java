@@ -5,7 +5,7 @@
 // One reply tuple per command (status, hex-payload); no GET double-mail.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
 define serial actor FramedNioKvActor as
-  let Map<string,string> values;
+  state { let Map<string,string> values; }
 
   on_start(): void {
     val next_values = Map.of<string,string>();
@@ -77,13 +77,13 @@ pub async routine main(): void {
       await socket.write_resp2_hex_async("PONG", "");
     else
       let int kind = 0;
-      if op == "GET" && frame.size == 2 then kind = 2; fi
-      if op == "SET" && frame.size == 3 then kind = 3; fi
-      if op == "DEL" && frame.size == 2 then kind = 4; fi
+      if op == "GET" && frame.size == 2 then set kind <- 2; fi
+      if op == "SET" && frame.size == 3 then set kind <- 3; fi
+      if op == "DEL" && frame.size == 2 then set kind <- 4; fi
       let string key = "";
       let string value = "";
-      if frame.size >= 2 then key = frame[1]; fi
-      if frame.size >= 3 then value = frame[2]; fi
+      if frame.size >= 2 then set key <- frame[1]; fi
+      if frame.size >= 3 then set value <- frame[2]; fi
       worker.send((kind, key, value));
       // Exactly one typed reply envelope per actor command, including GET hits.
       // No second mailbox wait for VALUE; status and payload share one turn.

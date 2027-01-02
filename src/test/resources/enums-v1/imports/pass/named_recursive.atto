@@ -1,0 +1,5 @@
+// exit: 12
+import enum Tree as Plant from "../shapes/tree.atto";
+import fnc insert, total from "../shapes/tree.atto";
+fnc depth(Plant<int> t): int { match t over on Leaf -> { return 0; } on Node { left, right } -> { val int a = depth(left); val int b = depth(right); return 1 + (a > b ? a : b); } end }
+pub fnc main(): int { let Plant<int> t = Plant<int>.Leaf; set t <- insert(take! t, 3); set t <- insert(take! t, 7); return total(t) + depth(t); }

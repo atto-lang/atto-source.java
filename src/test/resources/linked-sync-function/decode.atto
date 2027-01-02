@@ -7,7 +7,7 @@ pub fnc decode_attempt(int n): DecodeAttempt {
   let int count = 0;
   loop do
     if count >= 1 then break; fi
-    count = count + 1;
+    set count <- count + 1;
   done
   return new DecodeAttempt(n + count);
 }

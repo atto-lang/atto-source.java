@@ -25,19 +25,19 @@ or mutate a fixed/readonly slot. Computed *field declarations* such as
 `Map<K,V>` instead.
 
 ```ores
-fnc structX(): float {
+fnc struct_x(): float {
     const Vec2 d = infer<Vec2> struct{x: 3.0, y: 4.0};
     const key = "x";
     return d[key];                  // float 3.0
 }
 
-fnc pairLabel(): string {
+fnc pair_label(): string {
     const Pair pair = tuple(3.0, "second");
     const index = 1;
     return pair[index];             // string "second"
 }
 
-fnc entryValue(): string {
+fnc entry_value(): string {
     const Entry entry = record{key: "id", value: "payload"};
     const key = "value";
     return entry[key];              // string "payload"

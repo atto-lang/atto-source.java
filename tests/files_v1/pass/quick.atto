@@ -1,0 +1,19 @@
+// Refused calls end at once: some before their await begins, some after. Both are caught the same way.
+// order: caught 300 | trapped 300
+import namespace fs from std.fs;
+pub susp fnc main(): int {
+  let int caught = 0;
+  let int trapped = 0;
+  for (let int i = 0; i < 300; set i <- i + 1) {
+    try { await fs.write_text("x", "x"); }
+    catch (fs.FsError e) { if e.kind == fs.FsErrorKind.permission_denied do set caught <- caught + 1; fi }
+    val read = trap! await fs.read_text("x");
+    do match read over
+      on Ok(_) -> { return 1; }
+      on Err(e) -> { if e.message == "read_text x: permission_denied" do set trapped <- trapped + 1; fi }
+    end
+  }
+  stdio.println("caught " + to_string(caught));
+  stdio.println("trapped " + to_string(trapped));
+  return 42;
+}

@@ -41,8 +41,7 @@ final class AttoActorCohortGuestTest {
     static String counter(String fields, String receive) {
         return """
                 define serial actor Counter as
-                  let int count;
-                %s
+                  state { let int count; %s }
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.count = 0; });
                     return;
@@ -81,7 +80,7 @@ final class AttoActorCohortGuestTest {
                 let int i = mail.value;
                 loop {
                   if i <= 0 then break; fi
-                  i = i - 1;
+                  set i <- i - 1;
                 }
                 self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
                 self.send(self.handle_state(critical-read |s| -> s.count));""");

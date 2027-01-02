@@ -137,7 +137,7 @@ final class AttoActorMigrationBlockTest {
                   }
                 end
                 """ + MAIN;
-        String old = "define serial actor Counter as\n  let int level = 0;\n  let String name = \"a\";\n\n"
+        String old = "define serial actor Counter as\n  state { let int level = 0; let String name = \"a\"; }\n\n"
                 + receive.formatted("self.handle_state(critical-write |s| -> { s.level = s.level + mail.value; });\n"
                 + "    self.send(self.handle_state(critical-read |s| -> s.level));");
         String blocks = """
@@ -160,9 +160,8 @@ final class AttoActorMigrationBlockTest {
                 self.send(self.handle_state(critical-read |s| ->
                       if s.level && s.label eq "high" then mail.value + 40
                       elif s.label eq "a" then mail.value + 20 else 0 fi));""");
-        String plain = "let bool level = false;\n  let String label = \"b\";";
         String sealed = "state {\n    let bool level: false\n    let String label: \"b\"\n  }";
-        for (String state : List.of(plain, sealed)) {
+        for (String state : List.of(sealed, "state { let bool level; let String label = \"b\"; }\n  on_start(): void { self.handle_state(critical-write |s| -> { s.level = false; }); return; }")) {
             try (var host = new AttoActorCohortGuestTest.Host()) {
                 var v1 = host.link("v1.atto", old);
                 var v2 = host.link("v2.atto", next.formatted(state));
@@ -193,15 +192,19 @@ final class AttoActorMigrationBlockTest {
             """;
     private static final String SIZE_ACTOR = MAIL_LEVEL + """
             define serial actor Counter receives Level as
-              let int size = 0;
-              let int count = 0;
+              state {
+                let int size = 0;
+                let int count = 0;
+              }
 
             """ + LEVEL_MAIL.replace("WRITE", "s.size = s.size + size;")
                     .replace("READ", "val shown = self.handle_state(critical-read |s| -> s.count * 1000 + s.size);");
     private static final String MAIL_LEVEL_ACTOR = MAIL_LEVEL + """
             define serial actor Counter receives Level as
-              let Level level = Level.Low;
-              let int count = 0;
+              state {
+                let Level level = Level.Low;
+                let int count = 0;
+              }
 
               upgrade from (int size, int count) as |old, s| -> {
                 s.level = if old.size eq 0 then Level.Low else Level.High(old.size * 2) fi;
@@ -247,8 +250,10 @@ final class AttoActorMigrationBlockTest {
             """;
     private static final String LEVEL_ACTOR = LEVELS + """
             define serial actor Counter as
-              let int count = 0;
-              let Level level = Level.Low;
+              state {
+                let int count = 0;
+                let Level level = Level.Low;
+              }
 
               receive(ActorMail<int> mail): void {
                 val next = Level.High { by: mail.value, why: "up", unit: Unit.Foot };
@@ -272,8 +277,10 @@ final class AttoActorMigrationBlockTest {
     private static final String MOOD_ACTOR = LEVELS + """
             define enum Mood { Calm, Loud { by: int }, Odd { level: Level } }
             define serial actor Counter as
-              let Mood mood = Mood.Calm;
-              let int count = 0;
+              state {
+                let Mood mood = Mood.Calm;
+                let int count = 0;
+              }
 
               upgrade from (Level level, int count) as |old, s| -> {
                 s.mood = match old.level over
@@ -372,19 +379,19 @@ final class AttoActorMigrationBlockTest {
         }
         refused(MOOD_ACTOR.replace("|old, s|", "|Level, s|").replace("old.level", "Level.level"), "names of their own");
         refused(MOOD_ACTOR.replace(block, block.replace("Level level", "Box level")) + "define class Box as\nend\n", "");
-        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "int, bool, String, an enum or ActorRef<Name>");
+        refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "InvertedArray<Name> or ActorRef<Name>");
     }
 
-    /** Only plain data is a type without authority; everything else stays isolated. */
+    /** An enum of the file must hold plain data. A class of the file may be used like an imported one. */
     @Test
-    void anActorUsesOnlyPlainDataFromItsFile() {
-        String actor = "define %s Keeper as\n  let %s held = %s;\n  receive(ActorMail<int> mail): void { return; }\nend\n";
+    void anActorUsesPlainEnumsAndClassesOfItsFile() {
+        String actor = "define %s Keeper as\n  state { let %s held = %s; }\n  receive(ActorMail<int> mail): void { return; }\nend\n";
         String isolated = "cannot use same-file";
         refused("define enum Kept as\n  None = 1\n  Some: List<int> = 2\nend\n"
                 + actor.formatted("actor", "Kept", "Kept.None"), isolated);
         refused("define class Box as\nend\ndefine enum Kept as\n  None = 1\n  Some: Box = 2\nend\n"
                 + actor.formatted("actor", "Kept", "Kept.None"), isolated);
-        refused("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()"), isolated);
+        OresCompiler.parseAndTypeCheck("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()") + MAIN);
         for (String kind : new String[]{"actor", "untrusted actor"})
             OresCompiler.parseAndTypeCheck("define enum Kept { None }\n" + actor.formatted(kind, "Kept", "Kept.None") + MAIN);
     }
@@ -399,7 +406,7 @@ final class AttoActorMigrationBlockTest {
         }
         String actor = """
                 define actor Keeper as
-                  let E60 held = E60.Leaf;
+                  state { let E60 held = E60.Leaf; }
                   receive(ActorMail<int> mail): void {
                     val held = self.handle_state(critical-read |s| -> s.held);
                     val shown = match held over on E60.Leaf -> 0, on E60.Two { a, b } -> 1 end;
@@ -416,7 +423,7 @@ final class AttoActorMigrationBlockTest {
 
     private static final String LOG = """
             define serial actor Log as
-              let int total = 0;
+              state { let int total = 0; }
               receive(ActorMail<int> mail): void {
                 self.handle_state(critical-write |s| -> { s.total = s.total + mail.value; });
                 self.send(self.handle_state(critical-read |s| -> s.total));
@@ -427,8 +434,10 @@ final class AttoActorMigrationBlockTest {
     /** Starts its own logger, and reports the running total that this logger answers. */
     static final String LOGS_TO = LOG + """
             define serial actor Counter as
-              let ActorRef<Log> log;
-              let int count = 0;
+              state {
+                let ActorRef<Log> log;
+                let int count = 0;
+              }
 
               on_start(): void {
                 val made = spawn Log();
@@ -488,8 +497,10 @@ final class AttoActorMigrationBlockTest {
             define enum Link { Nobody, Peer { to: ActorRef<Log>, by: int } }
             define enum Route { None, Via { link: Link } }
             define serial actor Counter as
-              let Link link = Link.Nobody;
-              let int count = 0;
+              state {
+                let Link link = Link.Nobody;
+                let int count = 0;
+              }
 
               on_start(): void {
                 val made = spawn Log();

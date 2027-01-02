@@ -63,7 +63,7 @@ final class ProgramActorRestartTest {
     void textFieldsKeepTheirCommittedValue() throws Exception {
         check("""
                 define actor Log as
-                  let String text = "";
+                  state { let String text = ""; }
                   receive(ActorMail<String> mail): void using state.read, state.write {
                     val String more = mail.value;
                     self.handle_state(critical-write |s| -> { s.text = s.text + more; });
@@ -180,7 +180,7 @@ final class ProgramActorRestartTest {
     void aReferenceToAnotherActorSurvivesAndSoDoesThatActor() throws Exception {
         check("""
                 define actor Sink as
-                  let int total = 0;
+                  state { let int total = 0; }
                   receive(ActorMail<int> mail): void using state.read, state.write {
                     val int n = mail.value;
                     self.handle_state(critical-write |s| -> { s.total = s.total + n; });
@@ -188,7 +188,7 @@ final class ProgramActorRestartTest {
                   }
                 end
                 define actor Relay as
-                  let ActorRef<Sink> sink = spawn Sink();
+                  state { let ActorRef<Sink> sink = spawn Sink(); }
                   receive(ActorMail<int> mail): void using state.read {
                     val int n = mail.value;
                     if n == 2 do throw! new Error("two"); fi
@@ -207,10 +207,10 @@ final class ProgramActorRestartTest {
     }
 
     @Test
-    void anActorWithAnArrayInItsStateEndsAlone() throws Exception {
+    void anActorWithAnArrayInItsStateGoesOn() throws Exception {
         check("""
                 define actor Keeper as
-                  let mut Array<int> items = new Array<int>();
+                  state { let Array<int> items = new Array<int>(); }
                   receive(ActorMail<int> mail): void using state.read, state.write {
                     val int n = mail.value; self.handle_state(critical-write |s| -> { s.items.add(n); });
                     if n == 2 do throw! new Error("two"); fi
@@ -223,8 +223,8 @@ final class ProgramActorRestartTest {
                   return 0;
                 }
                 """, 0,
-                List.of("1"),
-                List.of("actor Keeper ended after a failure: two"));
+                List.of("1", "2"),
+                List.of("actor Keeper restarted after a failure: two"));
     }
 
     @Test
@@ -288,5 +288,122 @@ final class ProgramActorRestartTest {
                 """, 42,
                 List.of("waits", "next"),
                 List.of("actor Worker restarted after a failure: asked"));
+    }
+
+    /** Three receives overlap: 1 and 2 wait, and 3 throws. */
+    private static String worker(String waits, String after) {
+        return """
+                define actor Worker as
+                  state { let int kept = 0; }
+                  susp receive(ActorMail<int> mail): void using state.read, state.write {
+                    val int n = mail.value;
+                    if n == 3 do self.handle_state(critical-write |s| -> { s.kept = 500; }); throw! new Error("asked"); fi
+                    if n == 4 do stdio.println("kept " + to_string(self.handle_state(critical-read |s| -> s.kept))); return; fi
+                """ + waits + """
+                  }
+                end
+                pub susp fnc main(): int {
+                  val w = spawn Worker();
+                  w.send(1); w.send(2);
+                  await process.sleep_async(300);
+                  w.send(3);
+                  w.send(4);
+                """ + after + """
+                  return 42;
+                }
+                """;
+    }
+
+    @Test
+    void whatACleanupWritesIsThereAfterTheRestart() throws Exception {
+        check(worker("""
+                    try { await process.sleep_async(600000); stdio.println("late"); }
+                    finally {
+                      if n == 2 do await process.sleep_async(5); fi
+                      self.handle_state(critical-write |s| -> { s.kept = s.kept + n; });
+                    }
+                """, ""), 42, List.of("kept 3"), List.of("actor Worker restarted after a failure: asked"));
+    }
+
+    @Test
+    void aPanicInACleanupEndsTheOthersAndUndoesItsOwnStep() throws Exception {
+        check(worker("""
+                    try { self.handle_state(critical-write |s| -> { s.kept = 1; }); await process.sleep_async(600000); stdio.println("late"); }
+                    finally {
+                      stdio.println("cleanup");
+                      self.handle_state(critical-write |s| -> { s.kept = 9; });
+                      panic! new Error("worse");
+                    }
+                """, ""), 42, List.of("cleanup", "kept 1"),
+                List.of("actor Worker failed in a cleanup: worse", "actor Worker restarted after a failure: asked"));
+    }
+
+    @Test
+    void aCleanupThatAlreadyRunsGoesOnToItsEnd() throws Exception {
+        check(worker("""
+                    try { await process.sleep_async(1); }
+                    finally {
+                      await process.sleep_async(600);
+                      self.handle_state(critical-write |s| -> { s.kept = s.kept + n; });
+                      stdio.println("closed");
+                    }
+                    await process.sleep_async(1);
+                    stdio.println("goes on");
+                """, ""), 42, List.of("closed", "closed", "kept 3"), List.of("actor Worker restarted after a failure: asked"));
+    }
+
+    @Test
+    void aDeferThatAlreadyRunsGoesOnToItsEnd() throws Exception {
+        check(worker("""
+                    defer await self.close(n);
+                    await process.sleep_async(1);
+                """, "").replace("  susp receive(", """
+                  susp fnc close(int n): void using state.write {
+                    await process.sleep_async(600);
+                    self.handle_state(critical-write |s| -> { s.kept = s.kept + n; });
+                    stdio.println("closed");
+                    return;
+                  }
+                  susp receive("""), 42, List.of("closed", "closed", "kept 3"), List.of("actor Worker restarted after a failure: asked"));
+    }
+
+    @Test
+    void aCleanupThatAlreadyRunsStopsAfterAPanic() throws Exception {
+        check(worker("""
+                    try { await process.sleep_async(1); }
+                    finally { await process.sleep_async(600); stdio.println("closed"); }
+                """, "").replace("throw! new Error(\"asked\")", "panic! new Error(\"asked\")"),
+                42, List.of("kept 0"), List.of("actor Worker restarted after a failure: asked"));
+    }
+
+    @Test
+    void aCancelledTaskEndsItsRunningCleanup() throws Exception {
+        check("""
+                pub susp fnc main(): int {
+                  val Future<int> t = task {
+                    try { await process.sleep_async(1); }
+                    finally { stdio.println("closes"); await process.sleep_async(300); stdio.println("closed"); }
+                    await process.sleep_async(1);
+                    stdio.println("goes on");
+                    return 1;
+                  };
+                  await process.sleep_async(100);
+                  t.cancel();
+                  val r = trap! await t;
+                  if r.is_ok() do stdio.println("finished"); else stdio.println("cancelled"); fi
+                  return 42;
+                }
+                """, 42, List.of("cancelled", "closed", "closes"), List.of());
+    }
+
+    @Test
+    void aCleanupThatTakesTooLongIsDropped() throws Exception {
+        check(worker("""
+                    try { await process.sleep_async(600000); stdio.println("late"); }
+                    finally {
+                      if n == 2 do await process.sleep_async(600000); stdio.println("late"); fi
+                      self.handle_state(critical-write |s| -> { s.kept = s.kept + n; });
+                    }
+                """, "await process.sleep_async(6000);"), 42, List.of("kept 1"), List.of("actor Worker restarted after a failure: asked"));
     }
 }

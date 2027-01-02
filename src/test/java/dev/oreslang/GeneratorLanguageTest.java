@@ -580,7 +580,7 @@ final class GeneratorLanguageTest {
                 pub routine main(): void {
                   let int total = 0;
                   for const value of values() {
-                    total = total + value;
+                    set total <- total + value;
                   }
                   stdio.stdout.write(total);
                   return;
@@ -599,7 +599,7 @@ final class GeneratorLanguageTest {
                 pub async routine main(): void {
                   let int total = 0;
                   for await const value of values() {
-                    total = total + value;
+                    set total <- total + value;
                   }
                   stdio.stdout.write(total);
                   return;
@@ -620,7 +620,7 @@ final class GeneratorLanguageTest {
                 pub async routine main(): void {
                   let int total = 0;
                   for await const value of values() {
-                    total = total + value;
+                    set total <- total + value;
                   }
                   stdio.stdout.write(total);
                   return;
@@ -643,7 +643,7 @@ final class GeneratorLanguageTest {
                 pub async routine main(): void {
                   let int total = 0;
                   for await const value of values() {
-                    total = total + value;
+                    set total <- total + value;
                   }
                   stdio.stdout.write(total);
                   return;
@@ -760,10 +760,10 @@ final class GeneratorLanguageTest {
                 }
                 pub async routine main(): void {
                   let int total = 0;
-                  for const value of first() { total = total + value; }
-                  for const value of second() { total = total + value; }
-                  for const value of third() { total = total + value; }
-                  for await const value of fourth() { total = total + value; }
+                  for const value of first() { set total <- total + value; }
+                  for const value of second() { set total <- total + value; }
+                  for const value of third() { set total <- total + value; }
+                  for await const value of fourth() { set total <- total + value; }
                   stdio.stdout.write(total);
                   return;
                 }

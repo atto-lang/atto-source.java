@@ -145,6 +145,11 @@ final class Http1InputTest {
         reject(GET.replace("\r\n\r\n",
                 "\r\nConnection: close\r\nConnection: keep-alive\r\n\r\n"), 16, 400);
         reject(GET.replace("\r\n\r\n", "\r\nConnection: Content-Length\r\n\r\n"), 16, 400);
+        // A sender may list its own hop-by-hop fields, each once and none that frames the message.
+        assertTrue(decode(GET.replace("\r\n\r\n",
+                "\r\nConnection: keep-alive, X-Hop\r\nX-Hop: 1\r\n\r\n"), 16).keepAlive());
+        for (String list : new String[]{"Transfer-Encoding", "Host", "X-Hop, x-hop", "X Hop"})
+            reject(GET.replace("\r\n\r\n", "\r\nConnection: " + list + "\r\n\r\n"), 16, 400);
     }
 
     @Test

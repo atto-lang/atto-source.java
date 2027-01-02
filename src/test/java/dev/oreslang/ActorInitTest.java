@@ -39,7 +39,7 @@ final class ActorInitTest {
         String source = fixture().replace("s.count = data.seed + data.step;",
                 "if data.step != 2; do s.count = data.seed + data.step; fi");
         var error = assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> run(source));
-        assertTrue(error.getMessage().contains("terminated: FAILURE"), error::getMessage);
+        assertTrue(error.getMessage().contains(" failed to start"), error::getMessage);
     }
 
     @Test void evaluateOnceInWrittenOrder() throws Exception {
@@ -74,7 +74,7 @@ final class ActorInitTest {
     @Test void childSpawnFromActorTurn() throws Exception {
         String program = fixture().split("pub async routine main")[0] + """
                 define actor Parent as
-                  let int step = 2;
+                  state { let int step = 2; }
                   susp receive(ActorMail<int> mail): void {
                     val int current = self.handle_state(critical-read |s| -> s.step);
                     val child = spawn Worker() with { init { seed = mail.value; step = current; } };

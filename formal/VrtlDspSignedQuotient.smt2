@@ -1,6 +1,6 @@
 ; Atto DSP signed quotient reference obligations.
 ; Mathematical integers; assumes the magnitude quotient postcondition.
-; Canonical fixture blob: 82383c52ee509a95df805c33d498d3dc2f4b6a7c.
+; Canonical fixture blob: 3a4c34e49784e5105dc9f712a5fd7aa3d5153da1.
 ; This does not establish compiler lowering, native execution or GC behavior.
 (set-logic QF_NIA)
 (set-option :timeout 5000)

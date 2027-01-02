@@ -1,0 +1,4 @@
+// exit: 8
+import enum Mode as M from "../shapes/tree.atto";
+fnc size(M m): int { return m.label().length; }
+pub fnc main(): int { val M m = M.Busy; return size(m) + M.Idle.label().length; }

@@ -6,7 +6,7 @@ import dev.oreslang.parser.Token;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Bounded production parser admission; not stored Pair or guest proof. */
+/** How the parser reads `key := value`; PairValueGuestTest runs programs with pairs. */
 final class InlinePairLiteralParserTest {
     private static Object parse(String body) {
         return Parser.parseStrictAtto("pub fnc main(): void { " + body + " return; }");
@@ -27,10 +27,12 @@ final class InlinePairLiteralParserTest {
         assertEquals(parse("val Map<string, int> m = Map.of(x := 5);"), parse("val Map<string, int> m = Map.of(Pair.of(\"x\", 5));"));
         assertEquals(parse("val Map<string, int> m = Map.of(\"not an identifier\" := 5);"), parse("val Map<string, int> m = Map.of(Pair.of(\"not an identifier\", 5));"));
     }
-    @Test void noUnsupportedStoredPairOrImplicitReclassification() {
-        rejects("const x := 5;", "E_PAIR_STORAGE_UNSUPPORTED");
-        rejects("const x = x := 5;", "E_PAIR_STORAGE_UNSUPPORTED");
-        rejects("val r = Record.of(x := y := 5);", "E_PAIR_STORAGE_UNSUPPORTED");
+    @Test void pairsDoNotChainOrChangeTheirKind() {
+        assertEquals(parse("const x := 5;"), parse("const x = x := 5;"));
+        assertEquals(parse("const x := 5;"), parse("const x = Pair.of(\"x\", 5);"));
+        rejects("val r = Record.of(x := y := 5);", "E_PAIR_CHAIN");
+        rejects("const x := y := 5;", "E_PAIR_CHAIN");
+        rejects("const x = 1 := 5;", "E_PAIR_KEY");
         rejects("val r = Record.of(x := 1, x := 2);", "duplicate");
         rejects("val r = Record.of(\"not an identifier\" := 5);", "valid static parameter identifier");
         rejects("val Map<string, int> m = Map.of(x := 1, \"x\" := 2);", "duplicate");

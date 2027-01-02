@@ -112,6 +112,11 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ github.token }}
           cache: maven
+      - name: Install the solver that the full suite needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
       - name: Full Maven verification on the same exact source tree
         run: bash tools/run-nested-extraction-exact-tree.sh "${{ steps.tree.outputs.sha }}" . full
       - name: Hash actual full-suite JUnit XML reports

@@ -50,19 +50,12 @@ test('four Atto module sources exist, without host language fallback',()=>{
   assert.match(read('../tests/fixtures/core-four-v1/contract-failure.atto'),/contracts\.requires\(false,/);
 });
 test('borrow admission saturates and never claims compiler-enforced Cell',()=>{
-  assert.match(cell,/state >= 0 && state < 9223372036854775807/);
-  assert.match(cell,/state == 0/);
-  assert.match(cell,/state != -1/);
-  assert.match(cell,/Result<int, String>/);
+  assert.match(cell,/readers >= 0 && readers < 65535 && !writer_active/);
   assert.match(manifest.cell.scope,/POLICY_ONLY/);
-  for (const name of [
-    'is_valid_state', 'may_owner_read', 'may_owner_write',
-    'may_move_owner', 'may_suspend_unpinned'
-  ]) assert.match(cell, new RegExp('pub fnc '+name+'\\(int state\\): bool'));
-  assert.match(cell,/return state >= -1/);
-  assert.match(cell,/return state >= 0/);
-  assert.ok((cell.match(/return state == 0;/g) || []).length >= 4);
-  assert.match(read('../tests/fixtures/core-four-v1/smoke.atto'),/cell\.may_suspend_unpinned\(1\)/);
+  for (const name of Object.keys(manifest.cell.owner_policy).filter(name => name !== 'capability'))
+    assert.match(cell, new RegExp('pub fnc '+name+'\\(int readers, bool writer_active\\): bool'));
+  assert.ok((cell.match(/return readers == 0 && !writer_active;/g) || []).length >= 4);
+  assert.match(read('../tests/fixtures/core-four-v1/smoke.atto'),/cell\.can_suspend_unpinned\(1, false\)/);
   for (const name of ['borrow-use-after-take','borrow-escape']) {
     const source=read('../tests/fixtures/core-four-v1/'+name+'.atto');
     assert.match(source,/import module cell from "core\/cell"/);
@@ -75,8 +68,8 @@ test('contract failure and range endpoint guards have required source shape',()=
   assert.match(contracts,/throw! new Error\(message\)/);
   assert.match(range,/current > 9223372036854775807 - step/);
   assert.match(range,/current < -9223372036854775808 \+ step/);
-  assert.match(range,/start <= value && value < end/);
-  assert.match(range,/start <= value && value <= end/);
+  assert.match(range,/start <= value && value < limit/);
+  assert.match(range,/start <= value && value <= limit/);
   assert.match(num,/pub fnc checked_add/);
   assert.match(num,/pub fnc checked_div/);
   assert.match(num,/pub fnc wrapping_mul/);
