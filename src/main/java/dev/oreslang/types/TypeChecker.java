@@ -253,11 +253,18 @@ public final class TypeChecker {
     private final Set<List<Ast.Expr>> openNamedCalls =
             java.util.Collections.newSetFromMap(new IdentityHashMap<>());
 
+    private boolean supportsLexicalPun(Ast.NamedArgExpr named, Env env) {
+        // String literals have a checked type even without a numeric width witness.
+        Env.Binding local = env.lookup(named.name());
+        return (local != null && isStringLike(local.type))
+                || DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env));
+    }
+
     /** Returns the values in parameter order and records how the labels were matched. */
     private List<Ast.Expr> bindNamedArguments(List<String> parameters, List<Ast.Expr> arguments, Env env) {
         if (!DirectNamedCallV1.hasNamed(arguments)) return arguments;
         CheckedCallPlan binding = DirectNamedCallV1.bind(parameters, arguments, named ->
-                DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env)));
+                supportsLexicalPun(named, env));
         CheckedCallPlan previous = namedBindings.putIfAbsent(arguments, binding);
         if (previous != null && !previous.equals(binding)) {
             throw new IllegalStateException("inconsistent checked named call");
@@ -17677,7 +17684,7 @@ public final class TypeChecker {
             Ast.CallExpr call, Ast.FunctionDecl target, Env env, Set<String> generics, Type self) {
         List<Ast.NamedArgExpr> checkedPuns = new ArrayList<>();
         CheckedCallPlan binding = DirectNamedCallV1.bind(call, target, named -> {
-            if (!DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env))) return false;
+            if (!supportsLexicalPun(named, env)) return false;
             checkedPuns.add(named);
             return true;
         });

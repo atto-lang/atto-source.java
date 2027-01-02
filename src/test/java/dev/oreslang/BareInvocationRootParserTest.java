@@ -41,4 +41,23 @@ final class BareInvocationRootParserTest {
         assertThrows(IllegalArgumentException.class,
                 () -> Parser.parseStrictAtto(prefix + "return Actor.pipe 1,2; }"));
     }
+
+    @Test void namedLineUsesOrdinaryCallArguments() {
+        for (String[] pair : List.of(
+                new String[]{"connect host: \"api.com\" port: 443", "connect(host: \"api.com\", port: 443)"},
+                new String[]{"connect host=\"api.com\" port=443", "connect(host=\"api.com\", port=443)"},
+                new String[]{"connect :host port=443", "connect(:host, port=443)"},
+                new String[]{"connect :host :port", "connect(:host, :port)"},
+                new String[]{"add a: add(0, 1) + 3 :b", "add(a: add(0, 1) + 3, :b)"},
+                new String[]{"add a=x == y b: 2", "add(a=x == y, b: 2)"})) {
+            assertEquals(Parser.parseStrictAtto(source(pair[1] + ";")),
+                    Parser.parseStrictAtto(source(pair[0] + "\n")), pair[0]);
+        }
+        assertEquals(Parser.parseStrictAtto(source("return add(a: 1,b: 2)+3;")),
+                Parser.parseStrictAtto(source("return (add a: 1 b=2)+3;")));
+        for (String bad : List.of("add a=\"x\"b=2;", "add :a 4 :b;", "add a: 4:b;", "add :a, :b;", "add :a b=;",
+                "add :a b==2;", "add a=4 a: 2;", "add a: 4 2;", "add a:\n4 :b;", "add :a :b"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parseStrictAtto(source("return " + bad)), bad);
+    }
 }

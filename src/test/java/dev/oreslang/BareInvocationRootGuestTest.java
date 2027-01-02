@@ -14,12 +14,16 @@ final class BareInvocationRootGuestTest {
     }
 
     private long run(String body) {
+        return runSource(source(body));
+    }
+
+    private long runSource(String text) {
         try (Context ctx = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
             // Bare calls belong to strict Atto, so run the strictly checked program.
-            var program = OresCompiler.parseAndTypeCheckStrictAtto(source(body));
+            var program = OresCompiler.parseAndTypeCheckStrictAtto(text);
             try (var lease = OresLanguage.openPrecheckedProgram(
-                    "bare-invocation.atto", source(body), program)) {
-                return ctx.eval(Source.newBuilder(OresLanguage.ID, source(body), "bare-invocation.atto")
+                    "bare-invocation.atto", text, program)) {
+                return ctx.eval(Source.newBuilder(OresLanguage.ID, text, "bare-invocation.atto")
                         .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong();
             }
         }
@@ -46,5 +50,27 @@ final class BareInvocationRootGuestTest {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(bad), bad);
             assertTrue(error.getMessage().contains("E_BARE_CALL_TERMINATOR"), error::getMessage);
         }
+    }
+
+    @Test void namedRootGuests() {
+        for (String body : List.of("return combine b=2 a: 4\n",
+                "return combine a: combine(0,1) + 3 b=2;",
+                "val a=4; val b=2; return combine :b :a\n",
+                "val b=2; val n = combine :b a=4\nreturn n;"))
+            assertEquals(42L, run(body), body);
+    }
+
+    @Test void stringAndPairShorthand() {
+        String prefix = """
+                fnc connect(string host, int port): int {
+                    if (host == "api.com") { return port; } return 0;
+                }
+                pub fnc main(): int {
+                    val host = "api.com"; val port = 443;
+                """;
+        for (String call : List.of("connect host=\"api.com\" port=443",
+                "connect :host port: 443", "connect :host :port", "connect(:host, :port);"))
+            assertEquals(443L, runSource(prefix + "return " + call + "\n}"), call);
+        assertEquals(42L, run("const y = a := 4; const x = b := 2; return combine :y :x\n"));
     }
 }

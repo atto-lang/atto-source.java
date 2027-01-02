@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.types.DirectNamedCallV1;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -378,7 +379,7 @@ public final class RealtimePrimitiveCompiler {
             }
             long steps = 1;
             int depth = 1;
-            for (Ast.Expr argument : call.arguments()) {
+            for (Ast.Expr argument : DirectNamedCallV1.sourceArguments(call)) {
                 Cost c = expression(argument, locals);
                 steps = plus(steps, c.steps());
                 depth = Math.max(depth, c.depth());
@@ -721,7 +722,13 @@ public final class RealtimePrimitiveCompiler {
         }
         if (expr instanceof Ast.CallExpr c && c.callee() instanceof Ast.NameExpr name) {
             List<String> args = new ArrayList<>();
-            for (Ast.Expr arg : c.arguments()) args.add(emitExpr(arg));
+            // This closed profile admits only total, side-effect-free primitive
+            // operands (validated in expressionInner). The checked permutation
+            // can therefore be emitted directly, without a runtime adapter.
+            Ast.FunctionDecl target = functions.get(key(name.name(), c.arguments().size()));
+            List<Ast.Expr> ordered = DirectNamedCallV1.parameterOrder(target.parameters(), c.arguments());
+            if (ordered == null) throw invalid("invalid named argument binding");
+            for (Ast.Expr arg : ordered) args.add(emitExpr(arg));
             return name.name() + "(" + String.join(", ", args) + ")";
         }
         throw invalid("internal error: admitted expression was not lowered");
