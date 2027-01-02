@@ -54,7 +54,7 @@ permissions. This copies `in/a.txt` with the guest `copier.atto` from `tests/ten
 
 ```sh
 TenantRun --core core/libtenantvm.so --kind 1 --files 0 --allow-read=in --allow-write=out copier.atto \
-  'init:[{"ActorRef": 0}]' '{"from":"in/a.txt","to":"out/a.txt"}' -- --typed-compiler atto-nominal-wasm --scratch-bytes 131072
+  'init:[{"ActorRef": 0}]' '{"source":"in/a.txt","to":"out/a.txt"}' -- --typed-compiler atto-nominal-wasm --scratch-bytes 131072
 ```
 
 `FilesSuite.java` checks it with the same guest. It makes a folder in the current one, and removes it if all is well:
@@ -70,7 +70,7 @@ elsewhere, with the guest `relay.atto`:
 
 ```sh
 TenantRun --core core/libtenantvm.so --kind 1 --http 0 --allow-net=example.com,localhost relay.atto \
-  'init:[{"ActorRef": 0}]' '{"from":"https://example.com/","to":"http://localhost:8000/"}' \
+  'init:[{"ActorRef": 0}]' '{"source":"https://example.com/","to":"http://localhost:8000/"}' \
   -- --typed-compiler atto-nominal-wasm --scratch-bytes 131072
 ```
 
