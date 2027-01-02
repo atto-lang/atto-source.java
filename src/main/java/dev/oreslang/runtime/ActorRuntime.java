@@ -4374,6 +4374,18 @@ public final class ActorRuntime implements AutoCloseable {
             throw new UnsupportedOperationException("actor executor cannot restart an actor");
         }
 
+        /** Payload charged to a Director for retaining one named child's committed scalar state. */
+        default long namedCheckpointBytes(String actorTypeName) {
+            throw new UnsupportedOperationException("actor executor cannot checkpoint named startup");
+        }
+
+        /** Named startup runs with the original inputs before restoring the last committed step. */
+        default ActorOwnedGuestState restartActor(String actorTypeName, Object committed,
+                ActorContext<Object> context, Map<String, Long> inputs) throws Exception {
+            if (inputs.isEmpty()) return restartActor(actorTypeName, committed, context);
+            throw new UnsupportedOperationException("actor executor cannot restart named startup");
+        }
+
         /** Tells the program's operator about a failure, on the actor's own turn. */
         default void reportFailure(String actorTypeName, Throwable failure, boolean restarts) { }
 
@@ -13963,6 +13975,10 @@ public final class ActorRuntime implements AutoCloseable {
         private final SupervisorStrategy.SourceSlot directorSourceSlot;
         private Map<String, Long> startup = Map.of();
         private long startupBytes;
+        // A program actor keeps one immutable, charged snapshot across incarnations.
+        // Director children receive their snapshot from the supervisor's ChildSpec.
+        private Map<String, Long> restartInputs = Map.of();
+        private boolean directorCheckpoint;
 
         // Logical scalar payload bytes. Schema names belong to the shared code image.
         private void reserveStartup(Map<String, Long> inputs) {
@@ -13977,6 +13993,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         private void releaseStartup() {
             startup = Map.of();
+            restartInputs = Map.of();
             if (startupBytes == 0) return;
             actorChargeLedger.release(ActorChargeLedger.Kind.HEAP, startupBytes,
                     ActorRuntime.this::releaseSharedRuntimeBytes);
@@ -14604,7 +14621,7 @@ public final class ActorRuntime implements AutoCloseable {
             long lost = exact ? onTrial.changes : 0;
             underCodeOf(failed, context, on -> { failed.wentBack(codeActorType, code, pending.cause, lost); return null; });
             Object start = committed;
-            return underCodeOf(code, context, on -> code.restartActor(codeActorType, start, on));
+            return underCodeOf(code, context, on -> code.restartActor(codeActorType, start, on, restartInputs));
         }
 
         /** What {@code code} starts an incarnation from, given such a state. */
@@ -14629,7 +14646,7 @@ public final class ActorRuntime implements AutoCloseable {
                 codeImage = code.codeImage();
                 codeGeneration++;
                 turnFence++;
-                if (directorSourceSlot != null) directorSourceSlot.commit(ref.generation(), code);
+                if (directorSourceSlot != null) directorSourceSlot.commit(ref.generation(), code, null);
                 installedReads = (Predicate<? super M>) (Predicate<?>) onTrial.reads;
                 PendingUpgrade<M> filtering = filteringUpgrade;
                 if (filtering != null) ActorUpgrade.TIMERS.execute(filtering::settleCommitted);
@@ -14682,6 +14699,7 @@ public final class ActorRuntime implements AutoCloseable {
             ActorOwnedGuestState previousState = codeActorState;
             ActorOwnedGuestState restored = null;
             boolean undoable = false;
+            Object nextCheckpoint = null;
             UpgradeTrial onTrial = trial;
             boolean exact = false;
             CarriedState before = null;
@@ -14706,6 +14724,14 @@ public final class ActorRuntime implements AutoCloseable {
                 }
                 if (exact) restored = restoredState(candidate, onTrial.state, sourceContext);
                 undoable = restartable && restored.trackSteps();
+                if (directorCheckpoint) {
+                    // A migration must not lose the last committed values or exceed
+                    // the supervisor's original reservation for this child.
+                    long required = candidate.namedCheckpointBytes(codeActorType);
+                    if (required < 0 || required > directorSourceSlot.checkpointBytes() || !restored.trackSteps())
+                        throw new IllegalStateException("incompatible named child checkpoint");
+                    nextCheckpoint = Objects.requireNonNull(candidate.committedState(codeActorType, restored));
+                }
             } catch (VirtualMachineError | ThreadDeath fatal) {
                 closeSourceStateQuietly(restored);
                 throw fatal;
@@ -14740,7 +14766,7 @@ public final class ActorRuntime implements AutoCloseable {
                     codeGeneration++;
                     turnFence++;
                     if (directorSourceSlot != null) {
-                        directorSourceSlot.commit(ref.generation(), candidate);
+                        directorSourceSlot.commit(ref.generation(), candidate, nextCheckpoint);
                     }
                     long queued = mailToFilterLocked(pending);
                     pending.heapMigrated = false;
@@ -14769,9 +14795,16 @@ public final class ActorRuntime implements AutoCloseable {
             schedule();
         }
 
+        private void checkpointDirectorState(ActorOwnedGuestState state) {
+            Object saved = Objects.requireNonNull(codeExecutor.committedState(codeActorType, state),
+                    "named child state cannot be checkpointed");
+            directorSourceSlot.save(ref.generation(), codeExecutor, saved);
+        }
+
         /** Ends a step: what it changed is no longer undone by a failure (atto-spec S-67). */
         private void commitStep() {
-            if (!restartable || codeActorState == null) return;
+            if ((!restartable && !directorCheckpoint) || codeActorState == null) return;
+            if (directorCheckpoint && codeActorState.stepChanged()) checkpointDirectorState(codeActorState);
             UpgradeTrial onTrial = trial;
             if (onTrial != null && codeActorState.stepChanged()) onTrial.changes++;
             codeActorState.commitStep();
@@ -15011,7 +15044,7 @@ public final class ActorRuntime implements AutoCloseable {
             try {
                 heap = newHeap();
                 created = Objects.requireNonNull(pending.back ? startEarlier(pending, onTrial, sourceContext)
-                        : codeExecutor.restartActor(codeActorType, committed, sourceContext), "restarted source actor state");
+                        : codeExecutor.restartActor(codeActorType, committed, sourceContext, restartInputs), "restarted source actor state");
                 if (!created.ownerActorId().equals(ref.id()) || !created.trackSteps()
                         || created.serialReceive() != receiveAdmission.isSerialReceive())
                     throw new SecurityException("restarted source actor state differs from the state it replaces");
@@ -16826,13 +16859,22 @@ public final class ActorRuntime implements AutoCloseable {
                         StartupArguments packet = takeStartup();
                         ActorOwnedGuestState created;
                         try {
-                            created = Objects.requireNonNull(startup.isEmpty()
-                                    ? codeExecutor.initializeActorWithArgs(codeActorType, sourceContext, packet.values())
-                                    : codeExecutor.initializeActor(codeActorType, sourceContext, startup),
-                                    "source actor executor returned null state");
+                            directorCheckpoint = directorSourceSlot != null && directorSourceSlot.checkpointed();
+                            Object saved = directorCheckpoint ? directorSourceSlot.saved(ref.generation(), codeExecutor) : null;
+                            if (saved != null) {
+                                created = codeExecutor.restartActor(codeActorType, saved, sourceContext, startup);
+                            } else if (startup.isEmpty()) {
+                                created = codeExecutor.initializeActorWithArgs(codeActorType, sourceContext, packet.values());
+                            } else {
+                                created = codeExecutor.initializeActor(codeActorType, sourceContext, startup);
+                            }
+                            Objects.requireNonNull(created, "source actor executor returned null state");
                         } finally {
                             releaseStartup(packet);
-                            releaseStartup();
+                            if (programActor) {
+                                restartInputs = startup;
+                                startup = Map.of();
+                            } else releaseStartup();
                         }
                         if (!created.ownerActorId().equals(ref.id())) {
                             throw new SecurityException(
@@ -16858,6 +16900,10 @@ public final class ActorRuntime implements AutoCloseable {
                             }
                             codeActorState = created;
                             restartable = programActor && kind != ActorKind.UNTRUSTED && created.trackSteps();
+                        }
+                        if (directorCheckpoint) {
+                            if (!created.trackSteps()) throw new IllegalStateException("untracked named child state");
+                            checkpointDirectorState(created);
                         }
                     } else {
                         Behavior<M> created = Objects.requireNonNull(

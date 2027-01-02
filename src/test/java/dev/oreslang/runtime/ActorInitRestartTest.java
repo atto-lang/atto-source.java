@@ -1,23 +1,64 @@
 package dev.oreslang.runtime;
 
 import dev.oreslang.OresLanguage;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 @Timeout(30)
 final class ActorInitRestartTest {
-    @Test void supervisorReplaysOriginalSnapshot() throws Exception {
+    @Test void namedStartupReplaysBeforeRestoringCommittedState(@TempDir Path temporary) throws Exception {
+        String source = """
+                define actor Counter as
+                  init { int seed; }
+                  state { let int total; }
+                  on_start(): void {
+                    const data = self.take_init();
+                    self.handle_state(critical-write |s| -> { s.total = data.seed; });
+                    stdio.println(data.seed);
+                  }
+                  receive(ActorMail<int> mail): void {
+                    val int n = mail.value;
+                    self.handle_state(critical-write |s| -> { s.total = s.total + n; });
+                    if n == 100 do throw! new Error("discard me"); fi
+                    stdio.println(self.handle_state(critical-read |s| -> s.total));
+                  }
+                end
+                fnc mark(int n): int { stdio.println(n + 1); return n; }
+                pub fnc main(): int {
+                  let int seed = 40;
+                  val c = spawn Counter() with { supervisor = workers; init { seed = mark(seed); } };
+                  set seed <- 99;
+                  c.send(4); c.send(100); c.send(2); c.send(3);
+                  return 0;
+                }
+                """;
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        var file = Files.writeString(temporary.resolve("main.atto"), source);
+        LinkedProgramRunner.run(file, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                Set.of(), Map.of(), out, err);
+        assertEquals(List.of("41", "40", "44", "40", "46", "49"),
+                out.toString(StandardCharsets.UTF_8).lines().toList(), err::toString);
+    }
+
+    @Test void supervisorRestoresCommittedStepsThroughTheSameInstance() throws Exception {
         try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
             try (var in = getClass().getResourceAsStream("/actor-init/restart.atto")) {
-                String source = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                String source = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                 context.eval(Source.newBuilder(OresLanguage.ID, source, "restart.atto").buildLiteral());
             }
             context.enter();
@@ -36,11 +77,15 @@ final class ActorInitRestartTest {
                     SupervisorStrategy.Mode.ONE_FOR_ONE, 32, Duration.ofMinutes(1), List.of(spec), children));
             root.ready().get(5, TimeUnit.SECONDS);
             var worker = children.current("worker", Object.class).orElseThrow();
-            worker.send(4L);
+            var address = children.instance("worker", Object.class).orElseThrow();
+            address.send(4L);
             assertEquals(44L, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
             for (int restart = 0; restart < 16; restart++) {
                 var previous = worker;
-                previous.send(0L);
+                address.send(0L);
+                // Queued before the replacement was observed. Do not retry the
+                // faulting mail, and never require the sender to rebind.
+                address.send(2L);
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (System.nanoTime() < deadline) {
                     var next = children.current("worker", Object.class).orElse(null);
@@ -53,9 +98,11 @@ final class ActorInitRestartTest {
                 assertNotSame(previous, worker, "replacement " + restart);
                 assertTrue(previous.awaitTermination(5, TimeUnit.SECONDS));
                 worker.ready().get(5, TimeUnit.SECONDS);
-                worker.send(2L);
-                assertEquals(42L, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                assertSame(address, children.instance("worker", Object.class).orElseThrow());
+                assertEquals(46L + 2L * restart, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
             }
+            assertEquals(16, children.restartEvents());
+            assertEquals(0, children.abandonedMail());
             root.stop();
             assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
             assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));

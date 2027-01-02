@@ -1802,8 +1802,30 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         @Override
+        public long namedCheckpointBytes(String actorTypeName) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            if (!klass.parents().isEmpty() || klass.fields().stream().anyMatch(f -> !f.type().name().equals("int"))
+                    || klass.sealedStateFields().stream().anyMatch(f -> !f.type().name().equals("int"))) {
+                throw new IllegalArgumentException("E_INIT_PROFILE: named Director recovery requires integer state");
+            }
+            // The parser lowers state blocks with required fields to guarded private fields.
+            return Long.BYTES * ((long) klass.fields().size() + klass.sealedStateFields().size());
+        }
+
+        @Override
         public ActorRuntime.ActorOwnedGuestState restartActor(
                 String actorTypeName, Object committed, ActorRuntime.ActorContext<Object> actorContext) {
+            return restartActor(actorTypeName, committed, actorContext, Map.of());
+        }
+
+        @Override
+        public ActorRuntime.ActorOwnedGuestState restartActor(String actorTypeName, Object committed,
+                ActorRuntime.ActorContext<Object> actorContext, Map<String, Long> inputs) {
+            if (!inputs.isEmpty()) {
+                // Run the original lifecycle and validation in this incarnation. Discard
+                // only its initial values before installing the committed state below.
+                startActor(actorTypeName, actorContext, List.of(), inputs).releaseState();
+            }
             CommittedState saved = (CommittedState) committed;
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
@@ -1816,7 +1838,8 @@ public final class OresEvalRootNode extends RootNode {
                 object.sealed = dev.oreslang.runtime.SealedScalarState.restore(klass, actorContext, saved.sealed());
             }
             SourceActorState state = new SourceActorState(actorContext.self().id(), actorTypeName, object);
-            // init runs once per actor. on_start runs for every incarnation.
+            if (!inputs.isEmpty()) return state;
+            // Positional init runs once per actor. on_start runs for every incarnation.
             Ast.MethodDecl startup = dev.oreslang.runtime.ActorStartupProfile.init(klass, this::isNominalEnum) != null ? null
                     : findMethod(klass, CallableSelector.instance("on_start", 0));
             if (startup == null) return state;
