@@ -2441,6 +2441,18 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private volatile DeclarativeSupervisor.Tree tree;
+        private String sourceDirector;
+
+        private ActorRuntime.ActorRef<?> supervisorChild(Ast.CallExpr call) {
+            if (tree == null || !(call.callee() instanceof Ast.MemberExpr access) || !access.member().equals("child")
+                    || !(access.receiver() instanceof Ast.NameExpr owner) || !owner.name().equals(sourceDirector)) return null;
+            if (ActorRuntime.currentActorKind() != null || call.arguments().size() != 1
+                    || !(call.arguments().getFirst() instanceof Ast.LiteralExpr key)
+                    || !(key.value() instanceof String name))
+                throw new IllegalStateException("E_SUPERVISOR_CHILD: invalid lookup");
+            return tree.children().current(name, Object.class).orElseThrow(() ->
+                    new IllegalStateException("E_SUPERVISOR_CHILD: unavailable child " + name));
+        }
 
         @Override public java.util.Optional<DeclarativeSupervisor.Tree> supervision() {
             return java.util.Optional.ofNullable(tree);
@@ -2464,6 +2476,7 @@ public final class OresEvalRootNode extends RootNode {
             var root = context.actors().spawnShared(policy, factory);
             try {
                 context.runRootMain(root::ready);
+                sourceDirector = plan.rootName();
                 tree = new DeclarativeSupervisor.Tree(root, children, plan.shutdownPolicy());
             } catch (RuntimeException | Error failure) {
                 root.stop();
@@ -9784,6 +9797,11 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.CallExpr call,
                 Env env,
                 SourceValueCont continuation) {
+            var childRef = supervisorChild(call);
+            if (childRef != null) {
+                continuation.accept(task, childRef, null);
+                return;
+            }
             if (call.origin() == Ast.CallOrigin.STREAM_FILTER_CALLBACK
                     || call.origin() == Ast.CallOrigin.STREAM_MOVE_MAP_CALLBACK
                     || call.origin() == Ast.CallOrigin.STREAM_COPY_MAP_CALLBACK) {
@@ -14706,6 +14724,8 @@ public final class OresEvalRootNode extends RootNode {
                 return applyScopedMapOwnership(runtime, value, env);
             }
             if (expr instanceof Ast.CallExpr call) {
+                var childRef = supervisorChild(call);
+                if (childRef != null) return childRef;
                 if (isBooleanIntrinsicCall(call, env)) return evalBooleanIntrinsic(call, env);
                 return invoke(prepareInvocation(call, env));
             }
