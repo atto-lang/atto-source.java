@@ -2,12 +2,14 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.ActorMigration;
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.SealedActorState;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Kind;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Module;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Spawned;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Type;
 import dev.oreslang.runtime.ActorStartupProfile;
 import dev.oreslang.runtime.LinkedProgramRunner;
+import dev.oreslang.runtime.SealedOwnedState;
 import dev.oreslang.runtime.SealedScalarState;
 
 import java.io.IOException;
@@ -239,9 +241,17 @@ public final class ActorProgramAotCompiler {
         String name = actor.name();
         if (actor.actorKind() != Ast.ActorKind.SHARED && actor.actorKind() != Ast.ActorKind.PRIVATE || actor.isAbstract()
                 || !actor.parents().isEmpty() || !actor.interfaces().isEmpty() || !actor.genericParameters().isEmpty()
-                || !actor.annotations().isEmpty())
+                || !actor.annotations().stream().allMatch(mark -> mark.name().equals(SealedActorState.BLOCK)))
             throw unsupported("unsupported kind of actor " + name);
-        if (!actor.fields().isEmpty()) throw unsupported("fields of " + name + " outside its state { } block, or in one that no handle_state uses");
+        if (!actor.fields().isEmpty() && !SealedActorState.holdsBlock(actor))
+            throw unsupported("fields of " + name + " outside its state { } block");
+        for (Ast.FieldDecl field : actor.fields())
+            if (!SealedActorState.isHidden(field.name()))
+                throw unsupported("the state { } block of " + name + ", which no handle_state uses");
+            else if (!SealedOwnedState.scalar(field.type()))
+                throw unsupported("state field " + SealedActorState.sourceName(field.name()) + " of " + name + ", which is not a number, a bool or text");
+            else if (field.initializer() == null)
+                throw unsupported("state field " + SealedActorState.sourceName(field.name()) + " of " + name + " without a start value");
         if (actor.constructor() != null) throw unsupported("constructor of actor " + name + "; use init");
         for (ActorMigration block : actor.migrations())
             for (ActorMigration.Field field : block.header())
@@ -263,6 +273,19 @@ public final class ActorProgramAotCompiler {
             throw unsupported(name + " needs receive(ActorMail<T>) without a result");
     }
 
+    /**
+     * The actor with its state in sealed fields. A block whose guards call functions or have loops
+     * became hidden fields when it was parsed; its guards then stand in place in the methods.
+     */
+    private static Ast.ClassDecl sealed(Ast.ClassDecl actor) {
+        if (actor.fields().isEmpty()) return actor;
+        List<Ast.ProtectedStateField> state = actor.fields().stream().map(field -> new Ast.ProtectedStateField(
+                SealedActorState.sourceName(field.name()), field.type(), field.initializer(), field.bindingKind())).toList();
+        return new Ast.ClassDecl(actor.name(), actor.visibility(), actor.isAbstract(), actor.actorKind(), actor.genericParameters(),
+                actor.parents(), actor.interfaces(), List.of(), actor.constructor(), actor.methods(), actor.actorConcurrency(),
+                state, actor.annotations(), actor.actorMessageContract(), actor.migrations());
+    }
+
     private static Ast.MethodDecl receive(Ast.ClassDecl actor) {
         var found = actor.methods().stream().filter(m -> m.name().equals("receive")).toList();
         if (found.size() != 1) throw unsupported(actor.name() + " needs one receive");
@@ -272,10 +295,10 @@ public final class ActorProgramAotCompiler {
     private static Ast.MethodDecl init(Ast.ClassDecl actor) { return ActorStartupProfile.init(actor, ignored -> false); }
 
     private Emitted emit(Actor actor) {
-        Ast.ClassDecl source = actor.source;
+        Ast.ClassDecl source = sealed(actor.source);
         boolean stateful = !source.sealedStateFields().isEmpty(), serial = source.actorConcurrency().serialReceive();
         Map<String, String> uses = new java.util.TreeMap<>();
-        var link = new StaticNominalAotCompiler.ActorLink(graph, actor.module, source, (caller, name) -> {
+        var link = new StaticNominalAotCompiler.ActorLink(graph, actor.module, actor.source, (caller, name) -> {
             Spawned used = demand(caller, name);
             uses.put(used.key(), signature(used));
             return used;
