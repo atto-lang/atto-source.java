@@ -77,4 +77,91 @@ final class GenericLoanTest {
         RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
         assertTrue(failure.getMessage().contains(expected), failure::getMessage);
     }
+
+    /** `get` copies an element here, so the array is lent where the element type is a Copy type. */
+    private static final String COPIES = SHARED + """
+            fnc keep_if<T>(Array<T> values, (fnc(T) => bool) keep): Array<T> {
+              let mut Array<T> kept = new Array<T>();
+              for (let mut int at = 0; at < values.size; at++) {
+                val T value = values.get(at);
+                if keep(value) do kept.add(value); fi
+              }
+              return kept;
+            }
+            fnc forwards<T>(Array<T> values, (fnc(T) => bool) keep): Array<T> { return keep_if<T>(values, keep); }
+            fnc how_many<T>(Array<T> values, (fnc(T) => bool) keep): int {
+              let mut int count = 0;
+              for (let mut int at = 0; at < values.size; at++) {
+                if keep(values.get(at)) do set count <- count + 1; fi
+              }
+              return count;
+            }
+            fnc big(int n): bool { return n > 2; }
+            fnc big_cell(Cell cell): bool { return cell.n > 2; }
+            """;
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "val Array<int> n = [1, 2, 3, 4]; return keep_if<int>(n, big).size * 10 + n.size;    | 24",
+            "val Array<int> n = [1, 2, 3, 4]; return keep_if(n, big).size * 10 + n.size;         | 24",
+            // An array of owners is given away, as before.
+            "val Array<Cell> n = [new Cell(1), new Cell(5)]; return keep_if<Cell>(n, big_cell).size;  | 1",
+            "val Array<Cell> n = [new Cell(1), new Cell(5)]; return forwards<Cell>(n, big_cell).size; | 1",
+            // An element that is only shown to the function is not taken out.
+            "val Array<Cell> n = [new Cell(1), new Cell(5)]; return how_many<Cell>(n, big_cell) * 10 + n.size; | 12",
+    })
+    void gettingAnElementLendsAnArrayOfCopyValues(String body, long expected) {
+        assertEquals(expected, run(COPIES + "pub fnc main(): int { " + body + " }"));
+    }
+
+    /**
+     * A generic function does not know what its own type parameter is, so it gives the
+     * array away, whatever the two functions call their parameters.
+     */
+    @ParameterizedTest
+    @CsvSource({"T", "U"})
+    void aGenericCallerGivesItsArrayAway(String name) {
+        String program = COPIES + """
+                fnc both<%1$s>(%1$s one, (fnc(%1$s) => bool) keep): int {
+                  let mut Array<%1$s> mine = new Array<%1$s>();
+                  mine.add(one);
+                  val Array<%1$s> taken = keep_if<%1$s>(mine, keep);
+                  return taken.size + mine.size;
+                }
+                pub fnc main(): int { return both<Cell>(new Cell(5), big_cell); }
+                """.formatted(name);
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
+        assertTrue(failure.getMessage().contains("E_MOVED"), failure::getMessage);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"keep_if", "forwards"})
+    void anArrayOfOwnersIsGone(String function) {
+        String program = COPIES + """
+                pub fnc main(): int {
+                  val Array<Cell> n = [new Cell(1), new Cell(5)];
+                  return %s<Cell>(n, big_cell).size + n.size;
+                }""".formatted(function);
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
+        assertTrue(failure.getMessage().contains("E_MOVED"), failure::getMessage);
+    }
+
+    /**
+     * `size_of` only reads a parameter that looks the same as the one of `keep`, so its
+     * argument is lent. That says nothing about `keep`, which gives the array on.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "fnc keep<T>(Array<T> all): Array<T> { return all; } | val b = keep(n); val c = keep(n);",
+            "define class Box<T> as pub let int k; constructor(int k) { self.k = k; } pub fnc keep(Array<T> all): Array<T> { return all; } end "
+                    + "| val box = new Box<Array<int>>(1); val b = box.keep(n); val c = box.keep(n);",
+            "fnc keep<T>(Array<T> all): T { return all.get(0); } | val b = keep(n); val c = keep(n);",
+    })
+    void anotherFunctionWithTheSameParameterDoesNotDecide(String declaration, String calls) {
+        String program = "fnc size_of(Array<Array<int>> all): int { return all.size; }\n" + declaration
+                + "\npub fnc main(): int { val Array<Array<int>> n = [[7, 2]]; val a = size_of(n); " + calls
+                + " return a + b.size + c.size; }";
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
+        assertTrue(failure.getMessage().contains("E_MOVED"), failure::getMessage);
+    }
 }

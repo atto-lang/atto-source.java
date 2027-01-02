@@ -28,6 +28,7 @@ import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.NativeIo;
 import dev.oreslang.runtime.NativeHttp;
 import dev.oreslang.runtime.HttpResponseDraft;
+import dev.oreslang.runtime.OriginClient;
 import dev.oreslang.runtime.OutboundHttpRequest;
 import dev.oreslang.runtime.OresMutex;
 import dev.oreslang.runtime.NominalEnumValue;
@@ -59,6 +60,7 @@ import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -463,9 +465,26 @@ public final class OresEvalRootNode extends RootNode {
             return ((OresObject) item).fields;
         }
 
+        /** The elements as a checkpoint writes them: a list, or the columns of rows. */
+        private Object elements(SourceActorCheckpointCodecV1.Field field) {
+            if (isEmpty()) return field.empty();
+            if (rows == null) return List.copyOf(items);
+            Map<String, Object> columns = new LinkedHashMap<>();
+            for (SourceActorCheckpointCodecV1.Field column : field.columns()) columns.put(column.name(), rows.column(column.name()));
+            return columns;
+        }
+
         /** An object of its own with the values the row has now. */
         private OresObject snapshot(int index) {
             return new OresObject(rowOwner.owner, rowOwner.klass, new LinkedHashMap<>(rows.row(index)));
+        }
+
+        private void sort(dev.oreslang.runtime.RowKeys keys) {
+            acquireWrite();
+            try {
+                if (rows != null) rows.reorder(keys.order());
+                modCount++;
+            } finally { releaseWrite(); }
         }
 
         private void eraseSwap(int index) {
@@ -650,13 +669,22 @@ public final class OresEvalRootNode extends RootNode {
         // after tail-transfer to a fnc, until that entire invocation returns.
         // Never retain this across unrelated actor turns or carrier reuse.
         private static final class RoutineFrameState {
-            private final IdentityHashMap<Ast.FunctionDecl, Boolean> active =
-                    new IdentityHashMap<>();
+            /** Null until a routine is entered: ordinary calls never need it. */
+            private IdentityHashMap<Ast.FunctionDecl, Boolean> active;
             private int nestedInvocations;
+
+            private boolean isActive(Ast.FunctionDecl routine) {
+                return active != null && active.containsKey(routine);
+            }
+
+            private void enter(Ast.FunctionDecl routine) {
+                if (active == null) active = new IdentityHashMap<>();
+                active.put(routine, Boolean.TRUE);
+            }
 
             private static RoutineFrameState inheriting(Set<Ast.FunctionDecl> ancestry) {
                 RoutineFrameState state = new RoutineFrameState();
-                for (Ast.FunctionDecl routine : ancestry) state.active.put(routine, Boolean.TRUE);
+                for (Ast.FunctionDecl routine : ancestry) state.enter(routine);
                 // The owning turn, not a nested invoke, retires this state.
                 state.nestedInvocations = 1;
                 return state;
@@ -1408,12 +1436,15 @@ public final class OresEvalRootNode extends RootNode {
                     .map(field -> new ActorMigration.Field(field.name(), field.type())).toList();
         }
 
+        /** What stands for the definition of an enum or a class in the type of a field. */
+        private static final java.util.regex.Pattern DEFINITION = java.util.regex.Pattern.compile("#[0-9a-f]{32}");
+
         private List<SourceActorCheckpointCodecV1.Field> checkpointFields(List<ActorMigration.Field> fields) {
             return fields.stream().map(field -> {
-                int digest = field.type().indexOf('#');
-                Ast.TypeRef type = ActorMigration.typeRef(digest < 0 ? field.type() : field.type().substring(0, digest));
-                if (digest >= 0 && !stateType(type).equals(field.type())) {
-                    throw new IllegalArgumentException("enum " + type.name() + " of actor field '" + field.name()
+                String named = DEFINITION.matcher(field.type()).replaceAll("");
+                Ast.TypeRef type = ActorMigration.typeRef(named);
+                if (!named.equals(field.type()) && !stateType(type).equals(field.type())) {
+                    throw new IllegalArgumentException("type " + named + " of actor field '" + field.name()
                             + "' has another definition in this version");
                 }
                 return checkpointField(field.name(), type);
@@ -1431,6 +1462,13 @@ public final class OresEvalRootNode extends RootNode {
         /** The value a block gives one field of the state it builds. {@code old} holds the fields it reads. */
         private Object migratedField(Ast.ClassDecl klass, ActorMigration block, String field, Map<String, Object> old) {
             if (!block.computed().contains(field)) return old.get(field);
+            String array = block.arrays().get(field);
+            if (array != null && !array.isEmpty()) return old.get(array);
+            if (array != null) {
+                List<ActorMigration.Field> built = block.reverse() ? block.header()
+                        : ActorMigration.fields(klass.fields(), klass.sealedStateFields());
+                return checkpointFields(built.stream().filter(each -> each.name().equals(field)).toList()).getFirst().empty();
+            }
             String name = block.function(field);
             Ast.MethodDecl function = klass.methods().stream()
                     .filter(method -> method.name().equals(name)).findFirst().orElseThrow();
@@ -1438,7 +1476,8 @@ public final class OresEvalRootNode extends RootNode {
                     ? ActorMigration.fields(klass.fields(), klass.sealedStateFields()) : block.header();
             Env env = new Env(null, false, klass, null);
             bindCallableArguments(env, function.parameters(),
-                    read.stream().map(from -> old.get(from.name())).toList(), "actor " + block.title());
+                    read.stream().filter(from -> !ActorMigration.isArray(from.type()))
+                            .map(from -> old.get(from.name())).toList(), "actor " + block.title());
             try {
                 executeBlock(function.body(), env);
             } catch (ReturnSignal signal) {
@@ -1549,7 +1588,11 @@ public final class OresEvalRootNode extends RootNode {
             Map<String, Object> values = new LinkedHashMap<>();
             state.object().fields.forEach((name, value) -> values.put(SealedActorState.sourceName(name), value));
             if (state.object().sealed != null) values.putAll(state.object().sealed.values());
-            return SourceActorCheckpointCodecV1.encode(checkpointFields(state.object().klass), values,
+            List<SourceActorCheckpointCodecV1.Field> layout = checkpointFields(state.object().klass);
+            for (SourceActorCheckpointCodecV1.Field field : layout) {
+                if (values.get(field.name()) instanceof NativeAttoSequence array) values.put(field.name(), array.elements(field));
+            }
+            return SourceActorCheckpointCodecV1.encode(layout, values,
                     actorContext.upgradeReferences().orElse(null));
         }
 
@@ -1578,7 +1621,7 @@ public final class OresEvalRootNode extends RootNode {
                 Map<String, Object> values, ActorRuntime.ActorContext<Object> actorContext) {
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
-                fields.put(field.name(), values.get(SealedActorState.sourceName(field.name())));
+                fields.put(field.name(), stateValue(field.type(), values.get(SealedActorState.sourceName(field.name()))));
             }
             OresObject object = new OresObject(this, klass, fields);
             if (!klass.sealedStateFields().isEmpty()) {
@@ -1586,6 +1629,40 @@ public final class OresEvalRootNode extends RootNode {
                 object.sealed = dev.oreslang.runtime.SealedScalarState.restore(klass, actorContext, values);
             }
             return new SourceActorState(actorContext.self().id(), actorTypeName, object);
+        }
+
+        /** An array of this actor from the elements of a checkpoint; any other value as it is. */
+        private Object stateValue(Ast.TypeRef type, Object value) {
+            if (value instanceof NativeAttoSequence || !(value instanceof List<?>) && !(value instanceof Map<?, ?>)
+                    || !List.of("Array", "InvertedArray").contains(type.name())) return value;
+            NativeAttoSequence array = new NativeAttoSequence("Array");
+            if (value instanceof List<?> items) {
+                array.reserve(items.size());
+                items.forEach(array::add);
+                return array;
+            }
+            Map<?, ?> columns = (Map<?, ?>) value;
+            ClassFacade element = rowClass(type);
+            int rows = ((List<?>) columns.values().iterator().next()).size();
+            array.reserve(rows);
+            for (int row = 0; row < rows; row++) {
+                Map<String, Object> fields = new LinkedHashMap<>();
+                for (Ast.FieldDecl field : element.klass().fields()) fields.put(field.name(), ((List<?>) columns.get(field.name())).get(row));
+                array.add(new OresObject(element.owner(), element.klass(), fields));
+            }
+            return array;
+        }
+
+        /**
+         * The inverted class of an array's elements, of this file or an imported one, or null.
+         * The parser writes {@code InvertedArray<T>} as {@code Array<T>}: the class says which it is.
+         */
+        private ClassFacade rowClass(Ast.TypeRef type) {
+            String name = type.arguments().getFirst().name();
+            Ast.ClassDecl local = findClass(name);
+            // context is null when a unit is only checked: its imports are not linked.
+            ClassFacade found = local != null ? new ClassFacade(this, local) : context == null ? null : importedConstructibleClass(name);
+            return found != null && dev.oreslang.types.TypeChecker.isInverted(found.klass()) ? found : null;
         }
 
         /**
@@ -1660,8 +1737,18 @@ public final class OresEvalRootNode extends RootNode {
             return switch (field.type()) {
                 case "string" -> "String";
                 case "enum" -> enumStateType(field.shape());
-                default -> field.type();
+                case "Array" -> "Array<" + stateType(field.columns().getFirst()) + ">";
+                default -> field.columns() == null ? field.type() : classStateType(field);
             };
+        }
+
+        /** The digest covers the columns, sorted by name, and the definitions of their enums. */
+        private String classStateType(SourceActorCheckpointCodecV1.Field field) {
+            String name = ActorMigration.element(field.type());
+            StringBuilder definition = new StringBuilder("atto-state-class-v1\n").append(name).append('\n');
+            for (SourceActorCheckpointCodecV1.Field column : field.columns())
+                definition.append(column.name()).append(':').append(stateType(column)).append(',');
+            return "InvertedArray<" + name + "#" + SourceActorCheckpointCodecV1.digest(definition.append('\n').toString()).substring(0, 32) + ">";
         }
 
         /** The digest covers the cases, their tags and payloads, and the digests of the enums inside them. */
@@ -1681,15 +1768,23 @@ public final class OresEvalRootNode extends RootNode {
             return type;
         }
 
-        /** What a checkpoint writes for a field: a scalar, an enum of scalars and other enums, or a place for an actor. */
+        /** What a checkpoint writes for a field: a scalar, an enum of scalars and other enums, an array of those, or a place for an actor. */
         private SourceActorCheckpointCodecV1.Field checkpointField(String name, Ast.TypeRef type) {
             String written = ActorMigration.fieldType(type);
             if (written != null && ActorMigration.referenced(written) != null) {
                 return new SourceActorCheckpointCodecV1.Field(name, written);
             }
+            if (type != null && List.of("Array", "InvertedArray").contains(type.name()) && type.arguments().size() == 1) {
+                ClassFacade element = rowClass(type);
+                if (element == null) {
+                    return SourceActorCheckpointCodecV1.Field.array(name, checkpointField("element", type.arguments().getFirst()));
+                }
+                return SourceActorCheckpointCodecV1.Field.inverted(name, element.klass().name(), element.klass().fields().stream()
+                        .map(field -> element.owner().checkpointField(field.name(), field.type())).toList());
+            }
             if (type == null || !type.arguments().isEmpty()) {
                 throw new IllegalArgumentException(
-                        "v1 hot-upgrade checkpoint supports only scalar, enum and ActorRef actor fields");
+                        "v1 hot-upgrade checkpoint supports only scalar, enum, array and ActorRef actor fields");
             }
             NominalEnumRegistry.EnumType enumeration = nominalEnums.enums().get(type.name());
             if (enumeration == null) {
@@ -1697,6 +1792,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "int" -> "int";
                     case "bool", "boolean" -> "bool";
                     case "string", "String" -> "string";
+                    case "float" -> "double";
                     default -> throw new IllegalArgumentException(
                             "v1 hot-upgrade checkpoint does not support actor field type " + type.name());
                 });
@@ -1906,7 +2002,7 @@ public final class OresEvalRootNode extends RootNode {
         @Override
         public OresFuture<?> startHook(String actorTypeName, ActorRuntime.ActorOwnedGuestState rawState) {
             return rawState instanceof SourceActorState state && state.start() != null
-                    ? startSourceMethodTask(state.start().hook(), state.object(), List.of()) : null;
+                    ? startHookTask(state.start().hook(), state.object()) : null;
         }
 
         @Override
@@ -1914,6 +2010,11 @@ public final class OresEvalRootNode extends RootNode {
             SourceActorState state = (SourceActorState) rawState;
             requireStarted(state.object());
             if (state.start().saved() != null) keepStoredFields(state.object(), state.start().saved());
+        }
+
+        @Override
+        public boolean hasTearDown(String actorTypeName) {
+            return findMethod(requireLocalActorClass(actorTypeName), CallableSelector.instance("tear_down", 0)) != null;
         }
 
         @Override
@@ -1932,7 +2033,20 @@ public final class OresEvalRootNode extends RootNode {
             Ast.MethodDecl teardown = findMethod(state.object().klass, CallableSelector.instance("tear_down", 0));
             // An upgrade may have brought a version without the hook.
             return teardown == null ? OresFuture.completed(null)
-                    : startSourceMethodTask(teardown, state.object(), List.of());
+                    : startHookTask(teardown, state.object());
+        }
+
+        private OresFuture<Object> startHookTask(Ast.MethodDecl hook, OresObject actor) {
+            var begun = new dev.oreslang.runtime.SourceConversations();
+            var before = dev.oreslang.runtime.TaskContext.current();
+            dev.oreslang.runtime.TaskContext.install(dev.oreslang.runtime.TaskContext.withConversations(before, begun));
+            try {
+                OresFuture<Object> running = startSourceMethodTask(hook, actor, List.of());
+                begun.of(running);
+                return running;
+            } finally {
+                dev.oreslang.runtime.TaskContext.install(before);
+            }
         }
 
         @Override
@@ -2106,8 +2220,6 @@ public final class OresEvalRootNode extends RootNode {
                         unpackMail(mail.value()), null);
             }
             if (mail.sourceReply() != null) {
-                if (!state.object().klass.actorConcurrency().serialReceive() || receive.suspends() || receive.async())
-                    throw new IllegalStateException("E_TYPED_REQUEST: request receive requires checked synchronous serial turn");
                 Object payload = unpackSourceRequest(receive, mail.value());
                 mail = new ActorRuntime.ActorInboxMail<>(mail.recipient(), mail.sender(), mail.sequence(), payload,
                         mail.sourceReply());
@@ -2628,7 +2740,12 @@ public final class OresEvalRootNode extends RootNode {
                 return context.actors().spawnWorkersCodeActor(kind, target.owner(), target.runtimeName(),
                         arguments, inputs, selection.mailboxCapacity());
             }
-            return context.actors().spawnProgramActor(kind, target.owner(), target.runtimeName(), arguments, inputs);
+            ActorRuntime.ActorRef<Object> started =
+                    context.actors().spawnProgramActor(kind, target.owner(), target.runtimeName(), arguments, inputs);
+            if (dev.oreslang.ast.ProtocolActor.isSession(target.actor())
+                    && dev.oreslang.runtime.TaskContext.conversations() instanceof dev.oreslang.runtime.SourceConversations begun)
+                begun.begin(started);
+            return started;
         }
 
         private static Map<String, Long> namedStartup(dev.oreslang.runtime.ActorStartupProfile.Selection selection,
@@ -2852,7 +2969,7 @@ public final class OresEvalRootNode extends RootNode {
             // Preserve routine ancestry across trampoline hops. A nested invoke
             // sees that ancestry, but releases only its own entries in finally.
             // Ordinary fnc/method recursion never adds entries to this map.
-            ArrayDeque<Ast.FunctionDecl> entered = new ArrayDeque<>();
+            ArrayDeque<Ast.FunctionDecl> entered = null;
             try {
                 Invocation current = initial;
                 int tailHops = 0;
@@ -2861,10 +2978,11 @@ public final class OresEvalRootNode extends RootNode {
                             || current.kind() == InvocationKind.FUNCTION_BODY)
                             && current.target() instanceof Ast.FunctionDecl fn
                             && fn.kind() == Ast.CallableKind.ROUTINE) {
-                        if (routineState.active.containsKey(fn)) {
+                        if (routineState.isActive(fn)) {
                             throw new dev.oreslang.runtime.RoutineReentryException(fn.name());
                         }
-                        routineState.active.put(fn, Boolean.TRUE);
+                        routineState.enter(fn);
+                        if (entered == null) entered = new ArrayDeque<>();
                         entered.push(fn);
                     }
                     Object result = current.owner().executeRaw(current, acceptsBody);
@@ -2876,8 +2994,8 @@ public final class OresEvalRootNode extends RootNode {
                     }
                 }
             } finally {
-                while (!entered.isEmpty()) routineState.active.remove(entered.pop());
-                if (--routineState.nestedInvocations == 0) ACTIVE_ROUTINES.remove();
+                while (entered != null && !entered.isEmpty()) routineState.active.remove(entered.pop());
+                if (--routineState.nestedInvocations == 0) ACTIVE_ROUTINES.set(null);
                 dev.oreslang.runtime.LogicalStackQuota.popFrame();
             }
         }
@@ -3158,6 +3276,40 @@ public final class OresEvalRootNode extends RootNode {
                 task.lambdaEnvironment = captured;
                 return startSourceTask(task, true);
             }, givesFuture, true, true, null);
+        }
+
+        private final Map<Ast.LambdaExpr, Set<String>> setByLambda =
+                java.util.Collections.synchronizedMap(new IdentityHashMap<>());
+
+        /** The names that the body of a lambda, or a lambda in it, sets. */
+        private Set<String> setByLambda(Ast.LambdaExpr lambda) {
+            Set<String> names = setByLambda.get(lambda);
+            if (names == null) {
+                names = new HashSet<>();
+                collectSetNames(lambda, names);
+                setByLambda.put(lambda, names);
+            }
+            return names;
+        }
+
+        private static void collectSetNames(Object node, Set<String> names) {
+            if (node instanceof Ast.AssignExpr assignment && assignment.target() instanceof Ast.NameExpr target) {
+                names.add(target.name());
+            }
+            if (node instanceof java.util.Collection<?> items) {
+                for (Object item : items) collectSetNames(item, names);
+                return;
+            }
+            if (!(node instanceof Record record)) return;
+            for (java.lang.reflect.RecordComponent component : record.getClass().getRecordComponents()) {
+                Class<?> type = component.getType();
+                if (type.isPrimitive() || type == String.class || type.isEnum()) continue;
+                try {
+                    collectSetNames(component.getAccessor().invoke(record), names);
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException("cannot read " + record.getClass(), failure);
+                }
+            }
         }
 
         /** A lambda that declares a Future result carries that boundary from birth. */
@@ -3736,7 +3888,7 @@ public final class OresEvalRootNode extends RootNode {
         private static final class OpenScope {
             private final TaskScope scope;
             private final SourceCleanupFrame cleanup;
-            private final int inlineSuspendsDepth;
+            private final int logicalDepth;
             /** Ends the scope in place of a body that was stopped. */
             private final SourceFlowCont stopped;
             /** What failed while a stopped body was cleaning up. */
@@ -3748,10 +3900,10 @@ public final class OresEvalRootNode extends RootNode {
             private Throwable outerFatal;
 
             private OpenScope(TaskScope scope, SourceCleanupFrame cleanup,
-                    int inlineSuspendsDepth, SourceFlowCont stopped) {
+                    int logicalDepth, SourceFlowCont stopped) {
                 this.scope = scope;
                 this.cleanup = cleanup;
-                this.inlineSuspendsDepth = inlineSuspendsDepth;
+                this.logicalDepth = logicalDepth;
                 this.stopped = stopped;
             }
         }
@@ -3794,11 +3946,6 @@ public final class OresEvalRootNode extends RootNode {
             private boolean taskLaunchConsumed;
             private boolean typedActorParameters;
 
-            // Direct suspends calls share this Task's continuation and identity.
-            // Bound same-turn nesting before a real await; no host stack overflow.
-            private static final int MAX_INLINE_SUSPENDS_DEPTH = 64;
-            private int inlineSuspendsDepth;
-
             private SourceValueCont awaitingContinuation;
             /** Cleanups that this task runs now because its own code came to them, one inside the other. */
             private volatile int runningCleanups;
@@ -3830,6 +3977,13 @@ public final class OresEvalRootNode extends RootNode {
             private final OresScheduler.WaitStop scopeStop =
                     new OresScheduler.WaitStop(() -> failedOpenScope() != null);
             private OresScheduler.Step<Object> nextStep;
+
+            /** The conversations that this task has begun end with it. */
+            private dev.oreslang.runtime.SourceConversations beginsConversations() {
+                var begun = new dev.oreslang.runtime.SourceConversations();
+                taskContext = dev.oreslang.runtime.TaskContext.withConversations(taskContext, begun);
+                return begun;
+            }
 
             private void dispatchImmediateSourceCallback(Runnable callback) {
                 Objects.requireNonNull(callback, "source continuation");
@@ -3912,6 +4066,20 @@ public final class OresEvalRootNode extends RootNode {
             // charged at launch; a `task {}` block starts a new stack at 0.
             private int logicalDepth;
             private int logicalQuota = dev.oreslang.runtime.LogicalStackQuota.heapFrames();
+            /** So many direct suspending calls may nest, or end one after the other, on the carrier's own stack. */
+            private static final int DIRECT_CALLS_PER_PUMP = 16;
+
+            /** A direct suspending call has begun or ended. It stays in this task and is one frame of its stack. */
+            private void holdFrames(int depth) {
+                dev.oreslang.runtime.LogicalStackQuota.heapTurnDepth(depth, logicalQuota);
+                logicalDepth = depth;
+            }
+
+            /** Runs the next step of a call chain, at times from the pump, so that the chain stays on the heap. */
+            private void continueCallChain(Runnable next) {
+                if (logicalDepth % DIRECT_CALLS_PER_PUMP == 0) dispatchImmediateSourceCallback(next);
+                else next.run();
+            }
             // Routines active in the logical caller. The thread-local state is
             // released when the launching invoke returns its future, so a
             // call-launched task must carry it to keep routines non-reentrant.
@@ -3932,7 +4100,7 @@ public final class OresEvalRootNode extends RootNode {
                 dev.oreslang.runtime.LogicalStackQuota.HeapTurn heapTurn =
                         dev.oreslang.runtime.LogicalStackQuota.enterHeapTurn(logicalDepth, logicalQuota);
                 RoutineFrameState previousRoutines = ACTIVE_ROUTINES.get();
-                if (routineAncestry.isEmpty()) ACTIVE_ROUTINES.remove();
+                if (routineAncestry.isEmpty()) ACTIVE_ROUTINES.set(null);
                 else ACTIVE_ROUTINES.set(RoutineFrameState.inheriting(routineAncestry));
                 // A task resumed on this thread has its own continuation.
                 int[] syncDepth = SYNC_LAMBDA_DEPTH.get();
@@ -3942,8 +4110,7 @@ public final class OresEvalRootNode extends RootNode {
                     return resumeTurn(resume);
                 } finally {
                     syncDepth[0] = previousSyncDepth;
-                    if (previousRoutines == null) ACTIVE_ROUTINES.remove();
-                    else ACTIVE_ROUTINES.set(previousRoutines);
+                    ACTIVE_ROUTINES.set(previousRoutines);
                     dev.oreslang.runtime.LogicalStackQuota.exitHeapTurn(heapTurn);
                     // Bindings entered/exited during this turn stay with the task.
                     taskContext = dev.oreslang.runtime.TaskContext.current();
@@ -4183,7 +4350,7 @@ public final class OresEvalRootNode extends RootNode {
 
             private OpenScope openScope(TaskScope scope, SourceCleanupFrame cleanup,
                     SourceFlowCont stopped) {
-                OpenScope open = new OpenScope(scope, cleanup, inlineSuspendsDepth, stopped);
+                OpenScope open = new OpenScope(scope, cleanup, logicalDepth, stopped);
                 openScopes.add(open);
                 scope.onFailure(scopeStop::signal);
                 return open;
@@ -4218,7 +4385,7 @@ public final class OresEvalRootNode extends RootNode {
                 openScopeFloor = stopped.outerFloor;
                 cancellationCause = stopped.outerCause;
                 fatalCleanupFailure = stopped.outerFatal;
-                inlineSuspendsDepth = stopped.inlineSuspendsDepth;
+                holdFrames(stopped.logicalDepth);
                 pendingTailReturn = null;
                 // The scope adds the child's failure when it ends.
                 stopped.stopped.accept(this,
@@ -4559,7 +4726,7 @@ public final class OresEvalRootNode extends RootNode {
             boolean detached = task.function != null ? task.function.async()
                     : task.method != null && task.method.async();
             RoutineFrameState callers = ACTIVE_ROUTINES.get();
-            if (!detached && callers != null && !callers.active.isEmpty()) {
+            if (!detached && callers != null && callers.active != null && !callers.active.isEmpty()) {
                 Set<Ast.FunctionDecl> ancestry =
                         java.util.Collections.newSetFromMap(new IdentityHashMap<>());
                 ancestry.addAll(callers.active.keySet());
@@ -4882,6 +5049,7 @@ public final class OresEvalRootNode extends RootNode {
                             admitted,
                             launchAuthority.parentScopeEpoch());
             task.initialBlockEnv = transfer.environment();
+            dev.oreslang.runtime.SourceConversations begun = task.beginsConversations();
             try {
                 if (dynamicCount != null)
                     task.initialBlockEnv.define(taskExpr.dynamicCountName(), dynamicCount, Ast.BindingKind.CONST);
@@ -4909,6 +5077,7 @@ public final class OresEvalRootNode extends RootNode {
                         ? SourceTaskHandles.register(handle) : SourceTaskHandles.registerPrincipal(handle, context);
                 handle.recordStart();
                 transfer.commit();
+                begun.of(future);
                 return future;
             } catch (RuntimeException | Error failure) {
                 // OresScheduler.start only throws before successful admission;
@@ -4940,6 +5109,7 @@ public final class OresEvalRootNode extends RootNode {
                 boolean receive) {
             requireSnapshotDispatchReceiver(receiver, method);
             SourceTask task = new SourceTask(method, receiver, arguments);
+            dev.oreslang.runtime.SourceConversations begun = receive ? task.beginsConversations() : null;
             chargeHeapCallFrame(task);
             OresFuture<Object> owned = receive ? null : startOwnedCallee(task);
             if (owned != null) return owned;
@@ -4948,6 +5118,7 @@ public final class OresEvalRootNode extends RootNode {
                 future = receive ? context.actors().startActorReceiveTask(task)
                         : context.actors().startActorTask(task);
                 context.actors().ownCurrentActorFuture(future);
+                if (begun != null) begun.of(future);
             } else {
                 OresScheduler current = OresScheduler.current();
                 future = (current != null
@@ -5559,6 +5730,10 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 return false;
             }
+            if (expr instanceof Ast.TryExpr tried) {
+                return containsSourceLoop(tried.attempt())
+                        || statementContainsPotentialSuspension(tried.attempt(), seen);
+            }
             if (expr instanceof Ast.MatchExpr matched) {
                 // Value matches are expressions, but canonical arms may own
                 // lexical statement blocks. Scan every statement so an await
@@ -5598,7 +5773,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (linePlanConstructor(call)) return true;
                 // Flow request is immediate but must execute in the owning
                 // source frame for its exclusive subscription authority.
-                if (call.callee() instanceof Ast.MemberExpr member && member.member().equals("request")) return true;
+                if (dev.oreslang.ast.ActorRequest.is(call)) return true;
                 for (Ast.Expr argument : call.arguments()) {
                     if (expressionContainsPotentialSuspension(argument, seen)) return true;
                 }
@@ -7961,6 +8136,10 @@ public final class OresEvalRootNode extends RootNode {
                 downstream.accept(resumedTask, value, failure);
             };
             try {
+                if (expr instanceof Ast.TryExpr tried) {
+                    evalSuspendableValueBlock(task, List.of(tried.returning()), new Env(env), continuation);
+                    return;
+                }
                 if (expr instanceof Ast.MatchExpr matched) {
                     // Evaluate the subject once on the SourceTask. In
                     // particular, an awaited subject must not be replayed
@@ -8018,10 +8197,7 @@ public final class OresEvalRootNode extends RootNode {
                     final ArrayList<dev.oreslang.runtime.TaskHandle<Object>> callees =
                             awaited.expression() instanceof Ast.CallExpr call
                                     && callablesOwnTheirTasks()
-                                    && call.arguments().stream().noneMatch(argument ->
-                                            expressionContainsPotentialSuspension(
-                                                    argument, java.util.Collections.newSetFromMap(
-                                                            new java.util.IdentityHashMap<>())))
+                                    && call.arguments().stream().noneMatch(this::expressionMaySuspend)
                                     ? new ArrayList<>() : null;
                     java.util.function.Consumer<dev.oreslang.runtime.TaskHandle<Object>> previousSink =
                             OWNED_CALLEE_SINK.get();
@@ -8030,7 +8206,7 @@ public final class OresEvalRootNode extends RootNode {
                         task.pendingOwnedCall = (Ast.CallExpr) awaited.expression();
                         task.pendingOwnedSink = callees::add;
                     }
-                    else if (previousSink != null) OWNED_CALLEE_SINK.remove();
+                    else if (previousSink != null) OWNED_CALLEE_SINK.set(null);
                     final long beforeCall = TaskHandle.startMark();
                     try {
                         evalSuspendableExpr(
@@ -8039,7 +8215,7 @@ public final class OresEvalRootNode extends RootNode {
                                 env,
                                 (t, value, failure) -> {
                                     if (OWNED_CALLEE_SINK.get() != null && callees != null) {
-                                        OWNED_CALLEE_SINK.remove();
+                                        OWNED_CALLEE_SINK.set(null);
                                     }
                                     if (callees != null) ownReturnedTask(value, beforeCall, callees::add);
                                     if (failure != null) {
@@ -8061,7 +8237,7 @@ public final class OresEvalRootNode extends RootNode {
                     } finally {
                         task.pendingOwnedCall = null;
                         task.pendingOwnedSink = null;
-                        if (previousSink == null) OWNED_CALLEE_SINK.remove();
+                        if (previousSink == null) OWNED_CALLEE_SINK.set(null);
                         else OWNED_CALLEE_SINK.set(previousSink);
                     }
                     return;
@@ -8826,10 +9002,19 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.MatchValueArm arm,
                 Env armEnv,
                 SourceValueCont continuation) {
+            evalSuspendableValueBlock(task, arm.loweringBody(), armEnv, continuation);
+        }
+
+        /** Runs statements whose return gives the value of an expression, such as an arm or a try. */
+        private void evalSuspendableValueBlock(
+                SourceTask task,
+                List<Ast.Stmt> body,
+                Env bodyEnv,
+                SourceValueCont continuation) {
             runBlock(
                     task,
-                    arm.loweringBody(),
-                    armEnv,
+                    body,
+                    bodyEnv,
                     (t, flow) -> {
                         switch (flow.kind()) {
                             case RETURN ->
@@ -8841,13 +9026,13 @@ public final class OresEvalRootNode extends RootNode {
                                             t,
                                             null,
                                             new IllegalStateException(
-                                                    "value match arm completed without explicit ARM_RESULT"));
+                                                    "value block completed without a result"));
                             case BREAK, CONTINUE ->
                                     continuation.accept(
                                             t,
                                             null,
                                             new IllegalStateException(
-                                                    "value match arm cannot break/continue an enclosing loop"));
+                                                    "value block cannot break/continue an enclosing loop"));
                         }
                     });
         }
@@ -9144,6 +9329,9 @@ public final class OresEvalRootNode extends RootNode {
                     Object result = finished(future);
                     continuation.accept(task,
                             request == null ? result : request.consume(task, result), null);
+                } catch (java.util.concurrent.CompletionException wrapped) {
+                    // As after a real wait: `trap!` needs the guest error itself, not its wrapper.
+                    continuation.accept(task, null, OresFuture.unwrap(wrapped));
                 } catch (RuntimeException | Error failure) {
                     continuation.accept(task, null, failure);
                 }
@@ -9655,7 +9843,11 @@ public final class OresEvalRootNode extends RootNode {
                 return object.ownedState.execute(runtime, env::lookup, this::validOwnedStateValue,
                         value -> new OptionValue(true, value), new OptionValue(false, null));
             }
-            return object.sealed.execute(runtime, env::lookup);
+            return object.sealed.execute(runtime, name -> {
+                String mail = dev.oreslang.runtime.SealedScalarState.mailName(name);
+                return mail == null ? env.lookup(name)
+                        : eval(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), env);
+            });
         }
 
         private void emitPipeValue(SourceTask task, Ast.CallExpr call, Env env, SourceValueCont continuation) {
@@ -9975,13 +10167,8 @@ public final class OresEvalRootNode extends RootNode {
                         "suspends direct call requires an admitted Task execution context"));
                 return;
             }
-            if (task.inlineSuspendsDepth >= SourceTask.MAX_INLINE_SUSPENDS_DEPTH) {
-                continuation.accept(task, null, new IllegalStateException(
-                        "suspends function continuation nesting exceeds "
-                                + SourceTask.MAX_INLINE_SUSPENDS_DEPTH));
-                return;
-            }
 
+            final int callerDepth = task.logicalDepth;
             final Env params;
             try {
                 List<Object> arguments = normalizeFunctionArguments(function, supplied);
@@ -9989,64 +10176,67 @@ public final class OresEvalRootNode extends RootNode {
                         declarationModules.get(function));
                 bindCallableArguments(params, function.parameters(), arguments,
                         "function " + function.name());
+                task.holdFrames(callerDepth + 1);
             } catch (RuntimeException | Error failure) {
                 continuation.accept(task, null, failure);
                 return;
             }
 
             final int callerCleanups = task.activeCleanup.size();
-            task.inlineSuspendsDepth++;
             final boolean[] delivered = { false };
-            try {
-                runCallableBlock(task, function, function.returnType(), function.body(), params, (owner, flow) -> {
-                    if (owner != task) {
-                        throw new SecurityException(
-                                "suspends continuation resumed on a different SourceTask");
-                    }
-                    if (delivered[0]) {
-                        // The result was already delivered, so this failure comes from
-                        // the caller's own next step (`a[index()]` out of range) and only
-                        // unwound through the callee's block. Report it unchanged.
-                        if (flow.failure() instanceof RuntimeException failure) throw failure;
-                        if (flow.failure() instanceof Error failure) throw failure;
-                        throw new IllegalStateException(
-                                "suspends function continuation delivered twice", flow.failure());
-                    }
-                    delivered[0] = true;
-                    task.inlineSuspendsDepth--;
-                    switch (flow.kind()) {
-                        case NORMAL, RETURN -> {
-                            Object result;
-                            try {
-                                Object raw = flow.kind() == SourceFlowKind.RETURN
-                                        ? flow.value() : null;
-                                result = shapeReturnedValue(function.returnType(), raw,
-                                        "function " + function.name());
-                                if (function.trapped()) result = trapOk(result);
-                            } catch (RuntimeException | Error failure) {
-                                continuation.accept(task, null, failure);
-                                return;
-                            }
-                            continuation.accept(task, result, null);
+            task.continueCallChain(() -> {
+                try {
+                    runCallableBlock(task, function, function.returnType(), function.body(), params, (owner, flow) -> {
+                        if (owner != task) {
+                            throw new SecurityException(
+                                    "suspends continuation resumed on a different SourceTask");
                         }
-                        case THROW -> {
-                            if (function.trapped() && task.settlesAsTrapErr(flow.failure(), callerCleanups)) {
-                                continuation.accept(task, trapErr(flow.failure()), null);
-                            } else {
-                                continuation.accept(task, null,
-                                        recordSuspendingBoundary(function, flow.failure()));
-                            }
+                        if (delivered[0]) {
+                            // The result was already delivered, so this failure comes from
+                            // the caller's own next step (`a[index()]` out of range) and only
+                            // unwound through the callee's block. Report it unchanged.
+                            if (flow.failure() instanceof RuntimeException failure) throw failure;
+                            if (flow.failure() instanceof Error failure) throw failure;
+                            throw new IllegalStateException(
+                                    "suspends function continuation delivered twice", flow.failure());
                         }
-                        case BREAK, CONTINUE -> continuation.accept(task, null,
-                                new IllegalStateException(
-                                        "loop control escaped a suspends function boundary"));
-                    }
-                });
-            } catch (RuntimeException | Error failure) {
-                if (delivered[0]) throw failure;
-                task.inlineSuspendsDepth--;
-                continuation.accept(task, null, recordSuspendingBoundary(function, failure));
-            }
+                        delivered[0] = true;
+                        task.holdFrames(callerDepth);
+                        switch (flow.kind()) {
+                            case NORMAL, RETURN -> {
+                                Object result;
+                                try {
+                                    Object raw = flow.kind() == SourceFlowKind.RETURN
+                                            ? flow.value() : null;
+                                    result = shapeReturnedValue(function.returnType(), raw,
+                                            "function " + function.name());
+                                    if (function.trapped()) result = trapOk(result);
+                                } catch (RuntimeException | Error failure) {
+                                    continuation.accept(task, null, failure);
+                                    return;
+                                }
+                                Object answer = result;
+                                task.continueCallChain(() -> continuation.accept(task, answer, null));
+                            }
+                            case THROW -> {
+                                if (function.trapped() && task.settlesAsTrapErr(flow.failure(), callerCleanups)) {
+                                    task.continueCallChain(() -> continuation.accept(task, trapErr(flow.failure()), null));
+                                } else {
+                                    Throwable failure = recordSuspendingBoundary(function, flow.failure());
+                                    task.continueCallChain(() -> continuation.accept(task, null, failure));
+                                }
+                            }
+                            case BREAK, CONTINUE -> continuation.accept(task, null,
+                                    new IllegalStateException(
+                                            "loop control escaped a suspends function boundary"));
+                        }
+                    });
+                } catch (RuntimeException | Error failure) {
+                    if (delivered[0]) throw failure;
+                    task.holdFrames(callerDepth);
+                    continuation.accept(task, null, recordSuspendingBoundary(function, failure));
+                }
+            });
         }
 
         /** Names the suspending callee in the source trace, as a task boundary does. */
@@ -10070,8 +10260,8 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         private static boolean sourceRequestCall(Ast.CallExpr call) {
-            return call.callee() instanceof Ast.MemberExpr member && member.member().equals("request")
-                    && member.receiver() instanceof Ast.NameExpr;
+            return dev.oreslang.ast.ActorRequest.is(call)
+                    && ((Ast.MemberExpr) call.callee()).receiver() instanceof Ast.NameExpr;
         }
 
         /** A source future result belongs to the creating source task. Only its
@@ -10085,13 +10275,14 @@ public final class OresEvalRootNode extends RootNode {
             private final SourceCleanupFrame cleanup;
             private boolean retired;
 
-            PendingSourceRequest(SourceTask task, Env scope, ActorRuntime.ActorRef<Object> actor, OresObject request) {
+            PendingSourceRequest(SourceTask task, Env scope, ActorRuntime.ActorRef<Object> actor, OresObject request,
+                                 Long timeoutMs) {
                 this.task = task;
                 this.scope = scope;
                 domain = Objects.requireNonNull(OresScheduler.currentTaskDomain(), "request requires source task domain");
                 resultLayout = request.owner.requestLayout(sourceRequestReplyType(request.klass), new LinkedHashSet<>());
                 OresFuture<ActorRuntime.SourceRequestOutcome> admitted;
-                try { admitted = context.actors().sourceRequest(actor, packSourceRequest(request)); }
+                try { admitted = context.actors().sourceRequest(actor, packSourceRequest(request), timeoutMs); }
                 catch (RequestWireQuotaException quota) {
                     admitted = OresFuture.completed(new ActorRuntime.SourceRequestOutcome(false, null,
                             new ActorRuntime.SourceRequestError(true, quota.getMessage())));
@@ -10206,14 +10397,18 @@ public final class OresEvalRootNode extends RootNode {
                 Object target = env.lookup(receiver.name());
                 if (target instanceof ActorRuntime.ActorRef<?> actor) {
                     @SuppressWarnings("unchecked") ActorRuntime.ActorRef<Object> ref = (ActorRuntime.ActorRef<Object>) actor;
-                    evalSuspendableArguments(task, call.arguments(), env, (owner, args, failure) -> {
+                    Ast.Expr limit = dev.oreslang.ast.ActorRequest.timeout(call);
+                    List<Ast.Expr> asked = limit == null ? call.arguments() : List.of(call.arguments().getFirst(), limit);
+                    evalSuspendableArguments(task, asked, env, (owner, args, failure) -> {
                         if (failure != null) { continuation.accept(owner, null, failure); return; }
                         OresFuture<?> pending;
                         try {
-                            requireOne(args, "ActorRef.request");
+                            if (args.size() != asked.size())
+                                throw new IllegalArgumentException("ActorRef.request expects its one message");
                             if (!(args.getFirst() instanceof OresObject request))
                                 throw new IllegalArgumentException("E_TYPED_REQUEST: owned nominal request required");
-                            pending = new PendingSourceRequest(owner, env, ref, request).future;
+                            pending = new PendingSourceRequest(owner, env, ref, request,
+                                    limit == null ? null : requireLong(args.get(1), "timeout_ms")).future;
                         } catch (RuntimeException | Error error) { continuation.accept(owner, null, error); return; }
                         continuation.accept(owner, pending, null);
                     });
@@ -10687,7 +10882,7 @@ public final class OresEvalRootNode extends RootNode {
                 task.dispatchImmediateSourceCallback(() -> continuation.accept(task, null, failure));
                 return;
             } finally {
-                if (previous == null) OWNED_CALLEE_SINK.remove();
+                if (previous == null) OWNED_CALLEE_SINK.set(null);
                 else OWNED_CALLEE_SINK.set(previous);
             }
             if (result instanceof CallableBody body) {
@@ -10755,7 +10950,7 @@ public final class OresEvalRootNode extends RootNode {
             try {
                 completeSourceInvocation(task, invocation, declaredFuture, env, continuation, tail);
             } finally {
-                if (previous == null) OWNED_CALLEE_SINK.remove();
+                if (previous == null) OWNED_CALLEE_SINK.set(null);
                 else OWNED_CALLEE_SINK.set(previous);
             }
         }
@@ -10803,7 +10998,7 @@ public final class OresEvalRootNode extends RootNode {
                     result = invoke(invocation, !hasLiveMutexGuards(env));
                 } finally {
                     if (callee != null) {
-                        if (previousSink == null) OWNED_CALLEE_SINK.remove();
+                        if (previousSink == null) OWNED_CALLEE_SINK.set(null);
                         else OWNED_CALLEE_SINK.set(previousSink);
                     }
                     if (tail) dev.oreslang.runtime.LogicalStackQuota.clearTailCall();
@@ -11478,7 +11673,6 @@ public final class OresEvalRootNode extends RootNode {
                 return instantiateHost(hostClass, args);
             }
             Ast.ClassDecl klass = findClass(created.type().name());
-            if (klass != null) requireLexicalClassAccess(env, klass);
             Evaluator owner = this;
             boolean externalConstruction = false;
             if (klass == null) {
@@ -13576,19 +13770,6 @@ public final class OresEvalRootNode extends RootNode {
                             + "'; same-file placement does not grant actor dependency authority");
         }
 
-        private void requireLexicalClassAccess(Env env, Ast.ClassDecl target) {
-            Ast.ClassDecl lexicalClass = env.lexicalContainerClass();
-            if (!isActorLexicalBoundary(lexicalClass) || lexicalClass == target
-                    || target.actorKind() != Ast.ActorKind.NONE // sibling actors: isolated mailboxes
-                    || dev.oreslang.types.TypeChecker.isPreludeClass(target)) return;
-            throw new IllegalArgumentException(
-                    "actor '" + lexicalClass.name()
-                            + "' cannot implicitly access sibling "
-                            + (target.actorKind() == Ast.ActorKind.NONE ? "class '" : "actor '")
-                            + target.name()
-                            + "'; move the dependency to another source unit and import it explicitly");
-        }
-
         private String classOwner(Ast.ClassDecl target) {
             for (Map.Entry<String, Ast.ClassDecl> entry : classes.entrySet()) {
                 if (entry.getValue() != target) continue;
@@ -14690,6 +14871,14 @@ public final class OresEvalRootNode extends RootNode {
                         ? new OresObject(originalClass.owner, originalClass.klass, fields)
                         : new ReadonlyRecordValue(fields);
             }
+            if (expr instanceof Ast.TryExpr tried) {
+                try {
+                    executeBlock(List.of(tried.returning()), new Env(env), true);
+                } catch (ReturnSignal returned) {
+                    return returned.value;
+                }
+                throw new IllegalStateException("try value completed without a result");
+            }
             if (expr instanceof Ast.MatchExpr valueMatch) {
                 Object subject = eval(valueMatch.subject(), env);
                 for (Ast.MatchValueArm arm : valueMatch.arms()) {
@@ -14743,9 +14932,14 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("stdio")) return new StdioFacade(context);
                 if (name.name().equals("std")) return new StdFacade(context);
                 if (name.name().equals("fs") || name.name().equals("File")) return new FileSystemFacade(context);
-                if (dev.oreslang.runtime.HostOperations.mayUse(name.name(), codeUnitId)) return new HostFilesFacade(context);
+                if (dev.oreslang.runtime.HostOperations.mayUse(name.name(), codeUnitId))
+                    return name.name().equals("host_fs") ? new HostFilesFacade(context) : new HostActorsFacade(context);
                 if (name.name().equals("network") || name.name().equals("net")) return new NetworkFacade(context);
                 if (name.name().equals("http")) return new HttpFacade(context);
+                if (name.name().equals(Parser.ORIGIN_CLIENT)) {
+                    context.requireCapability(dev.oreslang.runtime.IsolatePolicy.Capability.NETWORK, "http client");
+                    return context.http().origins();
+                }
                 if (name.name().equals("env")) return new EnvFacade(context);
                 // An explicitly linked lowercase module named 'process' must
                 // win over the pre-existing unqualified process intrinsic.
@@ -14836,7 +15030,6 @@ public final class OresEvalRootNode extends RootNode {
                 }
                 Ast.ClassDecl klass = findClass(name.name());
                 if (klass != null) {
-                    requireLexicalClassAccess(env, klass);
                     return new ClassFacade(this, klass);
                 }
                 Object imported = importedValue(name.name());
@@ -15003,6 +15196,12 @@ public final class OresEvalRootNode extends RootNode {
             }
             if (expr instanceof Ast.RuntimeCallExpr runtime) {
                 if (dev.oreslang.runtime.SealedScalarState.isGuard(runtime.operation())) return evalSealedState(runtime, env);
+                if (runtime.operation().equals("$sort_keys")) return new dev.oreslang.runtime.RowKeys();
+                if (runtime.operation().equals("$sort_key")) {
+                    var keys = (dev.oreslang.runtime.RowKeys) eval(runtime.arguments().getFirst(), env);
+                    keys.add(eval(runtime.arguments().get(1), env));
+                    return null;
+                }
                 if (runtime.operation().equals(Ast.VerifiedI64.CHECK_REFINEMENT)) {
                     return checkedRefinement(runtime, eval(runtime.arguments().getFirst(), env));
                 }
@@ -15012,6 +15211,10 @@ public final class OresEvalRootNode extends RootNode {
                     List<Object> values = new ArrayList<>();
                     for (Ast.Expr operand : selection.operands()) values.add(eval(operand, env));
                     return spawnActorEvaluated(selection, values);
+                }
+                if (runtime.operation().equals(dev.oreslang.compiler.FileConstants.ENVIRONMENT)) {
+                    return NativeIo.environmentConstant(context,
+                            (String) ((Ast.LiteralExpr) runtime.arguments().getFirst()).value());
                 }
                 if (runtime.operation().equals("cooperate")) {
                     if (!runtime.arguments().isEmpty()) {
@@ -15314,6 +15517,7 @@ public final class OresEvalRootNode extends RootNode {
                 // nlex discards captured values and private-member authority,
                 // but MUST preserve declaration-origin lexical isolation.
                 Env captured = nonLexical ? env.lexicalBoundaryOnly() : env.snapshot();
+                if (!nonLexical) captured.ownWhatIsOnlyRead(() -> setByLambda(lambda));
                 if (lambda.suspends()) return suspendingLambda(lambda.suspendingAsWritten(), captured, nonLexical);
                 return lambdaCallable(lambda, given -> {
                     List<Object> args = lambda.discardsRest() ? List.of() : given;
@@ -15500,8 +15704,10 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof Integer number) return Integer.toString(number);
             if (value instanceof Short number) return Short.toString(number);
             if (value instanceof Byte number) return Byte.toString(number);
+            if (value instanceof Double || value instanceof Float)
+                return dev.oreslang.runtime.AttoDoubleText.of(((Number) value).doubleValue());
             throw new IllegalArgumentException(
-                    "to_string requires int, bool or String; invoke an explicit class method for objects");
+                    "to_string requires int, double, bool or String; invoke an explicit class method for objects");
         }
 
         private OresFuture<Object> serveHttp(
@@ -15698,7 +15904,7 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("to_string") && (receiver instanceof String
                     || receiver instanceof Boolean || receiver instanceof Long
                     || receiver instanceof Integer || receiver instanceof Short
-                    || receiver instanceof Byte)) {
+                    || receiver instanceof Byte || receiver instanceof Double)) {
                 return (Invokable) args -> {
                     requireZero(args, "to_string");
                     return guestPrimitiveToString(receiver);
@@ -15963,6 +16169,13 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "read_line" -> (Invokable) stdin::readLine;
                     default -> throw new IllegalArgumentException("unknown stdin member " + name);
+                };
+            }
+            if (receiver instanceof HostActorsFacade) {
+                if (!name.equals("call")) throw new IllegalArgumentException("unknown host operation host_actors." + name);
+                return (Invokable) args -> {
+                    requireOne(args, "host_actors.call");
+                    return context.callEventSourced(requireString(args.getFirst(), "host_actors.call request"));
                 };
             }
             if (receiver instanceof HostFilesFacade) {
@@ -16317,6 +16530,45 @@ public final class OresEvalRootNode extends RootNode {
             return httpAndProcessMember(receiver, name, env);
         }
 
+        private long requireLong(Object value, String what) {
+            if (!(value instanceof Number number) || !isIntegral(number))
+                throw new IllegalArgumentException(what + " must be an int");
+            return number.longValue();
+        }
+
+        /** `import namespace http as client from std.http`: pooled, non-blocking requests to configured origins. */
+        private Object originClientMember(OriginClient client, String name) {
+            return switch (name) {
+                case "configure_pool" -> (Invokable) args -> {
+                    if (args.size() != 6) throw new IllegalArgumentException(
+                            "configure_pool(origin, connections, waiters, idle_ms, age_ms, timeout_ms)");
+                    try {
+                        client.configure(requireString(args.get(0), "origin"), requireLong(args.get(1), "connections"),
+                                requireLong(args.get(2), "waiters"), requireLong(args.get(3), "idle_ms"),
+                                requireLong(args.get(4), "age_ms"), requireLong(args.get(5), "timeout_ms"));
+                        return trapOk(null);
+                    } catch (RuntimeException refused) {
+                        if (!isTrappableFailure(refused)) throw refused;
+                        return trapErr(refused);
+                    }
+                };
+                case "request" -> (Invokable) args -> {
+                    if (args.size() != 3 || !(args.get(2) instanceof List<?> headers))
+                        throw new IllegalArgumentException("request requires method, URL and (String, String) headers");
+                    return client.request(requireString(args.get(0), "method"), requireString(args.get(1), "URL"), headers);
+                };
+                case "forward" -> (Invokable) args -> {
+                    if (args.size() != 5 || !(args.get(0) instanceof NativeHttp.Exchange exchange)
+                            || !(args.get(3) instanceof List<?> headers))
+                        throw new IllegalArgumentException(
+                                "forward requires a borrowed request, method, URL, (String, String) headers and a body limit");
+                    return exchange.forward(requireString(args.get(1), "method"), requireString(args.get(2), "URL"),
+                            headers, requireLong(args.get(4), "body limit"));
+                };
+                default -> throw new IllegalArgumentException("unknown origin client member " + name);
+            };
+        }
+
         private Object httpAndProcessMember(Object receiver, String name, Env env) {
             if (receiver instanceof NativeHttp.Handler handler) {
                 return switch (name) {
@@ -16474,9 +16726,58 @@ public final class OresEvalRootNode extends RootNode {
                     case "write" -> (Invokable) args -> exchange.write(requireStringArg(args, "write"));
                     case "finish" -> (Invokable) args -> { requireZero(args, "finish"); return exchange.finish(); };
                     case "abort" -> (Invokable) args -> { requireZero(args, "abort"); exchange.abort(); return null; };
+                    case "relay" -> (Invokable) args -> {
+                        if (args.size() != 4 || !(args.get(2) instanceof OriginClient.Body body))
+                            throw new IllegalArgumentException("relay requires status, content type, origin body, byte limit");
+                        return exchange.relay(Math.toIntExact(requireLong(args.get(0), "status")),
+                                requireString(args.get(1), "content type"), body, requireLong(args.get(3), "byte limit"));
+                    };
+                    case "relay_response" -> (Invokable) args -> {
+                        if (args.size() != 2 || !(args.get(0) instanceof OriginClient.Response response))
+                            throw new IllegalArgumentException("relay_response requires an origin response and a byte limit");
+                        return exchange.relayResponse(response, requireLong(args.get(1), "byte limit"));
+                    };
+                    case "tunnel" -> (Invokable) args -> {
+                        requireTwo(args, "tunnel");
+                        return exchange.tunnel(requireString(args.get(0), "authority"), requireLong(args.get(1), "idle limit"));
+                    };
                     default -> throw new IllegalArgumentException("unknown HTTP exchange member " + name);
                 };
             }
+            if (receiver instanceof OriginClient.Response response) {
+                return switch (name) {
+                    case "status" -> (long) response.status();
+                    case "header_count" -> (long) response.headerCount();
+                    case "header_name_at" -> (Invokable) args -> {
+                        requireOne(args, "header_name_at");
+                        return response.headerNameAt(Math.toIntExact(requireLong(args.getFirst(), "header index")));
+                    };
+                    case "header_value_at" -> (Invokable) args -> {
+                        requireOne(args, "header_value_at");
+                        return response.headerValueAt(Math.toIntExact(requireLong(args.getFirst(), "header index")));
+                    };
+                    case "header_values" -> (Invokable) args -> response.headerValues(requireStringArg(args, "header_values"));
+                    case "take_body" -> (Invokable) args -> { requireZero(args, "take_body"); return response.takeBody(); };
+                    case "close" -> (Invokable) args -> { requireZero(args, "close"); return response.closeAsync(); };
+                    default -> throw new IllegalArgumentException("unknown HttpClientResponse member " + name);
+                };
+            }
+            if (receiver instanceof OriginClient.Body body) {
+                return switch (name) {
+                    case "closed" -> body.closed();
+                    case "read_chunk" -> (Invokable) args -> {
+                        requireOne(args, "read_chunk");
+                        return body.readChunk(Math.toIntExact(requireLong(args.getFirst(), "byte limit")));
+                    };
+                    case "read_owned_bytes" -> (Invokable) args -> {
+                        requireOne(args, "read_owned_bytes");
+                        return body.readOwnedBytes(Math.toIntExact(requireLong(args.getFirst(), "byte limit")));
+                    };
+                    case "close" -> (Invokable) args -> { requireZero(args, "close"); return body.closeAsync(); };
+                    default -> throw new IllegalArgumentException("unknown HttpClientBody member " + name);
+                };
+            }
+            if (receiver instanceof OriginClient client) return originClientMember(client, name);
             if (receiver instanceof OutboundHttpRequest.Response response) {
                 return switch (name) {
                     case "status" -> response.status();
@@ -16561,6 +16862,12 @@ public final class OresEvalRootNode extends RootNode {
                     case "listen" -> (Invokable) args -> {
                         if (args.size() != 5) throw new IllegalArgumentException("http.listen(host, port, capacity, body_limit, deadline_ms)");
                         return context.http().listen(requireString(args.get(0), "host"),
+                            ((Number) args.get(1)).intValue(), ((Number) args.get(2)).intValue(),
+                            ((Number) args.get(3)).intValue(), ((Number) args.get(4)).intValue());
+                    };
+                    case "listen_proxy" -> (Invokable) args -> {
+                        if (args.size() != 5) throw new IllegalArgumentException("http.listen_proxy(host, port, capacity, body_limit, deadline_ms)");
+                        return context.http().listenProxy(requireString(args.get(0), "host"),
                             ((Number) args.get(1)).intValue(), ((Number) args.get(2)).intValue(),
                             ((Number) args.get(3)).intValue(), ((Number) args.get(4)).intValue());
                     };
@@ -17219,11 +17526,11 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "get_ready" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.get_ready");
-                        return actorRef.getReady();
+                        return actorRef.getReadyForProgram();
                     };
                     case "get_done" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.get_done");
-                        return actorRef.getDone();
+                        return actorRef.getDoneForProgram();
                     };
                     case "outputs" -> actorRef.outputs();
                     case "id" -> actorRef.id();
@@ -17242,10 +17549,10 @@ public final class OresEvalRootNode extends RootNode {
                         return context.actors().ownCurrentActorFuture(
                                 typedRef.sendAsync(packMail(args.getFirst())));
                     };
-                    case "request" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
+                    case "request", "ask" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
-                        actorRef.stop();
+                        context.actors().gracefulStop(actorRef); // the same as stop! actor
                         return null;
                     };
                     case "cancel" -> (Invokable) args -> {
@@ -17596,6 +17903,22 @@ public final class OresEvalRootNode extends RootNode {
                         requireOne(args, "InvertedArray.erase_swap");
                         int index = checkedSequenceIndex(args.getFirst(), rawList.size());
                         ((NativeAttoSequence) rawList).eraseSwap(index);
+                        return null;
+                    };
+                    case "$sort_rows" -> (Invokable) args -> {
+                        ((NativeAttoSequence) rawList).sort((dev.oreslang.runtime.RowKeys) args.getFirst());
+                        return null;
+                    };
+                    case "insert" -> (Invokable) args -> {
+                        requireTwo(args, "InvertedArray.insert");
+                        int index = sequenceIndex(args.getFirst());
+                        if (index != rawList.size()) checkedSequenceIndex(args.getFirst(), rawList.size());
+                        ((NativeAttoSequence) rawList).add(index, args.get(1));
+                        return null;
+                    };
+                    case "remove_at" -> (Invokable) args -> {
+                        requireOne(args, "InvertedArray.remove_at");
+                        rawList.remove(checkedSequenceIndex(args.getFirst(), rawList.size()));
                         return null;
                     };
                     case "snapshot" -> (Invokable) args -> {
@@ -18534,7 +18857,7 @@ public final class OresEvalRootNode extends RootNode {
                     }
                     yield new ClassFacade(this, klass);
                 }
-                case ACTOR, INTERFACE, CONTRACT, TRAIT, TYPE, TYPES ->
+                case ACTOR, INTERFACE, CONTRACT, TRAIT, ENUM, TYPE, TYPES, CONST ->
                         throw new IllegalArgumentException(
                                 "import " + kind.name().toLowerCase()
                                         + " is a type-only selector and cannot be evaluated as a runtime value");
@@ -19442,9 +19765,9 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("HttpRequest")) return value instanceof NativeHttp.HttpRequestView;
             if (name.equals("HttpResponse")) return value instanceof HttpResponseDraft;
             if (name.equals("HttpClientResponse"))
-                return value instanceof OutboundHttpRequest.Response;
+                return value instanceof OutboundHttpRequest.Response || value instanceof OriginClient.Response;
             if (name.equals("HttpClientBody"))
-                return value instanceof OutboundHttpRequest.Body;
+                return value instanceof OutboundHttpRequest.Body || value instanceof OriginClient.Body;
 
             NominalEnumRegistry.EnumType enumeration =
                     nominalEnums.enums().get(name);
@@ -19500,8 +19823,8 @@ public final class OresEvalRootNode extends RootNode {
             if (value instanceof GeneratorRuntime.Generator<?>) return "Iterator";
             if (value instanceof dev.oreslang.runtime.AsyncPull<?>) return "AsyncIterator";
             if (value instanceof GeneratorRuntime.Step<?>) return "IteratorResult";
-            if (value instanceof OutboundHttpRequest.Response) return "HttpClientResponse";
-            if (value instanceof OutboundHttpRequest.Body) return "HttpClientBody";
+            if (value instanceof OutboundHttpRequest.Response || value instanceof OriginClient.Response) return "HttpClientResponse";
+            if (value instanceof OutboundHttpRequest.Body || value instanceof OriginClient.Body) return "HttpClientBody";
             if (value instanceof List<?>) return "List";
             if (value instanceof String) return "string";
             if (value instanceof Boolean) return "bool";
@@ -19646,6 +19969,12 @@ public final class OresEvalRootNode extends RootNode {
                     : valueEquals(left, right);
         }
 
+        private static boolean isValueWithParts(Object value) {
+            return value instanceof OptionValue || value instanceof ResultValue
+                    || value instanceof GeneratorRuntime.Step<?> || value instanceof NominalEnumValue
+                    || (value instanceof Map<?, ?> || value instanceof List<?>) && !hasIdentity(value);
+        }
+
         private static boolean hasIdentity(Object value) {
             return value instanceof OresObject
                     || value instanceof Object[]
@@ -19664,12 +19993,11 @@ public final class OresEvalRootNode extends RootNode {
                 IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> seen) {
             // Keep the normal identity fast-path for class and scalar values,
             // but recursively compare sums and generator steps even when the
-            // two references are identical. Some(NaN) and Ok(NaN) must not
-            // become equal merely because the outer wrapper is reused.
+            // two references are identical. A value that holds NaN must not
+            // become equal to itself merely because the outer wrapper is reused.
             if (left == right) {
                 if (left instanceof Number n) return NumericValueEquality.equals(n, n);
-                if (!(left instanceof OptionValue || left instanceof ResultValue
-                        || left instanceof GeneratorRuntime.Step<?>)) return true;
+                if (!isValueWithParts(left)) return true;
             }
             if (left == null || right == null) return false;
 
@@ -20498,6 +20826,27 @@ public final class OresEvalRootNode extends RootNode {
             return cp;
         }
 
+        /**
+         * Gives this snapshot its own copy of each variable that the lambda does
+         * not set, so that it keeps the value from when the lambda was made
+         * (atto-spec decisions/2027-01-01-objects-in-lambdas.md, rule 2).
+         */
+        private void ownWhatIsOnlyRead(java.util.function.Supplier<Set<String>> setByLambda) {
+            Set<String> set = null;
+            for (Env at = this; at != null; at = at.parent) {
+                for (Map.Entry<String, Slot> entry : at.slots.entrySet()) {
+                    Slot slot = entry.getValue();
+                    // A name without a value yet is the lambda itself.
+                    if (slot.kind != Ast.BindingKind.LET || slot.value == MISSING) continue;
+                    if (set == null) set = setByLambda.get();
+                    if (set.contains(entry.getKey())) continue;
+                    Slot own = new Slot(slot.value, slot.kind, slot.staticClassView);
+                    if (at.slots.size() > 1) entry.setValue(own);
+                    else at.slots = java.util.Collections.singletonMap(entry.getKey(), own);
+                }
+            }
+        }
+
         private record MovedTaskSlot(Slot slot, Object value) { }
 
         private static final class DetachedTaskSnapshot {
@@ -21285,7 +21634,8 @@ public final class OresEvalRootNode extends RootNode {
                         || value instanceof List<?>
                         || value instanceof Set<?>
                         || value instanceof Object[])) {
-                    write(value instanceof String str ? str : String.valueOf(value));
+                    write(value instanceof String str ? str : value instanceof Double number
+                            ? dev.oreslang.runtime.AttoDoubleText.of(number) : String.valueOf(value));
                     return;
                 }
                 if (visiting.put(value, Boolean.TRUE) != null) {
@@ -21783,7 +22133,7 @@ public final class OresEvalRootNode extends RootNode {
         @Override public String toString(){return "OptionUnwrapError(" + reason + ")";}
     }
     private static final class OresPanic extends RuntimeException
-            implements dev.oreslang.runtime.UntrappableTaskFailure {
+            implements dev.oreslang.runtime.UntrappableTaskFailure, dev.oreslang.runtime.GuestErrorCause {
         private OresPanic(String message) { super(message, null, true, false); }
     }
 
@@ -21799,7 +22149,8 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     /** Ordinary source `throw`: visits catch and trap boundaries; carries its Error. */
-    private static final class GuestThrow extends RuntimeException {
+    private static final class GuestThrow extends RuntimeException
+            implements dev.oreslang.runtime.GuestErrorCause {
         private final Object payload;
         private GuestThrow(Object payload) {
             super(guestErrorMessage(payload), null, true, false);
@@ -21809,7 +22160,7 @@ public final class OresEvalRootNode extends RootNode {
 
     /** Source `raise`: bypasses catch and trap; only a registered `recover` handles it. */
     private static final class GuestRaise extends RuntimeException
-            implements dev.oreslang.runtime.UntrappableTaskFailure {
+            implements dev.oreslang.runtime.UntrappableTaskFailure, dev.oreslang.runtime.GuestErrorCause {
         private final Object payload;
         private GuestRaise(Object payload) {
             super(guestErrorMessage(payload), null, true, false);
@@ -21839,6 +22190,7 @@ public final class OresEvalRootNode extends RootNode {
 
     /** What std/fs.atto of the shared library calls. See HostOperations. */
     private record HostFilesFacade(OresContext context) { }
+    private record HostActorsFacade(OresContext context) { }
     private record FileSystemFacade(OresContext context) {
         private Object readText(List<Object> args) {
             return NativeIo.readText(context, requireStringArg(args, "fs.read_text"));

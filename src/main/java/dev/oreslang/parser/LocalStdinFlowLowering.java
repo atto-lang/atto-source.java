@@ -47,7 +47,7 @@ final class LocalStdinFlowLowering {
         }
         if (count == 0) throw invalid("no admitted local stdin Flow subscription");
         Ast.Program result = new Ast.Program(program.namespace(), program.imports().stream()
-                .filter(i -> i != imported).toList(), modules, program.exports());
+                .filter(i -> i != imported).toList(), modules, program.exports(), program.constants());
         FunctionalLocalStreamLowering.walk(result, node -> {
             if (node instanceof Ast.NameExpr n && n.name().equals(alias)
                     || node instanceof Ast.TypeRef type && (type.name().equals(alias) || type.name().startsWith(alias + "."))

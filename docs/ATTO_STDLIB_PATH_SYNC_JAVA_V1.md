@@ -65,7 +65,7 @@ The backend now exposes a `define pub class Path` Atto value and `relative_path(
 
 ## Source-local JDK25 negative-constructor gate (2026-11-22)
 
-The new `Path` facade uses the existing `pub define class` syntax, consistent with compiler-owned `Trace.Buffer` and `Telemetry.SpanBatch`. The JUnit guest suite now includes `invalidPathInstancesFailInGuestBeforeReturning`: four noncanonical or reserved paths must throw **after** a real guest entry marker, preventing a mere parser/import rejection from counting as constructor validation. The exact-head JVM workflow demands this method's unskipped Surefire report.
+The new `Path` facade uses the existing `pub define class` syntax, consistent with compiler-owned `Trace.Buffer`. The JUnit guest suite now includes `invalidPathInstancesFailInGuestBeforeReturning`: four noncanonical or reserved paths must throw **after** a real guest entry marker, preventing a mere parser/import rejection from counting as constructor validation. The exact-head JVM workflow demands this method's unskipped Surefire report.
 
 The original 67-output guest oracle is unchanged. Runner-backed JVM/JDK25 and Native Image results remain NOT_EXECUTED on the current head. No privately owned source was exported.
 

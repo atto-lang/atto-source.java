@@ -1,0 +1,3 @@
+// expect: import enum 'Box' from '../shapes/tree.atto'
+import enum Box from "../shapes/tree.atto";
+pub fnc main(): int { return 0; }

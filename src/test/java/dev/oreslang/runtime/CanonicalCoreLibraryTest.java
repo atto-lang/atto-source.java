@@ -18,7 +18,7 @@ final class CanonicalCoreLibraryTest {
     @Test
     void packagedCoreIdentityAndClosedRegistry() throws Exception {
         assertEquals(Set.of("numeric.atto", "protocols.atto", "collections.atto",
-                        "cell.atto", "ptr.atto", "atomic.atto"),
+                        "ptr.atto", "atomic.atto"),
                 CoreLibrarySources.packagedCorePaths());
         assertEquals("@ores.core/collections.atto",
                 CoreLibrarySources.oresCoreUnitId("ores.core/collections"));

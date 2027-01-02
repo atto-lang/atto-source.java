@@ -39,6 +39,11 @@ final class HttpPooledWorkerAdmissionFence {
         return sealed && handoffs == 0;
     }
 
+    /** Takes requests, and none is being handed over now. */
+    synchronized boolean idle() {
+        return !sealed && handoffs == 0;
+    }
+
     synchronized boolean sealed() {
         return sealed;
     }

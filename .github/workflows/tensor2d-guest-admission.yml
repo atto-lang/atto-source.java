@@ -2,7 +2,7 @@ name: Tensor2D source-native guest admission
 on:
   pull_request:
     paths:
-      - 'stdlib/tensor.ores'
+      - 'stdlib/tensor.atto'
       - 'examples/native-tensor2d-admission.ores'
       - 'formal/tensor/**'
       - '.github/workflows/tensor2d-guest-admission.yml'

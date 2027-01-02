@@ -46,7 +46,7 @@ against the original `oreslang-otel` path using the GitHub connector:
 
 | Canonical original | Git blob SHA |
 | --- | --- |
-| `src/otel.ores` | `6a1b9b940f10e4b273ae2b02be5cfff5e0572afc` |
+| `src/otel.ores` | `5167b229d071da24a278a35539bfcfcf1301f96b` |
 | `tests/smoke.ores` | `bb9060177d40cf8908e616295d87cb1c44f4825c` |
 | `tools/telemetry-check/src/main.rs` | `2f91087449a58e7b5756d23868860dbcb82e4847` |
 | `tools/telemetry-check/Cargo.toml` | `bb007125dff7b207f34acdde22f91f61283db256` |

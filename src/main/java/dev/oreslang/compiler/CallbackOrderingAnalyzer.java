@@ -235,6 +235,8 @@ public final class CallbackOrderingAnalyzer {
                 emissionExpressions(spread.expression(), state, result);
             } else if (expr instanceof Ast.NamedArgExpr named) {
                 emissionExpressions(named.value(), state, result);
+            } else if (expr instanceof Ast.TryExpr tried) {
+                emissionStatements(List.of(tried.attempt()), state, result);
             } else if (expr instanceof Ast.MatchExpr match) {
                 emissionExpressions(match.subject(), state, result);
                 for (Ast.MatchValueArm arm : match.arms()) {

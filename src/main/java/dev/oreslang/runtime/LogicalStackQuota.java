@@ -171,7 +171,7 @@ public final class LogicalStackQuota {
      * caller's depth.</p>
      */
     public static final class HeapTurn {
-        private final int depth;
+        private int depth;
         private final int maxFrames;
         private final int syncBase;
         private final HeapTurn previous;
@@ -246,11 +246,17 @@ public final class LogicalStackQuota {
         return turn;
     }
 
+    /** The running task now holds {@code depth} frames: a call that stays in the task begins or has ended. */
+    public static void heapTurnDepth(int depth, int maxFrames) {
+        if (depth > maxFrames) throw new LogicalStackOverflowException("source-call-chain", depth - 1, maxFrames, false);
+        HeapTurn turn = HEAP_TURN.get();
+        if (turn != null) turn.depth = depth;
+    }
+
     public static void exitHeapTurn(HeapTurn turn) {
         Objects.requireNonNull(turn, "heap turn");
         if (HEAP_TURN.get() != turn) throw new IllegalStateException("heap turns nest strictly");
-        if (turn.previous == null) HEAP_TURN.remove();
-        else HEAP_TURN.set(turn.previous);
+        HEAP_TURN.set(turn.previous);
     }
 
     /** The heap-frame quota a call launched now inherits. */

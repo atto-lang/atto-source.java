@@ -168,4 +168,50 @@ final class SourceActorCheckpointCodecV1Test {
         java.nio.ByteBuffer.wrap(backwards).putInt(bytes.length - 8, -11);
         assertThrows(IllegalArgumentException.class, () -> SourceActorCheckpointCodecV1.fields(backwards));
     }
+
+    private static SourceActorCheckpointCodecV1.Field of(String name, String type) { return new SourceActorCheckpointCodecV1.Field(name, type); }
+
+    /** The bytes that LLVM and .NET write for the same state (saved_actor_v1_test.cpp). */
+    @Test
+    void arraysHaveTheBytesOfTheOtherCompilers() {
+        var none = new SourceActorCheckpointCodecV1.Case(1, false, List.of());
+        var foot = new SourceActorCheckpointCodecV1.Case(2, false, List.of());
+        var cases = new LinkedHashMap<String, SourceActorCheckpointCodecV1.Case>();
+        cases.put("Meter", none);
+        cases.put("Foot", foot);
+        var unit = new SourceActorCheckpointCodecV1.EnumShape("unit", "Unit", cases, parts -> parts);
+        var meter = new NominalEnumValue("unit", "Unit", "Meter", 1, null);
+        var feet = new NominalEnumValue("unit", "Unit", "Foot", 2, null);
+        var shelf = List.of(
+                SourceActorCheckpointCodecV1.Field.array("sizes", of("element", "int")),
+                SourceActorCheckpointCodecV1.Field.array("flags", of("element", "bool")),
+                SourceActorCheckpointCodecV1.Field.array("units", new SourceActorCheckpointCodecV1.Field("element", unit)),
+                SourceActorCheckpointCodecV1.Field.inverted("rows", "Row",
+                        List.of(of("n", "int"), of("even", "bool"), new SourceActorCheckpointCodecV1.Field("unit", unit))));
+        known(shelf, java.util.Map.of("sizes", List.of(0L, 10L), "flags", List.of(false, true), "units", List.of(meter, feet),
+                        "rows", java.util.Map.of("n", List.of(10L, -1L), "even", List.of(false, true), "unit", List.of(feet, feet))),
+                "4154544F4153303100000004000573697A65730601000000020000000000000000000000000000000A0005666C61677306020000000200010005756E"
+                + "697473060400000002000200054D657465720004466F6F74000000010004726F777307000300046576656E0200000002000100016E01000000020000"
+                + "00000000000AFFFFFFFFFFFFFFFF0004756E69740400000002000200054D657465720004466F6F7400010001");
+        var notes = List.of(of("total", "double"), SourceActorCheckpointCodecV1.Field.array("words", of("element", "string")),
+                SourceActorCheckpointCodecV1.Field.array("sums", of("element", "double")));
+        var values = java.util.Map.<String, Object>of("total", 0.1, "words", List.of("\u00e9", ""), "sums", List.of(-0.0, 0.1));
+        known(notes, values, "4154544F41533031000000030005746F74616C083FB999999999999A0005776F72647306030000000200000002C3A900000000"
+                + "000473756D7306080000000280000000000000003FB999999999999A");
+        byte[] bytes = SourceActorCheckpointCodecV1.encode(notes, values);
+        assertEquals(List.of("double", "Array", "Array"), SourceActorCheckpointCodecV1.fields(bytes).stream()
+                .map(SourceActorCheckpointCodecV1.Field::type).toList());
+        for (int length = 0; length < bytes.length; length++) {
+            byte[] cut = java.util.Arrays.copyOf(bytes, length);
+            assertThrows(RuntimeException.class, () -> SourceActorCheckpointCodecV1.decode(notes, cut));
+        }
+        var empty = List.of(shelf.get(3));
+        known(empty, java.util.Map.of("rows", shelf.get(3).empty()), null);
+    }
+
+    private static void known(List<SourceActorCheckpointCodecV1.Field> fields, java.util.Map<String, Object> values, String hex) {
+        byte[] bytes = SourceActorCheckpointCodecV1.encode(fields, values);
+        if (hex != null) assertEquals(hex, java.util.HexFormat.of().withUpperCase().formatHex(bytes));
+        assertEquals(values, SourceActorCheckpointCodecV1.decode(fields, bytes));
+    }
 }

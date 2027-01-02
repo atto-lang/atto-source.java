@@ -27,6 +27,12 @@ public interface AttoDeployTargetV1 {
 
     State state();
 
+    /**
+     * What its compiler says that the code of the version in use is, or of the candidate: a SHA-256 that the same
+     * source always gives. Null if it is not known. The version in use is never an old one that still has actors.
+     */
+    default String code(boolean candidate) { return null; }
+
     /** Whether {@link Change.Stage} may have a key argument and a drain policy here. */
     default boolean choosesAndDrains() { return false; }
 
@@ -83,13 +89,23 @@ public interface AttoDeployTargetV1 {
         record ContinueCanary() implements Change { }
         /** Always applies, so the expected epoch is not compared. */
         record CancelCanary() implements Change { }
+        /**
+         * All actors go back to the stable version and the state that they had before the upgrade, if none of
+         * them loses more than {@code changes} later changes of its state. Otherwise nothing changes.
+         */
+        record Restore(long changes) implements Change {
+            public static final String UNKNOWN = "these actors keep no state from before an upgrade";
+        }
     }
 
     /**
      * @param status one of {@link AttoDeployRouteV1}
      * @param reason why it was refused, in one line for the operator, or null
+     * @param restored how many actors got the state from before the upgrade
+     * @param carried  how many had none left and went back with their present state; both only after {@link Change.Restore}
      */
-    record Outcome(int status, int movedToCandidate, int movedToStable, String reason) {
+    record Outcome(int status, int movedToCandidate, int movedToStable, String reason, int restored, int carried) {
+        public Outcome(int status, int movedToCandidate, int movedToStable, String reason) { this(status, movedToCandidate, movedToStable, reason, 0, 0); }
         public static Outcome of(int status) { return new Outcome(status, 0, 0, null); }
         public static Outcome refused(int status, String reason) { return new Outcome(status, 0, 0, reason); }
     }

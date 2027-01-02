@@ -191,9 +191,8 @@ final class SourceActorSpawnExecutionTest {
                         PolyglotException.class,
                         () -> run(program, "source-actor-startup-failure.ores"));
         assertTrue(
-                // #1223: the spawning guest sees the cause-free snapshot, not the
-                // child's diagnostic text.
-                failure.getMessage().contains("terminated: FAILURE"),
+                // The spawning guest does not see the host's text, only errors of the program.
+                failure.getMessage().contains("actor Worker failed to start"),
                 failure.getMessage());
     }
 
@@ -320,7 +319,7 @@ final class SourceActorSpawnExecutionTest {
         PolyglotException error = assertThrows(
                 PolyglotException.class,
                 () -> run(program, "source-await-spawn-failure.ores"));
-        assertTrue(error.getMessage().contains("terminated: FAILURE"),
+        assertTrue(error.getMessage().contains(" failed to start"),
                 error.getMessage());
     }
 

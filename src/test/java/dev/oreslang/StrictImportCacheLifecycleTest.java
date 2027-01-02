@@ -51,7 +51,7 @@ final class StrictImportCacheLifecycleTest {
     @Test
     void overlappingStrictAndLegacyTransactionsKeepIndependentCommittedGraphs() throws Exception {
         var compiler = new IncrementalCompiler();
-        var legacy = Map.of(A, "pub fnc answer(): bool { return 7 eq 7.0; }",
+        var legacy = Map.of(A, "pub fnc answer(): bool { return 9007199254740993 eq 7.0; }",
                 B, GRAPH.get(B), C, GRAPH.get(C));
         var strictInitial = compiler.compileStrictAtto(GRAPH);
         var legacyInitial = compiler.compile(legacy);

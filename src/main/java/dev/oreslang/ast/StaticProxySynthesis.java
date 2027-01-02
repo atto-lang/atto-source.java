@@ -177,7 +177,7 @@ public final class StaticProxySynthesis {
         }
         // Preserve current-main export declarations. The legacy three-arg
         // constructor silently discards exports and is not safe for rewrites.
-        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
+        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants());
     }
 
     private record Target(String module, Ast.ClassDecl klass) { }

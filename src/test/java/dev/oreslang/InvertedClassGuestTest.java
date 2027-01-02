@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.graalvm.polyglot.Context;
@@ -137,6 +138,111 @@ final class InvertedClassGuestTest {
                 """));
     }
 
+    @Test void aWritingLoopOverOwnRowsNeedsNoMutSelf() throws Exception {
+        String world = PARTICLE + """
+                define class World as
+                  val mut InvertedArray<Particle> ps = new InvertedArray<Particle>(); pub let int k = 3;
+                  pub add(int x): void { self.ps.push(new Particle(x, 1, self.ps.size)); return; }
+                  pub scale(): void { for (borrow! mut p of self.ps) { set p.x <- p.x * self.k; set self.k <- self.k + 1; } }
+                  pub again(): void { self.scale(); }
+                  pub sum(): int { let int sum = 0; for (const p of self.ps) { set sum <- sum + p.x; } return sum; }
+                end
+                """;
+        // 1 * 3 + 2 * 4, then 3 * 5 + 8 * 6
+        assertEquals(1163, run(world + """
+                pub fnc main(): int {
+                  const mut world = new World(); world.add(1); world.add(2); world.scale();
+                  const int first = world.sum(); world.again();
+                  return first * 100 + world.sum();
+                }
+                """));
+        assertThrows(Exception.class, () -> run(world + """
+                fnc change(World world): void { world.again(); }
+                pub fnc main(): int { const mut world = new World(); change(world); return 0; }
+                """));
+    }
+
+    @Test void insertAndRemoveAtKeepTheOrder() throws Exception {
+        String point = "define inverted struct Point as let x: int; let y: int; end\n";
+        String digits = "let int all = 0; for (const p of ps) { set all <- all * 10 + p.x + p.y - 7; } return all; }";
+        var edits = new java.util.LinkedHashMap<String, Integer>();
+        edits.put("ps.insert(0, 1, 7); ps.insert(1, 2, 7); ps.insert(0, 3, 7); ps.insert(1, 4, 7);", 3412);
+        edits.put("for (let int i = 1; i < 7; i++) { ps.insert(i - 1, i, 7); } ps.remove_at(0); ps.remove_at(2); ps.remove_at(3);", 235);
+        edits.put("for (let int i = 1; i < 7; i++) { ps.insert(0, Point { x: i, y: 7 }); } ps.insert(2, ps.snapshot(5));", 6_514_321);
+        edits.put("ps.push(1, 7); ps.remove_at(0); ps.insert(0, 2, 7);", 2);
+        for (var edit : edits.entrySet())
+            assertEquals(edit.getValue().longValue(), run(point + "pub fnc main(): int { const mut ps = new InvertedArray<Point>(); " + edit.getKey() + digits), edit.getKey());
+        for (String edit : List.of("insert(3, 1, 7)", "insert(-1, 1, 7)", "remove_at(2)", "remove_at(-1)")) {
+            var error = assertThrows(Exception.class, () -> run(point
+                    + "pub fnc main(): int { const mut ps = new InvertedArray<Point>(); ps.push(1, 7); ps.push(2, 7); ps." + edit + "; return 1; }"));
+            assertTrue(error.getMessage().contains("outside length 2"), error::getMessage);
+        }
+        refused("E_MUTABILITY", particles("", "const qs = new InvertedArray<Particle>(); qs.remove_at(0); return 0;"));
+        refused("E_BORROW", particles("", "for (const p of ps) { ps.insert(0, new Particle(1, 2, 3)); } return 0;"));
+    }
+
+    /** Seven rows, and the digits of their ids in the order they have after {@code edits}. */
+    private static String rowsBy(String edits) {
+        return """
+                define inverted class Row as
+                  pub let int id; pub let String name; pub let double weight; pub let bool gone;
+                end
+                fnc broken(Row r): int { if (r.id == 5) { throw new Error("no key"); } return r.id; }
+                fnc by_id(Row r): int { return r.id; }
+                pub fnc main(): int {
+                  const mut rows = new InvertedArray<Row>();
+                  rows.sort_by_key(|r| -> r.id);
+                  rows.push(1, "\uD800\uDC00", 0.0, true); rows.push(2, "\uE000", 0.0 * -1.0, false);
+                  rows.push(3, "ab", 0.0 / 0.0, true); rows.push(4, "a", -1.0 / 0.0, true);
+                  rows.push(5, "\u00e9", 1.0 / 0.0, false); rows.push(6, "ab", 0.0 / 0.0, false); rows.push(7, "", 0.0, true);
+                  %s
+                  let int all = 0;
+                  for (const r of rows) { set all <- all * 10 + r.id; }
+                  return all;
+                }
+                """.formatted(edits);
+    }
+
+    @Test void rowsAreSortedByAKey() throws Exception {
+        var sorts = new java.util.LinkedHashMap<String, Integer>();
+        sorts.put("rows.sort_by_key(|r| -> r.name);", 7_436_521);
+        sorts.put("rows.sort_by_key(|r| -> r.weight);", 4_217_536);
+        sorts.put("rows.sort_by_key(|r| -> r.gone);", 2_561_347);
+        sorts.put("rows.sort_by_key(|r| -> 0 - r.id);", 7_654_321);
+        sorts.put("rows.sort_by_key(|Row r| -> r.gone); rows.sort_by_key(by_id);", 1_234_567);
+        sorts.put("const int base = 3; rows.sort_by_key(|r|: int -> { const int far = r.id - base; return far * far; });", 3_241_567);
+        sorts.put("try { rows.sort_by_key(|r| -> 0 - broken(r)); } catch (e) { rows.erase_swap(0); }", 723_456);
+        for (var sort : sorts.entrySet()) assertEquals(sort.getValue().longValue(), run(rowsBy(sort.getKey())), sort.getKey());
+
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(5);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(|a, b| -> 1);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(susp |r| -> r.id);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(|r| -> new Array<int>());"));
+        refused("E_SORT_KEY", rowsBy("let int n = 0; rows.sort_by_key(|r|: int -> { set n <- n + 1; return n; });"));
+        refused("E_BORROW", rowsBy("for (const r of rows) { rows.sort_by_key(|q| -> q.id); }"));
+        refused("E_MUTABILITY: cannot mutate collection method 'sort_by_key'", rowsBy("const qs = new InvertedArray<Row>(); qs.sort_by_key(|r| -> r.id);"));
+        refused("E_MUTABILITY", rowsBy("rows.sort_by_key(|r|: int -> { r.id = 4; return 1; });"));
+        // A class may have a method of that name.
+        assertEquals(5, run("define class Own as pub let int n = 5; pub sort_by_key(int by): void { self.n = self.n * by; return; } end\n"
+                + "pub fnc main(): int { const mut own = new Own(); own.sort_by_key(1); return own.n; }"));
+    }
+
+    @Test void manyRowsWithEqualKeysKeepTheirOrder() throws Exception {
+        assertEquals(3000, run("""
+                define inverted struct Point as let x: int; let y: int; end
+                pub fnc main(): int {
+                  const mut ps = new InvertedArray<Point>();
+                  let int seed = 12345;
+                  for (let int i = 0; i < 3000; i++) { set seed <- Integer.rem(seed * 1103515245 + 12345, 2147483648); ps.push(Integer.rem(seed, 97), i); }
+                  ps.sort_by_key(|p| -> p.x);
+                  for (let int i = 1; i < ps.size; i++) {
+                    if (ps[i - 1].x > ps[i].x || (ps[i - 1].x == ps[i].x && ps[i - 1].y > ps[i].y)) { return 0; }
+                  }
+                  return ps.size;
+                }
+                """));
+    }
+
     @Test void genericClassesAndObjectsThatOwnArrays() throws Exception {
         assertEquals(1_123, run(PARTICLE + """
                 define inverted class Pair<T, U> as
@@ -201,6 +307,33 @@ final class InvertedClassGuestTest {
                 """));
     }
 
+    @Test void oneFieldOfARow() throws Exception {
+        gives(91_102, "", """
+                val int x = 1; // The field is meant, not this variable.
+                ps.set(0, x, 9);
+                ps.set(x, v, ps.get(0, x) + ps.get(x, v));
+                ps.get(x, v);
+                return ps.get(0, x) * 10000 + ps[1].v * 90 + ps.get(1, x) * 2 + ps.get(0, v);""");
+        // Each operand runs once.
+        gives(21, """
+                fnc next(mut Array<int> seen): int { seen.add(1); return seen.size - 1; }
+                """, """
+                const mut seen = new Array<int>();
+                ps.set(next(borrow! mut seen), x, 20);
+                return ps.get(0, x) + seen.size;""");
+    }
+
+    @Test void oneFieldFollowsTheRulesOfFields() {
+        refused("E_INVERTED_FIELD", particles("", "return ps.get(0, 1);"));
+        refused("no field nowhere", particles("", "return ps.get(0, nowhere);"));
+        refused("id", particles("", "ps.set(0, id, 3); return 1;"));
+        refused("StringLiteral", particles("", "ps.set(0, x, \"text\"); return 1;"));
+        refused("E_MUTABILITY", particles("fnc f(InvertedArray<Particle> ps): void { ps.set(0, x, 3); return; }", "return 1;"));
+        refused("VOID", particles("", "val int a = ps.set(0, x, 3); return a;"));
+        refused("secret", "define inverted class Hidden as let int secret; constructor(int n) { self.secret = n; } end "
+                + "pub fnc main(): int { const mut hs = new InvertedArray<Hidden>(); hs.push(new Hidden(1)); return hs.get(0, secret); }");
+    }
+
     @Test void aRowNeverLeavesItsArray() {
         refused("E_INVERTED_ESCAPE", particles("", "const p = ps.get(0); return p.x;"));
         refused("E_BORROW", particles(
@@ -260,6 +393,78 @@ final class InvertedClassGuestTest {
         LinkedProgramRunner.run(entry, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
                 Set.of(), Map.of(), out, err);
         return out.toString(StandardCharsets.UTF_8) + err.toString(StandardCharsets.UTF_8);
+    }
+
+    /** A table that names its rows by number, whichever class they have. */
+    private static final String TABLE = """
+            define struct Ticket<T> as pub val int at; end
+            define class Table<T> as
+              pub let mut InvertedArray<T> rows = new InvertedArray<T>();
+              pub add(mut self)(rebind T row): Ticket<T> {
+                const int at = self.rows.size;
+                self.rows.push(take! row);
+                return Ticket<T> { at: at };
+              }
+              pub index(Ticket<T> ticket): int { return ticket.at; }
+              pub holds(Ticket<T> ticket): bool { return self.index(ticket) < self.rows.size; }
+            end
+            """;
+
+    @Test void aGenericClassKeepsRowsOfAnyInvertedClass() throws Exception {
+        assertEquals(1_317, run(PARTICLE + TABLE + """
+                define inverted struct Name as pub let String text; end
+                pub fnc main(): int {
+                  const mut ps = new Table<Particle>();
+                  const first = ps.add(new Particle(1, 2, 7));
+                  const second = ps.add(new Particle(10, 3, 8));
+                  for (borrow! mut p of ps.rows) { p.step(1); }
+                  const mut names = new Table<Name>();
+                  const name = names.add(Name { text: "abc" });
+                  if (!ps.holds(first) || !names.holds(name)) { return 0; }
+                  ps.rows.erase_swap(0);
+                  if (ps.holds(second)) { return 0; }
+                  return ps.rows[0].x * 100 + ps.rows.size * 10 + ps.index(second) * 4 + names.rows[names.index(name)].text.length;
+                }
+                """));
+        String main = "pub fnc main(): int { const mut t = new Table<%s>(); return t.rows.size; }";
+        refused("E_INVERTED_ELEMENT: Table keeps its elements in an InvertedArray; write 'define inverted class Plain'",
+                "define class Plain as pub let int n; end\n" + TABLE + main.formatted("Plain"));
+        refused("E_INVERTED_ELEMENT", TABLE + main.formatted("int"));
+        refused("E_INVERTED_ELEMENT", "fnc f<T>(InvertedArray<T> rows): int { return rows.size; } pub fnc main(): int { return 0; }");
+    }
+
+    @Test void aMethodOfTheClassLendsWhatItGetsToAnother() throws Exception {
+        String held = """
+                define struct Ticket<T> as pub val int at; end
+                define class Box<T> as
+                  pub let mut Array<Ticket<T>> kept = new Array<Ticket<T>>();
+                  pub at(Ticket<T> ticket): int { return ticket.at; }
+                  pub twice(Ticket<T> ticket): int { return self.at(ticket) + self.at(ticket); }
+                  pub keep(mut self)(rebind Ticket<T> ticket): int { self.kept.add(take! ticket); return self.kept.size; }
+                end
+                pub fnc main(): int {
+                  const mut box = new Box<int>(); const ticket = Ticket<int> { at: 4 };
+                  return box.twice(ticket) + CALL + ticket.at;
+                }
+                """;
+        assertEquals(20, run(held.replace("CALL", "box.twice(ticket)")));
+        refused("E_MOVED", held.replace("CALL", "box.keep(take! ticket)"));
+    }
+
+    @Test void aStructWithTypeParametersIsImported() throws Exception {
+        for (String kind : new String[] {"struct", "class"}) {
+            Files.writeString(temp.resolve("duo.atto"),
+                    "define pub inverted " + kind + " Duo<A, B> as pub let A a; pub let B b; end\n");
+            String literal = kind.equals("struct") ? "Duo<int, String> { a: 2, b: \"y\" }" : "new Duo<int, String>(2, \"y\")";
+            assertEquals("xy3", runFiles("import " + kind + " Duo from \"./duo.atto\";\n" + """
+                    pub fnc main(): void {
+                      const mut ps = new InvertedArray<Duo<int, String>>();
+                      ps.push(1, "x");
+                      ps.push(LITERAL);
+                      stdio.stdout.write(ps[0].b); stdio.stdout.write(ps[1].b); stdio.stdout.write(ps[0].a + ps[1].a);
+                    }
+                    """.replace("LITERAL", literal)));
+        }
     }
 
     @Test void anImportedClassMustBeInverted() throws Exception {

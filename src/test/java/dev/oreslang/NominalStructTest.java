@@ -46,6 +46,89 @@ class NominalStructTest {
         return declared + "\npub fnc main(): int { " + body + " }\n";
     }
 
+    @Test void aStructMayHaveTypeParameters() throws Exception {
+        gives(1_349_127, """
+                define struct Box<T> as pub let T item; end
+                define struct Two<A, B> as { pub let A a; pub let B b; }
+                impl Box<T> as
+                  pub mtd put(mut self)(T next): void { set self.item <- take! next; return; }
+                end
+                fnc made<T>(T value): Two<T, int> { return Two<T, int> { b: 7, a: take! value }; }
+                pub fnc main(): int {
+                  const nested = Box<Box<int>> { item: Box<int> { item: 9 } };
+                  const mut text = Box<String> { item: "a" };
+                  text.put("abcd");
+                  const two = made("k");
+                  const int a = 3; const int b = 5;
+                  if (a < b) { return 1349000 + text.item.length * 10 + nested.item.item + two.b + two.a.length * 71; }
+                  return 0;
+                }
+                """);
+    }
+
+    @Test void aModuleMayDeclareStructs() throws Exception {
+        gives(1_239, """
+                define pub module shapes as
+                  pub define struct Box<T> as pub val T item; end
+                  pub define struct Point as pub let int x; pub let int y; end
+                  pub fnc boxed(int n): Box<int> { return Box<int> { item: n }; }
+                end
+                pub fnc main(): int {
+                  const box = shapes.Box<int> { item: 2 };
+                  const mut point = shapes.Point { y: 3, x: 1 };
+                  set point.y <- 4;
+                  const shapes.Box<int> made = shapes.boxed(9);
+                  return 1000 + box.item * 100 + point.x * 10 + point.y * 5 + made.item;
+                }
+                """);
+    }
+
+    @Test void rowsOfAStructWithTypeParameters() throws Exception {
+        gives(1_537, """
+                define inverted struct Entry<K, V> as pub let K key; pub let V value; end
+                fnc fill<T>(mut InvertedArray<Entry<T, int>> es, T key): void { es.push(take! key, 7); return; }
+                pub fnc main(): int {
+                  const mut es = new InvertedArray<Entry<String, int>>();
+                  fill(borrow! mut es, "k");
+                  es.push(Entry<String, int> { value: 5, key: "b" });
+                  es.insert(0, "z", 3);
+                  for (borrow! mut e of es) { set e.value <- e.value + 0; }
+                  es.sort_by_key(|e| -> e.key);
+                  const mut flags = new InvertedArray<Entry<bool, double>>();
+                  flags.push(true, 1.5);
+                  if (flags[0].key && es[1].key == "k") { return 1000 + es[0].value * 100 + es[2].value * 10 + es[1].value; }
+                  return 0;
+                }
+                """);
+    }
+
+    @Test void everyTypeArgumentOfAnInvertedStructFitsAColumn() {
+        String declared = """
+                define inverted struct Entry<K> as pub let K key; pub let int n; end
+                define inverted class Row<K> as pub let K key; end
+                define class Obj as pub let int a; end
+                define enum Kind as Plain, Named: String end
+                """;
+        for (String argument : new String[] {"Obj", "Kind", "Array<int>"}) {
+            refused("E_INVERTED_FIELD: field 'Entry.key'",
+                    main(declared, "const mut es = new InvertedArray<Entry<" + argument + ">>(); return es.size;"));
+            refused("E_INVERTED_FIELD: field 'Row.key'",
+                    main(declared, "const mut rs = new InvertedArray<Row<" + argument + ">>(); return rs.size;"));
+        }
+        check(main(declared, "const mut es = new InvertedArray<Entry<double>>(); return es.size;"));
+    }
+
+    @Test void theTypeArgumentsOfALiteralAreWritten() {
+        String two = "define struct Two<A, B> as pub let A a; pub let B b; end";
+        refused("E_GENERIC: write the type arguments, as in Two<A, B> { field: value }",
+                main(two, "const t = Two { a: 1, b: 2 }; return t.a;"));
+        refused("class Two expects 2 type argument(s), got 1", main(two, "const t = Two<int> { a: 1, b: 2 }; return t.a;"));
+        refused("constructor field a has type", main(two, "const t = Two<int, int> { a: true, b: 2 }; return t.b;"));
+        refused("E_STRUCT: field b of Two has no value", main(two, "const t = Two<int, int> { a: 1 }; return t.a;"));
+        refused("type argument", main("define struct P as pub let int a; end", "const p = P<int> { a: 1 }; return p.a;"));
+        refused("E_STRUCT: C is a class", main("define class C<T> as pub let T a; end", "const c = C<int> { a: 1 }; return c.a;"));
+    }
+
     @Test void aLiteralGivesEveryFieldInAnyOrder() throws Exception {
         // The values are computed in the order in which they are written.
         gives(12, """
@@ -71,7 +154,6 @@ class NominalStructTest {
         refused("duplicate field", main("define struct S as int x; int x; end", "return 0;"));
         refused("E_STRUCT", main("define struct S as let int x = 1; end", "return 0;"));
         refused("E_STRUCT", main("define struct S as let int x; twice(): int { return 2; } end", "return 0;"));
-        refused("E_STRUCT", main("define struct S<T> as T x; end", "return 0;"));
     }
 
     @Test void structsAreNominalAndMayHoldOtherStructs() throws Exception {

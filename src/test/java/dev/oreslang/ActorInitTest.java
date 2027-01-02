@@ -39,7 +39,7 @@ final class ActorInitTest {
         String source = fixture().replace("s.count = data.seed + data.step;",
                 "if data.step != 2; do s.count = data.seed + data.step; fi");
         var error = assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> run(source));
-        assertTrue(error.getMessage().contains("terminated: FAILURE"), error::getMessage);
+        assertTrue(error.getMessage().contains(" failed to start"), error::getMessage);
     }
 
     @Test void evaluateOnceInWrittenOrder() throws Exception {

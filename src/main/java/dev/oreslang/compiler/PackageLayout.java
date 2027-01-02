@@ -121,7 +121,7 @@ public record PackageLayout(Map<String, String> packageRoots, Map<String,String>
     public Ast.Program withEffectiveNamespace(String unitId, Ast.Program program) {
         String effective = effectiveNamespace(unitId, program.namespace());
         if (java.util.Objects.equals(effective, program.namespace())) return program;
-        return new Ast.Program(effective, program.imports(), program.modules(), program.exports());
+        return new Ast.Program(effective, program.imports(), program.modules(), program.exports(), program.constants());
     }
 
     private static String join(List<String> folders, String unitId) {

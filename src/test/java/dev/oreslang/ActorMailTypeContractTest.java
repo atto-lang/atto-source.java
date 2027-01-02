@@ -352,10 +352,9 @@ final class ActorMailTypeContractTest {
         // Another plain-data enum of the file is a type like any other (atto-spec S-73).
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(declarations
                 + actor.replace("EXTRA", "private unrelated(): ForeignWork { return ForeignWork.Ready(); }"))));
-        IllegalArgumentException ambient = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse(declarations + "define class Other as\nend\n"
+        // So is a class of the file (decided 2027-01-01).
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(declarations + "define class Other as\nend\n"
                         + actor.replace("EXTRA", "private unrelated(): Other { return new Other(); }"))));
-        assertTrue(ambient.getMessage().contains("same-file type 'Other'"), ambient::getMessage);
     }
 
 }

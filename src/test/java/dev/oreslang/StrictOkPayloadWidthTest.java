@@ -79,10 +79,12 @@ final class StrictOkPayloadWidthTest {
                         + " item.unwrap() |> match<int> over on Ok(x):int -> m, on Err():int -> 7 end; }";
                 checkMatch(outer);
                 refuseMatch(outer.replace("int m", "i32 m"));
-                refuseMatch(outer.replace("int m", "i64 m"));
+                refuseMatch(outer.replace("int m", "u64 m"));
+                checkMatch(outer.replace("int m", "i64 m"));
                 if (init.contains("Some(") || init.contains("Ok(")) {
                     rejectMatch(source.replace("int n", "i32 n"));
-                    rejectMatch(source.replace("int n", "i64 n"));
+                    rejectMatch(source.replace("int n", "u64 n"));
+                    checkMatch(source.replace("int n", "i64 n"));
                     rejectMatch(source.replace("int n", "i32 n").replace("Option<int>", "Option<i32>")
                             .replace("Result<int,int>", "Result<i32,int>"));
                 }
@@ -107,7 +109,7 @@ final class StrictOkPayloadWidthTest {
                 }
                 String nested = "n eq 0 ? " + failure + " : " + success;
                 checkMatch(prefix + "true ? (" + nested + ") : " + success + tail);
-                for (String width : new String[]{"i32", "i64"}) {
+                for (String width : new String[]{"i32", "u64"}) {
                     String head = prefix.replace("int n", "int n, " + width + " other");
                     String mixed = option ? "Some(other)" : "Ok(other)";
                     rejectMatch(head + "true ? " + success + " : " + mixed + tail);

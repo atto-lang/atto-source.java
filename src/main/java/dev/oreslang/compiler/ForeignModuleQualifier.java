@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
 
@@ -27,21 +28,24 @@ import java.util.function.BiFunction;
 final class ForeignModuleQualifier {
     private final String alias;
     private final Set<String> nominals;
-    /** The importer's other name for the built-in pair, or null if it uses the short one. */
-    private final String pair;
+    /**
+     * Types for which the importer has another name: an enum imported with {@code as}, or the built-in pair.
+     * A key that ends with a dot is a namespace of the source, as in {@code http.} for {@code http.Status}.
+     */
+    private final Map<String, String> renamed;
 
     private ForeignModuleQualifier(String alias, Set<String> nominals) {
-        this(alias, nominals, null);
+        this(alias, nominals, Map.of());
     }
 
-    private ForeignModuleQualifier(String alias, Set<String> nominals, String pair) {
+    private ForeignModuleQualifier(String alias, Set<String> nominals, Map<String, String> renamed) {
         this.alias = alias;
         this.nominals = nominals;
-        this.pair = pair;
+        this.renamed = renamed;
     }
 
-    private static ForeignModuleQualifier of(String alias, Ast.ModuleDecl module, String pair) {
-        return new ForeignModuleQualifier(alias, qualifiedNames(module), pair);
+    private static ForeignModuleQualifier of(String alias, Ast.ModuleDecl module, Map<String, String> renamed) {
+        return new ForeignModuleQualifier(alias, qualifiedNames(module), renamed);
     }
 
     /** Names of the classes and interfaces a module owns. A file cannot re-export an enum yet. */
@@ -75,8 +79,8 @@ final class ForeignModuleQualifier {
         return false;
     }
 
-    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module, String pair) {
-        ForeignModuleQualifier qualifier = of(alias, module, pair);
+    static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module, Map<String, String> renamed) {
+        ForeignModuleQualifier qualifier = of(alias, module, renamed);
         List<Ast.Decl> declarations = new ArrayList<>(module.declarations().size());
         for (Ast.Decl declaration : module.declarations()) {
             declarations.add(qualifier.rewriteDecl(declaration, Set.of()));
@@ -85,14 +89,14 @@ final class ForeignModuleQualifier {
                 declarations, module.visibility());
     }
 
-    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass, String pair) {
-        return of(alias, owner, pair).rewriteClassDecl(klass, Set.of());
+    static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass, Map<String, String> renamed) {
+        return of(alias, owner, renamed).rewriteClassDecl(klass, Set.of());
     }
 
-    /** A declaration imported by its own name keeps its type names, except that of the built-in pair. */
-    static Ast.Decl withPair(Ast.Decl declaration, String pair) {
-        return pair == null ? declaration
-                : new ForeignModuleQualifier("", Set.of(), pair).rewriteDecl(declaration, Set.of());
+    /** A declaration imported by its own name keeps its type names, except those that the importer calls otherwise. */
+    static Ast.Decl withNames(Ast.Decl declaration, Map<String, String> renamed) {
+        return renamed.isEmpty() ? declaration
+                : new ForeignModuleQualifier("", Set.of(), renamed).rewriteDecl(declaration, Set.of());
     }
 
     private Ast.TypeRef qualifyType(Ast.TypeRef ref, Set<String> generics) {
@@ -109,9 +113,16 @@ final class ForeignModuleQualifier {
             // An enum of a module has its full name there, such as `paint.Color`.
             name = alias + "." + name.substring(name.lastIndexOf('.') + 1);
             changed = true;
-        } else if (pair != null && name.equals(Parser.PAIR) && !generics.contains(name)) {
-            name = pair;
+        } else if (renamed.containsKey(name) && !generics.contains(name)) {
+            name = renamed.get(name);
             changed = true;
+        } else if (name.indexOf('.') > 0 && !renamed.isEmpty()) {
+            int end = name.lastIndexOf('.') + 1;
+            String namespace = renamed.get(name.substring(0, end));
+            if (namespace != null) {
+                name = namespace + name.substring(end);
+                changed = true;
+            }
         }
         return changed ? new Ast.TypeRef(name, arguments, ref.inferArguments()) : ref;
     }
@@ -495,7 +506,7 @@ final class ForeignModuleQualifier {
                 parameters,
                 returnType,
                 effects,
-                node.mutableReceiver());
+                node.mutableReceiver(), node.suspends());
     }
 
     private Ast.InterfaceFieldDecl rewriteInterfaceFieldDecl(Ast.InterfaceFieldDecl node, Set<String> scope) {

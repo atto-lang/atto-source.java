@@ -20,8 +20,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 /**
  * Actors with enums declared in their own file (atto-spec S-73). The programs
  * are the ones that atto-source.cranelift runs, so that the compilers agree on
- * what an enum may hold, where an actor may use it and who owns it. One of them,
- * isolated_actor, is not here: it has a plain field, and an isolated actor keeps its state in state { }.
+ * what an enum may hold, where an actor may use it and who owns it.
  */
 @Timeout(120)
 final class EnumActorsGuestTest {
@@ -29,6 +28,7 @@ final class EnumActorsGuestTest {
 
     /** What this compiler says about each program that no compiler may accept. */
     private static final Map<String, String> REFUSALS = Map.ofEntries(
+            Map.entry("actor_ref_after_take", "E_MOVED"),
             Map.entry("array_in_init", "E_ACTOR_INIT_TRANSFER_UNSUPPORTED"),
             Map.entry("array_in_mail", "cannot use same-file nominal enum 'Held'"),
             Map.entry("array_payload", "cannot use same-file nominal enum 'Held'"),

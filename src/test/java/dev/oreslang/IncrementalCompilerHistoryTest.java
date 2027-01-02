@@ -65,7 +65,7 @@ final class IncrementalCompilerHistoryTest {
         if (op == Op.CLEAR) { c.clear(); return Reply.CLEAR; }
         if (op == Op.REJECT) {
             var error = assertThrows(SourceUnitDiagnosticException.class,
-                    () -> c.compileStrictAtto(Map.of(ID, "pub fnc main(): bool { return 7 eq 7.0; }")));
+                    () -> c.compileStrictAtto(Map.of(ID, "pub fnc main(): bool { return 9007199254740993 eq 7.0; }")));
             assertEquals(ID, error.unitId());
             assertTrue(error.detail().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"), error::getMessage);
             return Reply.REJECT;

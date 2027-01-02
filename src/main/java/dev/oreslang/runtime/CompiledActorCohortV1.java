@@ -110,6 +110,8 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
         Version kept;
         boolean busy;
         long retryAt;
+        /** It is to get the state that it keeps, at the cost of so many later changes, or -1. */
+        long lose = -1;
 
         Member(long number, List<Object> arguments) {
             this.number = number;
@@ -199,19 +201,19 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     private Version chosen(Member member) { return chosen(member, routing.trafficBps()); }
 
     private void move() {
-        record Step(Member member, Running to) { }
+        record Step(Member member, Running to, long lose) { }
         List<Step> steps = new ArrayList<>();
         synchronized (this) {
             for (Member member : members) {
                 Version to = chosen(member);
                 if (member.ref == null || member.ended || member.next != null) continue;
-                if (member.installed.version == to) {
+                if (member.installed.version == to && member.lose < 0) {
                     member.refused = null;
                     continue;
                 }
                 if (member.refused == to && now() - member.retryAt < 0) continue;
                 member.next = new Running(member, to);
-                steps.add(new Step(member, member.next));
+                steps.add(new Step(member, member.next, member.lose));
             }
         }
         var late = way.drain == Drain.CANCEL || way.drain == Drain.DEFAULT && cancels
@@ -220,6 +222,7 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
             var how = ActorUpgrade.source_checkpoint(step.to).drain_deadline(time).on_drain_deadline(late);
             // Back from a version that failed, no state is worth keeping the actor on it.
             if (phase == CanaryPhase.ROLLING_BACK && candidateFailures() > policy.failures()) how = how.orKeptState(Long.MAX_VALUE);
+            if (step.lose >= 0) how = how.toKeptState(step.lose);
             try {
                 step.member.ref.upgrade(how).whenCompleteRuntime((result, failure) -> moved(step.member, step.to, result));
             } catch (ActorRuntime.ActorTerminatedException tooLate) {
@@ -246,9 +249,11 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
         if (result != null && result.outcome() == ActorUpgrade.Outcome.COMMITTED) {
             member.installed = to;
             member.refused = null;
+            member.lose = -1;
             return;
         }
         member.busy = result != null && result.outcome() == ActorUpgrade.Outcome.ROLLED_BACK_DRAIN_TIMEOUT;
+        if (!member.busy) member.lose = -1;
         if (!member.busy && member.refused != to.version) to.version.bad.incrementAndGet();
         member.refused = to.version;
         member.retryAt = now() + RETRY_MILLISECONDS;
@@ -260,7 +265,7 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
             if (member.ended) continue;
             if (member.next != null) return false;
             Version to = chosen(member);
-            if (member.installed.version != to && (member.refused != to || member.busy)) return false;
+            if ((member.installed.version != to || member.lose >= 0) && (member.refused != to || member.busy)) return false;
         }
         return true;
     }
@@ -268,6 +273,10 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
     // ---- Requests ----
 
     @Override public boolean choosesAndDrains() { return true; }
+
+    @Override public synchronized String code(boolean ofCandidate) {
+        return (ofCandidate ? candidate : stable).code.upgradeIdentity(name).codeSha256();
+    }
 
     @Override public CompletableFuture<Object> load(Path path, String sha256) {
         try {
@@ -334,6 +343,7 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
             case Change.Promote ignored -> promote();
             case Change.Abort ignored -> abort();
             case Change.StartCanary start -> startCanary(start.policy());
+            case Change.Restore restore -> restore(restore.changes());
             default -> Outcome.of(AttoDeployRouteV1.INVALID_ARGUMENT);
         };
     }
@@ -382,13 +392,50 @@ final class CompiledActorCohortV1 implements AttoRestartDeployTargetV1 {
             }
             status = routing.setTraffic(bps, routing.routingEpoch());
             if (candidate != null) way = candidate;
-            if (status == AttoDeployRouteV1.OK) for (Member member : members) member.retryAt = now();
+            if (status == AttoDeployRouteV1.OK) for (Member member : members) {
+                member.retryAt = now();
+                member.lose = -1;
+            }
         }
         if (status == AttoDeployRouteV1.ROLLBACK_UNAVAILABLE)
             return Outcome.refused(status, "its state cannot go back to the old version: give it all traffic or none");
         if (status != AttoDeployRouteV1.OK) return Outcome.of(status);
         move();
         return new Outcome(status, toCandidate, toStable, null);
+    }
+
+    /** {@code upgrade_restore} of atto-common-source {@code stdlib/core/deploy_upgrade.atto}, for each actor. */
+    private Outcome restore(long changes) {
+        int toStable = 0, carried = 0;
+        List<Member> restored = new ArrayList<>();
+        synchronized (this) {
+            for (Member member : members) {
+                if (member.ended) continue;
+                if (member.ref == null || member.next != null)
+                    return Outcome.refused(AttoDeployRouteV1.BUSY, "actor " + member.number + " is changing its code right now");
+                boolean runsStable = member.installed.version == stable;
+                long made = member.kept == stable ? runtime.changesOnTrial(member.ref) : -1;
+                if (made > changes) return Outcome.refused(AttoDeployRouteV1.ROLLBACK_UNAVAILABLE, "actor " + member.number
+                        + " has changed its state " + made + (made == 1 ? " time" : " times") + " since the upgrade");
+                if (!runsStable) toStable++;
+                if (made > 0 || made == 0 && !runsStable) restored.add(member);
+                else if (!runsStable) {
+                    if (member.installed.version.code.upgradeIdentity(name).incompatibilityWith(stable.code.upgradeIdentity(name)) != null)
+                        return Outcome.refused(AttoDeployRouteV1.ROLLBACK_UNAVAILABLE, "the present state of actor " + member.number
+                                + " cannot be carried back, and it has none from before the upgrade");
+                    carried++;
+                }
+            }
+            int status = routing.restore(routing.routingEpoch());
+            if (status != AttoDeployRouteV1.OK) return Outcome.of(status);
+            for (Member member : members) {
+                member.retryAt = now();
+                member.lose = -1;
+            }
+            for (Member member : restored) member.lose = changes;
+        }
+        move();
+        return new Outcome(AttoDeployRouteV1.OK, 0, toStable, null, restored.size(), carried);
     }
 
     private Outcome promote() {

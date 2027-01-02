@@ -235,7 +235,7 @@ final class ProtocolSessions {
                 throw error("SPAWN", "actor " + exported.name() + " and its handles stay in this file");
         List<Ast.ModuleDecl> modules = new ArrayList<>();
         for (Ast.ModuleDecl module : program.modules()) modules.add(module(module));
-        Ast.Program checked = new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
+        Ast.Program checked = new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants());
         Ast.Program result = (Ast.Program) ExtensionMethods.replaceNodes(checked, replaced, statements);
         refuseKept(result);
         return result;

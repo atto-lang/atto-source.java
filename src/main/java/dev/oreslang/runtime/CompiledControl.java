@@ -2,19 +2,12 @@ package dev.oreslang.runtime;
 
 import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
 import dev.oreslang.runtime.deploy.AttoDeployTargetV1;
+import dev.oreslang.runtime.deploy.AttoRuntimeCodeV1;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.FileSystems;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -88,6 +81,8 @@ final class CompiledControl implements AutoCloseable {
                 Duration.ofMillis(trialTime == null ? 60_000 : Long.parseLong(trialTime)));
     }
 
+    void mainCode(String sha256) { endpoint.mainCode(sha256); }
+
     /** How long an ordinary actor may take to finish its old work. */
     Duration drain() { return drain; }
     /** Whether that work is cancelled then, unless the deploy says something else. */
@@ -97,30 +92,8 @@ final class CompiledControl implements AutoCloseable {
 
     /** Names and bytes of all classes next to the program's root, so a program that is compiled again without a change is the same build. */
     private static String build(Class<?> program) throws IOException {
-        var source = program.getProtectionDomain().getCodeSource();
-        if (source == null || source.getLocation() == null) throw new IOException("a store for promoted versions needs a program that runs from class files");
-        Path files;
-        try { files = Path.of(source.getLocation().toURI()); }
-        catch (java.net.URISyntaxException | IllegalArgumentException unusable) { throw new IOException("cannot read the program's class files", unusable); }
-        if (Files.isDirectory(files)) return digest(files);
-        try (var jar = FileSystems.newFileSystem(files)) { return digest(jar.getPath("/")); }
-    }
-
-    private static String digest(Path root) throws IOException {
-        MessageDigest digest;
-        try { digest = MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
-        Map<String, Path> classes = new TreeMap<>();
-        try (var walk = Files.walk(root)) {
-            for (Path file : walk.filter(file -> file.toString().endsWith(".class")).toList())
-                classes.put(root.relativize(file).toString().replace(java.io.File.separatorChar, '/'), file);
-        }
-        for (var file : classes.entrySet()) {
-            byte[] bytes = Files.readAllBytes(file.getValue());
-            digest.update((file.getKey() + "\n" + bytes.length + "\n").getBytes(StandardCharsets.UTF_8));
-            digest.update(bytes);
-        }
-        return HexFormat.of().formatHex(digest.digest());
+        try { return AttoRuntimeCodeV1.of(program, ""); }
+        catch (IOException unreadable) { throw new IOException("a store for promoted versions needs a program that runs from class files", unreadable); }
     }
 
     /** Returns soon. Does nothing if it was called a moment ago, so that it does not slow the program down. */

@@ -1,0 +1,21 @@
+// exit: 42
+// A trait may supply a waiting method, and it may call the one that a class supplies.
+define pub trait Counter as
+  susp one(): int;
+  susp three(): int {
+    val a = await self.one();
+    val b = await self.one();
+    return a + b + await self.one();
+  }
+end
+
+define class Slow implements Counter as
+  pub susp fnc one(): int { await sleep(1); return 14; }
+end
+
+susp fnc ask(Counter counter): int { return await counter.three(); }
+
+pub susp fnc main(): int {
+  val Slow slow = new Slow();
+  return await ask(slow);
+}

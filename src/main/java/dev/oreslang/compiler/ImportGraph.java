@@ -229,6 +229,9 @@ final class ImportGraph {
                             && klass.actorKind() == Ast.ActorKind.NONE
                             && !dev.oreslang.types.TypeChecker.isStruct(klass)
                             && klass.name().equals(name);
+                    case ENUM -> decl instanceof Ast.EnumDecl enumeration
+                            && enumeration.visibility() == Ast.Visibility.PUBLIC
+                            && enumeration.name().equals(name);
                     case INTERFACE -> decl instanceof Ast.InterfaceDecl iface
                             && iface.declarationKind() == Ast.InterfaceKind.INTERFACE
                             && iface.visibility() == Ast.Visibility.PUBLIC
@@ -267,7 +270,7 @@ final class ImportGraph {
                             || (decl instanceof Ast.ClassDecl klass
                                     && klass.visibility() == Ast.Visibility.PUBLIC
                                     && klass.name().equals(name));
-                    case MODULE -> false;
+                    case MODULE, CONST -> false;
                 };
                 if (matched) matches++;
             }

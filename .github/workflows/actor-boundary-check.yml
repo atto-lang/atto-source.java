@@ -1,0 +1,62 @@
+name: Actors against the supervisor state machines
+
+# docs/ACTOR_BOUNDARY_CHECK_V1.md
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 15 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actor-boundary-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: src/main/java/dev/oreslang/runtime
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-common-source
+          path: _common
+          persist-credentials: false
+          sparse-checkout: |
+            contracts/v1/supervisor-boundary
+            tools/supervisor-boundary
+      - name: Compare the generated class with the shared table
+        run: |
+          set -euo pipefail
+          cargo run --release --locked --manifest-path _common/tools/supervisor-boundary/Cargo.toml -- \
+            --java _common/contracts/v1/supervisor-boundary/boundary-machine-v1.tsv \
+            | diff - src/main/java/dev/oreslang/runtime/AttoSupervisorBoundaryV1.java
+
+  actors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        tests:
+          - 'SourceActor*Test'
+          - 'Actor*Upgrade*Test,CompiledActor*Test,ObjectMailUpgradeGuestTest,SealedStateUpgradeGuestTest,AttoActorCanaryGuestTest'
+          - 'AttoActorBoundaryCheckV1Test,ProgramActorRestartTest,ActorInitRestartTest,ActorEndCleanupTest,ActorWaitingHooksTest,ActorStopCleanupAdmissionTest,AttoDeployRestartV1Test,Supervisor*Test'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Run the actor tests with the check
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: mvn -B -ntp -q test -DargLine=-Datto.actor.boundary=true -Dtest="$TESTS"
