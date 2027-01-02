@@ -48,6 +48,18 @@ final class ArraySliceTest {
                 """));
     }
 
+    @Test void aStoredWindowPreventsMutationOfItsBackingArray() throws Exception {
+        String owner = "let mut Array<int> data = [1,2,3]; ";
+        assertEquals("4\n", run(owner + "data.add(4); stdio.println(data.len());"));
+        for (String view : new String[]{"data[:]", "data.slice(0,2)", "data[1:][:1]"}) {
+            for (String write : new String[]{"data.add(4);", "data.set(0,9);", "data[0] = 9;"}) {
+                var failure = assertThrows(RuntimeException.class, () -> run(
+                        owner + "val part = " + view + ";" + write + "stdio.println(part.len());"), write);
+                assertTrue(failure.toString().contains("BORROW"), failure::toString);
+            }
+        }
+    }
+
     @Test void boundsAndMutationsAreChecked() {
         for (String expr : new String[]{"a[0:5]", "a[-5:]", "a[:4294967297]", "a[true:]", "a[0:1:2]"})
             assertThrows(RuntimeException.class, () -> run("stdio.println(" + expr + ".len());"), expr);

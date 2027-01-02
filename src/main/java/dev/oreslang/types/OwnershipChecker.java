@@ -6416,6 +6416,36 @@ public final class OwnershipChecker {
         return call;
     }
 
+    private boolean builtinSliceReceiver(Ast.TypeRef type) {
+        if (type == null) return false;
+        Ast.TypeRef target = type.isBorrow() ? type.borrowedTarget() : type;
+        return target.isTupleType() || Set.of("Array", "List", "Vector", "Slice", "FixedArray", "FixedList")
+                .contains(target.name()) && findClass(target.name()) == null && !hasLocalTypeAliasNamed(target.name());
+    }
+
+    // Hold the receiver while checking the bounds. retainBorrowForBinding
+    // extends this loan to the lexical lifetime of a stored view.
+    private ValueInfo checkArrayWindow(Ast.Expr base, List<Ast.Expr> bounds, Scope scope) {
+        ValueInfo source = checkExpr(base, scope, false);
+        VarState owner = base instanceof Ast.NameExpr n ? scope.lookup(n.name()) : source.borrowSource;
+        if (owner == null || owner.kind == ValueKind.MUT_BORROW) {
+            throw error(E_BORROW, "slice requires a named array or shared view");
+        }
+        if (owner.borrowSource != null) owner = owner.borrowSource;
+        VarState root = ownershipRoot(owner);
+        beginPersistentBorrow(root, false);
+        try {
+            for (Ast.Expr bound : bounds) checkExpr(bound, scope, false);
+        } finally {
+            root.immutableBorrows--;
+        }
+        Ast.TypeRef type = source.type.isBorrow() ? source.type.borrowedTarget() : source.type;
+        Ast.TypeRef element = type.arguments().isEmpty()
+                ? Ast.TypeRef.inferred() : type.arguments().getFirst();
+        Ast.TypeRef sequence = new Ast.TypeRef("Array", List.of(element), false);
+        return new ValueInfo(loanType(sequence, false), ValueKind.IMM_BORROW, root);
+    }
+
     private ValueInfo checkCall(Ast.CallExpr call, Scope scope) {
         ValueInfo threaded = checkThreadCall(call, scope);
         if (threaded != null) return threaded;
@@ -6982,6 +7012,10 @@ public final class OwnershipChecker {
                     .contains(member.member());
             Ast.TypeRef memberReceiverType = receiverType(member.receiver(), scope);
             requireWritableStream(member, memberReceiverType, scope);
+            if (member.member().equals("#slice") || member.member().equals("#sliceFrom")
+                    || member.member().equals("slice") && builtinSliceReceiver(memberReceiverType)) {
+                return checkArrayWindow(member.receiver(), call.arguments(), scope);
+            }
             if (Set.of("sort", "sort_desc").contains(member.member())
                     && memberReceiverType != null) {
                 Ast.TypeRef target = memberReceiverType.isBorrow()
