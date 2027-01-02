@@ -2221,14 +2221,17 @@ public final class Parser {
 
     /** Reads {@code layer.unit}. */
     private String parseLibraryName() {
-        String layer = consume(IDENT, "expected library layer").lexeme();
+        String layer = advance().lexeme();
         consume(DOT, "expected '.' after library layer");
-        StringBuilder path = new StringBuilder(layer).append('.').append(
-                consume(IDENT, "expected library unit").lexeme());
-        while (match(DOT)) {
-            path.append('.').append(consume(IDENT, "expected library unit segment").lexeme());
-        }
+        StringBuilder path = new StringBuilder(layer).append('.').append(libraryNamePart("expected library unit"));
+        while (match(DOT)) path.append('.').append(libraryNamePart("expected library unit segment"));
         return path.toString();
+    }
+
+    /** A part of a library name may be a keyword, as in {@code core.types}. */
+    private String libraryNamePart(String message) {
+        if (peek().lexeme().matches("[a-z][a-z0-9_]*") && peek().type() != STRING) return advance().lexeme();
+        return consume(IDENT, message).lexeme();
     }
 
     /** {@code core.num} and {@code "core.num"} name the same unit as {@code "atto.core/num"}. */
@@ -2254,8 +2257,10 @@ public final class Parser {
      * Returns null and consumes nothing when the source is a file or a package.
      */
     private String matchLibraryName() {
-        if (check(IDENT) && isLibraryLayer(peek().lexeme())) return parseLibraryName();
-        if (check(STRING) && peek().lexeme().matches("(core|alloc|std)\\.[^/]*")) return advance().lexeme();
+        // After `from`, actor is a library layer. Before it, actor is the kind of a declaration.
+        if (check(IDENT) && isLibraryLayer(peek().lexeme()) || check(ACTOR) && checkNext(DOT))
+            return parseLibraryName();
+        if (check(STRING) && peek().lexeme().matches("(core|alloc|std|actor)\\.[^/]*")) return advance().lexeme();
         return null;
     }
 
