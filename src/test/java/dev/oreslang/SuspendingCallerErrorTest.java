@@ -55,8 +55,7 @@ final class SuspendingCallerErrorTest {
         run("""
                 susp fnc index(): int { defer || -> { stdio.println("cleanup"); }; return await 9; }
                 pub susp fnc main(): void {
-                  val a = [1];
-                  try { stdio.println(a.get(index())); } catch (Error e) { stdio.println("caught"); }
+                  try { stdio.println(9223372036854775807 + index()); } catch (Error e) { stdio.println("caught"); }
                   return;
                 }
                 """);
