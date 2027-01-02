@@ -38,7 +38,7 @@ final class KeptObjectTest {
     @ParameterizedTest
     @ValueSource(strings = {"throw! e;", "return take! e;", "val Error x = take! e; throw! x;"})
     void aFunctionThatCanRunAgainKeepsTheErrorInItsOption(String use) {
-        refused("can be called again", """
+        refused("only reads 'failed'", """
                 fnc make(rebind Option<Error> first): (fnc() => Error) {
                   let mut Option<Error> failed = take! first;
                   return || : Error -> {
@@ -64,7 +64,7 @@ final class KeptObjectTest {
     @ParameterizedTest
     @ValueSource(strings = {"throw! e;", "return take! e;"})
     void aFieldKeepsWhatAMatchReads(String use) {
-        refused("still holds it", """
+        refused("only reads 'self'", """
                 define class Holder as
                   let mut Option<Error> failed;
                   constructor() { self.failed = None; }
@@ -93,11 +93,11 @@ final class KeptObjectTest {
         assertEquals(42, run(STEP + """
                 fnc next(): Step { return new Step(7); }
                 fnc given(rebind Step step): Box {
-                  match step.item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
+                  match take! step.item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
                 }
                 fnc local(): Box {
                   val step = new Step(14);
-                  match step.item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
+                  match take! step.item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
                 }
                 fnc fresh(): Box {
                   match next().item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
@@ -108,7 +108,7 @@ final class KeptObjectTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "match step.item over on Some(v) -> { val Box b = take! v; set sum <- sum + b.n; } on None -> { } end",
+            "match take! step.item over on Some(v) -> { val Box b = take! v; set sum <- sum + b.n; } on None -> { } end",
             "set sum <- sum + read(step);"})
     void takingAPartUsesUpItsOwner(String later) {
         String message = assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(STEP + """
@@ -116,7 +116,7 @@ final class KeptObjectTest {
                 pub fnc main(): int {
                   val step = new Step(21);
                   let mut int sum = 0;
-                  match step.item over on Some(v) -> { val Box b = take! v; set sum <- b.n; } on None -> { } end
+                  match take! step.item over on Some(v) -> { val Box b = take! v; set sum <- b.n; } on None -> { } end
                   LATER
                   return sum;
                 }
@@ -125,7 +125,7 @@ final class KeptObjectTest {
     }
 
     @Test void aLentObjectKeepsItsParts() {
-        refused("still holds it", STEP + """
+        refused("only reads 'step'", STEP + """
                 fnc item_of(Step step): Box {
                   match step.item over on Some(v) -> { return take! v; } on None -> { return new Box(0); } end
                 }
@@ -166,10 +166,10 @@ final class KeptObjectTest {
     @Test void anOwnedOrFreshErrorCanStillBeThrown() {
         assertEquals(42, run("""
                 fnc value_step(rebind Result<Option<int>, Option<Error>> signal): int {
-                  match signal over
+                  match take! signal over
                     on Ok(v) -> { return v.unwrap_or(0); }
                     on Err(cause) -> {
-                      match cause over
+                      match take! cause over
                         on Some(e) -> { throw! e; }
                         on None -> { return 0; }
                       end
