@@ -143,17 +143,18 @@ public final class StaticNominalAotCompiler {
             return constructor.body();
         }
     }
-    enum Kind { TEXT, INT, BOOL, VOID, NOMINAL, ARRAY, OPTION, RESULT, SHARED, SERVER, HANDLER, EXCHANGE, FUTURE, ERROR, INTERFACE }
+    enum Kind { TEXT, INT, BOOL, VOID, NOMINAL, ARRAY, OPTION, RESULT, SHARED, SERVER, HANDLER, EXCHANGE, FUTURE, ERROR, INTERFACE, INT_CALLBACK }
     record Type(Kind kind, ClassId nominal, Type element, Type error, InterfaceId contract) {
         Type(Kind kind, ClassId nominal, Type element) { this(kind, nominal, element, null, null); }
         Type(Kind kind, ClassId nominal, Type element, Type error) { this(kind, nominal, element, error, null); }
         boolean reference() {
-            return kind == Kind.NOMINAL || kind == Kind.ARRAY || kind == Kind.INTERFACE
+            return kind == Kind.INT_CALLBACK || kind == Kind.NOMINAL || kind == Kind.ARRAY || kind == Kind.INTERFACE
                     || kind == Kind.SERVER || kind == Kind.HANDLER || kind == Kind.EXCHANGE || kind == Kind.FUTURE
                     || kind == Kind.OPTION && element.reference()
                     || kind == Kind.RESULT && (element.reference() || error.reference());
         }
     }
+    private static final Type INT_CALLBACK = new Type(Kind.INT_CALLBACK, null, null);
     static final Type TEXT = new Type(Kind.TEXT, null, null);
     static final Type INT = new Type(Kind.INT, null, null);
     static final Type BOOL = new Type(Kind.BOOL, null, null);
@@ -635,6 +636,8 @@ public final class StaticNominalAotCompiler {
 
     private Type type(Module module, Ast.TypeRef ref) {
         if (ref == null || ref.inferArguments()) throw unsupported("unresolved type");
+        if (actorDemand == null && ref.name().equals("Fnc") && ref.arguments().equals(
+                List.of(Ast.TypeRef.simple("int"), Ast.TypeRef.simple("int")))) return INT_CALLBACK;
         if (ref.name().equals("Array") && ref.arguments().size() == 1) {
             if (classByName(module, "Array", false) != null) throw unsupported("shadowed Array prelude");
             Type element = type(module, ref.arguments().getFirst());
@@ -699,6 +702,7 @@ public final class StaticNominalAotCompiler {
 
     private String javaType(Type type) {
         return switch (type.kind) {
+            case INT_CALLBACK -> "java.util.function.LongUnaryOperator";
             case INT -> "long";
             case TEXT -> "String";
             case BOOL -> "boolean";
@@ -952,6 +956,15 @@ public final class StaticNominalAotCompiler {
                     completes = false;
                     if (ret.value() == null) { require(VOID, function.result); line("return;"); }
                     else returned(ret.value(), depth + 1);
+                } else if (stmt instanceof Ast.ExprStmt statement && statement.expression() instanceof Ast.RuntimeCallExpr op
+                        && op.operation().equals("throw") && op.arguments().size() == 1
+                        && op.arguments().getFirst() instanceof Ast.NewExpr error && error.type().equals(Ast.TypeRef.simple("Error"))
+                        && error.arguments().size() == 1 && !error.struct() && preludeError()) {
+                    Value message = expression(error.arguments().getFirst(), false, depth + 1, TEXT);
+                    require(TEXT, message.type);
+                    line("throw dev.oreslang.runtime.GuestOrdinaryThrow.signal("
+                            + "dev.oreslang.runtime.GuestErrorValue.baseError(" + message.code + "));");
+                    completes = false;
                 } else if (stmt instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                     assignment(assign, depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr) {
@@ -1030,6 +1043,11 @@ public final class StaticNominalAotCompiler {
             if (live >= 0) { java.setLength(live); selfTail = tailBeforeDead; leavesLoop = leftBeforeDead; }
             return completes;
         }
+        private boolean preludeError() {
+            ClassId error = classByName(callable.module, "Error", false);
+            return error != null && dev.oreslang.types.TypeChecker.isPreludeClass(error.ast);
+        }
+
         private void returned(Ast.Expr result, int depth) {
             if (result instanceof Ast.MatchExpr choice) {
                 // Each arm returns, so a call in an arm is a tail call like any other.
@@ -1039,6 +1057,11 @@ public final class StaticNominalAotCompiler {
                     returned(arm.value, depth + 1);
                     return false;
                 });
+                return;
+            }
+            if (result instanceof Ast.LambdaExpr lambda && function.result == INT_CALLBACK) {
+                Value made = callback(lambda, depth);
+                line("return " + made.code + ";");
                 return;
             }
             if (emitSelfTail(result, depth)) return;
@@ -1393,6 +1416,42 @@ public final class StaticNominalAotCompiler {
             return new Value(result, bridge + "(" + captures + ")", ValueMode.OWNER);
         }
 
+        // Expression-only callbacks have a fresh namespace and capture only
+        // owners. Move each slot when constructing the closure, once.
+        private Value callback(Ast.LambdaExpr lambda, int depth) {
+            if (lambda.suspends() || lambda.nonLexical() || lambda.expressionBody() == null
+                    || lambda.parameters().size() != 1) throw unsupported("unsupported callback");
+            Ast.Param input = lambda.parameters().getFirst();
+            if (!Ast.TypeRef.simple("int").equals(input.type()) || input.receives() != null)
+                throw unsupported("callback requires an int parameter");
+            Frame nested = new Frame(callable, function);
+            String argument = "input" + nextLocal++;
+            nested.locals.put(input.name(), new Local(INT, argument, false, false, false));
+            captureReads(lambda.expressionBody(), nested, depth);
+            Value result = nested.expression(lambda.expressionBody(), false, depth + 1, INT);
+            require(INT, result.type);
+            return new Value(INT_CALLBACK, "(java.util.function.LongUnaryOperator) (" + argument
+                    + " -> " + result.code + ")", ValueMode.OWNER);
+        }
+
+        private void captureReads(Ast.Expr expr, Frame nested, int depth) {
+            if (depth > MAX_DEPTH) throw unsupported("callback nesting budget");
+            if (expr instanceof Ast.BinaryExpr binary) {
+                captureReads(binary.left(), nested, depth + 1);
+                captureReads(binary.right(), nested, depth + 1);
+            } else if (expr instanceof Ast.MemberExpr member) {
+                captureReads(member.receiver(), nested, depth + 1);
+            } else if (expr instanceof Ast.NameExpr name) {
+                if (nested.locals.containsKey(name.name())) return;
+                Local source = local(name.name());
+                if (!source.slot || source.type.kind != Kind.NOMINAL)
+                    throw unsupported("callback requires an owned nominal capture");
+                String captured = "captured" + nextLocal++;
+                line("final " + javaType(source.type) + " " + captured + " = " + source.code + ".take();");
+                nested.locals.put(name.name(), new Local(source.type, captured, false, false, false));
+            } else if (!(expr instanceof Ast.LiteralExpr)) throw unsupported("callback requires a read expression");
+        }
+
         private Value expression(Ast.Expr expr, boolean tail, int depth, Type expected) {
             if (depth > MAX_DEPTH) throw unsupported("expression nesting budget");
             if (suspendingEntry && expr instanceof Ast.TaskExpr task) return task(task, depth);
@@ -1599,7 +1658,12 @@ public final class StaticNominalAotCompiler {
         }
         private Value call(Ast.CallExpr call, boolean tail, int depth) {
             if (call.callee() instanceof Ast.NameExpr name) {
-                if (locals.containsKey(name.name())) throw unsupported("dynamic callable");
+                if (locals.containsKey(name.name())) {
+                    Local callback = local(name.name());
+                    if (callback.type != INT_CALLBACK) throw unsupported("dynamic callable");
+                    List<Value> args = exactArguments(call, depth, INT);
+                    return copy(INT, callback.read() + ".applyAsLong(" + join(args) + ")");
+                }
                 return invoke(function(callable.module, name.name(), call.arguments().size(), false), null, call.arguments(), tail, depth);
             }
             if (!(call.callee() instanceof Ast.MemberExpr member)) throw unsupported("dynamic call target");

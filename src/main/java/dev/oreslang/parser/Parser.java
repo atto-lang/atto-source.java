@@ -187,6 +187,7 @@ public final class Parser {
     /** Whether the statements being read end at a "fi" of an enclosing "then" or "do". */
     private boolean insideKeywordArm;
     private boolean strictStaticTemplateKeys;
+    private boolean staticOrdinaryThrow;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private static final java.util.Set<String> BUILTIN_OF_TYPES =
             java.util.Set.of("Map", "Array", "Tuple", "Record");
@@ -861,12 +862,24 @@ public final class Parser {
     private boolean pureConditionals;
 
     private static VerifiedConditionals parseStrictAtto(String source, boolean pureConditionals, boolean listProfile) {
+        return parseStrictAtto(source, pureConditionals, listProfile, false);
+    }
+
+    /** The offline nominal compiler lowers ordinary Error construction and throw. */
+    public static Ast.Program parseStrictStaticAot(String source) {
+        return parseStrictAtto(source, false, false, true).program();
+    }
+
+    private static VerifiedConditionals parseStrictAtto(
+            String source, boolean pureConditionals, boolean listProfile, boolean staticOrdinaryThrow) {
         List<Token> scanned = new Lexer(source).scan();
         for (int i = 0; i < scanned.size(); i++) {
             Token token = scanned.get(i);
             // Admit only the exact terminal overflow catch mismatch rethrow.
             // The type checker independently validates the resulting catch AST.
-            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)) {
+            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)
+                    && !(staticOrdinaryThrow && i + 2 < scanned.size() && scanned.get(i + 1).type() == NEW
+                            && scanned.get(i + 2).lexeme().equals("Error"))) {
                 throw new IllegalArgumentException("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED at "
                         + token.line() + ":" + token.column()
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
@@ -874,6 +887,7 @@ public final class Parser {
         }
         Parser parser = new Parser(scanned, null, true, false);
         parser.strictStaticTemplateKeys = true;
+        parser.staticOrdinaryThrow = staticOrdinaryThrow;
         parser.pureConditionals = pureConditionals;
         parser.listProfile = listProfile;
         Ast.Program program = parser.parseProgram();
@@ -8026,7 +8040,8 @@ public final class Parser {
             Ast.Expr operand = parseExpression();
             consumeExpressionStatementTerminator(operand, effect + " statement should end with ';'");
             usedPreludeProducts.add("Error");
-            String operation = strictStaticTemplateKeys && effect.equals("throw") ? "$caught_rethrow" : effect;
+            String operation = strictStaticTemplateKeys && effect.equals("throw")
+                    && !(staticOrdinaryThrow && operand instanceof Ast.NewExpr) ? "$caught_rethrow" : effect;
             return new Ast.ExprStmt(new Ast.RuntimeCallExpr(operation, List.of(operand)));
         }
         // The value-producing static select expression is not lowered yet.
