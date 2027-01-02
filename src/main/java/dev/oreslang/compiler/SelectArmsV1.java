@@ -530,12 +530,22 @@ public final class SelectArmsV1 {
         at++;
     }
 
+    /** The last {@code ;} of a body, which is optional before {@code else}, {@code fi} or a closing brace. */
+    private void lastSemicolon() {
+        if (!any("else", "fi", "}")) need(";");
+    }
+
+    private void endIf() {
+        need("fi");
+        eat(";");
+    }
+
     private Expr block() {
         enter();
         Expr e;
         if (eat("return") || eat("^")) {
             e = expr();
-            need(";");
+            lastSemicolon();
         } else if (is("if") || prefixed()) {
             boolean prefixed = eat("do");
             at++;
@@ -546,13 +556,13 @@ public final class SelectArmsV1 {
             restore(saved);
             boolean hasElse = eat("else");
             if (hasElse) elseDo(marked);
-            else need("fi");
+            else endIf();
             saved = assume(c, false);
             int from = at;
             Expr b = block();
             restore(saved);
             expectType(from, typeOf(b), typeOf(a));
-            if (hasElse) need("fi");
+            if (hasElse) endIf();
             e = new Expr(Op.IF, "", 0, Ty.INT, false, a, b, c);
         } else {
             throw fail("SYNTAX", "arm block must end every path with ^ value or return value");
@@ -1209,11 +1219,12 @@ public final class SelectArmsV1 {
     }
 
     /** {@code break;} or {@code continue;}, when this pass takes it. */
-    private Exit leave(boolean taken) {
+    private Exit leave(boolean taken, boolean inIf) {
         Exit exit = is("break") ? Exit.BREAK : Exit.CONTINUE;
         if (loops.isEmpty()) throw fail("SYNTAX", token().text + " outside a loop");
         at++;
-        need(";");
+        if (inIf) lastSemicolon();
+        else need(";");
         settled(loops.getLast().from);
         return taken && !dry ? exit : Exit.NONE;
     }
@@ -1227,7 +1238,7 @@ public final class SelectArmsV1 {
             eat(";");
             return Exit.NONE;
         }
-        if (any("break", "continue")) return leave(true);
+        if (any("break", "continue")) return leave(true, false);
         if (is("if") || (is("do") && nextIs(1, "if"))) {
             boolean prefixed = eat("do");
             int from = ++at;
@@ -1237,7 +1248,7 @@ public final class SelectArmsV1 {
             if (!any("break", "continue")) {
                 throw fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
             }
-            Exit exit = leave(decide(from, c) != 0);
+            Exit exit = leave(decide(from, c) != 0, true);
             need(close);
             eat(";");
             return exit;
