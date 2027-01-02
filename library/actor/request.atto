@@ -1,0 +1,15 @@
+// The answer to a request, or an error that says why there is none.
+//
+// An actor's answer comes as Result<T, RequestError>. `unwrap()` on a failed one
+// says only that it was an Err. `answer` throws an Error with the reason instead,
+// so it also reaches a stream, a task or a Future that the request is part of:
+//
+//   val prices = stream.map_limit<int, int>(take! ids, 4,
+//     susp |int id| : int -> request.answer<int>(await till.ask(new Price(id))));
+import module result_with from alloc.result_with;
+define module request as
+  pub fnc answer<T>(rebind Result<T, RequestError> outcome): T {
+    return result_with.unwrap_or_else<T, RequestError>(take! outcome,
+      |RequestError why| : T -> { throw! new Error(why.message); });
+  }
+end

@@ -23,7 +23,8 @@
 //   val prices = stream.map_limit<int, int>(take! orders, 4, susp |int id| : int -> (await till.ask(new Price(id))).unwrap());
 //
 // The unwrap fails the stream when the actor fails, has stopped, or takes longer
-// than an ask with timeout_ms allows. To go on without that item, use .ok() there
+// than an ask with timeout_ms allows. To see why, write request.answer<int>(await ..)
+// in its place; that is in actor/request. To go on without that item, use .ok() there
 // and a stream of Option. A plain send does not wait for room in the mailbox.
 //
 // Several readers of one channel share its items; this is not a broadcast. A

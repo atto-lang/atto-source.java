@@ -3571,7 +3571,7 @@ public final class ActorRuntime implements AutoCloseable {
                     target.releaseMailboxSlot(false);
                 }
             }
-            if (reply != null) reply.failReply(why);
+            if (reply != null) reply.failSend(why);
             for (OresFuture<Void> waiter : drained) waiter.completeFromRuntime(null);
             target.schedule(); // an upgrade or a stop may have waited only for this message
         }
@@ -4026,7 +4026,17 @@ public final class ActorRuntime implements AutoCloseable {
      * substrate for the future source-level ActorMail<T> type and is distinct
      * from the ActorGroup Mailman ActorMail record.</p>
      */
-    public record SourceRequestError(boolean send, String message) { }
+    public record SourceRequestError(long code, String message) {
+        /** The message did not get into the mailbox. */
+        public static final long NOT_ACCEPTED = 1;
+        /** The receive gave an answer that cannot be delivered, or a second one. */
+        public static final long INVALID_ANSWER = 2;
+        /** The receive began, and ended without an answer. */
+        public static final long NO_ANSWER = 3;
+        /** The actor ended before it began with the message. */
+        public static final long ACTOR_ENDED = 5;
+        public static final long TIMED_OUT = 6;
+    }
 
     public record SourceRequestOutcome(boolean ok, SourceReplyPacket value, SourceRequestError error) { }
 
@@ -4053,10 +4063,12 @@ public final class ActorRuntime implements AutoCloseable {
 
     /** Runtime-private correlation retained by the mailbox envelope and exact DATA invocation. */
     public static final class SourceReplyReceipt {
+        private static final String NO_REPLY = "The receive ended without an answer";
         private final OresFuture<SourceRequestOutcome> result = new OresFuture<>();
         private boolean settled;
         private boolean retainedReceive;
         private boolean answeredByStop;
+        private boolean begun;
         private SourceReplyPacket value;
 
         /** True also when the caller has given up: then nobody hears this answer. */
@@ -4066,14 +4078,14 @@ public final class ActorRuntime implements AutoCloseable {
             return true;
         }
 
-        private synchronized SourceRequestOutcome claim(boolean commit, boolean send, String diagnostic) {
+        private synchronized SourceRequestOutcome claim(boolean commit, long code, String diagnostic) {
             if (settled) return null;
             settled = true;
             SourceRequestOutcome outcome;
             if (commit && value != null) outcome = new SourceRequestOutcome(true, value, null);
             else {
                 if (value != null) value.close();
-                outcome = new SourceRequestOutcome(false, null, new SourceRequestError(send, diagnostic));
+                outcome = new SourceRequestOutcome(false, null, new SourceRequestError(code, diagnostic));
             }
             value = null;
             return outcome;
@@ -4091,7 +4103,7 @@ public final class ActorRuntime implements AutoCloseable {
             SourceRequestOutcome outcome;
             synchronized (this) {
                 if (retainedReceive || answeredByStop) return;
-                outcome = claim(false, false, "Request did not complete successfully");
+                outcome = claim(false, SourceRequestError.ACTOR_ENDED, "The actor dropped the message");
             }
             publish(outcome);
         }
@@ -4099,21 +4111,29 @@ public final class ActorRuntime implements AutoCloseable {
             SourceRequestOutcome outcome;
             synchronized (this) {
                 if (answeredByStop) return;
-                outcome = claim(false, false, "Request continuation was cancelled");
+                outcome = claim(false, SourceRequestError.NO_ANSWER, "The receive was cancelled before it answered");
             }
             publish(outcome);
         }
         private synchronized boolean isSettled() { return settled; }
+        private synchronized void markBegun() { begun = true; }
         private synchronized boolean leaveToStop() {
             if (settled) return false;
             return answeredByStop = true;
         }
-        private void failReply(String diagnostic) { publish(claim(false, false, diagnostic)); }
-        private void failSend(String diagnostic) { publish(claim(false, true, diagnostic)); }
+        private void fail(long code, String diagnostic) { publish(claim(false, code, diagnostic)); }
+        private void failSend(String diagnostic) { fail(SourceRequestError.NOT_ACCEPTED, diagnostic); }
+
+        /** The actor is gone, or it starts again without this receive. */
+        private void failWithActor(String diagnostic) {
+            boolean started;
+            synchronized (this) { started = begun; }
+            fail(started ? SourceRequestError.NO_ANSWER : SourceRequestError.ACTOR_ENDED, diagnostic);
+        }
 
         /** The caller stops waiting. The receive goes on, and may still answer. */
         private void expire() {
-            result.completeFromRuntime(new SourceRequestOutcome(false, null, new SourceRequestError(false, "Request timed out")));
+            result.completeFromRuntime(new SourceRequestOutcome(false, null, new SourceRequestError(SourceRequestError.TIMED_OUT, "Request timed out")));
         }
 
         /** Before the message is sent, so that no answer can come first. */
@@ -4139,14 +4159,27 @@ public final class ActorRuntime implements AutoCloseable {
         try {
             ActorCell<?> caller = currentActor.get();
             if (caller != null && caller.ref == ref && !caller.reentrantSourceReceives)
-                throw new IllegalStateException("serial self-request cannot complete");
+                throw new ActorSelfRequestException();
             if (timeoutMs != null) receipt.expireAfter(timeoutMs);
             sendRouted(ref, packet, null, null, receipt);
         } catch (RuntimeException failure) {
-            receipt.failSend("Request admission failed");
+            receipt.failSend(refusalText(failure));
         }
         return ownCurrentActorFuture(receipt.result);
     }
+
+    /** Why a mailbox did not take a request. The exception names the actor by its id, which programs do not see. */
+    private static String refusalText(RuntimeException failure) {
+        if (failure instanceof ActorSelfRequestException) return "A serial actor cannot wait for its own answer";
+        return switch (failure instanceof SendError refused ? refused.reason() : null) {
+            case TERMINATED -> "The actor has ended";
+            case MAILBOX_FULL -> "The mailbox takes no more messages now";
+            case MESSAGE_CLOSED -> "The actor no longer reads this message";
+            case null, default -> "The message was not accepted";
+        };
+    }
+
+    private static final class ActorSelfRequestException extends IllegalStateException { }
 
     public boolean stageSourceReply(ActorInboxMail<?> mail, Object value) {
         requireCallerRuntimeAffinity("stage source typed actor reply");
@@ -6041,8 +6074,8 @@ public final class ActorRuntime implements AutoCloseable {
                     cell.completeReceivePermitLocked();
                     if (reply != null) {
                         boolean commit = !cancelled && live;
-                        outcome = reply.claim(commit, false, commit ? "Handler completed without a reply"
-                                : cancelled ? "Request cancelled by an upgrade" : "Request stopped");
+                        outcome = reply.claim(commit, SourceRequestError.NO_ANSWER, commit ? SourceReplyReceipt.NO_REPLY
+                                : cancelled ? "An upgrade cancelled the receive" : "The actor stopped before it answered");
                     }
                 }
                 if (reply != null) reply.publish(outcome);
@@ -6065,7 +6098,7 @@ public final class ActorRuntime implements AutoCloseable {
             }
             if (failActor) cell.fail(new IllegalStateException(
                     "actor source receive completion could not re-enter its continuation lane"));
-            if (reply != null) reply.failReply("Request continuation admission failed");
+            if (reply != null) reply.fail(SourceRequestError.NO_ANSWER, "The receive could not go on");
         }
     }
 
@@ -15485,7 +15518,8 @@ public final class ActorRuntime implements AutoCloseable {
             if (onTrial != null) restartTrial(onTrial);
             if (started.back) failures.clear();
             else failures.addLast(now);
-            for (SourceReplyReceipt reply : unanswered) reply.failReply("Receiver failed and was restarted");
+            String why = requestFailureText(failure);
+            for (SourceReplyReceipt reply : unanswered) reply.failWithActor(why);
             return endIncarnation(started, pending, scheduler);
         }
 
@@ -15621,7 +15655,7 @@ public final class ActorRuntime implements AutoCloseable {
                 activeMail = null;
                 ending.holding = true;
             }
-            for (SourceReplyReceipt reply : unanswered) reply.failReply("Request stopped");
+            for (SourceReplyReceipt reply : unanswered) reply.failWithActor("The actor stopped before it answered");
             ending.held.complete(null);
         }
 
@@ -15637,7 +15671,7 @@ public final class ActorRuntime implements AutoCloseable {
                 crashedReply = null;
             }
             cleanupFailed(failure, codeExecutor.isPanic(failure));
-            if (reply != null) reply.failReply("Receiver failed and was restarted");
+            if (reply != null) reply.fail(SourceRequestError.NO_ANSWER, requestFailureText(failure));
             return true;
         }
 
@@ -16528,11 +16562,17 @@ public final class ActorRuntime implements AutoCloseable {
                     : new ActorTerminatedException(ref.id(), kind, "actor " + codeActorType + " stopped before it was ready", null);
         }
 
+        /** What a caller reads in its RequestError after this actor failed. */
+        private String requestFailureText(Throwable failure) {
+            String text = sourceFailureText(OresFuture.unwrap(failure), null);
+            return text == null ? "The actor failed" : text;
+        }
+
         /** What a program reads about the failure of one of its actors; null for an actor of the host. */
         private String sourceFailureText(Throwable terminal, ActorFailureNotice notice) {
             if (codeActorType == null) return null;
             String why = terminal instanceof GuestErrorCause ? terminal.getMessage()
-                    : notice.failureKind() == ActorFailureKind.QUOTA_EXCEEDED ? "over its quota" : null;
+                    : notice != null && notice.failureKind() == ActorFailureKind.QUOTA_EXCEEDED ? "over its quota" : null;
             return "actor " + codeActorType + (ref.readyFuture.isDone() ? " failed" : " failed to start")
                     + (why == null || why.isEmpty() ? "" : ": " + why);
         }
@@ -18118,8 +18158,8 @@ public final class ActorRuntime implements AutoCloseable {
                                     boolean commit = !stopped.get() && !finalized;
                                     boolean waits = reentrantSourceReceives
                                             ? retainedReceives.containsKey(mail.sequence()) : sourceReceiveSuspended;
-                                    outcome = waits ? null : mail.sourceReply().claim(commit, false, commit
-                                            ? "Handler completed without a reply" : "Request turn did not commit");
+                                    outcome = waits ? null : mail.sourceReply().claim(commit, SourceRequestError.NO_ANSWER, commit
+                                            ? SourceReplyReceipt.NO_REPLY : "The actor stopped before it answered");
                                 }
                                 // No completion callback runs under lifecycleLock.
                                 mail.sourceReply().publish(outcome);
@@ -18314,8 +18354,8 @@ public final class ActorRuntime implements AutoCloseable {
                     lifecycleLock.notifyAll();
                 }
             }
-            if (reply != null) reply.publish(reply.claim(commit, false, commit ? "Handler completed without a reply"
-                    : cancelled ? "Request cancelled by an upgrade" : "Request stopped"));
+            if (reply != null) reply.publish(reply.claim(commit, SourceRequestError.NO_ANSWER, commit ? SourceReplyReceipt.NO_REPLY
+                    : cancelled ? "An upgrade cancelled the receive" : "The actor stopped before it answered"));
         }
 
         /**
@@ -18371,7 +18411,10 @@ public final class ActorRuntime implements AutoCloseable {
             if (activeMail != null) open.add(activeMail.sourceReply());
             for (RetainedReceive<M> receive : retainedReceives.values()) open.add(receive.mail().sourceReply());
             open.remove(null);
-            for (SourceReplyReceipt reply : open) if (!reply.isSettled()) into.add(reply);
+            for (SourceReplyReceipt reply : open) if (!reply.isSettled()) {
+                reply.markBegun();
+                into.add(reply);
+            }
         }
 
         private void drainOrdinaryMailboxReservations(List<SourceReplyReceipt> retiredReplies) {
@@ -19019,6 +19062,8 @@ public final class ActorRuntime implements AutoCloseable {
             // notification drains separately from guest resource receipts.
             Throwable drainFailure = cause == null ? terminated(ref) : cause;
             Throwable drainPublishFailure = null;
+            String why = cause == null || ending != Ending.OWN || cause instanceof ActorCancelledException
+                    ? "The actor stopped before it answered" : requestFailureText(cause);
             for (SourceReplyReceipt reply : abandonedReplies) {
                 try {
                     reply.result.whenNotificationsDrainedRuntime(() -> {
@@ -19031,7 +19076,7 @@ public final class ActorRuntime implements AutoCloseable {
                         }
                         completeFinalizationOutsideLock();
                     });
-                    reply.failReply("Request actor stopped");
+                    reply.failWithActor(why);
                 } catch (RuntimeException | Error failure) {
                     drainPublishFailure = accumulateCleanupFailure(drainPublishFailure, failure);
                 }

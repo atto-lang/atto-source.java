@@ -126,7 +126,7 @@ final class SourceActorUpgradeRequestGuestTest {
     private static void assertRefused(OresFuture<ActorRuntime.SourceRequestOutcome> request) throws Exception {
         ActorRuntime.SourceRequestOutcome outcome = request.get(10, TimeUnit.SECONDS);
         assertFalse(outcome.ok());
-        assertTrue(outcome.error().send(), () -> String.valueOf(outcome.error()));
+        assertEquals(ActorRuntime.SourceRequestError.NOT_ACCEPTED, outcome.error().code(), () -> String.valueOf(outcome.error()));
     }
 
     /** The old code answers what it was asked, and nobody gets an answer of another type. */

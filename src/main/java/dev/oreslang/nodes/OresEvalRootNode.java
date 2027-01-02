@@ -10285,7 +10285,7 @@ public final class OresEvalRootNode extends RootNode {
                 try { admitted = context.actors().sourceRequest(actor, packSourceRequest(request), timeoutMs); }
                 catch (RequestWireQuotaException quota) {
                     admitted = OresFuture.completed(new ActorRuntime.SourceRequestOutcome(false, null,
-                            new ActorRuntime.SourceRequestError(true, quota.getMessage())));
+                            new ActorRuntime.SourceRequestError(ActorRuntime.SourceRequestError.NOT_ACCEPTED, quota.getMessage())));
                 }
                 future = admitted;
                 cleanup = task.registerSourceCleanup((owner, done) -> {
@@ -17117,6 +17117,13 @@ public final class OresEvalRootNode extends RootNode {
             if (receiver instanceof RuntimeException failure && name.equals("message")) return TrapError.of(failure).message();
             if (receiver instanceof TrapError failure && name.equals("message")) return failure.message();
             if (receiver instanceof dev.oreslang.runtime.GuestErrorValue failure && name.equals("message")) return failure.message();
+            if (receiver instanceof ActorRuntime.SourceRequestError failure) {
+                return switch (name) {
+                    case "code" -> failure.code();
+                    case "message" -> failure.message();
+                    default -> throw new IllegalArgumentException("unknown RequestError member " + name);
+                };
+            }
             if (receiver instanceof SourceTextTail.IoError failure) {
                 return switch (name) {
                     case "code" -> failure.code();
@@ -17600,10 +17607,10 @@ public final class OresEvalRootNode extends RootNode {
                             Object packet = transformRequestData(reply, args.getFirst(), true, new RequestWireBudget(), 0);
                             staged = context.actors().stageSourceReply(mail, packet);
                         } catch (RequestWireQuotaException quota) {
-                            return new ResultValue(false, new ActorRuntime.SourceRequestError(false, quota.getMessage()));
+                            return new ResultValue(false, new ActorRuntime.SourceRequestError(ActorRuntime.SourceRequestError.INVALID_ANSWER, quota.getMessage()));
                         }
-                        return new ResultValue(staged, staged ? null : new ActorRuntime.SourceRequestError(false,
-                                "Reply already staged or unavailable"));
+                        return new ResultValue(staged, staged ? null : new ActorRuntime.SourceRequestError(
+                                ActorRuntime.SourceRequestError.INVALID_ANSWER, "Reply already staged or unavailable"));
                     };
                     case "recipient" -> mail.recipient();
                     case "sender" -> mail.sender().isPresent()
