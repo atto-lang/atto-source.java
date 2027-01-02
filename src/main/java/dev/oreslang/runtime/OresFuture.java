@@ -195,8 +195,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     public boolean isSourceTaskReceipt() { return sourceTaskReceipt; }
 
     void requireSourceTaskControl(Object owner, Object domain) {
-        if (!sourcePrincipalTask || sourceTaskOwner != owner || sourceTaskDomain != domain)
-            throw new SecurityException("E_TASK_CONTROL_TARGET: task control requires the owning source frame");
+        if (!sourcePrincipalTask || sourceTaskOwner != owner || !Objects.equals(sourceTaskDomain, domain))
+            throw new SecurityException("E_TASK_CONTROL_TARGET: a task is controlled only inside the actor that started it");
     }
 
     void claimPrincipalResult() {
