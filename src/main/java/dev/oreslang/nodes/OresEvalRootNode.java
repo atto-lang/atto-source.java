@@ -10597,6 +10597,9 @@ public final class OresEvalRootNode extends RootNode {
 
             if (receiver instanceof OresObject object) {
                 requireCompiledPipelineRouting(object, member.member());
+                if (object.klass.actorKind() != Ast.ActorKind.NONE && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout").contains(member.member()))
+                    return object.owner.invokableInvocation(ignored -> object.owner.context.actors()
+                            .actorTimer(member.member(), args), List.of());
                 if (object.klass.actorKind() != Ast.ActorKind.NONE
                         && member.member().equals("end")) {
                     if (!args.isEmpty()) {
@@ -13483,6 +13486,9 @@ public final class OresEvalRootNode extends RootNode {
 
                 if (receiver instanceof OresObject object) {
                     requireCompiledPipelineRouting(object, methodCall.member());
+                    if (object.klass.actorKind() != Ast.ActorKind.NONE && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout").contains(methodCall.member()))
+                        return object.owner.invokableInvocation(ignored -> object.owner.context.actors()
+                                .actorTimer(methodCall.member(), args), List.of());
                     if (object.klass.actorKind() != Ast.ActorKind.NONE
                             && methodCall.member().equals("end")) {
                         if (!args.isEmpty()) {
