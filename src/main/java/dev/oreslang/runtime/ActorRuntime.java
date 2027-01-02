@@ -5917,7 +5917,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         public synchronized OresFuture<Void> getDone() {
             if (detached) throw new IllegalStateException("detached actor watch");
-            return target.getDone();
+            return OresFuture.observeTermination(target.getDone());
         }
     }
 
