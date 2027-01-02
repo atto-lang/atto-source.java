@@ -8506,9 +8506,18 @@ public final class TypeChecker {
                     return switch (member.member()) {
                         case "request", "ask" -> {
                             if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr)
-                                    || call.arguments().size() != 1)
+                                    || (call.arguments().size() != 1 && !(member.member().equals("ask")
+                                        && call.arguments().size() == 2
+                                        && !(call.arguments().getFirst() instanceof Ast.NamedArgExpr)
+                                        && call.arguments().getLast() instanceof Ast.NamedArgExpr timeout
+                                        && timeout.name().equals("timeout_ms"))))
                                 throw new IllegalArgumentException("E_TYPED_REQUEST: request requires a suspending source function, named ActorRef and one owned message");
                             Type message = typeOf(call.arguments().getFirst(), env, generics, self);
+                            if (call.arguments().size() == 2) {
+                                var args = bindNamedArguments(List.of("message", "timeout_ms"), call.arguments(), env);
+                                if (typeOf(args.getLast(), env, generics, self) != Primitive.INT)
+                                    throw new IllegalArgumentException("E_TYPED_REQUEST: timeout_ms must be int");
+                            }
                             Type response = checkedUnaryRequestActorReply(actorRef, message);
                             yield new Named("Future", List.of(new Named("Result", List.of(response,
                                     new Named("RequestError", List.of())))));

@@ -10,6 +10,45 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class SourceActorCodeExecutorTest {
 
+    @Test
+    void expiredAndCancelledRequestsDiscardLateRepliesAndKeepServing() throws Exception {
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var served = new java.util.concurrent.atomic.AtomicInteger();
+        try (SharedCodeImageStore store = new SharedCodeImageStore();
+             ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer())) {
+            var image = store.publish("app/deadline.ores", Parser.parse("pub routine main(): void { return; }"));
+            var executor = new ActorRuntime.ActorCodeExecutor() {
+                @Override public SharedCodeImageStore.CodeImage codeImage() { return image; }
+                @Override public ActorRuntime.ActorOwnedGuestState initializeActor(
+                        String type, ActorRuntime.ActorContext<Object> context) {
+                    return new State(context.self().id());
+                }
+                @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                        ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> context)
+                        throws Exception {
+                    served.incrementAndGet();
+                    assertTrue(release.await(10, TimeUnit.SECONDS));
+                    assertTrue(runtime.stageSourceReply(mail, mail.value()));
+                    assertFalse(runtime.stageSourceReply(mail, "duplicate"));
+                }
+            };
+            var ref = runtime.spawnCodeActor(ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), executor, "Probe");
+            ref.ready().get(5, TimeUnit.SECONDS);
+            for (long invalid : new long[]{0, -1, Long.MAX_VALUE})
+                assertFalse(runtime.sourceRequest(ref, "skip", invalid).get(5, TimeUnit.SECONDS).ok());
+            var expired = runtime.sourceRequest(ref, "expired", 100L);
+            var cancelled = runtime.sourceRequest(ref, "cancelled", 5000L);
+            assertTrue(cancelled.cancel(false));
+            assertEquals("Request timed out", expired.get(5, TimeUnit.SECONDS).error().message());
+            release.countDown();
+            var next = runtime.sourceRequest(ref, "fresh", 5000L).get(5, TimeUnit.SECONDS);
+            assertTrue(next.ok());
+            try (var packet = next.value()) { assertEquals("fresh", packet.data()); }
+            assertEquals(3, served.get());
+            assertTrue(cancelled.isCancelled());
+        } finally { release.countDown(); }
+    }
+
     private static final class State implements ActorRuntime.ActorOwnedGuestState {
         private final ActorRuntime.ActorId owner;
         private int messages;
