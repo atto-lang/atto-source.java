@@ -1205,6 +1205,9 @@ public final class OwnershipChecker {
     private Set<Ast.Param> implicitBorrowEffective;
     /** Effective loans of methods that some subclass overrides with an owned formal. */
     private Set<Ast.Param> implicitBorrowOwnedByOverride;
+    // Only the caller can see the incoming loan. Every path through these
+    // bodies installs a fresh owner before the first reference to its name.
+    private final Map<Ast.Param, Ast.Param> replacedInputs = new IdentityHashMap<>();
 
     private Ast.Param effectiveParam(Ast.Param param) {
         if (implicitBorrowParams == null) computeImplicitBorrowParams();
@@ -1222,6 +1225,7 @@ public final class OwnershipChecker {
     }
 
     private void computeImplicitBorrowParams() {
+        replacedInputs.clear();
         implicitBorrowParams = new IdentityHashMap<>();
         implicitBorrowDeclared = new IdentityHashMap<>();
         readForwards.clear();
@@ -1380,6 +1384,32 @@ public final class OwnershipChecker {
         return true; // binding, structural, tuple, record and sequence patterns bind
     }
 
+    /**
+     * A fresh replacement can end the incoming loan before the first use.
+     * Only a direct first assignment, or a complete set of such branches,
+     * proves this here. Loops, partial branches, previous statements and
+     * initializers that depend on the incoming object keep the usual checks.
+     */
+    private static boolean replacesBeforeUse(Object body, String name) {
+        if (!(body instanceof List<?> statements) || statements.isEmpty()) return false;
+        Object first = statements.getFirst();
+        if (first instanceof Ast.ExprStmt expression
+                && expression.expression() instanceof Ast.AssignExpr assignment
+                && isName(assignment.target(), name)
+                && assignment.value() instanceof Ast.NewExpr created) {
+            return !dev.oreslang.ast.ExtensionMethods.mentions(created, name);
+        }
+        if (first instanceof Ast.IfStmt choice && !choice.branches().isEmpty()
+                && replacesBeforeUse(choice.elseBody(), name)) {
+            for (Ast.IfBranch branch : choice.branches()) {
+                if (dev.oreslang.ast.ExtensionMethods.mentions(branch.condition(), name)
+                        || !replacesBeforeUse(branch.body(), name)) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
     /** True when {@code node} explicitly transfers ownership of local {@code name}. */
     private static boolean consumesName(Object node, String name) {
         if (node instanceof Ast.RuntimeCallExpr runtime
@@ -1513,6 +1543,13 @@ public final class OwnershipChecker {
         // An interface, Shared or generic value that is matched, cast, kept or held
         // across a suspension has no loan proof yet, so that formal stays owned.
         boolean generic = !type.arguments().isEmpty();
+        if (klass != null && !generic && param.receives() == Ast.Param.Receives.REBIND
+                && !containsSuspension(body) && replacesBeforeUse(body, param.name())) {
+            Ast.Param loan = readLoan(param);
+            replacedInputs.put(loan, param);
+            implicitBorrowParams.put(param, loan);
+            return;
+        }
         if ((klass == null || generic || param.receives() != null)
                 && (containsSuspension(body) || consumesName(body, param.name()))) return;
         // `rebind` receives the object, and a lambda that uses it takes it over.
@@ -1905,6 +1942,8 @@ public final class OwnershipChecker {
         Ast.TypeRef type = param.type().isBorrow() ? param.type().borrowedTarget() : param.type();
         if (type.arguments().isEmpty()
                 && (SOCKETS.contains(type.name()) || type.name().equals("BinaryFile"))) return true;
+        if (param.receives() == Ast.Param.Receives.REBIND && !containsSuspension(body)
+                && replacesBeforeUse(body, param.name())) return false;
         return givesAway(body, param.name(), type.equals(Ast.TypeRef.simple("HttpExchange")));
     }
 
@@ -2237,6 +2276,7 @@ public final class OwnershipChecker {
         }
     }
     private VarState stateForParam(Ast.Param param) {
+        param = replacedInputs.getOrDefault(param, param);
         if (param.type().isBorrow() && param.mutable()) {
             throw error(E_MUTABILITY, "borrowed parameter '" + param.name()
                     + "' cannot rebind its loan; use 'borrow mut T name' for exclusive referent mutation");
