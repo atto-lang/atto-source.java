@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.runtime.ExecutionProfile;
@@ -62,6 +63,28 @@ final class OwnershipParametersTest {
         };
         return PARCEL + prelude + "\nfnc answer(): int { " + body + " }\n"
                 + "pub fnc main(): void { stdio.stdout.write(answer()); return; }\n";
+    }
+
+    @Test
+    void rebindDoesNotTurnAnExplicitBorrowIntoAnOwner() {
+        for (String access : new String[]{"borrow", "borrow mut"}) {
+            var program = Parser.parse(PARCEL + """
+                    susp fnc later(rebind %s P p): int { await process.sleep_async(5); return p.v; }
+                    pub susp fnc main(): int {
+                      let mut P a = new P();
+                      return later(take! a);
+                    }
+                    """.formatted(access));
+            var later = program.modules().getFirst().declarations().stream()
+                    .filter(Ast.FunctionDecl.class::isInstance).map(Ast.FunctionDecl.class::cast)
+                    .filter(f -> f.name().equals("later")).findFirst().orElseThrow();
+            var item = later.parameters().getFirst();
+            assertEquals(Ast.Param.Receives.REBIND, item.receives());
+            assertTrue(item.type().isBorrow());
+            assertEquals(access.equals("borrow mut"), item.type().mutableBorrow());
+            var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(program));
+            assertTrue(failure.getMessage().contains("borrow"), failure::getMessage);
+        }
     }
 
     @Test
