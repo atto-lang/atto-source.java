@@ -75,7 +75,7 @@ final class ClosureSuspensionLoanTest {
             new Shape("conditional named function", "fnc quick(): int { return 2; }\nfnc slow(): int { BODY }\n",
                     "val f = c.x > 0 ? quick : slow;", "f()"),
             new Shape("assigned in one branch", "", "let mut Fnc<int> f = || -> int { return 2; }; "
-                    + "if c.x > 0 do f = || -> int { BODY }; fi", "f()"),
+                    + "if c.x > 0 do set f <- || -> int { BODY }; fi", "f()"),
             new Shape("returned by one branch", "fnc pick(int n): Fnc<int> { if n > 0 do return || -> int { BODY }; fi "
                     + "return || -> int { return 2; }; }\n", "val f = pick(c.x);", "f()"));
 

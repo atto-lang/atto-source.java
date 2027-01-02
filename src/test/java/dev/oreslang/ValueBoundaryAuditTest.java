@@ -142,7 +142,7 @@ final class ValueBoundaryAuditTest {
                 pub fnc main(): void {
                   let n = 4;
                   while n as let value when value > 0 {
-                    n = n - 1;
+                    set n <- n - 1;
                     if value eq 2 { continue; }
                     if value eq 4 { continue; }
                     stdio.stdout.write(value);
@@ -172,7 +172,7 @@ final class ValueBoundaryAuditTest {
                 pub async fnc main(): void {
                   let n = 4;
                   while (await next(n) as let value when value > 0) {
-                    n = value;
+                    set n <- value;
                     if value eq 2 { break; }
                     stdio.stdout.write(value);
                   }
@@ -258,7 +258,7 @@ final class ValueBoundaryAuditTest {
                 pub fnc main(): void {
                   while (5,3,1)[0] eq 5 { stdio.stdout.write(5); break; }
                   let n = 1;
-                  while (n) > 0 { stdio.stdout.write(3); n = n-1; }
+                  while (n) > 0 { stdio.stdout.write(3); set n <- n-1; }
                   while (true, true) { stdio.stdout.write(1); break; }
                   while (0) as let value when value > 0 { stdio.stdout.write(9); }
                   return;

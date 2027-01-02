@@ -25,6 +25,7 @@ class M7RestrictedCooperateCompilerTest(unittest.TestCase):
         self.assertNotIn("eval(", java)
 
     def reject(self, candidate):
+        self.assertNotEqual(candidate, FIXTURE, "the edit must change the fixture")
         with self.assertRaises(compiler.CompileError):
             compiler.compile_source(candidate)
 
@@ -37,8 +38,12 @@ class M7RestrictedCooperateCompilerTest(unittest.TestCase):
         self.reject(FIXTURE.replace("rt cooperate;", "await producer; rt cooperate;"))
         self.reject(FIXTURE.replace("rt cooperate;", "select { } rt cooperate;"))
     def test_wrong_increment_and_broken_pc_shape_rejected(self):
-        self.reject(FIXTURE.replace("i = i + 1;", "i = i + 2;"))
-        self.reject(FIXTURE.replace("total = total + i;", "total = total + i + i;"))
+        self.reject(FIXTURE.replace("i <- i + 1;", "i <- i + 2;"))
+        self.reject(FIXTURE.replace("total <- total + i;", "total <- total + i + i;"))
+    def test_old_variable_write_rejected(self):
+        for name in ("total", "i"):
+            with self.assertRaisesRegex(compiler.CompileError, "E_ASSIGN_NEEDS_ARROW"):
+                compiler.compile_source(FIXTURE.replace(f"set {name} <-", f"{name} ="))
     def test_aliasing_live_slots_rejected(self):
         self.reject(FIXTURE.replace("let i: int = 0;", "let total: int = 0;"))
     def test_unknown_source_prefix_and_code_injection_rejected(self):

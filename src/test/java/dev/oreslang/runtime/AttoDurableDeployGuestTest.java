@@ -6,6 +6,7 @@ import dev.oreslang.runtime.AttoKeyedActorShardsV1.Node;
 import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
 import dev.oreslang.runtime.deploy.AttoDeployTargetV1;
+import dev.oreslang.runtime.deploy.AttoDeployTestKey;
 import org.graalvm.polyglot.Context;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -74,7 +75,7 @@ final class AttoDurableDeployGuestTest {
     private Thread control;
     private volatile boolean stop;
     private volatile Throwable controlFailure;
-    private Path socket;
+    private Path socket, trust;
 
     @BeforeEach void start() throws Exception {
         // Short, because a socket path may have about 100 bytes, and private to this user.
@@ -101,6 +102,7 @@ final class AttoDurableDeployGuestTest {
             assertTrue(closed.add(node.name()), "closed twice");
         });
         endpoint = AttoDeployEndpointV1.open(socket);
+        if (trust != null) endpoint.trust(trust);
         if (build != null) endpoint.keepPromoted(Files.createDirectories(base.folder.resolve("store"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))), build, 60_000, reports::add);
         before.run();
@@ -237,8 +239,9 @@ final class AttoDurableDeployGuestTest {
         } else {
             Map<String, String> option = IntStream.range(0, options.length / 2).boxed().collect(Collectors.toMap(i -> options[2 * i], i -> options[2 * i + 1]));
             String epoch = field(ask("inspect"), "epoch");
+            String changes = option.get("--lose-changes");
             List<String> request = new ArrayList<>(List.of(switch (verb) {
-                case "rollback" -> "traffic";
+                case "rollback" -> changes == null ? "traffic" : "restore";
                 case "canary" -> "canary-start";
                 default -> verb;
             }, "counters"));
@@ -247,7 +250,7 @@ final class AttoDurableDeployGuestTest {
             switch (verb) {
                 case "stage" -> request.addAll(List.of(option.get("--sha256"), option.get("--image")));
                 case "traffic" -> request.add(option.get("--percent") + "00");
-                case "rollback" -> request.add("0");
+                case "rollback" -> request.add(changes == null ? "0" : changes);
                 case "canary" -> request.addAll(List.of(Arrays.stream(option.get("--steps").split(",")).map(step -> step + "00").collect(Collectors.joining(",")),
                         option.get("--samples") + "," + option.get("--step-timeout") + "000,0"));
                 default -> { }
@@ -505,6 +508,136 @@ final class AttoDurableDeployGuestTest {
         assertEquals(List.of(), reports);
     }
 
+    private List<String> records() throws IOException {
+        try (var files = Files.list(base.folder.resolve("store"))) {
+            return files.map(file -> file.getFileName().toString()).filter(name -> name.endsWith(".record")).sorted().toList();
+        }
+    }
+
+    /** The process ends while this share of the shards runs a version that nobody promoted. */
+    private void endDuringATrial(int percent) throws Exception {
+        List<String> keys = IntStream.range(0, 30).mapToObj(i -> "k" + i).toList();
+        String[] v2 = image("v2");
+        endProcess();
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        stage(0, "v2");
+        assertEquals(List.of("counters+" + v2[1] + ".record"), records());
+        operate(0, "traffic", "--percent", "" + percent);
+        int share = (SHARDS * percent + 99) / 100;
+        until("moved", () -> onNew() == share);
+        for (String key : keys) h.tell(key, "m2", 1L);
+        until("message 2", () -> keys.stream().allMatch(key -> h.out(key).size() == 2));
+        endProcess();
+        Files.delete(Path.of(v2[0]));
+
+        process("build-1", null, () -> { });
+        assertEquals("host", field(ask("inspect"), "stable"));
+        assertEquals(0, onNew());
+        for (String key : keys) h.tell(key, "m3", 1L);
+        until("they go on", () -> keys.stream().allMatch(key -> !h.out(key).isEmpty()));
+        for (String key : keys) assertTrue(h.out(key).getLast().startsWith("m3/0=303"), h.out(key)::toString);
+        until("it leaves", () -> h.table.nodes().equals(Set.of("a", "b")) && field(ask("inspect"), "images").equals("0"));
+        endProcess();
+        assertEquals(List.of(), records());
+
+        process("build-1", null, () -> { });
+        assertEquals(Set.of("a", "b"), h.table.nodes());
+        ran(keys.subList(0, 1), 4, h.table.shardOf(keys.getFirst()) < share ? 5 : 7);
+        assertEquals(List.of(), reports);
+    }
+
+    @Test void keysSavedByAVersionThatWasBeingTriedGoOnAfterACrash() throws Exception { endDuringATrial(100); }
+    @Test void aCrashAtAPartOfTheTrafficLeavesNoKeyBehind() throws Exception { endDuringATrial(30); }
+    @Test void aCrashBeforeAnyTrafficLeavesNothingBehind() throws Exception { endDuringATrial(0); }
+
+    @Test void aTrialOnTopOfAPromotedVersionEndsWithTheProcess() throws Exception {
+        List<String> keys = IntStream.range(0, 30).mapToObj(i -> "k" + i).toList();
+        endProcess();
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        operate(0, "promote");
+        assertEquals(List.of("counters.record"), records(), "a recorded promotion ends the trial");
+        ran(keys, 2, 1);
+        until("the built-in version leaves", () -> h.table.nodes().size() == 2);
+        stage(0, "crash");
+        operate(0, "traffic", "--percent", "30");
+        assertEquals(2, records().size());
+        endProcess();
+
+        process("build-1", null, () -> { });
+        assertEquals(SHARDS, onNew());
+        ran(keys, 3, 1);
+        until("both others leave", () -> h.table.nodes().size() == 2 && field(ask("inspect"), "images").equals("1"));
+        endProcess();
+        assertEquals(List.of("counters.record"), records());
+        assertEquals(List.of(), reports);
+    }
+
+    @Test void aTriedVersionThatIsGoneIsReportedAndCanBeStagedAgain() throws Exception {
+        List<String> keys = IntStream.range(0, 30).mapToObj(i -> "k" + i).toList();
+        String[] v2 = image("v2");
+        endProcess();
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        ran(keys, 2, 1);
+        endProcess();
+        Files.delete(base.folder.resolve("store").resolve(v2[1] + ".image"));
+
+        process("build-1", null, () -> { });
+        assertEquals(1, reports.size(), reports::toString);
+        assertTrue(reports.getFirst().contains("cannot be taken back"), reports::toString);
+        for (String key : keys) h.tell(key, "m3", 1L);
+        for (String key : keys) h.awaitStopped(key);
+        assertEquals(List.of("counters+" + v2[1] + ".record"), records());
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        operate(0, "promote");
+        assertEquals(List.of("counters.record"), records());
+    }
+
+    @Test void signedVersionsOfSavedActorsSurviveARestart() throws Exception {
+        List<String> keys = IntStream.range(0, 10).mapToObj(i -> "k" + i).toList();
+        AttoDeployTestKey ours = new AttoDeployTestKey("counters"), theirs = new AttoDeployTestKey("counters");
+        String[] v2 = image("v2");
+        endProcess();
+        trust = AttoDeployTestKey.trust(base.folder.resolve("keys"), ours.line("ours"));
+        process("build-1", null, () -> { });
+        ran(keys, 1, 7);
+        String[] id = field(ask("issue", "counters"), "operation").split(":");
+        String epoch = field(ask("inspect"), "epoch");
+        assertEquals("only signed images are taken here", field(ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0]), "error"));
+        assertEquals("no trusted key signed this image for this cohort",
+                field(ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0], "signature:" + theirs.sign(v2[1])), "error"));
+        assertEquals(0, loads.get(), "nothing was loaded");
+        String reply = ask("stage", "counters", id[0], id[1], epoch, v2[1], v2[0], "signature:" + ours.sign(v2[1]));
+        assertTrue(reply.startsWith("atto-deploy-control/1\t0\t"), reply);
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        assertEquals(v2[1], field(operate(0, "promote"), "after_restart"));
+        endProcess();
+
+        process("build-1", null, () -> { });
+        assertEquals(SHARDS, onNew());
+        assertEquals(v2[1], field(ask("inspect"), "stable"));
+        endProcess();
+        assertEquals(List.of(), reports);
+
+        trust = AttoDeployTestKey.trust(base.folder.resolve("keys"), theirs.line("theirs"));
+        process("build-1", null, () -> { });
+        assertEquals(0, onNew());
+        assertEquals("host", field(ask("inspect"), "stable"));
+        assertEquals(List.of("actor counters starts on the program's own version: no trusted key signed the stored one"), reports);
+        ran(keys, 2, 7);
+    }
+
     @Test void aTableInUseStaysOnItsVersion() throws Exception {
         endProcess();
         process("build-1", null, () -> { });
@@ -579,6 +712,37 @@ final class AttoDurableDeployGuestTest {
         until("unloaded", () -> field(ask("inspect"), "images").equals("0"));
     }
 
+    /** Such a message may have the cure for its failure in the new version. */
+    @Test void actorsThatStoppedOnTheOldVersionGoOnAfterAPromote() throws Exception {
+        h.store.failBeforeCommit = true;
+        h.tell("k", "m1", 1L);
+        h.awaitStopped("k");
+        stage(0, "v2");
+        operate(0, "traffic", "--percent", "100");
+        until("moved", () -> onNew() == SHARDS);
+        h.tell("other", "m1", 1L);
+        h.awaitOut("other", "m1/0=1010");
+        assertEquals(KeyState.STOPPED, h.status("k").state(), "not while the new version is tried");
+        operate(0, "promote");
+        h.awaitOut("k", "m1/0=1010");
+        h.awaitOut("other", "m1/0=1010");
+        assertEquals("0", field(ask("inspect"), "stable_unhealthy"));
+    }
+
+    @Test void actorsThatStoppedOnTheOldVersionGoOnAfterACanary() throws Exception {
+        h.store.failBeforeCommit = true;
+        h.tell("k", "m1", 1L);
+        h.awaitStopped("k");
+        stage(0, "v2");
+        String[] id = issue();
+        assertEquals(0, status(ask("canary-start", "counters", id[0], id[1], field(ask("inspect"), "epoch"), "10000", "1,60000,0")));
+        until("moved", () -> onNew() == SHARDS);
+        assertEquals(KeyState.STOPPED, h.status("k").state(), "not while the new version is tried");
+        h.tell("other", "m1", 1L);
+        until("promoted", () -> field(ask("inspect"), "canary").equals("promoted"));
+        h.awaitOut("k", "m1/0=1010");
+    }
+
     @Test void aRollbackDoesNotWaitForAMessageThatNeverEnds() throws Exception {
         stop = true;
         control.join();                         // this thread polls now
@@ -627,6 +791,10 @@ final class AttoDurableDeployGuestTest {
         }
         assertEquals("host", field(ask("inspect"), "stable"));
         assertEquals("none", field(ask("inspect"), "candidate"));
+        // What no saved actor keeps cannot come back. Nothing changes, and the operator learns why.
+        String epoch = field(ask("inspect"), "epoch"), refusal = operate(1, "rollback", "--lose-changes", "5");
+        assertTrue(refusal.contains("saved actors keep no state from before an upgrade"), refusal);
+        assertEquals(epoch, field(ask("inspect"), "epoch"));
     }
 
     @Test void onlyAnUnusedPathInAPrivateFolderIsTaken() throws Exception {

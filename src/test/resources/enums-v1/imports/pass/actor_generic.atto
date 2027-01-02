@@ -1,0 +1,20 @@
+// exit: 42
+// says: 5 8
+// flags: --carriers 1
+// flags: --carriers 4
+// order: 5 8
+// A generic enum of plain values is a message and a state field.
+define enum Poll<T> { Ready { value: T }, Pending }
+define actor Keeper receives Poll<Poll<int>> as
+  state { let Poll<Poll<int>> last = Poll.Pending; }
+  receive(ActorMail<Poll<Poll<int>>> mail): void using state.read, state.write {
+    val next = mail.value;
+    val before = self.handle_state(critical-read |s| -> s.last);
+    self.handle_state(critical-write |s| -> { s.last = next; });
+    do match before over
+      on Poll.Pending -> { stdio.println("5"); }
+      on Poll.Ready { value } -> { stdio.println(to_string(match value over on Poll.Ready { value } -> value, on Poll.Pending -> 0 end)); }
+    end
+  }
+end
+pub susp fnc main(): int { val keeper = await spawn Keeper(); keeper.send(Poll.Ready { value: Poll.Ready { value: 8 } }); keeper.send(Poll.Pending); await process.sleep_async(50); return 42; }

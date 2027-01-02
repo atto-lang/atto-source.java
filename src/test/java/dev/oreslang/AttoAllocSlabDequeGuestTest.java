@@ -49,8 +49,8 @@ final class AttoAllocSlabDequeGuestTest {
         source = source.replace(ending, "  stdio.stdout.write(42);\n  return 0;\n}");
         Path entry = temp.resolve("main.atto");
         Files.writeString(entry, source, StandardCharsets.UTF_8);
-        // deque also loads atto.core/collection, which loads atto.core/ordering.
-        assertEquals(module.equals("deque") ? 4 : 2, LinkedProgramRunner.validate(entry, Map.of()).units().size());
+        // deque and slab also load atto.core/collection, which loads atto.core/ordering.
+        assertEquals(module.equals("actor_heap") ? 2 : 4, LinkedProgramRunner.validate(entry, Map.of()).units().size());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         LinkedProgramRunner.run(entry, IsolatePolicy.developer(),

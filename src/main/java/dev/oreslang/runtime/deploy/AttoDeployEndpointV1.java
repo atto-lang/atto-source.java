@@ -55,7 +55,8 @@ import java.util.function.Consumer;
  *
  * <p><b>Authority.</b> The directory of the socket must be private to this user,
  * and the connecting process must run as the same user. Whoever can run programs
- * as that user can deploy. Not a remote or multi-tenant API.</p>
+ * as that user can deploy, unless {@link #trust} limits the images. Not a remote
+ * or multi-tenant API.</p>
  */
 public final class AttoDeployEndpointV1 implements AutoCloseable {
     public static final int MAXIMUM_TARGETS = 64, MAXIMUM_REQUEST = 4096, IO_MILLISECONDS = 2000, TICK_MILLISECONDS = 50;
@@ -69,10 +70,13 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
 
     private record Receipt(long sequence, String request, String kind, AttoDeployTargetV1.Outcome outcome, AttoDeployTargetV1.State after) { }
 
+    /** @param signature empty if nobody had to sign it */
+    private record Version(String sha256, String signature) { }
+
     private static final class Entry {
         final String name, type;
         final AttoDeployTargetV1 target;
-        final Map<Object, String> images = new IdentityHashMap<>();
+        final Map<Object, Version> images = new IdentityHashMap<>();
         /** Another process or an earlier run never has this number. */
         final long namespace = new SecureRandom().nextLong() | 1;
         long issued, high;
@@ -87,6 +91,12 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         boolean damaged;
         /** The image that the record is about, and one that it should be about. */
         Object recorded, unsaved;
+        /** SHA-256 of images with a record that they are being tried. */
+        final Set<String> tried = new HashSet<>();
+        /** This start is a good one, which those records do not say yet. */
+        boolean confirmTried;
+        /** What promoted the stable version, or the recorded one, and what will have promoted the candidate. Each may be null. */
+        AttoDeployStoreV1.Promotion by, promoting;
         /** When this start counts as a good one, or 0. */
         long confirmAt;
         String fault;
@@ -125,6 +135,8 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     private boolean ticks;
     private long nextTick;
 
+    /** Null: images need no signature. */
+    private AttoDeployTrustV1 trust;
     private AttoDeployStoreV1 store;
     private String build;
     private int confirmMilliseconds;
@@ -293,6 +305,23 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     }
 
     /**
+     * From now on {@code stage} needs a signature by one of the keys in this file, and
+     * so does a stored version at the next start: see "Signed images" in
+     * atto-common-source contracts/v1/hot-deploy/README.md. Call it once, before
+     * {@link #keepPromoted} and the first {@link #add}.
+     *
+     * @param file 1 to 16 lines {@code p256 KEY NAME}. Only its owner may be able to write it
+     * @throws IOException if the file cannot be used. The program must not go on without the check
+     */
+    public void trust(Path file) throws IOException {
+        if (trust != null || store != null || !entries.isEmpty()) throw new IllegalStateException("the trusted deploy keys must be given once, and before the store and the first target");
+        trust = AttoDeployTrustV1.read(file);
+    }
+
+    /** Whether this process may run the image: every image while no keys are trusted. */
+    private boolean allowed(Entry entry, String sha256, String signature) { return trust == null || trust.signed(entry.name, sha256, signature); }
+
+    /**
      * Keep promoted versions in a directory. Call it before the first {@link #add}
      * and {@link #poll}. From then on a target that is an {@link AttoRestartDeployTargetV1}
      * starts on the version that an earlier process of the same build promoted. If that
@@ -340,7 +369,10 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         if (!name.matches("[A-Za-z0-9._-]{1,63}") || !actorType.matches("[A-Za-z0-9._]{1,127}")
                 || entries.size() == MAXIMUM_TARGETS || entry(name) != null) return false;
         Entry entry = new Entry(name, actorType, target);
-        if (store != null && target instanceof AttoRestartDeployTargetV1 restarts) begin(entry, restarts);
+        if (store != null && target instanceof AttoRestartDeployTargetV1 restarts) {
+            begin(entry, restarts);
+            if (restarts.stateOutlivesProcess()) takeBack(entry, restarts);
+        }
         entries.add(entry);
         if (store != null) onPoll(() -> { // unload an image that did not fit
             ticks = true;
@@ -354,20 +386,25 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         try {
             AttoDeployStoreV1.Promoted record = store.read(entry.name);
             if (record == null) return;
+            if (!allowed(entry, record.sha256(), record.signature())) {
+                report.accept("actor " + entry.name + " starts on the program's own version: no trusted key signed the stored one");
+                return;
+            }
             entry.saved = record.sha256();
             entry.starts = record.starts();
+            entry.by = record.by();
             if (!starts(entry)) throw new IOException("none of its last " + MAXIMUM_STARTS + " starts with the stored version was a good one");
             if (!record.type().equals(entry.type)) throw new IOException("the stored version is one of " + record.type());
             // Counted before any code of the image runs.
             entry.starts++;
-            store.write(entry.name, new AttoDeployStoreV1.Promoted(record.build(), record.type(), entry.saved, entry.starts));
+            store.write(entry.name, new AttoDeployStoreV1.Promoted(record.build(), record.type(), entry.saved, entry.starts, record.signature(), record.by()));
             Object image;
             try {
                 image = target.load(store.image(entry.saved), entry.saved).join();
             } catch (CompletionException failure) {
                 throw new IOException(String.valueOf(cause(failure).getMessage()), failure);
             }
-            entry.images.put(image, entry.saved);
+            entry.images.put(image, new Version(entry.saved, record.signature()));
             AttoDeployTargetV1.Outcome begun = target.begin(image);
             if (begun.status() != AttoDeployRouteV1.OK)
                 throw new IOException("the stored version does not fit this program: " + (begun.reason() != null ? begun.reason() : STATUS[begun.status()]));
@@ -377,6 +414,55 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             entry.damaged = entry.saved == null;
             report.accept("actor " + entry.name + " starts on the program's own version: " + oneLine(String.valueOf(failure.getMessage())));
         }
+    }
+
+    /** Versions that were being tried when a process ended. The stable one goes on with what they saved. */
+    private void takeBack(Entry entry, AttoRestartDeployTargetV1 target) {
+        List<String> tried;
+        try {
+            tried = store.tried(entry.name);
+        } catch (IOException failure) {
+            report.accept("the versions of " + entry.name + " that were being tried cannot be read: " + oneLine(String.valueOf(failure.getMessage())));
+            return;
+        }
+        for (String sha256 : tried) {
+            try {
+                takeBack(entry, target, sha256);
+            } catch (IOException | RuntimeException failure) {
+                // The record stays, so staging the same version again still helps.
+                report.accept("what actor " + entry.name + " saved on version " + sha256 + ", which was being tried, cannot be taken back: "
+                        + oneLine(String.valueOf(failure.getMessage())));
+            }
+        }
+    }
+
+    private void takeBack(Entry entry, AttoRestartDeployTargetV1 target, String sha256) throws IOException {
+        String name = AttoDeployStoreV1.triedName(entry.name, sha256);
+        // A process may have ended between the record of its promotion and the end of this one.
+        if (sha256.equals(entry.saved)) {
+            store.forget(name);
+            return;
+        }
+        AttoDeployStoreV1.Promoted record = store.read(name);
+        if (record == null) return;
+        if (!record.sha256().equals(sha256)) throw new IOException("its record names another image");
+        if (!allowed(entry, sha256, record.signature())) throw new IOException("no trusted key signed it");
+        if (Long.compareUnsigned(record.starts(), MAXIMUM_STARTS) >= 0) throw new IOException("none of the last " + MAXIMUM_STARTS + " starts with it was a good one");
+        if (!record.type().equals(entry.type)) throw new IOException("it is one of " + record.type());
+        // Counted before any code of the image runs.
+        store.write(name, new AttoDeployStoreV1.Promoted(record.build(), record.type(), sha256, record.starts() + 1, record.signature(), null));
+        Object image;
+        try {
+            image = target.load(store.image(sha256), sha256).join();
+        } catch (CompletionException failure) {
+            throw new IOException(String.valueOf(cause(failure).getMessage()), failure);
+        }
+        entry.images.put(image, new Version(sha256, record.signature()));
+        AttoDeployTargetV1.Outcome taken = target.takeBack(image);
+        if (taken.status() != AttoDeployRouteV1.OK)
+            throw new IOException("the version that runs now cannot go on from it: " + (taken.reason() != null ? taken.reason() : STATUS[taken.status()]));
+        entry.tried.add(sha256);
+        entry.confirmAt = now() + confirmMilliseconds;
     }
 
     private static boolean starts(Entry entry) { return Long.compareUnsigned(entry.starts, MAXIMUM_STARTS) < 0; }
@@ -391,6 +477,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     private void confirm(Entry entry) {
         if (entry.confirmAt == 0) return;
         entry.confirmAt = 0;
+        entry.confirmTried = storeChanged = true;
         if (entry.unsaved != null) return; // another one was promoted, and starts without a count
         entry.unsaved = entry.recorded;
         storeChanged = true;
@@ -512,6 +599,8 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 if (store != null && entry.target instanceof AttoRestartDeployTargetV1 && state.stable() != null
                         && state.stable() != (entry.unsaved != null ? entry.unsaved : entry.recorded)) {
                     entry.unsaved = state.stable();
+                    entry.by = entry.promoting;
+                    entry.promoting = null;
                     storeChanged = true;
                 }
                 for (Object image : List.copyOf(entry.images.keySet())) {
@@ -547,30 +636,77 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         storeChanged = false;
         if (store == null) return DONE;
         List<Save> saves = new ArrayList<>();
+        List<Trial> trials = new ArrayList<>();
         Set<String> used = new HashSet<>();
         if (staging != null) used.add(staging);
         for (Entry entry : entries) {
-            used.addAll(entry.images.values());
-            if (entry.unsaved != null) saves.add(new Save(entry, entry.unsaved,
-                    new AttoDeployStoreV1.Promoted(build, entry.type, entry.images.get(entry.unsaved), 0)));
+            for (Version version : entry.images.values()) used.add(version.sha256());
+            tried(entry, trials);
+            if (entry.unsaved == null) continue;
+            Version version = entry.images.get(entry.unsaved);
+            saves.add(new Save(entry, entry.unsaved, new AttoDeployStoreV1.Promoted(build, entry.type, version.sha256(), 0, version.signature(), entry.by)));
         }
-        if (saves.isEmpty() && !sweep) return DONE;
+        if (saves.isEmpty() && trials.isEmpty() && !sweep) return DONE;
         sweep = false;
         return storing = CompletableFuture.supplyAsync(() -> {
             List<String> faults = new ArrayList<>();
             for (Save save : saves) {
                 try {
                     store.write(save.entry().name, save.record());
+                    // Its next process starts on it, and so needs no other record of it.
+                    store.forget(AttoDeployStoreV1.triedName(save.entry().name, save.record().sha256()));
                     faults.add(null);
                 } catch (IOException | RuntimeException failure) {
                     faults.add(oneLine(failure.toString()));
                 }
             }
-            try { store.sweep(used); } catch (IOException | RuntimeException failure) { /* the next one removes them */ }
+            try {
+                for (Trial trial : trials) {
+                    String name = AttoDeployStoreV1.triedName(trial.entry().name, trial.sha256());
+                    if (trial.record() == null) store.forget(name); else store.write(name, trial.record());
+                }
+                store.sweep(used);
+            } catch (IOException | RuntimeException failure) {
+                // The next process counts one start more, and takes back a version that had left.
+            }
             return faults;
         }, AttoDeployEndpointV1::offPoll).thenAcceptAsync(faults -> {
+            for (Trial trial : trials) if (trial.record() == null) trial.entry().tried.remove(trial.sha256());
             for (int i = 0; i < saves.size(); i++) saved(saves.get(i), faults.get(i));
         }, this::onPoll);
+    }
+
+    /** @param record null if it has to go */
+    private record Trial(Entry entry, String sha256, AttoDeployStoreV1.Promoted record) { }
+
+    /** What to do with the records of the versions that are being tried. */
+    private void tried(Entry entry, List<Trial> trials) {
+        for (String sha256 : entry.tried) {
+            Version version = entry.images.values().stream().filter(known -> known.sha256().equals(sha256)).findFirst().orElse(null);
+            if (version == null && !sha256.equals(staging)) trials.add(new Trial(entry, sha256, null));
+            else if (version != null && entry.confirmTried && version != entry.images.get(entry.unsaved)) trials.add(new Trial(entry, sha256, trial(entry, version)));
+        }
+        entry.confirmTried = false;
+    }
+
+    private AttoDeployStoreV1.Promoted trial(Entry entry, Version version) {
+        return new AttoDeployStoreV1.Promoted(build, entry.type, version.sha256(), 0, version.signature(), null);
+    }
+
+    /** Before a version runs anything. The result is why that failed, or null, and is there on the polling thread. */
+    private CompletableFuture<String> recordTrial(Entry entry, Version version) {
+        if (!storing.isDone()) return storing.thenCompose(stored -> recordTrial(entry, version));
+        entry.tried.add(version.sha256());
+        CompletableFuture<String> written = CompletableFuture.supplyAsync(() -> {
+            try {
+                store.write(AttoDeployStoreV1.triedName(entry.name, version.sha256()), trial(entry, version));
+                return null;
+            } catch (IOException | RuntimeException failure) {
+                return "the version could not be recorded: " + failure;
+            }
+        }, AttoDeployEndpointV1::offPoll).thenApplyAsync(fault -> fault, this::onPoll);
+        storing = written.thenApply(fault -> null);
+        return written;
     }
 
     private void saved(Save save, String fault) {
@@ -582,6 +718,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         }
         entry.saved = save.record().sha256();
         entry.recorded = save.image();
+        entry.tried.remove(entry.saved);
         entry.starts = 0;
         entry.damaged = false;
         entry.fault = null;
@@ -605,7 +742,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     private CompletableFuture<String> answer(String[] fields) {
         if (fields.length > 1 && fields[0].equals(PROTOCOL) && fields[1].equals("stage")) return stage(fields);
         String reply = answerNow(fields);
-        if (!reply.contains("\nkind\tpromote\n")) return CompletableFuture.completedFuture(reply);
+        if (!reply.contains("\nkind\tpromote\n") || reply.contains(BEFORE_RESTART)) return CompletableFuture.completedFuture(reply);
         // The answer says what a restart would run.
         Entry entry = entry(fields[2]);
         return store().thenApply(stored -> reply + "stable\t" + image(entry, entry.target.state().stable(), "host") + "\n" + afterRestart(entry));
@@ -632,6 +769,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         if (fields.length < 5 || !number(fields[3]) || !number(fields[4]) || capped(fields[4]) == 0) return MALFORMED;
         boolean own = own(entry, fields[3]);
         long sequence = capped(fields[4]);
+        if (!own && entry.by != null && entry.by.operation().equals(fields[3] + ":" + fields[4])) return recall(entry, fields);
         if (verb.equals("receipt") && fields.length == 5) {
             int admitted = admit(entry, own, sequence, null);
             return admitted == AttoDeployReceiptV1.REPLAY ? text(entry, kept(entry, sequence), true)
@@ -649,6 +787,9 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             case "promote" -> { if (fields.length == 6) change = new AttoDeployTargetV1.Change.Promote(); }
             case "abort" -> { if (fields.length == 6) change = new AttoDeployTargetV1.Change.Abort(); }
             case "canary-continue" -> { if (fields.length == 6) change = new AttoDeployTargetV1.Change.ContinueCanary(); }
+            case "restore" -> {
+                if (fields.length == 7 && number(fields[6])) change = new AttoDeployTargetV1.Change.Restore(capped(fields[6]));
+            }
             case "canary-start" -> {
                 AttoDeployTargetV1.CanaryPolicy policy = fields.length == 8 ? policy(fields[6], fields[7]) : null;
                 if (policy != null) change = new AttoDeployTargetV1.Change.StartCanary(policy);
@@ -660,15 +801,44 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         return submit(entry, own, sequence, request, verb, change, capped(fields[5]));
     }
 
+    /** What may follow the path, each once: {@code argument:N}, {@code drain:cancel} or {@code drain:roll-back}, and {@code signature:HEX}. */
+    private record StageOptions(int keyArgument, AttoDeployTargetV1.Drain drain, String signature) {
+        private static final String SIGNATURE = "signature:", ARGUMENT = "argument:";
+
+        static StageOptions of(List<String> options) {
+            int argument = 0;
+            var drain = AttoDeployTargetV1.Drain.DEFAULT;
+            String signature = "";
+            for (String option : options) {
+                if (signature.isEmpty() && option.startsWith(SIGNATURE) && option.length() > SIGNATURE.length()) signature = option.substring(SIGNATURE.length());
+                else if (drain == AttoDeployTargetV1.Drain.DEFAULT && option.equals("drain:cancel")) drain = AttoDeployTargetV1.Drain.CANCEL;
+                else if (drain == AttoDeployTargetV1.Drain.DEFAULT && option.equals("drain:roll-back")) drain = AttoDeployTargetV1.Drain.ROLL_BACK;
+                else if (argument == 0 && option.startsWith(ARGUMENT) && number(option.substring(ARGUMENT.length())))
+                    argument = (int) Math.min(capped(option.substring(ARGUMENT.length())), Integer.MAX_VALUE);
+                else return null;
+                if (option.startsWith(ARGUMENT) && argument == 0) return null;
+            }
+            return new StageOptions(argument, drain, signature);
+        }
+    }
+
     private CompletableFuture<String> stage(String[] fields) {
-        // The path is not part of what identifies a request, as in the native endpoint.
-        if (fields.length != 8 || !number(fields[3]) || !number(fields[4]) || capped(fields[4]) == 0 || !number(fields[5])
+        // Neither the path nor the signature is part of what identifies a request, as in the native endpoint.
+        if (fields.length < 8 || fields.length > MAXIMUM_FIELDS || !number(fields[3]) || !number(fields[4]) || capped(fields[4]) == 0 || !number(fields[5])
                 || !fields[6].matches("[0-9a-f]{64}") || !fields[7].startsWith("/")) return CompletableFuture.completedFuture(MALFORMED);
+        StageOptions options = StageOptions.of(List.of(fields).subList(8, fields.length));
+        if (options == null) return CompletableFuture.completedFuture(MALFORMED);
         Entry entry = entry(fields[2]);
         if (entry == null) return CompletableFuture.completedFuture(nothing(AttoDeployRouteV1.INVALID_ARGUMENT, "unknown cohort"));
+        String signature = options.signature();
+        // Before the operation ID, so that a refusal does not use it up.
+        if (trust == null && !signature.isEmpty()) return CompletableFuture.completedFuture(
+                nothing(AttoDeployRouteV1.INVALID_ARGUMENT, "no keys are trusted here, so the signature cannot be checked"));
+        if (!allowed(entry, fields[6], signature)) return CompletableFuture.completedFuture(nothing(AttoDeployRouteV1.INVALID_ARTIFACT,
+                signature.isEmpty() ? "only signed images are taken here" : "no trusted key signed this image for this cohort"));
         boolean own = own(entry, fields[3]);
         long sequence = capped(fields[4]), epoch = capped(fields[5]);
-        String sha256 = fields[6], request = "stage\t" + epoch + "\t" + sha256;
+        String sha256 = fields[6], request = "stage\t" + epoch + "\t" + sha256 + "\t" + options.keyArgument() + "\t" + options.drain();
         // A request that is known or bound to be refused loads nothing.
         if (admit(entry, own, sequence, request) != AttoDeployReceiptV1.RUN)
             return CompletableFuture.completedFuture(submit(entry, own, sequence, request, "stage", null, epoch));
@@ -689,15 +859,25 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         }
         // All but the copying runs on the polling thread, like every other change.
         return file.thenCompose(path -> entry.target.load(path, sha256)).handleAsync((image, failure) -> {
-            staging = null;
             if (failure != null) {
+                staging = null;
                 if (kept) storeChanged = sweep = true;
-                return nothing(cause(failure) instanceof NotStored ? AttoDeployRouteV1.RESOURCE_LIMIT : AttoDeployRouteV1.INVALID_ARTIFACT,
-                        String.valueOf(cause(failure).getMessage()));
+                return CompletableFuture.completedFuture(nothing(cause(failure) instanceof NotStored ? AttoDeployRouteV1.RESOURCE_LIMIT : AttoDeployRouteV1.INVALID_ARTIFACT,
+                        String.valueOf(cause(failure).getMessage())));
             }
-            entry.images.put(image, sha256);
-            return submit(entry, own, sequence, request, "stage", new AttoDeployTargetV1.Change.Stage(image), epoch);
-        }, this::onPoll);
+            Version version = new Version(sha256, signature);
+            // What this version saves outlives the process, so the next one must know of it first.
+            boolean outlives = kept && ((AttoRestartDeployTargetV1) entry.target).stateOutlivesProcess();
+            return (outlives ? recordTrial(entry, version) : CompletableFuture.<String>completedFuture(null)).thenApply(fault -> {
+                staging = null;
+                entry.images.put(image, version);
+                if (fault == null) return submit(entry, own, sequence, request, "stage", new AttoDeployTargetV1.Change.Stage(image, options.keyArgument(), options.drain()), epoch);
+                // The target has not seen it, so it only has to be unloaded.
+                ticks = true;
+                nextTick = now();
+                return nothing(AttoDeployRouteV1.RESOURCE_LIMIT, fault);
+            });
+        }, this::onPoll).thenCompose(answer -> answer);
     }
 
     private static final class NotStored extends RuntimeException {
@@ -718,9 +898,16 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         entry.high = sequence; // first: whatever happens now, this ID is used up
         AttoDeployTargetV1.Outcome outcome;
         try {
-            outcome = entry.target.run(change, epoch);
+            String unsupported = change instanceof AttoDeployTargetV1.Change.Stage stage && !entry.target.choosesAndDrains()
+                    ? stage.unsupported(entry.type) : null;
+            outcome = unsupported != null ? AttoDeployTargetV1.Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, unsupported)
+                    : entry.target.run(change, epoch);
         } catch (RuntimeException failure) {
             outcome = AttoDeployTargetV1.Outcome.refused(AttoDeployRouteV1.RESOURCE_LIMIT, String.valueOf(failure.getMessage()));
+        }
+        if (outcome.status() == AttoDeployRouteV1.OK && !kind.equals("canary-continue")) {
+            boolean promotes = kind.equals("promote") || kind.equals("canary-start");
+            entry.promoting = promotes ? new AttoDeployStoreV1.Promotion(entry.operation(sequence), kind, Long.toString(epoch)) : null;
         }
         AttoDeployTargetV1.State s = entry.target.state();
         // The receipt must not keep a retired image alive.
@@ -730,6 +917,25 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         String reply = text(entry, receipt, false);
         tick();
         return reply;
+    }
+
+    private static final String BEFORE_RESTART = "\nbefore_restart\t1\n";
+
+    /**
+     * The one receipt that outlives its process: that of the promotion in the record.
+     * It is written together with the version, so it is there exactly if the promotion is.
+     */
+    private static String recall(Entry entry, String[] fields) {
+        AttoDeployStoreV1.Promotion by = entry.by;
+        boolean lookup = fields[1].equals("receipt") && fields.length == 5;
+        // The record does not hold the steps of a canary, so one that is sent again cannot be compared.
+        if (fields[1].equals("canary-start") && by.kind().equals("canary-start"))
+            return nothing(AttoDeployRouteV1.OUTCOME_UNKNOWN, "this canary ran before a restart; look its receipt up");
+        if (!lookup && !(fields.length == 6 && fields[1].equals(by.kind()) && fields[5].equals(by.epoch())))
+            return nothing(AttoDeployRouteV1.OPERATION_CONFLICT, null);
+        return head(AttoDeployRouteV1.OK) + "ran\t1\nreplayed\t1\nkind\t" + by.kind() + "\noperation\t" + by.operation()
+                + "\nresult\t" + STATUS[AttoDeployRouteV1.OK] + BEFORE_RESTART
+                + "stable\t" + image(entry, entry.target.state().stable(), "host") + "\n" + afterRestart(entry);
     }
 
     private static boolean own(Entry entry, String space) { return Long.toUnsignedString(entry.namespace).equals(space); }
@@ -763,31 +969,63 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
                 + "\nepoch\t" + after.epoch() + "\ncandidate_bps\t" + after.candidateBps()
                 + "\nmembers\t" + (after.stableMembers() + after.candidateMembers()) + "\non_candidate\t" + after.candidateMembers()
                 + "\nmoved_to_candidate\t" + outcome.movedToCandidate() + "\nmoved_to_stable\t" + outcome.movedToStable() + "\n";
+        if (receipt.kind().equals("restore")) text += "restored\t" + outcome.restored() + "\ncarried\t" + outcome.carried() + "\n";
         if (outcome.reason() != null) text += "reason\t" + oneLine(outcome.reason()) + "\n";
         return text;
     }
 
     private static String image(Entry entry, Object image, String none) {
-        return image == null ? none : entry.images.getOrDefault(image, "unknown");
+        Version version = image == null ? null : entry.images.get(image);
+        return version != null ? version.sha256() : image == null ? none : "unknown";
+    }
+
+    private volatile String mainCode;
+    private final String runtimeCode = AttoRuntimeCodeV1.sha256();
+
+    /** What the compiler says that the program's code outside its actors is, a SHA-256. {@code inspect} shows it. */
+    public void mainCode(String sha256) {
+        if (!sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("not a SHA-256: " + oneLine(sha256));
+        mainCode = sha256;
+    }
+
+    private static void code(StringBuilder text, String key, String sha256) {
+        if (sha256 != null) put(text, key, sha256);
     }
 
     private String inspect() {
         StringBuilder text = new StringBuilder(head(AttoDeployRouteV1.OK));
         put(text, "pid", ProcessHandle.current().pid());
+        code(text, "main_code", mainCode);
+        code(text, "runtime_code", runtimeCode);
         put(text, "held_canary", 1);
+        put(text, "rollout_key", 1);
+        put(text, "drain_policy", 1);
+        put(text, "restore", 1);
         put(text, "images", entries.stream().mapToInt(entry -> entry.images.size()).sum());
         for (Entry entry : entries) {
             AttoDeployTargetV1.State state = entry.target.state();
             put(text, "cohort", entry.name);
             put(text, "actor_type", entry.type);
             put(text, "epoch", state.epoch());
+            put(text, "trusted_keys", trust == null ? 0 : trust.size());
             put(text, "candidate_bps", state.candidateBps());
             put(text, "members", state.stableMembers() + state.candidateMembers());
             put(text, "on_candidate", state.candidateMembers());
             put(text, "stable_unhealthy", state.stableUnhealthy());
             put(text, "candidate_unhealthy", state.candidateUnhealthy());
+            if (state.drained() != null) {
+                put(text, "draining", state.drained().draining());
+                put(text, "receives_cancelled", state.drained().receivesCancelled());
+                put(text, "messages_lost", state.drained().messagesLost());
+            }
+            if (!state.arguments().isEmpty()) put(text, "arguments", state.arguments());
             put(text, "stable", image(entry, state.stable(), "host"));
             put(text, "candidate", image(entry, state.candidate(), "none"));
+            code(text, "stable_code", entry.target.code(false));
+            if (state.candidate() != null) code(text, "candidate_code", entry.target.code(true));
+            if (state.candidate() != null && state.keyArgument() != 0) put(text, "key", "argument:" + state.keyArgument());
+            if (state.candidate() != null && state.drain() != AttoDeployTargetV1.Drain.DEFAULT)
+                put(text, "drain", state.drain() == AttoDeployTargetV1.Drain.CANCEL ? "cancel" : "roll-back");
             text.append(afterRestart(entry));
             AttoDeployTargetV1.Canary canary = state.canary();
             if (canary == null) continue;

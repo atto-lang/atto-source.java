@@ -35,8 +35,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
-          test "$(git hash-object tests/vrtl-dsp-v2/moving_average_const_set.atto)" = 82383c52ee509a95df805c33d498d3dc2f4b6a7c
-          test "$(git hash-object formal/VrtlDspBounds.smt2)" = cb52c5eff7aac1cf98b4a24f2430c430070ac94d
+          test "$(git hash-object tests/vrtl-dsp-v2/moving_average_const_set.atto)" = 3a4c34e49784e5105dc9f712a5fd7aa3d5153da1
+          test "$(git hash-object formal/VrtlDspBounds.smt2)" = fba2e8f2d377356b95afdaf6468f780e9992b4fe
           git rev-parse HEAD HEAD^{tree}
       - name: Install solver
         run: |
@@ -53,7 +53,7 @@ jobs:
       - name: Require concrete sixteen-stage reference proof
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/VrtlDspStages.smt2)" = 665820a1408bbe45a4006f47cbd906dd257025d9
+          test "$(git hash-object formal/VrtlDspStages.smt2)" = 983b7630adac44ea0ea7981e672698c01fdd2b38
           timeout 30s z3 -smt2 formal/VrtlDspStages.smt2 > "$RUNNER_TEMP/dsp-stages.txt"
           cat "$RUNNER_TEMP/dsp-stages.txt"
           diff -u formal/VrtlDspStages.expected.txt "$RUNNER_TEMP/dsp-stages.txt"
@@ -61,7 +61,7 @@ jobs:
       - name: Require quotient representation bridge and negative control
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/VrtlDspRefinement.smt2)" = 403a23c2fddc1279d957bbeeebf1ced9bb306ae8
+          test "$(git hash-object formal/VrtlDspRefinement.smt2)" = 6a25948d0acce8f1711b7032eb060dda5a57ef02
           timeout 60s z3 -smt2 formal/VrtlDspRefinement.smt2 > "$RUNNER_TEMP/dsp-refinement.txt"
           cat "$RUNNER_TEMP/dsp-refinement.txt"
           diff -u formal/VrtlDspRefinement.expected.txt "$RUNNER_TEMP/dsp-refinement.txt"
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           node --version
-          test "$(git hash-object formal/VrtlDspSourceBound.mjs)" = ca869fd7848a274b5a14cd041e3a1ee05f347a8d
+          test "$(git hash-object formal/VrtlDspSourceBound.mjs)" = 1c85f5d32d4738f378588b1216c807c55affcb5b
           test "$(git hash-object formal/VrtlDspSourceBound.expected.txt)" = facd93959ad497a17143a109d0c8cae2d157770f
           source=tests/vrtl-dsp-v2/moving_average_const_set.atto
           node formal/VrtlDspSourceBound.mjs "$source" "$RUNNER_TEMP/source-bound.smt2" "$RUNNER_TEMP/source-bound.expected"
@@ -91,7 +91,7 @@ jobs:
       - name: Require signed quotient reference invariants
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/VrtlDspSignedQuotient.smt2)" = 68b2e6f3267d8f3f393e02412e028e4f9a92ee0a
+          test "$(git hash-object formal/VrtlDspSignedQuotient.smt2)" = ce7eb027e9d968f459e12234607646de367d0ea9
           timeout 60s z3 -smt2 formal/VrtlDspSignedQuotient.smt2 > "$RUNNER_TEMP/dsp-signed-quotient.txt"
           cat "$RUNNER_TEMP/dsp-signed-quotient.txt"
           diff -u formal/VrtlDspSignedQuotient.expected.txt "$RUNNER_TEMP/dsp-signed-quotient.txt"
@@ -99,7 +99,7 @@ jobs:
       - name: Require DSP admission and sentinel invariants
         run: |
           set -euo pipefail
-          test "$(git hash-object formal/VrtlDspAdmission.smt2)" = f91c0c235ce96b9c0afad5c307d47d94eb2f7c57
+          test "$(git hash-object formal/VrtlDspAdmission.smt2)" = 781a2ad86f0c106a4b63084f625a96cd9f5d3c46
           test "$(git hash-object formal/VrtlDspAdmission.expected.txt)" = 5c5dcb4400c66e9c297a4e26994adc5bfa1c90ad
           timeout 30s z3 -smt2 formal/VrtlDspAdmission.smt2 > "$RUNNER_TEMP/dsp-admission.txt"
           cat "$RUNNER_TEMP/dsp-admission.txt"
@@ -108,7 +108,7 @@ jobs:
       - name: Replay shared normal-loop ranking and signed-width proof
         run: |
           set -euo pipefail
-          test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = 112a45fd94235f5bb98481e3259ed1320d777981
+          test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = 74f1425a449d1294df54aa196d19529472a938dc
           test "$(git hash-object formal/VrtlDspLoopProgress.smt2)" = 86159df21bdf5d814271f7659b20a2d4a97b7fbe
           actual="$(timeout 60s z3 -smt2 formal/VrtlDspLoopProgress.smt2)"
           printf '%s\n' "$actual"

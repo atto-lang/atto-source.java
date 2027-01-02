@@ -1,0 +1,4 @@
+// exit: 9
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val s = lib.Shape.One { box: new lib.Box(9) }; return match s over on One { box } -> box.n, on Empty -> 0 end; }

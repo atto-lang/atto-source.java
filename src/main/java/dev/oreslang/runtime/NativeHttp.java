@@ -110,10 +110,27 @@ public final class NativeHttp implements AutoCloseable {
                 "NativeHttp actor runtime not initialized");
     }
 
+    private final OriginClient origins = new OriginClient(this);
+    private volatile RuntimePermissions compiledConnect;
+
+    /** Pooled origin connections of this runtime, for {@code client.*} and the proxy operations. */
+    public OriginClient origins() { return origins; }
+
+    /** Outbound grants of a compiled program. They are separate from its listener grants. */
+    void grantConnect(RuntimePermissions permissions) { compiledConnect = permissions; }
+
+    void requireConnect(String endpoint, String api) {
+        if (context != null) context.requirePermission(RuntimePermissions.Permission.NET, endpoint, api);
+        else if (compiledConnect != null) compiledConnect.require(RuntimePermissions.Permission.NET, endpoint, api);
+        else throw new SecurityException(api + " requires an outbound grant");
+    }
+
+    Object exchangeOwner() { return owner(); }
+
     /** Called with every new worker pool, by the thread that makes it. Must not block. */
     volatile java.util.function.Consumer<Handler> poolOpened;
 
-    private OresVM vm() { return context == null ? compiledVm : context.vm(); }
+    OresVM vm() { return context == null ? compiledVm : context.vm(); }
 
     /**
      * Run host bookkeeping off the thread that reported an event. That thread
@@ -162,7 +179,18 @@ public final class NativeHttp implements AutoCloseable {
         return OresScheduler.sleepNanos(localTimers, TimeUnit.MILLISECONDS.toNanos(millis));
     }
 
-    public synchronized Server listen(String host, int port, int capacity, int bodyLimit, int deadlineMillis) {
+    public Server listen(String host, int port, int capacity, int bodyLimit, int deadlineMillis) {
+        return listen(host, port, capacity, bodyLimit, deadlineMillis, false);
+    }
+
+    /** Like {@link #listen}, and also admits absolute-form and CONNECT targets. */
+    public Server listenProxy(String host, int port, int capacity, int bodyLimit, int deadlineMillis) {
+        if (vm() == null) throw new IllegalStateException("a proxy listener requires a VM");
+        return listen(host, port, capacity, bodyLimit, deadlineMillis, true);
+    }
+
+    private synchronized Server listen(String host, int port, int capacity, int bodyLimit,
+                                       int deadlineMillis, boolean proxy) {
         long perf = CorePerf.start();
         if (closed) throw new IllegalStateException("HTTP runtime closed");
         if (ActorRuntime.inActorExecution()) throw new SecurityException("HTTP listeners belong to the supervisor");
@@ -184,7 +212,7 @@ public final class NativeHttp implements AutoCloseable {
                     host.toLowerCase(Locale.ROOT) + ":" + port, "http.listen");
         }
         try {
-            Server server = new Server(new InetSocketAddress(host, port), capacity, bodyLimit, deadlineMillis);
+            Server server = new Server(new InetSocketAddress(host, port), capacity, bodyLimit, deadlineMillis, proxy);
             servers.add(server);
             if (server.carrier != null) server.carrier.start();
             else server.transport.start();
@@ -250,7 +278,7 @@ public final class NativeHttp implements AutoCloseable {
      * Do not resolve DNS names or silently accept malformed ports, multiple
      * colons, zones or request-target delimiters before guest dispatch.
      */
-    private static boolean validHostValue(String host) {
+    static boolean validHostValue(String host) {
         if (host == null || host.isEmpty() || host.length() > 255) return false;
         for (int i = 0; i < host.length(); i++) {
             char c = host.charAt(i);
@@ -857,7 +885,9 @@ public final class NativeHttp implements AutoCloseable {
                     throw new RejectedExecutionException("HTTP listener closed");
                 for (Worker warmed : listenerSlots.adopt(this, listener)) warmed.attach(listener);
             }
-            var selected = listenerSlots.next(listener == null ? this : listener);
+            var selected = listener == null ? listenerSlots.next(this)
+                    : listenerSlots.next(listener, candidate -> candidate.actor.done().isDone()
+                            || candidate != draining && candidate.requests.isEmpty() && candidate.admission.idle());
             // Mail sent to a worker that is switching waits, so use another one.
             if (listener != null && draining != null && listenerSlots.size() > 1
                     && selected.previous() == draining)
@@ -1226,7 +1256,8 @@ public final class NativeHttp implements AutoCloseable {
         // the exchange. Pool warmup has no listener and stays handler-local.
         private final AtomicLong pooledCreated = new AtomicLong(), pooledReused = new AtomicLong();
 
-        private Server(InetSocketAddress address, int capacity, int bodyLimit, int deadlineMillis) throws IOException {
+        private Server(InetSocketAddress address, int capacity, int bodyLimit, int deadlineMillis,
+                       boolean proxy) throws IOException {
             this.admission = new Semaphore(capacity);
             this.bodyLimit = bodyLimit; this.deadlineMillis = deadlineMillis;
             // A timed-out host Supplier can ignore interrupts. Retain its
@@ -1236,7 +1267,7 @@ public final class NativeHttp implements AutoCloseable {
             this.externalStreamSlots = new Semaphore(Math.min(32, capacity));
             vm = context == null ? compiledVm : context.vm();
             if (vm != null) {
-                carrier = new CarrierHttpServer(vm, address, capacity, bodyLimit, deadlineMillis, this::receive);
+                carrier = new CarrierHttpServer(vm, address, capacity, bodyLimit, deadlineMillis, this::receive, proxy);
                 transport = null;
                 return;
             }
@@ -1447,6 +1478,8 @@ public final class NativeHttp implements AutoCloseable {
             }
         }
         private void validateRequest(HttpExchange raw) {
+            // The carrier decoder has already applied every check below to the same bytes.
+            if (raw instanceof CarrierHttpServer.Exchange) return;
             if (raw.getRequestURI().isAbsolute() || raw.getRequestURI().getRawAuthority() != null || raw.getRequestURI().getRawFragment() != null)
                 throw new IllegalArgumentException("only origin-form request targets are supported");
             String target = raw.getRequestURI().toASCIIString();
@@ -1604,13 +1637,29 @@ public final class NativeHttp implements AutoCloseable {
             ActorRuntime.ActorKind actorKind,
             long exchangeGeneration,
             long sequence,
-            String requestId,
+            State request,
             boolean attested, boolean unary) { }
 
-    private static String receiptLabel(String value, String label) {
-        if (value == null || !value.matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")) {
-            throw new IllegalArgumentException("invalid HTTP dispatch receipt " + label);
+    private static final Set<String> TRANSPORT_HEADERS = Set.of("content-length", "transfer-encoding",
+            "connection", "trailer", "upgrade", "te", "host", "keep-alive", "proxy-connection",
+            "http2-settings", "proxy-authenticate", "proxy-authorization");
+
+    private static boolean headerText(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c < 32 || c == 127 || c > 255) return false;
         }
+        return true;
+    }
+
+    private static String receiptLabel(String value, String label) {
+        boolean valid = value != null && !value.isEmpty() && value.length() <= 128;
+        for (int i = 0; valid && i < value.length(); i++) {
+            char c = value.charAt(i);
+            valid = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+                    || i > 0 && (c == '.' || c == '_' || c == ':' || c == '/' || c == '-');
+        }
+        if (!valid) throw new IllegalArgumentException("invalid HTTP dispatch receipt " + label);
         return value;
     }
 
@@ -1658,7 +1707,12 @@ public final class NativeHttp implements AutoCloseable {
         boolean transportClosed;
         String ticket;
         DispatchReceipt dispatchReceipt;
-        final String requestId = UUID.randomUUID().toString();
+        /** Made on first use: most requests are never asked for it. Guarded by this state. */
+        private String requestId;
+        synchronized String requestId() {
+            if (requestId == null) requestId = RequestTokens.next();
+            return requestId;
+        }
         final long admittedNanos = System.nanoTime();
         volatile long queuedNanos, acceptReadyNanos;
         final OresFuture<Object> completion = new OresFuture<>(() -> false, () -> { });
@@ -1710,8 +1764,9 @@ public final class NativeHttp implements AutoCloseable {
         synchronized void armDeadline(int millis) {
             long perf = CorePerf.start();
             long delay = TimeUnit.MILLISECONDS.toNanos(millis);
-            OresFuture<Void> timer = localTimers != null ? localTimers.afterNanos(delay)
-                    : context.vm().nioReadiness().afterNanos(delay);
+            OresVM vm = vm();
+            OresFuture<Void> timer = vm == null ? localTimers.afterNanos(delay)
+                    : vm.nioReadiness().afterNanos(delay);
             deadline = timer;
             timer.whenCompleteRuntime((ignored, failure) -> {
                 if (timer.isCancelled()) return;
@@ -1730,7 +1785,7 @@ public final class NativeHttp implements AutoCloseable {
         private void cancelDeadlineLocked() {
             OresFuture<Void> timer = deadline;
             deadline = null;
-            if (timer != null) timer.cancel(false);
+            if (timer != null) timer.cancelFromRuntime();
         }
         // Keep admission until final bytes have physically drained.
         volatile boolean awaitingFinalFlush;
@@ -1935,9 +1990,9 @@ public final class NativeHttp implements AutoCloseable {
                         destination.kind(),
                         state.generation,
                         sequence,
-                        state.requestId,
+                        state,
                         attested, unary);
-                String token = UUID.randomUUID().toString(); state.ticket = token;
+                String token = RequestTokens.next(); state.ticket = token;
                 Exchange moved = new Exchange(state, destination.id(), state.generation);
                 transfers.put(token, moved);
                 if (state.poolWorker == null && state.actorDoneWaiter == null) {
@@ -1974,14 +2029,14 @@ public final class NativeHttp implements AutoCloseable {
         public long queuedNanos() { synchronized (state) { checkOwner(); return state.queuedNanos; } }
         public long acceptReadyNanos() { synchronized (state) { checkOwner(); return state.acceptReadyNanos; } }
         public OresFuture<Object> completion() { synchronized (state) { checkOwner(); return state.completion; } }
-        public String requestId() { synchronized (state) { checkOwner(); return state.requestId; } }
+        public String requestId() { synchronized (state) { checkOwner(); return state.requestId(); } }
 
         private DispatchReceipt claimedDispatchReceipt() {
             checkOwner();
             DispatchReceipt receipt = state.dispatchReceipt;
             if (receipt == null || !receipt.attested() || state.ticket != null
                     || receipt.exchangeGeneration() != generation
-                    || !receipt.requestId().equals(state.requestId)) {
+                    || receipt.request() != state) {
                 throw new SecurityException("no claimed attested HTTP dispatch receipt");
             }
             return receipt;
@@ -2040,7 +2095,8 @@ public final class NativeHttp implements AutoCloseable {
             return "";
         }
         public String method() { synchronized (state) { checkOwner(); return state.raw.getRequestMethod(); } }
-        public String target() { synchronized (state) { checkOwner(); return state.raw.getRequestURI().toASCIIString(); } }
+        public String target() { synchronized (state) { checkOwner(); return state.raw instanceof CarrierHttpServer.Exchange carried
+                ? carried.target() : state.raw.getRequestURI().toASCIIString(); } }
         public int pathSize() { synchronized (state) { checkOwner(); return state.path.size(); } }
         public String pathAt(int index) { synchronized (state) { checkOwner(); return state.path.get(index); } }
         public String header(String name) { synchronized (state) { checkOwner(); return Objects.toString(state.raw.getRequestHeaders().getFirst(name), ""); } }
@@ -2064,12 +2120,9 @@ public final class NativeHttp implements AutoCloseable {
                     throw responseHeaderError("invalid HTTP header");
                 long bytes = (long) name.length() + value.length() + 4;
                 if (bytes > 32768) throw responseHeaderError("response headers exceed configured bounds");
-                if (!name.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-                        || value.chars().anyMatch(c -> c < 32 || c == 127 || c > 255))
+                if (!Http1Input.token(name) || !headerText(value))
                     throw responseHeaderError("invalid HTTP header");
-                if (Set.of("content-length", "transfer-encoding", "connection", "trailer", "upgrade",
-                        "te", "host", "keep-alive", "proxy-connection", "http2-settings",
-                        "proxy-authenticate", "proxy-authorization").contains(name.toLowerCase(Locale.ROOT)))
+                if (TRANSPORT_HEADERS.contains(name.toLowerCase(Locale.ROOT)))
                     throw responseHeaderError("transport-owned response header");
                 int fields = 1;
                 for (Map.Entry<String, List<String>> existing : state.raw.getResponseHeaders().entrySet()) {
@@ -2211,6 +2264,127 @@ public final class NativeHttp implements AutoCloseable {
         public OresFuture<Object> finish() { return operation(() -> { if (!state.committed) throw new IllegalStateException("response not started"); state.finish(); return null; }); }
         public void abort() { synchronized (state) { checkOwner(); } state.abort(500); }
 
+        /** Stream an origin body to this client with the guest's status and media type. */
+        public OresFuture<Object> relay(int status, String contentType, OriginClient.Body body, long maximum) {
+            OriginClient.Stream stream = body.take();
+            try {
+                if (status < 200 || status > 599) throw OriginClient.error("HTTP status must be in 200..599");
+                setHeader("Content-Type", contentType);
+            } catch (RuntimeException | Error invalid) { stream.close(); throw invalid; }
+            return relay(status, null, stream, maximum);
+        }
+
+        /** Stream a whole origin response: status, end-to-end headers and body. */
+        public OresFuture<Object> relayResponse(OriginClient.Response response, long maximum) {
+            OriginClient.Stream stream = response.takeAll();
+            return relay(stream.head.status, stream.head, stream, maximum);
+        }
+
+        private OresFuture<Object> relay(int status, OriginClient.Head copied, OriginClient.Stream stream, long maximum) {
+            OresFuture<Object> result = new OresFuture<>(() -> false, () -> { });
+            try {
+                if (maximum < 0 || maximum > Integer.MAX_VALUE) throw OriginClient.error("invalid HTTP relay limit");
+                CarrierHttpServer.Exchange client = beginDirect();
+                origins.relay(client, status, copied, stream, maximum, new DirectSide(client, result, false));
+            } catch (RuntimeException | Error refused) { stream.close(); throw refused; }
+            return result;
+        }
+
+        /** Send this request, with its end-to-end headers and its body, to a pooled origin. */
+        public OresFuture<Object> forward(String method, String url, List<?> headers, long maximumBody) {
+            byte[] body = null;
+            boolean chunked;
+            CarrierHttpServer.Exchange client;
+            synchronized (state) {
+                checkOwner();
+                if (state.busy) throw new IllegalStateException("await the pending HTTP operation first");
+                if (!(state.raw instanceof CarrierHttpServer.Exchange carried))
+                    throw new IllegalStateException("HTTP forwarding requires a VM transport");
+                client = carried;
+                chunked = client.getRequestHeaders().containsKey("Transfer-Encoding");
+                if (chunked || client.getRequestHeaders().containsKey("Content-Length")) {
+                    if (state.bodyRead) return OresFuture.failed(OriginClient.error("request body already consumed"));
+                    if (client.requestBytes() > maximumBody)
+                        return OresFuture.failed(OriginClient.error("HTTP request body exceeds its forward limit"));
+                    state.bodyRead = true;
+                    try { body = client.getRequestBody().readAllBytes(); }
+                    catch (IOException impossible) { throw new IllegalStateException(impossible); }
+                }
+            }
+            return origins.forward(client.requestFields(), body, chunked, method, url, headers, maximumBody);
+        }
+
+        /** Connect to {@code authority} and copy bytes both ways until both directions end. */
+        public OresFuture<Object> tunnel(String authority, long idleMillis) {
+            OresFuture<Object> result = new OresFuture<>(() -> false, () -> { });
+            synchronized (state) {
+                checkOwner();
+                if (!state.raw.getRequestMethod().equals("CONNECT"))
+                    return OresFuture.failed(OriginClient.error("a tunnel requires the CONNECT method"));
+            }
+            CarrierHttpServer.Exchange client = beginDirect();
+            DirectSide side = new DirectSide(client, result, true);
+            // Leave time to answer 502 before the listener's own deadline closes the client.
+            long connect = TimeUnit.MILLISECONDS.toNanos(Math.min(10_000, Math.max(1, state.server.deadlineMillis / 2)));
+            try { origins.tunnel(client, authority, idleMillis, connect, side); }
+            catch (GuestOrdinaryThrow refused) { side.failed(refused, false); }
+            catch (RuntimeException | Error failure) { side.failed(failure, false); throw failure; }
+            return result;
+        }
+
+        private CarrierHttpServer.Exchange beginDirect() {
+            synchronized (state) {
+                checkOwner();
+                if (state.busy) throw new IllegalStateException("await the pending HTTP operation first");
+                if (state.committed) throw new IllegalStateException("response already started");
+                if (!(state.raw instanceof CarrierHttpServer.Exchange client))
+                    throw new IllegalStateException("proxy operations require a VM transport");
+                state.busy = true;
+                return client;
+            }
+        }
+
+        /** Settles the exchange for an operation that writes to the client socket itself. */
+        private final class DirectSide implements OriginClient.ClientSide {
+            private final CarrierHttpServer.Exchange client;
+            private final OresFuture<Object> result;
+            private final boolean tunnel;
+            DirectSide(CarrierHttpServer.Exchange client, OresFuture<Object> result, boolean tunnel) {
+                this.client = client; this.result = result; this.tunnel = tunnel;
+            }
+
+            @Override public void committed(int status) throws IOException {
+                synchronized (state) {
+                    if (state.terminal) throw new IOException("HTTP request was cancelled before response commitment");
+                    state.committed = true;
+                    state.responseStatus = status;
+                    // The tunnel has its own idle limit.
+                    if (tunnel) state.cancelDeadlineLocked();
+                }
+                if (!state.beginHeaders()) throw new IOException("HTTP request cancelled before response headers");
+                state.noteHeadersSent();
+            }
+
+            @Override public void finished() {
+                boolean late;
+                synchronized (state) {
+                    state.busy = false;
+                    late = state.terminal;
+                    state.terminal = true;
+                }
+                if (late) { result.failFromRuntime(OriginClient.error("HTTP request was cancelled")); return; }
+                if (tunnel) client.closeAsync().whenCompleteRuntime((ignored, failure) -> state.carrierRetired());
+                else { client.retire(true); state.carrierRetired(); }
+                result.completeFromRuntime(null);
+            }
+
+            @Override public void failed(Throwable cause, boolean wire) {
+                synchronized (state) { state.busy = false; }
+                if (wire) state.abort(500);
+                result.failFromRuntime(cause);
+            }
+        }
+
         /**
          * Host CONTROL cancellation of a request whose capability may already
          * have moved into an actor. Not a guest-visible exchange operation.
@@ -2314,7 +2488,7 @@ public final class NativeHttp implements AutoCloseable {
                     } catch (Throwable failure) {
                         synchronized (state) { state.busy = false; }
                         state.abort(operationFailureStatus(failure, requestBodyRead));
-                        SourceBoundaryTrace.record(failure, "native:http", state.requestId, "I/O");
+                        SourceBoundaryTrace.record(failure, "native:http", state.requestId(), "I/O");
                         result.failFromRuntime(failure);
                         if (failure instanceof VirtualMachineError fatal) throw fatal;
                         if (failure instanceof ThreadDeath fatal) throw fatal;
@@ -2358,9 +2532,20 @@ public final class NativeHttp implements AutoCloseable {
         if (path.equals("/")) return List.of();
         String[] parts = path.substring(1).split("/", -1);
         if (parts.length > 128) throw new IllegalArgumentException("too many path segments");
-        return Arrays.stream(parts).map(s -> decode(s, false)).toList();
+        for (int i = 0; i < parts.length; i++) parts[i] = decode(parts[i], false);
+        return List.of(parts);
+    }
+
+    /** Whether {@link #decode} would return {@code text} itself. */
+    private static boolean plain(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 32 || c > 126 || c == '%' || c == '+' || c == '\\') return false;
+        }
+        return true;
     }
     static String decode(String text, boolean form) {
+        if (plain(text)) return text;
         // URLDecoder preserves invalid UTF-8 by replacement; round-trip through a strict decoder instead.
         java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
         for (int i = 0; i < text.length();) {
@@ -2416,6 +2601,7 @@ public final class NativeHttp implements AutoCloseable {
             catch (Throwable failure) { firstFailure = CleanupFailurePrecedence.merge(firstFailure, failure); }
         }
         if (localTimers != null) localTimers.close();
+        origins.close();
         io.shutdownNow(); transfers.clear();
         if (firstFailure != null) CleanupFailurePrecedence.throwUnchecked(firstFailure);
     }

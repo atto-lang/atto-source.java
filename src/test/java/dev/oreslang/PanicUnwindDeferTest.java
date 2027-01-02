@@ -69,6 +69,7 @@ final class PanicUnwindDeferTest {
               val a = spawn Worker();
               await a.get_ready();
               a.send(1);
+              stop! a; // a failed receive restarts the actor, so it does not end by itself
               await a.get_done();
               stdio.stdout.write("done|");
               return;
@@ -84,10 +85,9 @@ final class PanicUnwindDeferTest {
             for (String suspend : SUSPEND) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
                 String label = panic + suspend;
-                assertThrows(PolyglotException.class,
-                        () -> run(ACTOR_SOURCE.formatted(panic, suspend), output), label);
+                run(ACTOR_SOURCE.formatted(panic, suspend), output);
                 // main is outside the actor, so its own defer still runs.
-                assertEquals("main-defer|", output.toString(StandardCharsets.UTF_8), label);
+                assertEquals("done|main-defer|", output.toString(StandardCharsets.UTF_8), label);
             }
         }
     }
@@ -104,9 +104,8 @@ final class PanicUnwindDeferTest {
                     // Overflow is an ordinary error, not a panic.
                     "val big = 9223372036854775807; return big + 1 - zero;"}) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
-                assertThrows(PolyglotException.class,
-                        () -> run(ACTOR_SOURCE.formatted(exit, suspend), output), exit);
-                assertEquals(all + "main-defer|", output.toString(StandardCharsets.UTF_8), exit + suspend);
+                run(ACTOR_SOURCE.formatted(exit, suspend), output);
+                assertEquals(all + "done|main-defer|", output.toString(StandardCharsets.UTF_8), exit + suspend);
             }
         }
     }
@@ -136,7 +135,7 @@ final class PanicUnwindDeferTest {
         for (String members : new String[] {hook, task}) {
             for (String exit : new String[] {"None.expect(\"p\");", "throw! new Error(\"t\");"}) {
                 ByteArrayOutputStream output = new ByteArrayOutputStream();
-                assertThrows(PolyglotException.class, () -> run("""
+                String program = """
                         define actor Worker as
                         %s
                         end
@@ -144,10 +143,14 @@ final class PanicUnwindDeferTest {
                           val a = spawn Worker();
                           await a.get_ready();
                           a.send(1);
+                          stop! a;
                           await a.get_done();
                           return;
                         }
-                        """.formatted(members.formatted(exit)), output), exit + members);
+                        """.formatted(members.formatted(exit));
+                // A failed start ends the actor; a failed receive restarts it.
+                if (members == hook) assertThrows(PolyglotException.class, () -> run(program, output), exit + members);
+                else run(program, output);
                 assertEquals(exit.startsWith("throw") ? "finally|defer|" : "",
                         output.toString(StandardCharsets.UTF_8), exit + members);
             }

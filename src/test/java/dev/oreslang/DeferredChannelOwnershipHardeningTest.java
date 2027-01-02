@@ -94,7 +94,7 @@ final class DeferredChannelOwnershipHardeningTest {
                   val Channel<int> output = Channel.new<int>(1);
                   let int value = 2;
                   nb cb writech output, 42 || -> {
-                    value = value + 1;
+                    set value <- value + 1;
                   };
                   stdio.println(value);
                   return;

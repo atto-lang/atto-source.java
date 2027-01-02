@@ -140,8 +140,8 @@ final class ActorTaskScopeGuestTest {
                 """));
     }
 
-    /** One receive waits in a scope while the other one crashes the actor. */
-    @Test void aCrashedActorCleansUpItsOpenScope() throws Exception {
+    /** One receive waits in a scope while the other one fails, which restarts the actor. */
+    @Test void aReceiveThatFailsCleansUpTheOpenScopeOfAnother() throws Exception {
         assertEquals("open\nchild\nover\n", run("define isolated actor Worker as\n" + LEAVES + """
                   susp receive(ActorMail<int> mail): void {
                     val n = mail.value;
@@ -159,7 +159,8 @@ final class ActorTaskScopeGuestTest {
                   worker.send(1);
                   await process.sleep_async(300);
                   worker.send(2);
-                  try { await worker.get_done(); } catch (e) { }
+                  stop! worker;
+                  await worker.get_done();
                   stdio.println("over");
                 }
                 """));

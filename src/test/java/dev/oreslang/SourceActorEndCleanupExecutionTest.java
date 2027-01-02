@@ -103,12 +103,15 @@ final class SourceActorEndCleanupExecutionTest {
                   val worker = spawn Worker();
                   await worker.get_ready();
                   worker.send("go");
+                  stop! worker;
                   await worker.get_done();
                   return;
                 }
                 """;
-        assertThrows(Exception.class,
-                () -> run(program, "source-actor-tear-down-not-callable.ores"));
+        var reports = new ByteArrayOutputStream();
+        run(program, "source-actor-tear-down-not-callable.ores", reports);
+        assertTrue(reports.toString(StandardCharsets.UTF_8).contains(
+                "actor Worker restarted after a failure: "), reports::toString);
     }
 
     @Test
@@ -215,10 +218,15 @@ final class SourceActorEndCleanupExecutionTest {
     }
 
     private static String run(String program, String name) throws Exception {
+        return run(program, name, new ByteArrayOutputStream());
+    }
+
+    private static String run(String program, String name, ByteArrayOutputStream err) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
                 .out(output)
+                .err(err)
                 .build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, program, name)
                     .mimeType(OresLanguage.MIME_TYPE)

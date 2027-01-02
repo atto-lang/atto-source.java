@@ -37,14 +37,16 @@ final class GuestRecursionLanguageTest {
 
     @TempDir Path temp;
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+    private final ByteArrayOutputStream err = new ByteArrayOutputStream();
 
     private String run(String source) throws Exception {
         Files.writeString(temp.resolve("calls.atto"), CALLS);
         Path main = temp.resolve("main.atto");
         Files.writeString(main, "import fnc {depth_sum, tail_count, even, fib, with_local} from \"./calls.atto\";\n" + source);
         out.reset();
+        err.reset();
         LinkedProgramRunner.run(main, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
-                out, new ByteArrayOutputStream());
+                out, err);
         return output();
     }
 
@@ -81,8 +83,8 @@ final class GuestRecursionLanguageTest {
     }
 
     @Test
-    void anActorThatExhaustsItsStackLeavesItsSiblingRunning() {
-        Exception failure = assertThrows(Exception.class, () -> run("""
+    void anActorThatExhaustsItsStackLeavesItsSiblingRunning() throws Exception {
+        run("""
                 define actor Exhausting as
                   receive(ActorMail<String> mail): void {
                     self.send("starting");
@@ -113,12 +115,15 @@ final class GuestRecursionLanguageTest {
                   stdio.stdout.write(second.value);
                   await healthy.get_done();
                   // The program must outlive the recursion, which is slow when the JIT is off.
+                  // The actor restarts after it, so it ends only when it is told to.
+                  stop! broken;
                   await broken.get_done();
+                  stdio.stdout.write("|stopped");
                   return;
                 }
-                """));
-        assertEquals("starting|alive", output());
-        // The program still reports the actor that failed.
-        assertTrue(String.valueOf(failure.getMessage()).contains("LogicalStackOverflowException"), failure.toString());
+                """);
+        assertEquals("starting|alive|stopped", output());
+        assertTrue(err.toString(StandardCharsets.UTF_8).contains(
+                "actor Exhausting restarted after a failure: StackOverflow"), err::toString);
     }
 }

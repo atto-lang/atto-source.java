@@ -184,7 +184,7 @@ final class CompilerSoundnessRegressionTest {
         accepted("""
                 fnc make<T>(T value): Channel<T> { return Channel.new<T>(1); }
                 fnc keep<T>(T value): void { val made = make(1); return; }
-                fnc f(Fnc<int, int> g): void { keep(take! g); return; }
+                fnc f(rebind Fnc<int, int> g): void { keep(take! g); return; }
                 """);
     }
 }

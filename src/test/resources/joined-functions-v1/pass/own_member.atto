@@ -1,0 +1,16 @@
+// exit: 42
+// A file may have its own functions with these names, and a class its own methods.
+define class Mixer as
+  pub val int by;
+  constructor(int by) { self.by = by; }
+  pub fnc compose(int n): int { return n + self.by; }
+end
+
+fnc compose(int n): int { return n * 2; }
+fnc inc(int n): int { return n + 1; }
+
+pub fnc main(): int {
+  val Mixer mixer = new Mixer(1);
+  val joined = compose::compose inc;
+  return joined(19) + mixer.compose(1);
+}

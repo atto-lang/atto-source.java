@@ -1,0 +1,21 @@
+// exit: 123
+define pub module files as
+  define pub enum FileErrorKind {
+    not_found, already_exists, io_error }
+  define pub class FileError as
+    pub val FileErrorKind kind;
+    pub constructor(FileErrorKind kind) { self.kind = kind; }
+  end
+  fnc kind_of(String name): FileErrorKind {
+    if name == "not_found" do return FileErrorKind.not_found; fi
+    if name == "already_exists" do return FileErrorKind.already_exists; fi
+    return FileErrorKind.io_error;
+  }
+  pub fnc fail(String name): FileError { return new FileError(kind_of(name)); }
+end
+fnc code(files.FileErrorKind kind): int { return match kind over on files.FileErrorKind.not_found -> 1, on files.FileErrorKind.already_exists -> 2, on _ -> 3 end; }
+pub fnc main(): int {
+  val a = files.fail("not_found"); val b = files.fail("already_exists"); val c = files.fail("x");
+  if a.kind != files.FileErrorKind.not_found do return 99; fi
+  return code(a.kind) * 100 + code(b.kind) * 10 + code(c.kind);
+}

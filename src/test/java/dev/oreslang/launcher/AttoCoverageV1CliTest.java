@@ -71,11 +71,11 @@ class AttoCoverageV1CliTest {
               let int t = 0;
               for (let int i = 0; i < 4; i++) do
                 if i eq 1 then continue; fi
-                t = t + 1;
+                set t <- t + 1;
               done
-              t = t + 1;
+              set t <- t + 1;
               while t < 6 do
-                t = t + 2;
+                set t <- t + 2;
               done
               return t;
             }

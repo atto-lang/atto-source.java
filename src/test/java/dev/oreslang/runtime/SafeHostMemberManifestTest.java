@@ -27,6 +27,22 @@ final class SafeHostMemberManifestTest {
         assertEquals(42L, ((Long) method.invoke(null, 40L, 2L)).longValue());
     }
 
+    /** Without its reflection entry a native image refuses the one approved call. */
+    @Test
+    void nativeImageMetadataListsTheApprovedMethodAndNoOtherOfItsClass() throws Exception {
+        Method method = SafeHostMemberManifest.resolve(SafeHostMemberManifest.LONG_SUM_I64);
+        String metadata = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/resources/META-INF/native-image/dev.oreslang/oreslang/reachability-metadata.json"))
+                .replaceAll("\\s", "");
+        String parameters = java.util.Arrays.stream(method.getParameterTypes())
+                .map(type -> '"' + type.getName() + '"')
+                .collect(java.util.stream.Collectors.joining(","));
+        String entry = "{\"type\":\"" + method.getDeclaringClass().getName() + "\",\"methods\":[{\"name\":\""
+                + method.getName() + "\",\"parameterTypes\":[" + parameters + "]}]}";
+        assertTrue(metadata.contains(entry), entry);
+        assertEquals(1, metadata.split("\"type\":\"java\\.lang\\.Long\"", -1).length - 1);
+    }
+
     @Test
     void forgedSelectorsCannotBecomeManifestEntries() {
         assertFalse(SafeHostMemberManifest.isMemberSelector(null));

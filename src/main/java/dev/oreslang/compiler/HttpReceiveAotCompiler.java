@@ -2,6 +2,7 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.imports.ImportRules;
+import dev.oreslang.parser.Parser;
 import dev.oreslang.runtime.LinkedProgramRunner;
 import dev.oreslang.runtime.SharedCodeImageStore;
 import dev.oreslang.runtime.SealedScalarState;
@@ -33,11 +34,32 @@ public final class HttpReceiveAotCompiler {
         TEXT("String"), INT("long"), BOOL("boolean"), EXCHANGE("NativeHttp.Exchange"),
         BODY("OresFuture<Object>"), RESPONSE("OresFuture<Object>"), IO("OresFuture<Object>"),
         CHUNK_READ("OresFuture<Object>"), CHUNK("java.util.List<?>"), OPTION_INT("java.util.OptionalLong"),
+        // Origin client values, and what `trap!` yields for each payload.
+        ORIGIN_READY("OresFuture<Object>"), ORIGIN("OriginClient.Response"), ORIGIN_BODY("OriginClient.Body"),
+        HEADERS("java.util.List<java.util.List<String>>"), TEXTS("java.util.List<String>"), INTS("CompiledIntArray"),
+        RESULT_VOID("CompiledResult"), RESULT_TEXT("CompiledResult"), RESULT_CHUNK("CompiledResult"),
+        RESULT_ORIGIN("CompiledResult"), RESULT_BODY("CompiledResult"),
         NOMINAL(null), VOID("void");
         final String javaType;
         Kind(String javaType) { this.javaType = javaType; }
-        boolean future() { return this == BODY || this == RESPONSE || this == IO || this == CHUNK_READ; }
-        boolean affine() { return this == EXCHANGE || this == CHUNK || future(); }
+        boolean future() { return this == BODY || this == RESPONSE || this == IO || this == CHUNK_READ || this == ORIGIN_READY; }
+        /** The payload of a `trap!` result, or null for any other kind. */
+        Kind payload() {
+            return switch (this) {
+                case RESULT_VOID -> VOID;
+                case RESULT_TEXT -> TEXT;
+                case RESULT_CHUNK -> CHUNK;
+                case RESULT_ORIGIN -> ORIGIN;
+                case RESULT_BODY -> ORIGIN_BODY;
+                default -> null;
+            };
+        }
+        Kind trapped() {
+            for (Kind result : values()) if (result.payload() == this) return result;
+            throw unsupported("trap! of this value");
+        }
+        boolean affine() { return this == EXCHANGE || this == CHUNK || this == ORIGIN || this == ORIGIN_BODY
+                || this == INTS || this == HEADERS || this == TEXTS || payload() != null || future(); }
         boolean reference() { return affine() || this == TEXT || this == NOMINAL || this == OPTION_INT; }
     }
     private record Local(Kind kind, String javaName, StaticNominalAotCompiler.NominalAbi nominal) {
@@ -146,6 +168,7 @@ public final class HttpReceiveAotCompiler {
         for (Ast.MethodDecl member : actor.methods()) {
             if (member == method) continue;
             if (member.name().equals("on_start") && !hasStartup) {
+                if (member.suspends()) throw unsupported("an on_start that waits");
                 Frame init = new Frame(owner, "", false);
                 if (sealed) init.sealedActor = actor;
                 init.startup(member);
@@ -176,10 +199,7 @@ public final class HttpReceiveAotCompiler {
                     public static ActorRuntime.ActorCodeExecutor install(SharedCodeImageStore store, NativeHttp http) {
                         return new %s(store.publishCompiled(%s.class.getName(), "%s"), http);
                     }
-                    private static final class SourcePanic extends RuntimeException implements UntrappableTaskFailure {
-                        SourcePanic(String message) { super(message, null, true, false); }
-                    }
-                    private static void panic(String message) { throw new SourcePanic(message); }
+                    private static void panic(String message) { throw new CompiledPanic(message); }
                     private static long unwrapInt(java.util.OptionalLong value) {
                         if (value.isEmpty()) throw GuestOrdinaryThrow.signal(GuestErrorValue.optionUnwrap());
                         return value.getAsLong();
@@ -214,6 +234,7 @@ public final class HttpReceiveAotCompiler {
                         private final ActorRuntime runtime;
                         private String token;%s
                         private int pc;
+                        private boolean trapping;
                         private final int logicalQuota = LogicalStackQuota.heapCallQuota();
                         private final int logicalDepth = LogicalStackQuota.chargeHeapCall();
                         private final TaskContext taskContext = TaskContext.current();
@@ -244,7 +265,9 @@ public final class HttpReceiveAotCompiler {
                                 retireFrame();
                                 return OresScheduler.done(null);
                             }
-                            if (resume.failure() != null) {
+                            boolean trapped = trapping;
+                            trapping = false;
+                            if (resume.failure() != null && !trapped) {
                                 Throwable failure = OresFuture.unwrap(resume.failure());
                                 if (failure instanceof Exception exception) throw exception;
                                 if (failure instanceof Error error) throw error;
@@ -298,10 +321,21 @@ public final class HttpReceiveAotCompiler {
      * replaces {@link #CODE_PLACEHOLDER} with the class digest.
      */
     static String upgradeHooks(Ast.ClassDecl actor, String messageType, String resultType) {
+        if (!actor.migrations().isEmpty()) throw unsupported("upgrade blocks of " + actor.name());
+        return upgradeHooks(actor, messageType, resultType, List.of());
+    }
+
+    /** @param computed the Java cases that give each field which a block computes, as {@code "INDEX FIELD" -> value;} over {@code from} */
+    static String upgradeHooks(Ast.ClassDecl actor, String messageType, String resultType, List<String> computed) {
         boolean stateful = !actor.sealedStateFields().isEmpty();
         String fields = actor.sealedStateFields().stream().map(field ->
                 "new CompiledActorUpgradeV1.Field(" + quote(field.name()) + ", " + quote(scalarType(field)) + ", "
                         + field.rebindable() + ", " + scalarLiteral(field) + ")")
+                .collect(java.util.stream.Collectors.joining(", "));
+        String blocks = actor.migrations().stream().map(block -> "new CompiledActorUpgradeV1.Block(" + block.reverse() + ", java.util.List.of("
+                + block.header().stream().map(field -> "java.util.Map.entry(" + quote(field.name()) + ", " + quote(field.type()) + ")")
+                        .collect(java.util.stream.Collectors.joining(", "))
+                + "), java.util.Set.of(" + quoted(block.computed()) + "), java.util.Set.of(" + quoted(block.dropped()) + "))")
                 .collect(java.util.stream.Collectors.joining(", "));
         String rebuild = stateful
                 ? "return new State(context.self().id(), UPGRADE.%s);"
@@ -309,7 +343,10 @@ public final class HttpReceiveAotCompiler {
         return """
 
                     private static final CompiledActorUpgradeV1 UPGRADE = new CompiledActorUpgradeV1(
-                            %s, "%s", ActorRuntime.ActorKind.%s, %s, %s, %s, %s, java.util.List.of(%s));
+                            %s, "%s", ActorRuntime.ActorKind.%s, %s, %s, %s, %s, java.util.List.of(%s), java.util.List.of(%s));
+                    private Object computed(int block, String field, java.util.Map<String, Object> from) {
+                        %s
+                    }
                     @Override public ActorRuntime.SourceUpgradeIdentity upgradeIdentity(String type) {
                         return UPGRADE.identity(type);
                     }
@@ -330,11 +367,22 @@ public final class HttpReceiveAotCompiler {
                             String fromDescriptor, byte[] snapshot, ActorRuntime.ActorContext<Object> context) {
                         %s
                     }
+                    @Override public byte[] downgradeActorState(String type,
+                            String toDescriptor, byte[] snapshot, ActorRuntime.ActorContext<Object> context) {
+                        return UPGRADE.downgrade(type, image, toDescriptor, snapshot, this::computed, context);
+                    }
                 """.formatted(quote(actor.name()), CODE_PLACEHOLDER, actor.actorKind().name(),
                 actor.actorConcurrency().serialReceive(), actor.actorConcurrency().unaryHttp(),
-                quote(messageType), quote(resultType), fields, stateful ? "state.state()" : "null",
+                quote(messageType), quote(resultType), fields, blocks, computed.isEmpty() ? NO_ASSIGNMENT
+                        : "return switch (block + \" \" + field) {\n" + String.join("\n", computed) + "\ndefault -> " + NO_ASSIGNMENT + "\n};", stateful ? "state.state()" : "null",
                 rebuild.formatted("restore(type, image, snapshot, context)"),
-                rebuild.formatted("migrate(type, image, fromDescriptor, snapshot, context)"));
+                rebuild.formatted("migrate(type, image, fromDescriptor, snapshot, this::computed, context)"));
+    }
+
+    private static final String NO_ASSIGNMENT = "throw new IllegalStateException(\"no such assignment\");";
+
+    private static String quoted(List<String> names) {
+        return names.stream().map(StaticJavaAotSupport::quote).collect(java.util.stream.Collectors.joining(", "));
     }
 
     private static String scalarType(Ast.ProtectedStateField field) {
@@ -354,13 +402,18 @@ public final class HttpReceiveAotCompiler {
     }
 
     private static String stateInitialization(Ast.ClassDecl actor, boolean serial) {
+        return "CompiledScalarState state = " + allocation(actor, serial) + ";";
+    }
+
+    /** The Java expression that makes the first state of an actor from its literals. */
+    static String allocation(Ast.ClassDecl actor, boolean serial) {
         List<String> entries = new ArrayList<>(), immutable = new ArrayList<>();
         for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
             entries.add("java.util.Map.entry(" + quote(field.name()) + ", " + scalarLiteral(field) + ")");
             if (!field.rebindable()) immutable.add(quote(field.name()));
         }
-        return "CompiledScalarState state = CompiledScalarState.allocate(image, type, java.util.Map.ofEntries("
-                + String.join(", ", entries) + "), java.util.Set.of(" + String.join(", ", immutable) + "), " + serial + ");";
+        return "CompiledScalarState.allocate(image, type, java.util.Map.ofEntries("
+                + String.join(", ", entries) + "), java.util.Set.of(" + String.join(", ", immutable) + "), " + serial + ")";
     }
 
     private boolean preludeError(UnitModule owner) {
@@ -405,6 +458,8 @@ public final class HttpReceiveAotCompiler {
         int emittedStatements;
         boolean claimed;
         boolean ended;
+        /** Inside `trap!` the exchange stays usable: the operation may fail before it responds. */
+        boolean trapping;
 
         Frame(UnitModule owner, String mail, boolean receiving) {
             this.owner = owner; this.mail = mail; this.receiving = receiving;
@@ -527,13 +582,14 @@ public final class HttpReceiveAotCompiler {
             if (depth > MAX_STATEMENTS) throw unsupported("receive block nesting budget");
             boolean reachable = true;
             for (Ast.Stmt stmt : body) {
-                if (!reachable) throw unsupported("unreachable receive statement");
+                if (!reachable) break; // checked above, and never run
                 if (++emittedStatements > MAX_STATEMENTS * 4) throw unsupported("receive statement budget");
                 if (ended && !(stmt instanceof Ast.ReturnStmt)) throw unsupported("work after self.end()");
                 if (stmt instanceof Ast.BindingStmt binding) bindStatement(binding);
                 else if (stmt instanceof Ast.ExprStmt expr) expressionStatement(expr);
                 else if (stmt instanceof Ast.IfStmt conditional) reachable = conditional(conditional, loop, depth + 1);
                 else if (stmt instanceof Ast.LoopStmt repeated) reachable = loop(repeated, depth + 1);
+                else if (stmt instanceof Ast.ForOfStmt each) forOf(each, depth + 1);
                 else if (stmt instanceof Ast.BreakStmt || stmt instanceof Ast.ContinueStmt) {
                     if (loop == null) throw unsupported("loop control outside loop");
                     exitScope(loop.entry);
@@ -555,15 +611,16 @@ public final class HttpReceiveAotCompiler {
         }
 
         private void bindStatement(Ast.BindingStmt b) {
-            if (b.kind() == Ast.BindingKind.LET || b.initializer() == null || b.inferredTypeName() != null)
-                throw unsupported("mutable or inferred-type binding");
+            if (b.initializer() == null || b.inferredTypeName() != null)
+                throw unsupported("inferred-type binding");
+            if (b.initializer() instanceof Ast.TrapExpr trap) { bindTrap(b, trap); return; }
             if (b.initializer() instanceof Ast.AwaitExpr await) {
                 Kind result = suspend(await);
-                if (result != Kind.TEXT && result != Kind.CHUNK) throw unsupported("unsupported await binding result");
+                if (result != Kind.TEXT && result != Kind.CHUNK && result != Kind.ORIGIN) throw unsupported("unsupported await binding result");
                 if (result == Kind.CHUNK && !type(b.declaredType(), "Array", "int") && b.declaredType() != null)
                     throw unsupported("read_chunk requires Array<int> result");
                 Local l = bind(b.name(), result);
-                statement(l.javaName + (result == Kind.TEXT ? " = (String) resume.value();" : " = (java.util.List<?>) resume.value();"));
+                statement(l.javaName + " = (" + result.javaType + ") resume.value();");
             } else if (b.initializer() instanceof Ast.CallExpr call
                     && call.callee() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr name && name.name().equals("self")
@@ -581,17 +638,76 @@ public final class HttpReceiveAotCompiler {
                         && name.name().equals("None") && !locals.containsKey("None") && !shadowsBuiltin(owner, "None"))
                     value = expr(Kind.OPTION_INT, "java.util.OptionalLong.empty()");
                 else value = expression(b.initializer(), 0);
-                if ((value.kind.affine() || value.kind == Kind.NOMINAL) && !(b.initializer() instanceof Ast.CallExpr))
+                if ((value.kind.affine() || value.kind == Kind.NOMINAL) && !(b.initializer() instanceof Ast.CallExpr
+                        || b.initializer() instanceof Ast.ListExpr || b.initializer() instanceof Ast.NewExpr))
                     throw unsupported("affine binding requires a fresh operation result");
+                if (b.kind() == Ast.BindingKind.LET && value.kind != Kind.TEXT && value.kind != Kind.INT && value.kind != Kind.BOOL)
+                    throw unsupported("only a scalar can be rebound");
                 Local l = bind(b.name(), value.kind, value.nominal);
                 statement(l.javaName + " = " + value.java + ";");
                 after(value);
             }
         }
+        private void bindTrap(Ast.BindingStmt b, Ast.TrapExpr trap) {
+            if (b.kind() == Ast.BindingKind.LET) throw unsupported("a trap! result cannot be rebound");
+            boolean outer = trapping;
+            trapping = true;
+            try {
+                if (trap.expression() instanceof Ast.AwaitExpr await) {
+                    Local l = bind(b.name(), suspend(await).trapped());
+                    statement(l.javaName + " = CompiledResult.resumed(resume);");
+                    return;
+                }
+                Expr value = expression(trap.expression(), 0);
+                Local l = bind(b.name(), value.kind.trapped());
+                statement("try { " + (value.kind == Kind.VOID ? value.java + "; " + l.javaName + " = CompiledResult.ok(null);"
+                        : l.javaName + " = CompiledResult.ok(" + value.java + ");")
+                        + " } catch (RuntimeException raised) { " + l.javaName + " = CompiledResult.err(raised); }");
+                after(value);
+            } finally { trapping = outer; }
+        }
+        private void assign(Ast.AssignExpr assignment) {
+            if (!(assignment.target() instanceof Ast.NameExpr name)) throw unsupported("unsupported assignment target");
+            Local target = local(name.name());
+            Ast.Expr source = assignment.value();
+            if (source instanceof Ast.RuntimeCallExpr transfer && transfer.operation().equals("$binding_transfer")
+                    && transfer.arguments().size() == 1) source = transfer.arguments().getFirst();
+            if (target.kind != Kind.TEXT && target.kind != Kind.INT && target.kind != Kind.BOOL)
+                throw unsupported("only a scalar can be rebound");
+            statement(target.javaName + " = " + scalar(source, target.kind, 0) + ";");
+        }
+        /** Visits an array of this process. Its length bounds the work, so it needs no suspension. */
+        private void forOf(Ast.ForOfStmt each, int depth) {
+            if (each.asyncIteration()) throw unsupported("asynchronous iteration");
+            Expr source = expression(each.iterable(), 0);
+            if (!source.after.isEmpty() || !(each.iterable() instanceof Ast.NameExpr))
+                throw unsupported("iteration needs a named array");
+            Kind element = switch (source.kind) {
+                case CHUNK, INTS -> Kind.INT;
+                case TEXTS -> Kind.TEXT;
+                default -> throw unsupported("iteration over this value");
+            };
+            Flow entry = snapshot();
+            Local index = bind("$index" + nextLocal, Kind.INT);
+            Flow inside = snapshot();
+            Loop loop = new Loop(inside, label(), label(), new ArrayList<>());
+            statement(index.javaName + " = -1L;");
+            go(loop.head); startLabel(loop.head);
+            statement("if (++" + index.javaName + " >= " + source.java + ".size()) { pc = " + loop.exit + "; continue; }");
+            Local item = bind(each.bindingName(), element);
+            statement(item.javaName + " = " + (element == Kind.TEXT ? source.java + ".get((int) " + index.javaName + ")"
+                    : "CompiledIntArray.at(" + source.java + ", " + index.javaName + ")") + ";");
+            if (block(each.body(), loop, depth)) { exitScope(inside); backedge(loop); }
+            List<Flow> exits = new ArrayList<>(loop.breaks);
+            exits.add(inside);
+            join(inside, exits); startLabel(loop.exit);
+            exitScope(entry);
+        }
         private void expressionStatement(Ast.ExprStmt stmt) {
             if (stmt.expression() instanceof Ast.AwaitExpr await) {
                 if (suspend(await) != Kind.VOID) throw unsupported("discarded body result");
-            } else if (cooperate(stmt.expression())) yieldTurn();
+            } else if (stmt.expression() instanceof Ast.AssignExpr assignment) assign(assignment);
+            else if (cooperate(stmt.expression())) yieldTurn();
             else {
                 Expr value = expression(stmt.expression(), 0);
                 if (!(value.kind == Kind.INT && stmt.expression() instanceof Ast.CallExpr call
@@ -650,7 +766,8 @@ public final class HttpReceiveAotCompiler {
             return true;
         }
         private boolean startsWithPark(Ast.Stmt stmt) {
-            return stmt instanceof Ast.BindingStmt binding && binding.initializer() instanceof Ast.AwaitExpr
+            return stmt instanceof Ast.BindingStmt binding && (binding.initializer() instanceof Ast.AwaitExpr
+                            || binding.initializer() instanceof Ast.TrapExpr trap && trap.expression() instanceof Ast.AwaitExpr)
                     || stmt instanceof Ast.ExprStmt expr && (expr.expression() instanceof Ast.AwaitExpr || cooperate(expr.expression()));
         }
         private void backedge(Loop loop) {
@@ -684,13 +801,16 @@ public final class HttpReceiveAotCompiler {
                     && !shadowsBuiltin(owner, name.name()) && call.arguments().size() == 1) {
                 String millis = scalar(call.arguments().getFirst(), Kind.INT, 0);
                 suspensions++;
+                if (trapping) statement("trapping = true;");
                 statement("pc = " + label() + "; return http.actorSleep(" + millis + ");");
                 statement("case " + nextPc + ":");
                 return Kind.VOID;
             }
             Expr value = expression(await.expression(), 0);
             if (!value.kind.future()) throw unsupported("unsupported await value");
-            statement("{ var future = " + value.java + ";");
+            statement(trapping ? "{ OresFuture<Object> future; try { future = " + value.java
+                    + "; } catch (RuntimeException raised) { future = CompiledResult.refused(raised); } trapping = true;"
+                    : "{ var future = " + value.java + ";");
             after(value);
             if (await.expression() instanceof Ast.NameExpr n) {
                 moved.add(n.name());
@@ -702,6 +822,7 @@ public final class HttpReceiveAotCompiler {
             return switch (value.kind) {
                 case BODY -> Kind.TEXT;
                 case CHUNK_READ -> Kind.CHUNK;
+                case ORIGIN_READY -> Kind.ORIGIN;
                 default -> Kind.VOID;
             };
         }
@@ -778,6 +899,26 @@ public final class HttpReceiveAotCompiler {
                         return expr(kind, property.read(receiver.javaName));
                     }
                 }
+            }
+            if (e instanceof Ast.MemberExpr m && m.receiver() instanceof Ast.NameExpr n) {
+                Local receiver = local(n.name());
+                if (m.member().equals("size") && (receiver.kind == Kind.TEXTS || receiver.kind == Kind.INTS))
+                    return expr(Kind.INT, "(long)" + receiver.javaName + ".size()");
+                if (receiver.kind == Kind.ORIGIN && m.member().equals("status"))
+                    return expr(Kind.INT, "(long)" + receiver.javaName + ".status()");
+                if (receiver.kind == Kind.ORIGIN && m.member().equals("header_count"))
+                    return expr(Kind.INT, "(long)" + receiver.javaName + ".headerCount()");
+            }
+            if (e instanceof Ast.UnaryExpr unary && unary.operator().equals("!"))
+                return expr(Kind.BOOL, "!(" + scalar(unary.operand(), Kind.BOOL, depth) + ")");
+            if (e instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+                return expr(Kind.INT, "StrictIntegerArithmetic.neg(" + scalar(unary.operand(), Kind.INT, depth) + ")");
+            if (e instanceof Ast.ListExpr list) return headers(list.elements(), depth);
+            if (e instanceof Ast.NewExpr array && array.arguments().isEmpty() && type(array.type(), "Array", "int"))
+                return expr(Kind.INTS, "new CompiledIntArray()");
+            if (e instanceof Ast.CallExpr c && !c.typeArgumentsPresent() && c.origin() == Ast.CallOrigin.DIRECT) {
+                Expr proxied = proxyCall(c, depth);
+                if (proxied != null) return proxied;
             }
             if (e instanceof Ast.BinaryExpr binary) {
                 Expr lhs = expression(binary.left(), depth + 1), rhs = expression(binary.right(), depth + 1);
@@ -868,10 +1009,27 @@ public final class HttpReceiveAotCompiler {
                     if (m.member().equals("respond") && args.size() == 3) {
                         String arguments = "Math.toIntExact(" + scalar(args.get(0), Kind.INT, depth) + "), "
                                 + scalar(args.get(1), Kind.TEXT, depth) + ", " + scalar(args.get(2), Kind.TEXT, depth);
-                        moved.add(receiver);
-                        return new Expr(Kind.RESPONSE, exchange.javaName + ".respond(" + arguments + ")",
-                                List.of(exchange.javaName + " = null;"));
+                        return terminal(receiver, Kind.RESPONSE, exchange.javaName + ".respond(" + arguments + ")", List.of());
                     }
+                    if (receiving && m.member().equals("respond_bytes") && args.size() == 3) {
+                        String arguments = "Math.toIntExact(" + scalar(args.get(0), Kind.INT, depth) + "), "
+                                + scalar(args.get(1), Kind.TEXT, depth) + ", " + octets(args.get(2), depth);
+                        return terminal(receiver, Kind.RESPONSE, exchange.javaName + ".respondBytes(" + arguments + ")", List.of());
+                    }
+                    if (receiving && m.member().equals("relay_response") && args.size() == 2) {
+                        Taken response = taken(args.get(0), Kind.ORIGIN);
+                        return terminal(receiver, Kind.RESPONSE, exchange.javaName + ".relayResponse(" + response.java + ", "
+                                + scalar(args.get(1), Kind.INT, depth) + ")", response.after);
+                    }
+                    if (receiving && m.member().equals("relay") && args.size() == 4) {
+                        String status = scalar(args.get(0), Kind.INT, depth), media = scalar(args.get(1), Kind.TEXT, depth);
+                        Taken body = taken(args.get(2), Kind.ORIGIN_BODY);
+                        return terminal(receiver, Kind.RESPONSE, exchange.javaName + ".relay(Math.toIntExact(" + status + "), "
+                                + media + ", " + body.java + ", " + scalar(args.get(3), Kind.INT, depth) + ")", body.after);
+                    }
+                    if (receiving && m.member().equals("tunnel") && args.size() == 2)
+                        return terminal(receiver, Kind.RESPONSE, exchange.javaName + ".tunnel("
+                                + scalar(args.get(0), Kind.TEXT, depth) + ", " + scalar(args.get(1), Kind.INT, depth) + ")", List.of());
                     throw unsupported("unsupported HTTP method " + m.member());
                 }
                 Helper helper = resolve(owner, receiver, m.member(), args.size());
@@ -893,6 +1051,145 @@ public final class HttpReceiveAotCompiler {
             }
             throw unsupported("unsupported receive expression: " + e.getClass().getSimpleName());
         }
+        private record Taken(String java, List<String> after) { }
+
+        /** An operation that ends the exchange. Under `trap!` the source may still ask `can_respond`. */
+        private Expr terminal(String exchange, Kind kind, String java, List<String> after) {
+            List<String> retire = new ArrayList<>(after);
+            if (!trapping) {
+                moved.add(exchange);
+                retire.add(locals.get(exchange).javaName + " = null;");
+            }
+            return new Expr(kind, java, retire);
+        }
+        private Taken taken(Ast.Expr argument, Kind expected) {
+            if (!(argument instanceof Ast.RuntimeCallExpr move) || !move.operation().equals("take")
+                    || move.arguments().size() != 1 || !(move.arguments().getFirst() instanceof Ast.NameExpr name))
+                throw unsupported("this argument needs take!");
+            Local local = local(name.name());
+            if (local.kind != expected) throw unsupported("expected " + expected + " value");
+            moved.add(name.name());
+            return new Taken(local.javaName, List.of(local.javaName + " = null;"));
+        }
+        private static Ast.Expr lent(Ast.Expr argument) {
+            return argument instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow")
+                    && loan.arguments().size() == 1 ? loan.arguments().getFirst() : argument;
+        }
+        private String octets(Ast.Expr argument, int depth) {
+            Expr value = expression(lent(argument), depth + 1);
+            if (value.kind != Kind.CHUNK && value.kind != Kind.INTS || !value.after.isEmpty())
+                throw unsupported("expected an Array<int>");
+            return value.java;
+        }
+        private Expr headers(List<Ast.Expr> elements, int depth) {
+            List<String> pairs = new ArrayList<>();
+            for (Ast.Expr element : elements) {
+                List<Ast.Expr> pair = element instanceof Ast.TupleExpr tuple ? tuple.elements() : List.of();
+                if (pair.size() != 2) throw unsupported("only an array of (String, String) tuples is lowered");
+                pairs.add("java.util.List.of(" + scalar(pair.get(0), Kind.TEXT, depth) + ", "
+                        + scalar(pair.get(1), Kind.TEXT, depth) + ")");
+            }
+            return expr(Kind.HEADERS, "java.util.List.<java.util.List<String>>of(" + String.join(", ", pairs) + ")");
+        }
+        private String headerList(Ast.Expr argument, int depth) {
+            Expr value = expression(lent(argument), depth + 1);
+            require(value, Kind.HEADERS);
+            return value.java;
+        }
+        /** Origin client, `trap!` result, String and array members. Null when none of them is called. */
+        private Expr proxyCall(Ast.CallExpr call, int depth) {
+            List<Ast.Expr> args = call.arguments();
+            if (call.callee() instanceof Ast.NameExpr fn && !locals.containsKey(fn.name()) && !fn.name().equals(mail)) {
+                var functions = owner.module.declarations().stream().filter(d -> d instanceof Ast.FunctionDecl f
+                        && f.name().equals(fn.name()) && f.parameters().size() == args.size())
+                        .map(d -> (Ast.FunctionDecl) d).toList();
+                return functions.size() == 1 ? pureHelper(new Helper(owner, functions.getFirst()), args, depth) : null;
+            }
+            if (!(call.callee() instanceof Ast.MemberExpr member)) return null;
+            String name = member.member();
+            if (member.receiver() instanceof Ast.NameExpr root && !locals.containsKey(root.name())) {
+                if (root.name().equals(Parser.ORIGIN_CLIENT) && receiving) {
+                    if (name.equals("request") && args.size() == 3)
+                        return expr(Kind.ORIGIN_READY, "http.origins().request(" + scalar(args.get(0), Kind.TEXT, depth) + ", "
+                                + scalar(args.get(1), Kind.TEXT, depth) + ", " + headerList(args.get(2), depth) + ")");
+                    if (name.equals("forward") && args.size() == 5) {
+                        Expr inbound = expression(lent(args.getFirst()), depth + 1);
+                        require(inbound, Kind.EXCHANGE);
+                        return expr(Kind.ORIGIN_READY, inbound.java + ".forward(" + scalar(args.get(1), Kind.TEXT, depth) + ", "
+                                + scalar(args.get(2), Kind.TEXT, depth) + ", " + headerList(args.get(3), depth) + ", "
+                                + scalar(args.get(4), Kind.INT, depth) + ")");
+                    }
+                    throw unsupported("unsupported origin client operation " + name);
+                }
+                if (root.name().equals("stdio") && name.equals("log") && args.size() == 1 && receiving
+                        && !mail.equals("stdio") && !shadowsBuiltin(owner, "stdio")) {
+                    Expr text = expression(args.getFirst(), depth + 1);
+                    if (text.kind != Kind.TEXT && text.kind != Kind.INT && text.kind != Kind.BOOL || !text.after.isEmpty())
+                        throw unsupported("stdio.log needs a scalar");
+                    return expr(Kind.VOID, "CompiledHttpGuest.log(String.valueOf(" + text.java + "))");
+                }
+                return null;
+            }
+            // `(take! opened).unwrap()` empties the local. `opened.is_err()` reads it.
+            if (member.receiver() instanceof Ast.RuntimeCallExpr move && move.operation().equals("take")
+                    && name.equals("unwrap") && args.isEmpty() && move.arguments().getFirst() instanceof Ast.NameExpr result) {
+                Local source = local(result.name());
+                Taken taken = taken(move, source.kind);
+                return new Expr(payload(source), unwrapped(source), taken.after);
+            }
+            Expr receiver = member.receiver() instanceof Ast.NameExpr || member.receiver() instanceof Ast.LiteralExpr
+                    || member.receiver() instanceof Ast.MemberExpr ? expression(member.receiver(), depth + 1) : null;
+            if (receiver == null || !receiver.after.isEmpty()) return null;
+            String java = receiver.java;
+            if (receiver.kind.payload() != null && args.isEmpty()) {
+                if (name.equals("is_err")) return expr(Kind.BOOL, java + ".isErr()");
+                if (name.equals("is_ok")) return expr(Kind.BOOL, "!" + java + ".isErr()");
+                if (name.equals("unwrap") && receiver.kind.payload() == Kind.TEXT || receiver.kind.payload() == Kind.VOID)
+                    return expr(receiver.kind.payload(), unwrapped(local(((Ast.NameExpr) member.receiver()).name())));
+            }
+            if (receiver.kind == Kind.TEXT && args.size() == 1
+                    && Set.of("starts_with", "ends_with", "contains_literal").contains(name))
+                return expr(Kind.BOOL, "(" + java + ")." + switch (name) {
+                    case "starts_with" -> "startsWith";
+                    case "ends_with" -> "endsWith";
+                    default -> "contains";
+                } + "(" + scalar(args.getFirst(), Kind.TEXT, depth) + ")");
+            if (name.equals("get") && args.size() == 1) {
+                String index = scalar(args.getFirst(), Kind.INT, depth);
+                if (receiver.kind == Kind.TEXTS) return expr(Kind.TEXT, java + ".get(Math.toIntExact(" + index + "))");
+                if (receiver.kind == Kind.CHUNK || receiver.kind == Kind.INTS)
+                    return expr(Kind.INT, "CompiledIntArray.at(" + java + ", " + index + ")");
+            }
+            if (receiver.kind == Kind.INTS && name.equals("add") && args.size() == 1)
+                return expr(Kind.VOID, java + ".append(" + scalar(args.getFirst(), Kind.INT, depth) + ")");
+            if (receiver.kind == Kind.ORIGIN) return switch (name) {
+                case "header_values" -> expr(Kind.TEXTS, java + ".headerValues(" + scalar(only(args), Kind.TEXT, depth) + ")");
+                case "header_name_at" -> expr(Kind.TEXT, java + ".headerNameAt(Math.toIntExact(" + scalar(only(args), Kind.INT, depth) + "))");
+                case "header_value_at" -> expr(Kind.TEXT, java + ".headerValueAt(Math.toIntExact(" + scalar(only(args), Kind.INT, depth) + "))");
+                case "take_body" -> expr(Kind.ORIGIN_BODY, java + ".takeBody()");
+                case "close" -> expr(Kind.IO, java + ".closeAsync()");
+                default -> throw unsupported("unsupported origin response member " + name);
+            };
+            if (receiver.kind == Kind.ORIGIN_BODY) return switch (name) {
+                case "read_chunk" -> expr(Kind.CHUNK_READ, java + ".readChunk(Math.toIntExact(" + scalar(only(args), Kind.INT, depth) + "))");
+                case "close" -> expr(Kind.IO, java + ".closeAsync()");
+                default -> throw unsupported("unsupported origin body member " + name);
+            };
+            return null;
+        }
+        private static Ast.Expr only(List<Ast.Expr> args) {
+            if (args.size() != 1) throw unsupported("expected one argument");
+            return args.getFirst();
+        }
+        private static Kind payload(Local source) {
+            if (source.kind.payload() == null) throw unsupported("unwrap of this value");
+            return source.kind.payload();
+        }
+        private static String unwrapped(Local source) {
+            Kind payload = payload(source);
+            return payload == Kind.VOID ? source.javaName + ".unwrap()"
+                    : source.javaName + ".unwrap(" + payload.javaType.replace("<?>", "") + ".class)";
+        }
         Expr pureHelper(Helper helper, List<Ast.Expr> args, int depth) {
             var generated = pureHelpers.get(helper);
             if (generated == null) {
@@ -912,6 +1209,8 @@ public final class HttpReceiveAotCompiler {
             return expr(scalarKind(generated.returnKind()), code);
         }
         String scalar(Ast.Expr e, Kind expected, int depth) {
+            if (expected == Kind.TEXT && e instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow")
+                    && loan.arguments().size() == 1) e = loan.arguments().getFirst();
             Expr value = expression(e, depth + 1);
             require(value, expected);
             if (!value.after.isEmpty()) throw unsupported("effectful scalar operand");

@@ -7,9 +7,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * `define inverted struct` (docs/INVERTED_CLASS_DOP_V1.md) has no lowering yet; classes do.
- * It must fail closed with a precise diagnostic, never fall back to row-wise AoS
- * storage, and `inverted` must remain an ordinary identifier outside `define`.
+ * `inverted` (docs/INVERTED_CLASS_DOP_V1.md) belongs to a class or a struct and never falls back to
+ * row-wise storage. It must remain an ordinary identifier outside `define`.
  */
 final class InvertedAggregateAdmissionTest {
 
@@ -20,51 +19,19 @@ final class InvertedAggregateAdmissionTest {
     }
 
     @Test
-    void topLevelInvertedStructIsRejectedAsNotYetExecutable() {
-        String message = rejection("""
-                define inverted struct Particle as
-                  pub let float x = 0.0;
-                end
-                """);
-        assertTrue(message.contains("'define inverted struct' is"), message);
-        assertTrue(message.contains("not yet executable"), message);
-        assertTrue(message.contains("1:8"), "diagnostic points at the keyword: " + message);
-    }
-
-    @Test
-    void invertedStructIsRejectedAsNotYetExecutable() {
-        String message = rejection("""
-                define inverted struct Particle as
-                  pub let float x = 0.0;
-                end
-                """);
-        assertTrue(message.contains("'define inverted struct' is"), message);
-    }
-
-    @Test
-    void visibilityAndAbstractModifiersDoNotBypassTheGate() {
-        assertTrue(rejection("""
-                pub define inverted struct Particle as
-                  pub let float x = 0.0;
-                end
-                """).contains("'define inverted struct'"));
+    void structsTakeTheSameModifiersAsClasses() {
+        for (String source : new String[] {
+                "define inverted struct P as let float x; end",
+                "pub define inverted struct P as let float x; end",
+                "define module physics as\n  pub define inverted struct P as let float x; end\nend"}) {
+            assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)), source);
+        }
         assertTrue(rejection("""
                 define abstract inverted class Particle as
                   pub let float x = 0.0;
                 end
                 """).contains("inverted"));
-    }
-
-    @Test
-    void invertedInsideAModuleIsRejectedTheSameWay() {
-        String message = rejection("""
-                define module physics as
-                  pub define inverted struct Particle as
-                    pub let float x = 0.0;
-                  end
-                end
-                """);
-        assertTrue(message.contains("'define inverted struct' is"), message);
+        assertTrue(rejection("define inverted interface P as x(): int; end").contains("E_INVERTED_SYNTAX"));
     }
 
     @Test

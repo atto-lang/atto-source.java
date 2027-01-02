@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-TOKEN = re.compile(r"\s+|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|-?[0-9]+|[{}():;=+<]", re.ASCII)
+TOKEN = re.compile(r"\s+|//[^\n]*|[A-Za-z_][A-Za-z_0-9]*|<-|-?[0-9]+|[{}():;=+<]", re.ASCII)
 NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*\Z", re.ASCII)
 LIMIT = 8192
 
@@ -49,7 +49,7 @@ class Parser:
         name = self.take()
         if not NAME.fullmatch(name) or name in {
             "rt", "cooperate", "int", "while", "return", "let", "pub", "fnc",
-            "actor", "define", "as"
+            "actor", "define", "as", "set"
         }:
             raise CompileError("invalid or reserved identifier")
         return name
@@ -61,6 +61,12 @@ class Parser:
         if not -(1 << 63) <= value <= (1 << 63) - 1:
             raise CompileError("literal outside signed i64")
         return value
+    def write(self, name):
+        """`set NAME <-`, the only way to give a variable a new value."""
+        if self.tokens[self.offset:self.offset + 2] == [name, "="]:
+            raise CompileError(f"E_ASSIGN_NEEDS_ARROW: write `set {name} <- value`"
+                               " to give a variable a new value")
+        self.take("set"); self.take(name); self.take("<-")
     def parse(self):
         self.take("define"); self.take("actor")
         name = self.name()
@@ -79,9 +85,9 @@ class Parser:
             raise CompileError("aliased/overlapping typed live slots")
         self.take("while"); self.take("("); self.take(index)
         self.take("<"); self.take(amount); self.take(")"); self.take("{")
-        self.take(total); self.take("="); self.take(total); self.take("+")
+        self.write(total); self.take(total); self.take("+")
         self.take(index); self.take(";")
-        self.take(index); self.take("="); self.take(index); self.take("+")
+        self.write(index); self.take(index); self.take("+")
         increment = self.number(); self.take(";")
         if increment != 1 or initial_index < 0:
             raise CompileError("M7 restricted profile requires monotonic +1 index")

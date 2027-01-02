@@ -502,11 +502,11 @@ final class TrapResultSemanticsTest {
                   let mut int status = 0;
                   try {
                     val Dog dog = animal as Dog;
-                    status = 1;
+                    set status <- 1;
                   } catch (err) {
-                    status = seed;
+                    set status <- seed;
                   } finally {
-                    status = status + 1;
+                    set status <- status + 1;
                   }
                   return status;
                 }; }
@@ -531,9 +531,9 @@ final class TrapResultSemanticsTest {
                   try {
                     defer stdio.stdout.write("D");
                     val int number = await answer();
-                    status = number;
+                    set status <- number;
                   } catch (err) {
-                    status = 99;
+                    set status <- 99;
                   } finally {
                     stdio.stdout.write("F");
                   }
@@ -647,14 +647,14 @@ final class TrapResultSemanticsTest {
                 fnc option_case(bool present): int {
                   let mut Option<int> state = None;
                   if present then
-                    state = Some(42);
+                    set state <- Some(42);
                   fi
                   return state.unwrap();
                 }
                 fnc result_case(bool present): int {
                   let mut Result<int, String> state = Err("original");
                   if present then
-                    state = Ok(42);
+                    set state <- Ok(42);
                   fi
                   return state.unwrap();
                 }
@@ -706,7 +706,7 @@ final class TrapResultSemanticsTest {
                   val Result<int, Error> bad = trap! missing.unwrap();
                   val Result<int, Error> nested = trap! (trap! missing.unwrap());
                   val Result<int, Error> good = trap! present.unwrap();
-                  val Result<Option<int>, Error> ordinary = trap! missing;
+                  val Result<Option<int>, Error> ordinary = trap!? missing;
                   stdio.stdout.write(bad.is_err());
                   stdio.stdout.write(":");
                   stdio.stdout.write(nested.is_err());

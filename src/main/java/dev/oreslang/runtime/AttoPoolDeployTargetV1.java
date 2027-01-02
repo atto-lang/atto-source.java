@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import dev.oreslang.runtime.deploy.AttoCanaryControlV1;
 import dev.oreslang.runtime.deploy.AttoCohortRoutingV1;
+import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
 import dev.oreslang.runtime.deploy.AttoDeployRouteV1;
 import dev.oreslang.runtime.deploy.AttoRestartDeployTargetV1;
 
@@ -45,8 +46,13 @@ public final class AttoPoolDeployTargetV1 implements AttoRestartDeployTargetV1 {
     /** For all workers that one call switches, together. An idle worker switches at once. */
     private static final int WAIT_MILLISECONDS = 20;
 
-    private final NativeHttp http;
-    private final SharedCodeImageStore store;
+    /** How long one worker of a running program may take to finish its requests before it is tried again. */
+    static final Duration DRAIN = Duration.ofSeconds(5);
+
+    /** Makes the version in a file ready to run, if the file has this SHA-256. */
+    interface Loader { ActorImageV1.Loaded load(Path path, String sha256) throws IOException; }
+
+    private final Loader loader;
     private final NativeHttp.Handler.PoolCode pool;
     private final Duration drainDeadline;
     private final AttoCohortRoutingV1 routing = AttoCohortRoutingV1.open(1);
@@ -74,13 +80,31 @@ public final class AttoPoolDeployTargetV1 implements AttoRestartDeployTargetV1 {
      * @param drainDeadline how long one worker may take to finish its requests before it is tried again
      */
     public AttoPoolDeployTargetV1(NativeHttp http, NativeHttp.Handler pool, SharedCodeImageStore store, Duration drainDeadline) {
-        this.http = Objects.requireNonNull(http, "http");
-        this.store = Objects.requireNonNull(store, "store");
+        this(pool, loader(http, store), drainDeadline);
+    }
+
+    private static Loader loader(NativeHttp http, SharedCodeImageStore store) {
+        Objects.requireNonNull(http, "http");
+        Objects.requireNonNull(store, "store");
+        return (path, sha256) -> ActorImageV1.load(path, sha256, store, http);
+    }
+
+    AttoPoolDeployTargetV1(NativeHttp.Handler pool, Loader loader, Duration drainDeadline) {
+        this.loader = Objects.requireNonNull(loader, "loader");
         this.drainDeadline = Objects.requireNonNull(drainDeadline, "drainDeadline");
         if (drainDeadline.isNegative() || drainDeadline.isZero()) throw new IllegalArgumentException("drain deadline must be positive");
         this.pool = pool.operate((image, well) -> {
             if (image == watched) (well ? good : bad).incrementAndGet();
         });
+    }
+
+    /** Names the target after its actor. A second pool of that actor gets a number. */
+    static void offer(AttoDeployEndpointV1 endpoint, NativeHttp.Handler pool, AttoPoolDeployTargetV1 target) {
+        String type = pool.actorType(), name = type.substring(type.lastIndexOf('.') + 1);
+        for (int at = 1; at <= AttoDeployEndpointV1.MAXIMUM_TARGETS; at++) {
+            if (endpoint.add(at == 1 ? name : name + "-" + at, type, target)) return;
+        }
+        System.err.println("actor control cannot offer another pool of " + type);
     }
 
     private static long now() { return System.nanoTime() / 1_000_000; }
@@ -93,7 +117,7 @@ public final class AttoPoolDeployTargetV1 implements AttoRestartDeployTargetV1 {
 
     @Override public CompletableFuture<Object> load(Path path, String sha256) {
         try {
-            return CompletableFuture.completedFuture(ActorImageV1.load(path, sha256, store, http));
+            return CompletableFuture.completedFuture(loader.load(path, sha256));
         } catch (IOException | RuntimeException unusable) {
             return CompletableFuture.failedFuture(unusable);
         }
@@ -114,6 +138,7 @@ public final class AttoPoolDeployTargetV1 implements AttoRestartDeployTargetV1 {
     public String problem() { return problem; }
 
     @Override public Outcome run(Change change, long expectedEpoch) {
+        if (change instanceof Change.Restore) return Outcome.refused(AttoDeployRouteV1.INVALID_ARGUMENT, Change.Restore.UNKNOWN);
         if (change instanceof Change.CancelCanary) {
             if (!canaryRuns()) return Outcome.of(AttoDeployRouteV1.NO_CANDIDATE);
             goBack();

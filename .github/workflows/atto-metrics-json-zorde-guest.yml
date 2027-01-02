@@ -2,7 +2,7 @@ name: Atto std metrics/json/zorde exact-head guest (JDK25)
 on:
   pull_request:
     paths:
-      - 'src/main/resources/dev/oreslang/core/borrow_admission.atto'
+      - 'library/core/borrow_admission.atto'
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'stdlib/metrics.atto'
       - 'stdlib/json.atto'

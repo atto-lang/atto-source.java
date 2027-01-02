@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/runtime/**'
       - 'src/main/java/dev/oreslang/compiler/EventSourcedActorSourceV1.java'
+      - 'library/std/distributed/transaction.atto'
       - 'src/test/java/dev/oreslang/runtime/persistence/**'
       - 'src/test/resources/durable-actor/**'
       - 'scripts/test-durable-actor-power-cut.sh'
@@ -48,7 +49,7 @@ jobs:
           java -ea -cp "$CP" dev.oreslang.runtime.persistence.ActorRuntimeCommandPersistenceIntegrationTestMain
           java -ea -cp "$CP" dev.oreslang.runtime.persistence.ActorRuntimeEventJournalIntegrationTestMain
       - name: Kill the process that owns a durable actor and recover in a new one
-        run: mvn -B -ntp surefire:test -Dtest=DurableActorCrashTest,EventSourcedActorV1Test,EventSourcedJournalV2Test,EventSourcedActorCliTest
+        run: mvn -B -ntp surefire:test -Dtest=DurableActorCrashTest,EventSourcedActorV1Test,EventSourcedJournalV2Test,EventSourcedTransactionV1Test,EventSourcedJournalsV1Test,EventSourcedProgramsTest,EventSourcedActorCliTest
       - name: Cut the power of a virtual disk while a durable actor writes to it
         run: |
           set -euo pipefail

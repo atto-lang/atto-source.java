@@ -18,6 +18,12 @@ import java.util.Objects;
  * heap never reissues an actor offset: allocating on every write would use up
  * the 32-bit range of a long-lived actor.</p>
  *
+ * <p>An actor that can be restarted also tracks its steps (atto-spec chapter 18,
+ * "Commit"). The first write of a step copies the cells to a second region, and
+ * a text field that changes moves to a second text region, so that {@link
+ * #rollbackStep} finds the last committed values untouched. Both stay in this
+ * heap and are reused by later steps.</p>
+ *
  * <p>Not synchronized. {@link SealedActorStateRegion} serializes access, and the
  * heap itself refuses every access outside the owning actor's turn.</p>
  */
@@ -30,6 +36,13 @@ final class AttoSealedStateCells implements AutoCloseable {
     private final ActorNativeArena heap;
     private final ActorNativeArena.Region cells;
     private final ActorNativeArena.Region[] text;
+    /** The committed cells of a step that has written; null until steps are tracked. */
+    private ActorNativeArena.Region committed;
+    /** By field: the committed text that the running step has replaced. */
+    private ActorNativeArena.Region[] committedText;
+    /** By field: a text region that holds nothing, for the next step that writes the field. */
+    private ActorNativeArena.Region[] spareText;
+    private boolean stepWrote;
 
     /** Each value is a Long, Boolean, String or byte[]. Leaves nothing charged if it throws. */
     AttoSealedStateCells(ActorNativeArena heap, Object[] initial) {
@@ -54,7 +67,54 @@ final class AttoSealedStateCells implements AutoCloseable {
     long readInt(int field) { return cells.readLong(field * Long.BYTES); }
     boolean readBool(int field) { return readInt(field) != 0; }
     /** One int or bool field, without the staging that text needs. */
-    void writeInt(int field, long value) { cells.writeLong(field * Long.BYTES, value); }
+    void writeInt(int field, long value) {
+        beforeWrite();
+        cells.writeLong(field * Long.BYTES, value);
+    }
+
+    /** From now on {@link #rollbackStep} undoes every write since the last {@link #commitStep}. */
+    void trackSteps() {
+        if (committed != null) return;
+        committedText = new ActorNativeArena.Region[text.length];
+        spareText = new ActorNativeArena.Region[text.length];
+        committed = heap.region(cells.capacity());
+    }
+
+    private void beforeWrite() {
+        if (committed == null || stepWrote) return;
+        for (int at = 0; at < cells.capacity(); at += Long.BYTES) committed.writeLong(at, cells.readLong(at));
+        stepWrote = true;
+    }
+
+    /** Whether the running step has written anything. */
+    boolean stepChanged() { return stepWrote; }
+
+    void commitStep() {
+        if (!stepWrote) return;
+        stepWrote = false;
+        for (int i = 0; i < text.length; i++) {
+            if (committedText[i] == null) continue;
+            spareText[i] = committedText[i];
+            committedText[i] = null;
+        }
+    }
+
+    void rollbackStep() {
+        if (!stepWrote) return;
+        for (int at = 0; at < cells.capacity(); at += Long.BYTES) cells.writeLong(at, committed.readLong(at));
+        for (int i = 0; i < text.length; i++) {
+            if (committedText[i] == null) continue;
+            spareText[i] = text[i];
+            text[i] = committedText[i];
+            committedText[i] = null;
+        }
+        stepWrote = false;
+    }
+
+    /** Whether the field's current region holds text that the running step must not overwrite. */
+    private boolean keepsCommittedText(int field) {
+        return committed != null && text[field] != null && committedText[field] == null;
+    }
 
     /** What {@link #store} kept for a {@code byte[]}. */
     byte[] readBytes(int field) {
@@ -112,9 +172,16 @@ final class AttoSealedStateCells implements AutoCloseable {
             for (ActorNativeArena.Region region : grown) if (region != null) close(region, failure);
             throw failure;
         }
+        beforeWrite();
         for (int i = 0; i < values.length; i++) {
             ActorNativeArena.Region replaced = grown[i];
-            if (replaced != null) {
+            if (encoded[i] != null && encoded[i].length != 0 && keepsCommittedText(fields[i])) {
+                ActorNativeArena.Region spare = spareText[fields[i]];
+                committedText[fields[i]] = text[fields[i]];
+                spareText[fields[i]] = null;
+                text[fields[i]] = replaced != null ? replaced : spare;
+                grown[i] = replaced != null ? spare : null;
+            } else if (replaced != null) {
                 grown[i] = text[fields[i]];
                 text[fields[i]] = replaced;
             }
@@ -127,7 +194,7 @@ final class AttoSealedStateCells implements AutoCloseable {
 
     /** A larger region for the field, or null when its current one is large enough. */
     private ActorNativeArena.Region grownFor(int bytes, int field) {
-        ActorNativeArena.Region current = text[field];
+        ActorNativeArena.Region current = keepsCommittedText(field) ? spareText[field] : text[field];
         return bytes > (current == null ? 0 : current.capacity()) ? heap.region(capacityFor(bytes)) : null;
     }
 
@@ -153,7 +220,11 @@ final class AttoSealedStateCells implements AutoCloseable {
 
     /** Wipes, frees and refunds every region. Owning turn only, unless the heap already did it. */
     @Override public void close() {
-        for (ActorNativeArena.Region region : text) if (region != null && !region.closed()) region.close();
+        for (ActorNativeArena.Region[] regions : new ActorNativeArena.Region[][] {text, committedText, spareText}) {
+            if (regions == null) continue;
+            for (ActorNativeArena.Region region : regions) if (region != null && !region.closed()) region.close();
+        }
+        if (committed != null && !committed.closed()) committed.close();
         if (!cells.closed()) cells.close();
     }
 }

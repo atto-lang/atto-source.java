@@ -72,7 +72,8 @@ owner's writes are refused, even if it was only slow and not dead.
 - `takeOver` does not wait. A message that was running runs again.
 
 Tables in different processes may share a store, and it keeps two of them from
-both writing a key. Nothing here decides which one *should* own a shard.
+both writing a key. Which one should own a shard is up to the host, or to
+`shareShards`: see "Several processes".
 
 ## When a key stops
 
@@ -84,6 +85,37 @@ and an owner that was replaced would take the key back.
 `resume(key, RETRY)` continues from the saved state. `resume(key, DISCARD)` first
 drops the message it stopped on. After a host restarts, call `RETRY` for the keys
 that may have unfinished messages; any other key starts with its next message.
+
+## Watching it
+
+`table.report(20)` says how the table is doing: how many keys are in memory, which keys
+stopped and why (here the first 20), how many messages wait to run and how many outputs to be
+delivered, what each node did, how long the saves take, and why old IDs could not be removed,
+if so. It counts in the store, so ask every few seconds and not for every message.
+
+`openMetrics()` gives the numbers as text that Prometheus and others read. Serve it from the
+host's own HTTP server:
+
+```java
+server.createContext("/metrics", exchange -> {
+    byte[] text = table.report(0).join().openMetrics().getBytes(UTF_8);
+    exchange.getResponseHeaders().set("Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8");
+    exchange.sendResponseHeaders(200, text.length);
+    try (var out = exchange.getResponseBody()) { out.write(text); }
+});
+```
+
+| Watch | It means |
+|---|---|
+| `atto_durable_keys_stopped` above 0 | Keys wait for `resume`. `report` has their names and reasons |
+| `atto_durable_messages_waiting` keeps growing | Messages arrive faster than they run, or their keys stopped, or no process has the shard |
+| `atto_durable_outputs_waiting` above 0 for long | The sink fails |
+| `atto_durable_save_seconds` gets slower | The drive or the database is the limit |
+| `atto_durable_removal_failing` is 1 | The store keeps growing |
+
+Names and reasons of keys are not in the text, as they can be private. What waits is counted for
+all processes that share the store, so do not add up these two numbers. The others are for the
+process that is asked.
 
 ## A new version of the code
 
@@ -189,8 +221,8 @@ Call it once the old version has ended, and when going back is no longer likely:
 afterwards, every key needs the `downgrade to` block. When `check` reports only the
 current version's state, older blocks can be deleted.
 
-`PostgresDurableActorStore` refuses to save a converted state and does not support
-`check`, `convertIdle` or `removeNode`.
+`AttoPostgresActorStoreV1` supports all of this. The older `PostgresDurableActorStore` refuses
+to save a converted state and does not support `check`, `convertIdle` or `removeNode`.
 
 ## With atto deploy
 
@@ -212,6 +244,9 @@ export ATTO_DEPLOY_SOCKET=/run/shop/deploy/ctl.sock
 atto-deploy stage  --cohort orders --image order-v2 --sha256 "$DIGEST"
 atto-deploy canary --cohort orders --steps 1,10,50,100 --samples 500 --step-timeout 120
 ```
+
+With `endpoint.trust(file)` it takes only signed versions, see
+[SOURCE_ACTOR_HOT_UPGRADE_V1](../SOURCE_ACTOR_HOT_UPGRADE_V1.md#signed-versions).
 
 - **The host loads the code.** `nodesFor` must check that the file has this
   SHA-256, and return nodes with names that the table does not use. What kind of
@@ -249,6 +284,12 @@ endpoint.add("orders", "Order", new AttoDurableDeployTargetV1(table, nodes, load
   deploys lie between it and the built-in version. The built-in nodes then leave.
 - If the table was used before `add`, or the stored version would stop more actors
   than the built-in one, the built-in one runs, and the host's log says so.
+- If the process ends while a version is being tried, the next one starts on the version
+  before, as after an abort. It also loads the tried version, which gets no traffic: the
+  keys that it saved go on through its `downgrade to` block, and it is unloaded once all
+  are converted. A crash between a promote and its record ends the same way. If that
+  version cannot be loaded, the log says so, and keys that only it can read stop until it
+  is staged again.
 - Files, counted starts and damaged records: see
   [After a restart](../SOURCE_ACTOR_HOT_UPGRADE_V1.md#after-a-restart).
 
@@ -257,15 +298,98 @@ with. So build the promoted version into the next program, or pass it as `newer`
 it has a `downgrade to` block. Otherwise the actors that it saved stop, with their
 data unchanged.
 
+## Several processes
+
+Several processes on one machine can run one actor type on one file, and share its
+shards. They may be Java and .NET processes, since the tables and rules are the same:
+
+```java
+var table = new AttoDurableKeyedActorsV1(store, ...).share("web-1", Duration.ofSeconds(10));
+// again and again, for instance every 10 ms from the host's own timer:
+table.shareShards();
+```
+
+- **Who runs a shard.** Each process gets the same number of shards, or one more. When one
+  joins, the others give it some of theirs, each after its running messages. All processes
+  need the same number of shards; `shareShards` refuses another one.
+- **Messages.** Any process may accept a message for any key. The process that has the
+  key's shard finds it in the file at its next `shareShards`.
+- **A process that dies.** It counts as dead when it has not called `shareShards` for the
+  time of its lease. Then the others take its shards and run the messages that wait there.
+  A process that closes its table gives its shards back at once.
+- **A process that was only slow** may still believe that it has a shard. That does no
+  harm: a key is activated only if the process has the shard, in the same transaction, and
+  activating raises the key's epoch, without which nothing is saved. An output can be
+  delivered by both, with the same ID.
+- **A key that stopped** is stopped only in the process where it did. When its shard moves,
+  the next process tries it again.
+- **Code.** Each process has its own nodes and its own deploys. A process with an older
+  version cannot continue keys that a newer one saved, unless it was given the newer one.
+  They stop there. A canary counts only the messages of its own process: if the shards that try
+  the new version are in other processes, it ends without evidence and goes back.
+
+SQLite lets one process write at a time. A process that stands still in the middle of a
+write, for instance in a debugger, blocks all others until it goes on or ends. After 30
+seconds their calls fail, and the keys that they were saving stop. While one stands
+still in a read, the file's log (`-wal`) cannot be reset and grows with every message.
+
+The tables are `durable_processes` and `durable_shards`. A table without `share` does not
+look at them, so do not use both kinds on one file at the same time.
+
+## Several machines
+
+`AttoPostgresActorStoreV1` keeps the same tables in PostgreSQL 13 or later, so that the
+processes that share the shards can run on different machines:
+
+```java
+var store = new AttoPostgresActorStoreV1(dataSource); // from your driver and connection pool
+var table = new AttoDurableKeyedActorsV1(store, ...).share("machine-1/web-1", Duration.ofSeconds(10));
+```
+
+Everything above applies, with these differences:
+
+- **The program brings the driver and the pool.** Each running call has one connection,
+  so give the pool as many as the table has threads and shards, or calls wait for one.
+ 
+- **Keys do not wait for each other.** Only writes to the same key do. Saves share no
+  transaction; the server writes the commits of several connections together.
+- **Times are the server's**, so the clocks of the machines may differ.
+- **A lost connection or a restart of the server** is no failure. The call is tried again
+  for 30 seconds, and finds out whether its commit had happened. After that it fails,
+  and the key stops until `resume`, or until its shard moves.
+- **A process that stands still in the middle of a write** loses it after 10 seconds, and
+  the others go on.
+- The constructor makes the tables `atto_durable_*` in the first schema of the
+  connection's `search_path`. It refuses a server with `fsync` or `synchronous_commit` off,
+  as an accepted message could be lost there.
+- **Failover.** If a replica that lags behind becomes the primary, what it had not received is
+  lost, also messages that were accepted. Use synchronous replication if that must not happen.
+- Java only so far. All processes must use this class. Each process still has its own
+  deploys, as described above.
+
 ## Storage
 
 `SqliteDurableActorStore` keeps everything in one file, in WAL mode with
-`synchronous=FULL`, and `fullfsync` for macOS. A message costs one transaction to
-accept, one to save, and one per output delivered. Writes are not grouped yet.
+`synchronous=FULL`, and `fullfsync` for macOS. A message needs one save to
+accept, one when it has run, and one per output delivered, and each save waits for the drive.
+Saves that wait at the same moment share one transaction, up to 64 of them, so many keys
+at once are much faster than one key. If one of them is refused, the others are still saved.
+If the transaction itself fails, as with a full disk, all of them fail and none is saved.
+A save holds its thread and its shard, so no more of them share than there are
+threads and shards.
 
 Payloads are dropped once a message is consumed or an output is acknowledged.
-Their IDs stay, because they are what recognizes a repeat, so the file still
-grows slowly with the number of messages.
+Their IDs stay for 7 days after the message was accepted, because they are what
+recognizes a repeat. After that the same ID runs again. `table.remember(Duration)`
+sets another time, and null keeps them for ever. An ID also stays until its message
+has run and its outputs were acknowledged.
+
+Old IDs are removed while the table accepts messages, 256 at a time, and a search
+starts at most once an hour. There is no thread for it, so a table that accepts nothing
+removes nothing. The table `durable_inbox_times` notes which message was the newest at
+each search. A file that is older than this rule is therefore cleaned 7 days after its
+first note. Owners that share a file should use the same time: the shortest one counts
+for all. The older `PostgresDurableActorStore` does not remove IDs.
 
 The table `durable_state_schemas` holds the fields and types of every state schema
 that was saved, with a fingerprint for each enum. A conversion needs it, because the
@@ -273,8 +397,8 @@ saved bytes do not say what an enum's cases were. State with an enum that was sa
 before this table existed can be converted once the version that saved it has run
 again.
 
-`PostgresDurableActorStore` implements the same interface, but this table has not
-been tested with it.
+`PostgresDurableActorStore` is an older store with other tables. It implements only a part of
+what this table needs and has not been tested with it. Use `AttoPostgresActorStoreV1`.
 
 ## Limits
 
@@ -288,7 +412,9 @@ been tested with it.
   fields in a payload does not matter.
 - Output from `on_start` is refused.
 - Mail an actor sends straight to another actor is neither held back nor saved.
-- A key's actor stays in memory once started.
+- Each shard keeps the actors of up to 256 idle keys in memory; `keepIdle` sets another
+  number. Of more, it drops the one that was idle for longest. Its next message loads it
+  again, which costs a write.
 
 ## Evidence
 
@@ -304,3 +430,15 @@ longer run and `-Datto.durable.seed=N` to repeat its timing choices.
 through the control socket, with the real command if `ATTO_DEPLOY` names one.
 
 SIGKILL does not show what a power loss would do.
+
+`AttoPostgresKeyedActorsGuestTest` runs the tests of this table on PostgreSQL, and one in which
+processes on one server are killed, stand still and lose their connections. It needs a database:
+
+```bash
+mvn test -Dtest=AttoPostgresKeyedActorsGuestTest -Datto.durable.kills=40 \
+  "-Datto.postgres=jdbc:postgresql://localhost/test?user=test" \
+  "-Datto.postgres.crash=docker kill -s KILL pg; docker start pg; until docker exec pg pg_isready; do sleep 0.1; done"
+```
+
+The last option is optional. It also crashes the server, and has to wait until the server is back.
+Without `atto.postgres` these tests are skipped.

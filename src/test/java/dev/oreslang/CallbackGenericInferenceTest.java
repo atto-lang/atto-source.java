@@ -28,7 +28,7 @@ final class CallbackGenericInferenceTest {
             fnc last<A, B>(A x, (fnc(A) => B) f): B { return f(x); }
             fnc same<T>((fnc(T) => T) f, T x): T { return f(x); }
             fnc pipe<A, B, C>((fnc(A) => B) f, (fnc(B) => C) g, A x): C { return g(f(x)); }
-            fnc chain<A, B, C>((fnc(A) => Future<B>) f, (fnc(B) => Future<C>) g, A x): Future<C> {
+            fnc chain<A, B, C>((fnc(A) => Future<B>) f, rebind (fnc(B) => Future<C>) g, A x): Future<C> {
               return f(x).flat_map(|B b| -> g(b));
             }
             """;

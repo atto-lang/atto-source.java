@@ -40,7 +40,17 @@ try{
   const first=emit(source);assert.deepEqual(first,emit(source));
   assert.notDeepEqual(first,emit(source.replaceAll('count','balance').replaceAll('mail','event')));
   assert.deepEqual(first,emit(source.replaceAll('mail','event')));
+  const block=source.replace('state count: int = 0;', 'state { let int count = 0; }');
+  assert.deepEqual(first,emit(block));
+  assert.deepEqual(emit(source.replaceAll('count','balance')),emit(block.replaceAll('count','balance')));
+  assert.match(emit(block.replaceAll('s.count','self.count'),false),/E_SEALED/);
   for(const bad of [
+    block.replace('count = 0','count: 0'),
+    block.replace('-> void',': void using state.write'),
+    block.replace('s.count = s.count +','set s.count +='),
+    block.replace('let int','int'),block.replace('let int','let bool'),
+    block.replace('count = 0','count: int = 0'),block.replace('0; }','0;'),
+    block.replace('0; }','0; let int balance = 0; }'),block.replace('0; }','1; }'),
     source.replace('durable actor','actor'),source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),source.replace('state count','pub state count'),
     source.replace('s.count + mail.value','s.count - mail.value'),

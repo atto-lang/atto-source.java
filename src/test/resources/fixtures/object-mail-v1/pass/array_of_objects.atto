@@ -1,0 +1,6 @@
+// say: 7
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Array<Cell<int>>> mail): void { let int t = 0; for (val c of mail.value) { set t <- t + c.item; } stdio.println(to_string(t)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); let mut xs = new Array<Cell<int>>(); xs.push(new Cell<int>(3)); xs.push(new Cell<int>(4)); a.send(take! xs); return 0; }

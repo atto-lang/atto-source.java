@@ -59,8 +59,8 @@ public final class TraceContext {
      */
     public static TraceContext install(TraceContext context) {
         TraceContext previous = CURRENT.get();
-        if (context == null) CURRENT.remove();
-        else CURRENT.set(context);
+        // Runs twice per turn. A kept empty slot is cheaper than a removed one.
+        CURRENT.set(context);
         return previous;
     }
 

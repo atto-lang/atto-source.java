@@ -32,7 +32,32 @@ import java.util.Set;
  * "uninitialized" sentinel; a heap field refuses anything else. A VALUE field
  * gives back an equal value, not the same Java object.</p>
  */
-public final class AttoActorStateFields extends AbstractMap<String, Object> implements AutoCloseable {
+public final class AttoActorStateFields extends AbstractMap<String, Object>
+        implements AutoCloseable, AttoActorStateSteps {
+    /** Fields that all hold Java references, or a host without actor heaps. */
+    private static final class Managed extends LinkedHashMap<String, Object> implements AttoActorStateSteps {
+        private StepUndo undo;
+        private LinkedHashMap<String, Object> committed;
+
+        @Override public Object put(String key, Object value) {
+            if (undo != null) {
+                if (committed == null) committed = new LinkedHashMap<>(this);
+                undo.adopt(value);
+            }
+            return super.put(key, value);
+        }
+        @Override public void trackSteps(StepUndo undo) {
+            this.undo = undo;
+            values().forEach(undo::adopt);
+        }
+        @Override public boolean stepChanged() { return committed != null; }
+        @Override public void commitStep() { committed = null; }
+        @Override public void rollbackStep() {
+            if (committed != null) for (var field : committed.entrySet()) super.put(field.getKey(), field.getValue());
+            committed = null;
+        }
+    }
+
     /** Only a bound for the length arithmetic. The actor's heap budget refuses far earlier. */
     private static final int MAX_TEXT_CHARS = 1 << 28;
 
@@ -58,6 +83,9 @@ public final class AttoActorStateFields extends AbstractMap<String, Object> impl
     private final ValueCodec codec;
     /** By field index: values of the OBJECT fields, and VALUE fields held as objects. */
     private final Object[] objects;
+    /** {@link #objects} before the running step first changed it, or null. */
+    private Object[] committedObjects;
+    private StepUndo undo;
 
     private AttoActorStateFields(ActorNativeArena heap, String[] names, Kind[] kinds, Object uninitialized,
             ValueCodec codec) {
@@ -98,9 +126,37 @@ public final class AttoActorStateFields extends AbstractMap<String, Object> impl
                 // No actor heap in this host; the managed map below is equivalent.
             }
         }
-        LinkedHashMap<String, Object> managed = new LinkedHashMap<>();
+        Managed managed = new Managed();
         for (String name : names) managed.put(name, uninitialized);
         return managed;
+    }
+
+    @Override public void trackSteps(StepUndo undo) {
+        cells.trackSteps();
+        this.undo = undo;
+        for (Object held : objects) undo.adopt(held);
+    }
+
+    @Override public boolean stepChanged() { return cells.stepChanged() || committedObjects != null; }
+
+    @Override public void commitStep() {
+        cells.commitStep();
+        committedObjects = null;
+    }
+
+    @Override public void rollbackStep() {
+        cells.rollbackStep();
+        if (committedObjects != null) System.arraycopy(committedObjects, 0, objects, 0, objects.length);
+        committedObjects = null;
+    }
+
+    private void setObject(int index, Object value) {
+        if (objects[index] == value) return;
+        if (undo != null) {
+            if (committedObjects == null) committedObjects = objects.clone();
+            undo.adopt(value);
+        }
+        objects[index] = value;
     }
 
     private int indexOf(Object key) {
@@ -141,7 +197,7 @@ public final class AttoActorStateFields extends AbstractMap<String, Object> impl
         int slot = heapIndex[index];
         if (slot < 0) {
             if (cells.closed()) throw new IllegalStateException("actor state fields are closed");
-            objects[index] = value;
+            setObject(index, value);
             return null;
         }
         int cell = bitmapWords + slot;
@@ -158,7 +214,7 @@ public final class AttoActorStateFields extends AbstractMap<String, Object> impl
             byte[] bytes = codec.encode(value);
             if (bytes == null) cells.writeInt(cell, HELD_AS_OBJECT);
             else cells.store(new int[] {cell}, new Object[] {bytes});
-            objects[index] = bytes == null ? value : uninitialized;
+            setObject(index, bytes == null ? value : uninitialized);
         } else {
             throw new IllegalStateException("actor state field " + key + " is " + kind
                     + " and cannot hold " + (value == null ? "null" : value.getClass().getName()));

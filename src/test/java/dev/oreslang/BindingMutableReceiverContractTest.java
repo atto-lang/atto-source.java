@@ -62,7 +62,7 @@ final class BindingMutableReceiverContractTest {
         accepts("""
                   let mut Counter counter = new Counter();
                   counter.bump();
-                  counter = new Counter();
+                  set counter <- new Counter();
                   return counter.bump();
                 """);
     }

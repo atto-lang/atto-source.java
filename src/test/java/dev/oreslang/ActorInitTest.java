@@ -19,8 +19,12 @@ final class ActorInitTest {
     }
 
     private static String run(String program) throws Exception {
+        return run(program, new ByteArrayOutputStream());
+    }
+
+    private static String run(String program, ByteArrayOutputStream err) throws Exception {
         var out = new ByteArrayOutputStream();
-        try (var context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).build()) {
+        try (var context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(out).err(err).build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, program, "actor-init.ores")
                     .mimeType(OresLanguage.MIME_TYPE).build());
         }
@@ -35,7 +39,7 @@ final class ActorInitTest {
         String source = fixture().replace("s.count = data.seed + data.step;",
                 "if data.step != 2; do s.count = data.seed + data.step; fi");
         var error = assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> run(source));
-        assertTrue(error.getMessage().contains("terminated: FAILURE"), error::getMessage);
+        assertTrue(error.getMessage().contains(" failed to start"), error::getMessage);
     }
 
     @Test void evaluateOnceInWrittenOrder() throws Exception {
@@ -70,7 +74,7 @@ final class ActorInitTest {
     @Test void childSpawnFromActorTurn() throws Exception {
         String program = fixture().split("pub async routine main")[0] + """
                 define actor Parent as
-                  let int step = 2;
+                  state { let int step = 2; }
                   susp receive(ActorMail<int> mail): void {
                     val int current = self.handle_state(critical-read |s| -> s.step);
                     val child = spawn Worker() with { init { seed = mail.value; step = current; } };
@@ -98,8 +102,11 @@ final class ActorInitTest {
                         .replace("define actor Worker", "define " + child + " Worker");
                 if (parent.equals("isoactor") && child.equals("actor")) {
                     // An init block cannot grant SHARED_MEMORY to an isolated parent.
-                    var denied = assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> run(variant));
-                    assertTrue(denied.getMessage().contains("SecurityException"), denied::getMessage);
+                    // The receive fails, and the parent restarts.
+                    var reports = new ByteArrayOutputStream();
+                    assertEquals("", run(variant.replace("parent.send(40);", "parent.send(40); stop! parent;"), reports));
+                    assertTrue(reports.toString(StandardCharsets.UTF_8).contains(
+                            "actor Parent restarted after a failure: "), reports::toString);
                 } else {
                     assertEquals("42", run(variant), parent + " -> " + child);
                 }

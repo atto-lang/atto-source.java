@@ -116,7 +116,7 @@ final class StdAsyncCompositionTest {
                   let mut int spins = 0;
                   while spins < x * 3 {
                     rt cooperate;
-                    spins = spins + 1;
+                    set spins <- spins + 1;
                   }
                   note(log, -1);
                   return x * 10;
@@ -202,7 +202,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 0;
                   while i < 20 {
                     rt cooperate;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   parent.cancel();
                   stdio.stdout.write(await parent.get_done());
@@ -252,7 +252,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 0;
                   while i < 20 {
                     rt cooperate;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   parent.cancel();
                   stdio.stdout.write(await parent.get_done());
@@ -277,7 +277,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 0;
                   while i < 20 {
                     rt cooperate;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   parent.cancel();
                   stdio.stdout.write(await parent.get_done());
@@ -378,7 +378,7 @@ final class StdAsyncCompositionTest {
                   let mut int spins = 0;
                   while spins < (6 - x) * 2 {
                     rt cooperate;
-                    spins = spins + 1;
+                    set spins <- spins + 1;
                   }
                   return x * 2;
                 }
@@ -389,7 +389,7 @@ final class StdAsyncCompositionTest {
                     let mut int i = 1;
                     while i <= 5 {
                       writech input, i;
-                      i = i + 1;
+                      set i <- i + 1;
                     }
                     input.close();
                     return;
@@ -399,7 +399,7 @@ final class StdAsyncCompositionTest {
                   while n < 5 {
                     stdio.stdout.write(readch output);
                     stdio.stdout.write(" ");
-                    n = n + 1;
+                    set n <- n + 1;
                   }
                   await producer;
                   stdio.stdout.write("|count=");
@@ -424,7 +424,7 @@ final class StdAsyncCompositionTest {
                     let mut int i = 1;
                     while i <= 4 {
                       writech a, i;
-                      i = i + 1;
+                      set i <- i + 1;
                     }
                     a.close();
                     return;
@@ -435,7 +435,7 @@ final class StdAsyncCompositionTest {
                   while n < 4 {
                     stdio.stdout.write(readch c);
                     stdio.stdout.write(" ");
-                    n = n + 1;
+                    set n <- n + 1;
                   }
                   await producer;
                   stdio.stdout.write("|");
@@ -467,7 +467,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 1;
                   while i <= 5 {
                     writech input, i;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   input.close();
                   val Future<int> stage = future.map_limit(input, 2, work, output);
@@ -501,7 +501,7 @@ final class StdAsyncCompositionTest {
                         val g = produced.lock();
                         g.count = g.count + 1;
                       }
-                      i = i + 1;
+                      set i <- i + 1;
                     }
                     return;
                   };
@@ -509,7 +509,7 @@ final class StdAsyncCompositionTest {
                   let mut int spins = 0;
                   while spins < 200 {
                     rt cooperate;
-                    spins = spins + 1;
+                    set spins <- spins + 1;
                   }
                   block {
                     val g = produced.lock();
@@ -554,7 +554,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 0;
                   while i < 30 {
                     rt cooperate;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   parent.cancel();
                   stdio.stdout.write(await parent.get_done());
@@ -586,7 +586,7 @@ final class StdAsyncCompositionTest {
                   let mut int i = 0;
                   while i < 50 {
                     rt cooperate;
-                    i = i + 1;
+                    set i <- i + 1;
                   }
                   throw! Error("late");
                 }
@@ -685,7 +685,7 @@ final class StdAsyncCompositionTest {
                   defer(-> stdio.stdout.write("d"));
                   if x eq 2 do throw! new Error("boom"); fi
                   let mut int i = 0;
-                  while i < 50 { rt cooperate; i = i + 1; }
+                  while i < 50 { rt cooperate; set i <- i + 1; }
                   return x;
                 }
                 pub susp fnc main(): void {
@@ -704,7 +704,7 @@ final class StdAsyncCompositionTest {
                 pub susp fnc main(): void {
                   stdio.stdout.write("RAN");
                   let mut int c = 0;
-                  await future.map_limit([1, 2], 2, susp |int x| : int -> { rt cooperate; c = c + x; return c; });
+                  await future.map_limit([1, 2], 2, susp |int x| : int -> { rt cooperate; set c <- c + x; return c; });
                   stdio.stdout.write(c);
                 }
                 """);

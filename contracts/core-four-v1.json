@@ -16,14 +16,15 @@
   },
   "cell": {
     "scope": "BORROW_STATE_POLICY_ONLY",
-    "state": "-1 exclusive;0 idle;1..MAX shared count",
+    "source": "atto-common-source stdlib/core/cell.atto, pinned in vendor/atto-stdlib/lock.json",
+    "state": "readers 0..65535 and writer_active; a writer excludes readers",
     "non_capability": "No Cell<T>, RefCell<T>, reference issuance, actor ownership, or lifetime guarantees until compiler gates are verified",
     "owner_policy": {
-      "is_valid_state": "state>=-1; -2 and smaller are invalid",
-      "may_owner_read": "state>=0; owner reads denied during exclusive loan",
-      "may_owner_write": "state==0; direct writes denied while any loan exists",
-      "may_move_owner": "state==0; move/take denied while any loan exists",
-      "may_suspend_unpinned": "state==0; no active shared/exclusive loan may cross unpinned suspension",
+      "valid_loan_state": "0<=readers<=65535; a writer needs readers==0",
+      "can_owner_read": "no writer; owner reads denied during exclusive loan",
+      "can_owner_write": "no reader and no writer; direct writes denied while any loan exists",
+      "can_move_owner": "no reader and no writer; move/take denied while any loan exists",
+      "can_suspend_unpinned": "no reader and no writer; no active shared/exclusive loan may cross unpinned suspension",
       "capability": "POLICY_ONLY_NO_AUTHORITY; compiler must prove root identity, take/use-after-move, escaping loans, actor generation and suspension rights"
     }
   },

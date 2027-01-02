@@ -132,7 +132,7 @@ final class SharedCodeImageStoreTest {
     void parsedCodeImageAstContainersAreTransitivelyReadOnly() {
         Ast.Program program = Parser.parse("""
                 define serial actor Worker as
-                  let int count = 0;
+                  state { let int count = 0; }
 
                   receive(ActorMail<String> mail): void {
                     self.handle_state(critical-write |s| -> { s.count = s.count + 1; });

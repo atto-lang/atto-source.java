@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 [[ "$(git rev-parse HEAD)" == "$EXPECTED_SOURCE_SHA" ]] || die "source head mismatch"
 [[ -d tests/portable-scalar && ! -L tests/portable-scalar ]] || die "nonregular corpus directory"
 [[ -z "$(git status --porcelain --untracked-files=normal -- tests/portable-scalar)" ]] || die "dirty Oreslang source fixtures"
-jar="target/oreslang-source-0.1.0-SNAPSHOT.jar"
+jar="target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar"
 native="target/native/liboresthread.so"
 deps="target/conformance-classpath.txt"
 [[ -s "$jar" && -s "$native" && -s "$deps" ]] || die "real compiled Java compiler/runtime artifacts missing"
@@ -37,7 +37,7 @@ while IFS='|' read -r source expected blob extra || [[ -n "$source" ]]; do
   [[ "$(git rev-parse "HEAD:$source")" == "$blob" ]] || die "reviewed Git blob mismatch"
   [[ "$(git hash-object -- "$source")" == "$blob" ]] || die "fixture bytes changed"
   launcher=(env -u _JAVA_OPTIONS -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS \
-    "$java" --enable-native-access=ALL-UNNAMED \
+    "$java" --sun-misc-unsafe-memory-access=allow --enable-native-access=ALL-UNNAMED \
     -Dpolyglot.engine.WarnInterpreterOnly=false \
     "-Dores.thread.native.path=$PWD/$native" -cp "$classpath" \
     dev.oreslang.launcher.OresMain --mode=aot)
@@ -50,7 +50,10 @@ while IFS='|' read -r source expected blob extra || [[ -n "$source" ]]; do
   code=$?
   set -e
   [[ "$code" -eq "$expected" ]] || die "JVM guest returned $code instead of $expected"
-  [[ ! -s "$tmp/guest.stdout" && ! -s "$tmp/guest.stderr" ]] || die "unexpected guest output"
+  [[ ! -s "$tmp/guest.stdout" && ! -s "$tmp/guest.stderr" ]] || {
+    head -c 4000 "$tmp/guest.stdout" "$tmp/guest.stderr" >&2
+    die "unexpected guest output"
+  }
   [[ "$(git hash-object -- "$source")" == "$blob" ]] || die "source mutated while executing"
   [[ "$(sha256sum "$jar" | cut -d ' ' -f 1)" == "$jar_sha" ]] || die "compiler JAR changed during run"
   [[ "$(sha256sum "$native" | cut -d ' ' -f 1)" == "$native_sha" ]] || die "native carrier library changed"

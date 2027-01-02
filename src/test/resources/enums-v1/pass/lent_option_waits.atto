@@ -1,0 +1,26 @@
+// exit: 42
+// A function can wait inside an arm that only reads.
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define enum Slot { Full { box: Box }, Empty }
+susp fnc later(int n): int { await process.sleep_async(1); return n; }
+pub susp fnc main(): int {
+  let mut int sum = 0;
+  let Option<Option<Box>> o = Some(Some(new Box(20)));
+  do match o over
+    on Some(inner) -> {
+      do match inner over
+        on Some(b) -> { val int n = await later(b.n); set sum <- sum + n; set sum <- sum + b.n - 20; }
+        on None -> { }
+      end
+    }
+    on None -> { }
+  end
+  let Result<Box, Error> r = Err(new Error("no"));
+  do match r over on Ok(b) -> { } on Err(e) -> { await process.sleep_async(1); set sum <- sum + e.message.length; } end
+  let Slot s = Slot.Full { box: new Box(20) };
+  do match s over on Full { box } -> { val int n = await later(box.n); set sum <- sum + n + box.n - 20; } on Empty -> { } end
+  return sum;
+}

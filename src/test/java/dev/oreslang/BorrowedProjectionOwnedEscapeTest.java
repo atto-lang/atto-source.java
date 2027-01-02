@@ -85,7 +85,7 @@ final class BorrowedProjectionOwnedEscapeTest {
         assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(HISTORY
                 + "pub define class Snap as let Array<int> values; "
                 + "pub constructor(Array<int> values) { let mut Array<int> copy = new Array<int>(); "
-                + "for (let int i = 0; i < values.size; i = i + 1) { copy.add(values.get(i)); } "
+                + "for (let int i = 0; i < values.size; set i <- i + 1) { copy.add(values.get(i)); } "
                 + "self.values = copy; } end "
                 + "fnc valid(borrow History input): Snap { return new Snap(input.values); }")));
     }

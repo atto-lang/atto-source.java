@@ -10,16 +10,22 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.ROLLBACK_UNAVAILABLE
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Java host conformance for atto-common-source contracts/v1/hot-deploy:
@@ -49,7 +55,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(6, checked);
+        assertEquals(8, checked);
     }
 
     @Test
@@ -64,6 +70,66 @@ final class AttoHotDeployContractV1Test {
             rows++;
         }
         assertEquals(32, rows);
+    }
+
+    @Test
+    void startValuesGiveTheNormativeKeys() throws Exception {
+        int rows = 0;
+        for (String line : text("key-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] f = line.split(" ");
+            long key = f[0].equals("int") ? Long.parseLong(f[1])
+                    : AttoDeployRouteV1.textKey(f[1].equals("-") ? "" : new String(HexFormat.of().parseHex(f[1]), StandardCharsets.UTF_8));
+            assertEquals(f[2], HexFormat.of().toHexDigits(key), line);
+            assertEquals(Integer.parseInt(f[3]), AttoDeployRouteV1.bucket(0xa770de9107L, key), line);
+            rows++;
+        }
+        assertEquals(28, rows);
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void imageSignaturesMatchNormativeVectors(@TempDir Path root) throws Exception {
+        int rows = 0, good = 0;
+        for (String line : text("image-signature-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] f = line.split(" ");
+            Path file = AttoDeployTestKey.trust(root.resolve("keys"), "p256 " + f[1] + " vector");
+            boolean accepted;
+            if (f[0].startsWith("key-")) {
+                assertThrows(IOException.class, () -> AttoDeployTrustV1.read(file), f[0]);
+                accepted = false;
+            } else {
+                String cohort = new String(HexFormat.of().parseHex(f[2]), StandardCharsets.UTF_8);
+                accepted = AttoDeployTrustV1.read(file).signed(cohort, f[3], f[4]);
+            }
+            assertEquals(f[5].equals("1"), accepted, f[0]);
+            rows++;
+            if (accepted) good++;
+        }
+        assertEquals(24, rows);
+        assertEquals(5, good);
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void onlyACompleteFileOfTrustedKeysIsUsed(@TempDir Path root) throws Exception {
+        String key = new AttoDeployTestKey("Worker").line("release 2027");
+        Path file = root.resolve("keys");
+        String[] sixteen = java.util.Collections.nCopies(16, key).toArray(String[]::new);
+        assertEquals(1, AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, "# who may deploy", "", key)).size());
+        assertEquals(16, AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, sixteen)).size());
+        for (String bad : new String[]{"", "# none", key + "\r", key + "\n" + "p256", " " + key, key.replace("p256 04", "p256 02"),
+                key.replace("p256", "p384"), key.substring(0, key.indexOf(" release")), key.substring(0, key.indexOf("release")),
+                key + "\t", key + "\0", key.replace("p256 04", "p256 04\uff11").replaceFirst(".(?= release)", ""),
+                key.substring(0, 7) + key.substring(7, 135).toUpperCase() + key.substring(135),
+                key.substring(0, 7) + "-" + key.substring(8), key + "\n" + String.join("\n", sixteen), "#".repeat(70_000) + "\n" + key})
+            assertThrows(IOException.class, () -> AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, bad)), bad);
+        for (String access : new String[]{"rw--w----", "rw-----w-"})
+            assertThrows(IOException.class, () -> AttoDeployTrustV1.read(AttoDeployTestKey.write(file, access, key)), access);
+        assertThrows(IOException.class, () -> AttoDeployTrustV1.read(root));
+        Files.delete(file);
+        assertThrows(IOException.class, () -> AttoDeployTrustV1.read(file));
     }
 
     @Test

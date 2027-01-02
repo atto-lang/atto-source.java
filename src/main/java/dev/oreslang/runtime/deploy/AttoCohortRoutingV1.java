@@ -100,6 +100,16 @@ public final class AttoCohortRoutingV1 {
         return OK;
     }
 
+    /** All members run the stable image, also one whose candidate declares no way back: their hosts have the earlier states. */
+    public synchronized int restore(long expected) {
+        if (!AttoDeployRouteV1.epochAccepts(expected, epoch)) return STALE_EPOCH;
+        long next = AttoDeployRouteV1.generationNext(epoch);
+        if (next < 0) return RESOURCE_LIMIT;
+        candidateBps = 0;
+        epoch = next;
+        return OK;
+    }
+
     /** Full rollout only: the candidate becomes stable. */
     public synchronized int promote(long expected) {
         if (!AttoDeployRouteV1.epochAccepts(expected, epoch)) return STALE_EPOCH;

@@ -58,19 +58,17 @@ final class ActorLogicalStackOverflowTest {
                       stdio.stdout.write("healthy=");
                       stdio.stdout.write(got.value);
                       await b.get_done();
+                      stop! a;
                       await a.get_done();
-                      stdio.stdout.write("|unreachable");
+                      stdio.stdout.write("|stopped");
                       return;
                     }
                     """);
-            assertEquals("healthy=42", run.output);
-            assertNotNull(run.failure, "awaiting the failed actor reports its failure");
-            assertTrue(run.failure.getMessage().contains(LogicalStackOverflowException.class.getName()),
-                    run.failure::getMessage);
-            // Observers see only the failure type (#1223 snapshot), not its message, so
-            // quota-vs-carrier-ceiling is proven by LogicalStackQuotaTest
-            // #segmentQuotaIsIndependentOfHowDeepTheCarrierAlreadyIs (carrierCeiling() == false).
-            assertFalse(run.failure.getMessage().contains("StackOverflowError"), run.failure::getMessage);
+            // Atto-spec chapter 18: a stack overflow restarts its actor, and nothing else ends.
+            assertNull(run.failure, () -> String.valueOf(run.failure));
+            assertEquals("healthy=42|stopped", run.output);
+            assertTrue(run.reports.contains("actor Diver restarted after a failure: StackOverflow: logical stack"),
+                    run.reports);
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous);
         }
@@ -167,14 +165,16 @@ final class ActorLogicalStackOverflowTest {
         assertEquals(Integer.toString(depth), run.output);
     }
 
-    private record Run(String output, PolyglotException failure) { }
+    private record Run(String output, String reports, PolyglotException failure) { }
 
     private static Run run(String sourceText) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ByteArrayOutputStream reports = new ByteArrayOutputStream();
         PolyglotException failure = null;
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
                 .out(output)
+                .err(reports)
                 .arguments(OresLanguage.ID, new String[] {CAPS})
                 .build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, sourceText, "logical-stack-overflow.atto")
@@ -182,6 +182,6 @@ final class ActorLogicalStackOverflowTest {
         } catch (PolyglotException guestFailure) {
             failure = guestFailure;
         }
-        return new Run(output.toString(StandardCharsets.UTF_8), failure);
+        return new Run(output.toString(StandardCharsets.UTF_8), reports.toString(StandardCharsets.UTF_8), failure);
     }
 }

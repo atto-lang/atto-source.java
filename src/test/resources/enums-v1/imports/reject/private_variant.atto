@@ -1,0 +1,3 @@
+// expect: enum 'Hidden' in '../shapes/lib.atto' is private
+import namespace lib from "../shapes/lib.atto";
+pub fnc main(): int { val p = lib.Hidden.Only { value: 1 }; return 0; }

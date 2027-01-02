@@ -1,0 +1,3 @@
+// exit: 1
+import (enum [Color, Poll as Answer], fnc is_green) from "../shapes/lib.atto";
+pub fnc main(): int { return is_green(Answer.Ready { value: Color.Green }) ? 1 : 0; }

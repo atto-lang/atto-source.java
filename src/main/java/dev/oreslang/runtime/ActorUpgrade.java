@@ -25,7 +25,7 @@ import java.util.function.Predicate;
  *       continuation target captured under generation N is refused afterwards,
  *       so old code never runs against the new state.</li>
  *   <li><b>Switch.</b> On the actor's own turn, with nothing of generation N in
- *       flight: either {@link #sameSchema rebind} (the heap is kept, offsets
+ *       flight: either {@link #same_schema rebind} (the heap is kept, offsets
  *       stay valid) or {@link #migrating migrate}, which reads the old heap and
  *       writes a fresh one. Behavior, heap and code generation are installed
  *       together; the old heap is then scrubbed and retired.</li>
@@ -71,12 +71,19 @@ public final class ActorUpgrade<M> {
      * @param rejectedMail   queued mail that no generation handled; 0 unless the deadline policy is CANCEL
      * @param heapMigrated   whether a fresh heap replaced the old one
      * @param failureType    the failure's class name for a migration rollback, else empty
+     * @param cancelledWork  receives and other owned Futures that were cancelled; 0 unless the deadline policy is CANCEL
+     * @param lostChanges    how many steps had changed the state since the trial began, if the kept state replaced it
      */
     public record Result(Outcome outcome, long codeGeneration, long rejectedMail,
-                         boolean heapMigrated, String failureType) {
+                         boolean heapMigrated, String failureType, long cancelledWork, long lostChanges) {
         public Result {
             Objects.requireNonNull(outcome, "outcome");
             Objects.requireNonNull(failureType, "failureType");
+        }
+
+        /** Nothing was cancelled. */
+        public Result(Outcome outcome, long codeGeneration, long rejectedMail, boolean heapMigrated, String failureType) {
+            this(outcome, codeGeneration, rejectedMail, heapMigrated, failureType, 0, 0);
         }
     }
 
@@ -112,13 +119,19 @@ public final class ActorUpgrade<M> {
     final DeadlinePolicy deadlinePolicy;
     /** The actor moves elsewhere: all its queued mail goes to {@link #on_rejected}, in order. */
     final boolean handOff;
+    /** {@link #orKeptState}, or -1. */
+    final long mayLose;
+    /** {@link #toKeptState} */
+    final boolean wantsKept;
 
     private ActorUpgrade(Rebind<M> rebind, Migrate<M> migrate,
                          ActorRuntime.ActorCodeExecutor sourceCandidate,
                          Predicate<? super M> admits_queued,
                          Consumer<ActorRuntime.ActorInboxMail<M>> on_rejected, Duration drain_deadline,
-                         DeadlinePolicy deadlinePolicy, boolean handOff) {
+                         DeadlinePolicy deadlinePolicy, boolean handOff, long mayLose, boolean wantsKept) {
         this.handOff = handOff;
+        this.mayLose = mayLose;
+        this.wantsKept = wantsKept;
         this.deadlinePolicy = Objects.requireNonNull(deadlinePolicy, "deadlinePolicy");
         this.rebind = rebind;
         this.migrate = migrate;
@@ -131,14 +144,14 @@ public final class ActorUpgrade<M> {
         }
     }
 
-    public static <M> ActorUpgrade<M> sameSchema(Rebind<M> rebind) {
+    public static <M> ActorUpgrade<M> same_schema(Rebind<M> rebind) {
         return new ActorUpgrade<>(Objects.requireNonNull(rebind, "rebind"), null, null,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false);
+                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false, -1, false);
     }
 
     public static <M> ActorUpgrade<M> migrating(Migrate<M> migrate) {
         return new ActorUpgrade<>(null, Objects.requireNonNull(migrate, "migrate"), null,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false);
+                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false, -1, false);
     }
 
     /**
@@ -157,7 +170,7 @@ public final class ActorUpgrade<M> {
         Objects.requireNonNull(candidate, "candidate");
         Objects.requireNonNull(candidate.codeImage(), "candidate code image");
         return new ActorUpgrade<>(null, null, candidate,
-                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false);
+                message -> true, mail -> { }, DEFAULT_DRAIN_DEADLINE, DeadlinePolicy.ROLL_BACK, false, -1, false);
     }
 
     /**
@@ -166,25 +179,44 @@ public final class ActorUpgrade<M> {
      * at the message. A source actor's message type already decides this.
      */
     public ActorUpgrade<M> admits_queued(Predicate<? super M> admits) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, on_rejected, drain_deadline, deadlinePolicy, handOff);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits, on_rejected, drain_deadline, deadlinePolicy, handOff, mayLose, wantsKept);
     }
 
     /** All queued mail goes to {@code sink}, in order, and the candidate runs none of it. */
     ActorUpgrade<M> handOffQueued(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, mail -> false, sink, drain_deadline, deadlinePolicy, true);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, mail -> false, sink, drain_deadline, deadlinePolicy, true, mayLose, wantsKept);
     }
 
     /** Receives each rejected queued message, with its sender, on the actor's turn. */
     public ActorUpgrade<M> on_rejected(Consumer<ActorRuntime.ActorInboxMail<M>> sink) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, sink, drain_deadline, deadlinePolicy, handOff);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, sink, drain_deadline, deadlinePolicy, handOff, mayLose, wantsKept);
     }
 
     public ActorUpgrade<M> drain_deadline(Duration deadline) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, deadline, deadlinePolicy, handOff);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, deadline, deadlinePolicy, handOff, mayLose, wantsKept);
+    }
+
+    /**
+     * For an actor that goes back to the version whose state it still keeps (spec ch. 27 section 3.5):
+     * if its present state cannot be carried back, take the kept one, unless more than {@code changes}
+     * steps have changed the state since.
+     */
+    public ActorUpgrade<M> orKeptState(long changes) {
+        if (changes < 0) throw new IllegalArgumentException("a number of changes is not negative");
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, drain_deadline, deadlinePolicy, handOff, changes, wantsKept);
+    }
+
+    /**
+     * For the same actor: take the kept state, whatever the present one is. If more than {@code changes}
+     * steps have changed the state by the time it switches, carry the present one back after all.
+     */
+    public ActorUpgrade<M> toKeptState(long changes) {
+        if (changes < 0) throw new IllegalArgumentException("a number of changes is not negative");
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, drain_deadline, deadlinePolicy, handOff, changes, true);
     }
 
     public ActorUpgrade<M> on_drain_deadline(DeadlinePolicy policy) {
-        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, drain_deadline, policy, handOff);
+        return new ActorUpgrade<>(rebind, migrate, sourceCandidate, admits_queued, on_rejected, drain_deadline, policy, handOff, mayLose, wantsKept);
     }
 
     /**

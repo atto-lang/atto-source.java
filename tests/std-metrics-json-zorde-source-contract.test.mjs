@@ -199,14 +199,14 @@ test("Java integration preserves main core/stdlib registry and sealed core owner
   const names = m => [...m[1].matchAll(/"([^"]+\.atto)"/g)].map(v => v[1]);
   const core = names(coreMatch);
   const hosted = names(hostedMatch);
-  for (const id of ["numeric.atto", "protocols.atto", "collections.atto", "borrow_admission.atto"])
+  for (const id of ["numeric.atto", "protocols.atto", "collections.atto"])
     assert.ok(core.includes(id), "lost core module " + id);
   for (const id of ["telemetry.atto", "metrics.atto", "json.atto", "zorde.atto",
                     "task_parallel_policy.atto", "source_budget_policy.atto"])
     assert.ok(hosted.includes(id), "lost hosted module " + id);
   assert.equal(new Set(core).size, core.length, "duplicate core module");
   assert.equal(new Set(hosted).size, hosted.length, "duplicate hosted module");
-  assert.ok(existsSync(path.join(repo, "src/main/resources/dev/oreslang/core/borrow_admission.atto")));
+  assert.ok(existsSync(path.join(repo, "library/core/borrow_admission.atto")));
   assert.ok(!existsSync(path.join(repo, "stdlib/core/borrow_admission.atto")),
             "duplicated borrow-admission package root");
 });

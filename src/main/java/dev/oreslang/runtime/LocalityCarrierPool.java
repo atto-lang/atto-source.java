@@ -11,6 +11,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
@@ -51,6 +52,18 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     interface DiscardableTurn extends Runnable {
         void discard();
     }
+
+    /**
+     * A short transport step: nonblocking socket calls and publication, never
+     * guest code and never a wait. The carrier that polled for it may run it
+     * before it gives up polling.
+     */
+    interface TransportTurn extends DiscardableTurn { }
+
+    /** Transport steps one carrier runs by itself before it wakes another one to poll. */
+    private static final int MAX_INLINE_TRANSPORT = 64;
+    /** With more steps than this from one poll, a second carrier helps. */
+    private static final int TRANSPORT_BACKLOG = 8;
 
     private static void retireDiscarded(Runnable task) {
         if (task instanceof DiscardableTurn turn) {
@@ -107,7 +120,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final AtomicInteger parkedCount = new AtomicInteger();
     private final AtomicInteger wakeCursor = new AtomicInteger();
     private final AtomicInteger liveWorkers = new AtomicInteger();
-    private final java.util.concurrent.atomic.AtomicBoolean polling = new java.util.concurrent.atomic.AtomicBoolean();
+    private final AtomicBoolean polling = new AtomicBoolean();
     private volatile CarrierPoller poller;
     JavaPoolReceipt.Pool receipt;
     private final CountDownLatch terminated;
@@ -222,17 +235,25 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         if (current != null && polling.get()) current.wake();
     }
 
-    private boolean pollReady(boolean mayWait) {
+    private boolean pollReady(Worker self, boolean mayWait) {
         CarrierPoller current = poller;
         if (current == null || !current.hasWork() || !polling.compareAndSet(false, true)) return false;
         try {
             // Work may have been published between acquiring the polling
             // lease and entering the selector. Never block past a queued turn.
             if (receipt != null) JavaPoolReceipt.poll();
+            self.polls = true;
             current.poll(mayWait && !hasQueued());
             return true;
         } finally {
+            self.polls = false;
             polling.set(false);
+            // This carrier runs the work it published. Others help with the rest.
+            int others = self.published - 1;
+            int steps = self.transport;
+            self.published = self.transport = 0;
+            if (others >= 0 && steps == others + 1) others = steps > TRANSPORT_BACKLOG ? 1 : 0;
+            for (; others > 0 && wakeIdle(self); others--) { }
         }
     }
 
@@ -311,9 +332,19 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             }
         }
         // Wakes are intentionally outside the admission critical section.
-        if (placed != null && placed.parked) LockSupport.unpark(placed.thread);
-        wakeIdle(placed);
-        wakePoller();
+        Worker self = CURRENT.get();
+        if (self != null && self.pool() == this && self.polls) {
+            // The poll ends before this carrier looks for work, and wakes helpers then.
+            self.published++;
+            if (task instanceof TransportTurn) self.transport++;
+            if (placed != null) placed.claimAndUnpark();
+            return;
+        }
+        if (placed != null) {
+            placed.claimAndUnpark();
+            wakeIdle(placed);
+            wakePoller();
+        } else if (!wakeIdle(null)) wakePoller();
     }
 
     // One coalesced retry deadline for line sources without selectable fds.
@@ -345,18 +376,21 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         else tick.signal().completeFromRuntime(null);
     }
 
-    private void wakeIdle(Worker skip) {
-        if (parkedCount.get() == 0) return;
+    /**
+     * Wake one sleeping carrier, and a different one for each call. Claiming the
+     * carrier matters: a thread that was just unparked has not run yet, so a
+     * flag only it can clear would let two submissions wake the same carrier
+     * and leave the second task queued beside a sleeping one.
+     */
+    private boolean wakeIdle(Worker skip) {
+        if (parkedCount.get() == 0) return false;
         int n = workers.length;
         int start = Math.floorMod(wakeCursor.getAndIncrement(), n);
         for (int k = 0; k < n; k++) {
             Worker candidate = workers[(start + k) % n];
-            if (candidate != skip && candidate.parked) {
-                Thread thread = candidate.thread;
-                if (thread != null) LockSupport.unpark(thread);
-                return;
-            }
+            if (candidate != skip && candidate.claimAndUnpark()) return true;
         }
+        return false;
     }
 
     private void wakeAll(boolean interrupt) {
@@ -480,9 +514,15 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         /** Reservations for {@link #local}; at least its size, never far above. */
         final AtomicInteger localSize = new AtomicInteger();
         volatile Thread thread;
-        volatile boolean parked;
+        /** Set by this carrier before it sleeps; cleared by it or by the one waker that claims it. */
+        final AtomicBoolean parked = new AtomicBoolean();
         volatile boolean exited;
         private int tick;
+        /** This carrier found nothing to do since its last task. Only it reads this. */
+        private boolean searching;
+        /** This carrier holds the polling lease. Only it reads or writes these. */
+        private boolean polls;
+        private int published, transport, inline;
 
         Worker(int slot) {
             this.slot = slot;
@@ -490,6 +530,28 @@ final class LocalityCarrierPool extends AbstractExecutorService {
 
         LocalityCarrierPool pool() {
             return LocalityCarrierPool.this;
+        }
+
+        /** True when this call, and no other, woke the sleeping carrier. */
+        boolean claimAndUnpark() {
+            if (!parked.get() || !parked.compareAndSet(true, false)) return false;
+            LockSupport.unpark(thread);
+            return true;
+        }
+
+        /**
+         * A sleeping carrier may be the only one waiting for a young local task,
+         * an input deadline or the selector. When it is woken for a task of its
+         * own, hand that watch to another sleeping carrier, since the task may
+         * run for a long time.
+         */
+        private void handOverWatch() {
+            searching = false;
+            inline = 0;
+            if (parkedCount.get() == 0) return;
+            CarrierPoller current = poller;
+            if (hasQueued() || inputTick != null
+                    || current != null && current.hasWork() && !polling.get()) wakeIdle(this);
         }
 
         @Override
@@ -502,10 +564,16 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                     if (inputTick != null) fireInputTick(false);
                     Runnable task = next();
                     if (task == null) {
+                        searching = true;
+                        inline = 0;
                         if (runState.get() != RUNNING && !hasAnyQueued()) break;
-                        if (pollReady(!hasAnyQueued())) continue;
+                        if (pollReady(this, !hasAnyQueued())) continue;
                         idle();
                         continue;
+                    }
+                    if (searching) {
+                        if (task instanceof TransportTurn && ++inline <= MAX_INLINE_TRANSPORT) { }
+                        else handOverWatch();
                     }
                     if (runState.get() != STOP) Thread.interrupted();
                     if (receipt != null) receipt.enter();
@@ -515,7 +583,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                         if (receipt != null) receipt.fault();
                         report(failure);
                     } finally { if (receipt != null) receipt.leave(); }
-                    if (tick == 0 && runState.get() == RUNNING) pollReady(false);
+                    if (tick == 0 && runState.get() == RUNNING) pollReady(this, false);
                 }
             } finally {
                 synchronized (admissionLock) {
@@ -629,7 +697,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         }
 
         private void idle() {
-            parked = true;
+            parked.set(true);
             parkedCount.incrementAndGet();
             try {
                 long wait = readyIn();
@@ -649,7 +717,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
                 if (wait == 0) LockSupport.park(this);
                 else LockSupport.parkNanos(this, wait);
             } finally {
-                parked = false;
+                parked.set(false);
                 parkedCount.decrementAndGet();
             }
         }

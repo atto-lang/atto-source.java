@@ -15,12 +15,12 @@ pub suspend gen* cooperative_values(): AsyncIterator<int> {
 pub async routine main(): void {
   let int sync_total = 0;
   for const value of sync_values() {
-    sync_total = sync_total + value;
+    set sync_total <- sync_total + value;
   }
 
   let int async_total = 0;
   for await const value of cooperative_values() {
-    async_total = async_total + value;
+    set async_total <- async_total + value;
   }
 
   stdio.stdout.write(sync_total);

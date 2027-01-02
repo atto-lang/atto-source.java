@@ -1,0 +1,12 @@
+// expect: lacks invalidation proof
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define class Step as
+  pub let Option<Box> item;
+  pub let int late;
+  constructor(int n) { self.item = Some(new Box(n)); self.late = 1; }
+end
+fnc f(Step step): int { return match take! step.item over on Some(x) -> x.n, on None -> 0 end; }
+pub fnc main(): int { return f(new Step(5)); }

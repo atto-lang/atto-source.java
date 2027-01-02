@@ -57,7 +57,7 @@ final class DirectResultDispositionTest {
             assertTrue(e.getMessage().contains("E_WILDCARD_BINDING"), e::getMessage);
         }
         var e = assertThrows(IllegalArgumentException.class,
-                () -> check("fnc bad(): void { _ = fallible(); return; }"));
+                () -> check("fnc bad(): void { set _ <- fallible(); return; }"));
         assertTrue(e.getMessage().contains("E_WILDCARD_ASSIGNMENT"), e::getMessage);
     }
     @Test void wildcardPatternAndOrdinaryUnderscorePrefixRemainAdmitted() {
@@ -76,7 +76,7 @@ final class DirectResultDispositionTest {
                 fnc good(bool flag): int {
                   let mut Result<int, String> value = fallible();
                   if flag then
-                    value = Ok(42);
+                    set value <- Ok(42);
                   fi
                   match value over
                     on Ok(number) -> { return number; }

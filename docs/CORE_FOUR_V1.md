@@ -6,7 +6,8 @@ on byte-identical source files in another compiler repository.
 ## API and semantics
 
 - core/range: half-open and inclusive contains/empty/overlaps, inclusive clamp
-  returning Result on inverted bounds, and overflow-guarded forward/backward stepping.
+  returning None for an empty range, and overflow-guarded forward/backward stepping.
+  The file is a pinned copy of atto-common-source `stdlib/core/range.atto`.
 - core/cell: admission-only borrow-state transitions. 0=idle, -1=exclusive,
   1..MAX=shared count; saturation rejects additional shared borrows.
   Not a generic Cell<T> or RefCell<T>; not authorization to access memory.
@@ -64,11 +65,10 @@ with zero actual steps is NOT_EXECUTED, not a test failure or success.
 
 ## 2026-11-22 conservative Cell policy and compiler borrow gate
 
-`core/cell.atto` now includes `is_valid_state`, `may_owner_read`,
-`may_owner_write`, `may_move_owner`, and
-`may_suspend_unpinned`. The pure counter predicates cannot issue
-borrow tokens; a signed counter of -1 represents an exclusive loan and
-0 an unborrowed owner. Direct owner writes/moves and unpinned suspension
+`core/cell.atto` is the shared source from atto-common-source. It includes
+`valid_loan_state`, `can_owner_read`, `can_owner_write`, `can_move_owner`, and
+`can_suspend_unpinned`. These functions take the number of readers and whether
+a writer is active. They cannot issue borrow tokens. Direct owner writes/moves and unpinned suspension
 are denied while any loan is live. Actual actor generation, ownership
 provenance, loan escape and lifetime rights MUST come from the compiler.
 

@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(180)
 final class DopScalarGuestParityTest {
-    private static final String BLOB = "aedc778e3e8dd2940600f047540c159b0129830a";
+    private static final String BLOB = "c8b514ba3f908e67835310898d8adbaec4d99d80";
     private static final Path SOURCE = Path.of(
             "contracts", "dop-scalar-guest-v1", "soa-int-update.atto");
     @TempDir Path temp;

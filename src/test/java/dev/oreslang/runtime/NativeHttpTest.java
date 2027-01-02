@@ -509,8 +509,10 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define serial %s Worker as
-                  let int uses = 0;
-                  let String previous = "";
+                  state {
+                    let int uses = 0;
+                    let String previous = "";
+                  }
                   susp receive(ActorMail<String> mail): void {
                     if self.handle_state(critical-read |s| -> s.previous) != ""; then
                       try { http.claim(self.handle_state(critical-read |s| -> s.previous)); stdio.println("STALE TOKEN ACCEPTED"); }
@@ -530,7 +532,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
                   val handler = http.handler("Worker").pooled(1);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 8; i = i + 1) {
+                  for (let int i = 0; i < 8; set i <- i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
                     handler.dispatch(borrow! request);
@@ -568,7 +570,7 @@ class NativeHttpTest {
     void scopedDispatchReceiptBindsHandlerPurposeAndActorIncarnationAcrossPoolReuse() throws Exception {
         String output = run("""
             define serial isoactor Worker as
-              let String previous = "";
+              state { let String previous = ""; }
               susp receive(ActorMail<String> mail): void {
                 if self.handle_state(critical-read |s| -> s.previous) != ""; then
                   try {
@@ -616,7 +618,7 @@ class NativeHttpTest {
                 "proxy:greeting", "local-no-net", 7);
               val handler = scoped_handler.pooled(1);
               stdio.println(server.port);
-              for (let int i = 0; i < 2; i = i + 1) {
+              for (let int i = 0; i < 2; set i <- i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
                 handler.dispatch(borrow! request);
@@ -692,7 +694,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
                   val handler = http.handler("Worker").pooled(1);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 3; i = i + 1) {
+                  for (let int i = 0; i < 3; set i <- i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
                     handler.dispatch(borrow! request);
@@ -717,8 +719,15 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define serial %s Worker as
-                  let bool receiving = false;
-                  val String identity = process.unique_id();
+                  state {
+                    let bool receiving = false;
+                    let String identity = "";
+                  }
+                  on_start(): void {
+                    val id = process.unique_id();
+                    self.handle_state(critical-write |s| -> { set s.identity <- id; });
+                    return;
+                  }
                   susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     if self.handle_state(critical-read |s| -> s.receiving); then
@@ -735,7 +744,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 32, 1024, 5000);
                   val handler = http.handler("Worker").pooled(2);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 32; i = i + 1) {
+                  for (let int i = 0; i < 32; set i <- i + 1) {
                     val request = await server.accept();
                     handler.dispatch(borrow! request);
                   }
@@ -983,7 +992,7 @@ class NativeHttpTest {
                   await firstCompleted;
                   await first.shutdown(0);
                   stdio.println("first-shutdown-completed");
-                  for (let int i = 0; i < 32; i = i + 1) {
+                  for (let int i = 0; i < 32; set i <- i + 1) {
                     val secondRequest = await second.accept();
                     handler.dispatch(borrow! secondRequest);
                   }
@@ -1318,7 +1327,7 @@ class NativeHttpTest {
             pub async routine main(): void {
               val server = http.listen("127.0.0.1", 0, 2, 1024, 5000);
               stdio.println(server.port);
-              for (let int i = 0; i < 3; i = i + 1) {
+              for (let int i = 0; i < 3; set i <- i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
                 http.handler("Hello").dispatch(borrow! request);

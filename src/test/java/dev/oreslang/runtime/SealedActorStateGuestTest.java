@@ -134,11 +134,11 @@ final class SealedActorStateGuestTest {
         refused("self.handle_state(critical-write |s| -> { s.count = self.total(); });", "ACTOR_STATE_GUARD");
         refused("self.handle_state(critical-write |s| -> { self.send(s.count); });", "ACTOR_STATE_GUARD");
         refused("self.handle_state(critical-write |s| -> { return; });", "ACTOR_STATE_GUARD");
-        refused("self.handle_state(critical-write |s| -> { while s.open { s.count = 1; } });", "ACTOR_STATE_GUARD");
+        refused("loop { self.handle_state(critical-write |s| -> { s.count = 1; break; }); }", "ACTOR_STATE_GUARD");
         refused("self.handle_state(critical-write |s| -> { val int s = 1; });", "cannot reuse the guard name");
         refused("self.handle_state(critical-write |s| -> { self.handle_state(critical-read |t| -> t.count); });",
                 "ACTOR_STATE_GUARD");
-        refused("let int out = 0; self.handle_state(critical-write |s| -> { out = s.count; });",
+        refused("let int out = 0; self.handle_state(critical-write |s| -> { set out <- s.count; });",
                 "only its state fields and its own locals");
         refused("val x = self.handle_state(critical-write |s| -> s.count);", "only critical-read");
         refused("val f = || -> self.handle_state(critical-read |s| -> s.count);", "inside a closure or task");

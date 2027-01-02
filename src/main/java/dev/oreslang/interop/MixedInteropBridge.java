@@ -24,7 +24,7 @@ public final class MixedInteropBridge {
     }
 
     /** Closes a scope that was opened over no scope (the common case). */
-    private static final Scope CLEAR_ON_CLOSE = CURRENT::remove;
+    private static final Scope CLEAR_ON_CLOSE = () -> CURRENT.set(null);
 
     public static Scope open(Map<String, Invoker> invokers) {
         // Every scheduler turn opens the scope it captured, which is usually

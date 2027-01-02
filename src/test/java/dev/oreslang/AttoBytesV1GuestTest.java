@@ -87,8 +87,8 @@ final class AttoBytesV1GuestTest {
                   let int i = 0;
                   loop {
                     if i == count then break; fi
-                    sum = sum + args.get(i).copy().size();
-                    i = i + 1;
+                    set sum <- sum + args.get(i).copy().size();
+                    set i <- i + 1;
                   }
                   return sum;
                 }

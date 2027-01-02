@@ -74,11 +74,11 @@ final class CallerTrapThreeBackendV1Test {
     }
 
     @Test
-    void anOptionValueIsOrdinaryDataInsideOk() throws Exception {
+    void aKeptOptionIsOrdinaryDataInsideOk() throws Exception {
         Outcome actual = execute("""
                 fnc missing(): Option<int> { return None; }
                 pub fnc main(): int {
-                  val Result<Option<int>, Error> nested = trap missing();
+                  val Result<Option<int>, Error> nested = trap!? missing();
                   if nested.is_ok() then
                     if nested.unwrap().is_none() then return 13; fi
                   fi

@@ -27,7 +27,7 @@ public final class Ast {
     }
 
     public enum ExportScope { PUBLIC, PACKAGE }
-    public enum ExportKind { CLASS, FNC, ROUTINE, ACTOR, INTERFACE, TRAIT, TYPE }
+    public enum ExportKind { CLASS, FNC, ROUTINE, ACTOR, INTERFACE, TRAIT, TYPE, CONST }
     /** Compile-time export authority, resolved after collecting every file-root declaration. */
     public record ExportDecl(String name, ExportScope scope, ExportKind kind) {
         public ExportDecl {
@@ -36,12 +36,24 @@ public final class Ast {
         }
     }
 
+    /**
+     * {@code define const int limit = 5;} in a file or, if {@code module} is not null, in that module.
+     * FileConstants puts the value in place of every use before any check.
+     */
+    public record ConstDecl(String module, String name, TypeRef type, Expr value, Visibility visibility,
+                            boolean fileOnly) { }
+
     public record Program(String namespace, List<ImportDecl> imports, List<ModuleDecl> modules,
-                          List<ExportDecl> exports) {
+                          List<ExportDecl> exports, List<ConstDecl> constants) {
         public Program {
+            constants = List.copyOf(constants);
             imports = List.copyOf(imports);
             modules = List.copyOf(modules);
             exports = List.copyOf(exports);
+        }
+        public Program(String namespace, List<ImportDecl> imports, List<ModuleDecl> modules,
+                       List<ExportDecl> exports) {
+            this(namespace, imports, modules, exports, List.of());
         }
         public Program(String namespace, List<ImportDecl> imports, List<ModuleDecl> modules) {
             this(namespace, imports, modules, List.of());
@@ -50,7 +62,14 @@ public final class Ast {
         public Program(List<ModuleDecl> modules) { this(null, List.of(), modules); }
     }
 
-    public enum ImportKind { MODULE, ACTOR, CLASS, FUNCTION, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES, ALL }
+    public enum ImportKind {
+        MODULE, ACTOR, CLASS, FUNCTION, INTERFACE, CONTRACT, TRAIT, STRUCT, ENUM, TYPE, TYPES, ALL,
+        /** FileConstants resolves these imports and removes them. */
+        CONST;
+
+        /** Whether the imported name is a class, or a struct, which is checked and run as one. */
+        public boolean isClass() { return this == CLASS || this == STRUCT; }
+    }
 
     public record ImportDecl(
             ImportKind kind,
@@ -576,15 +595,19 @@ public final class Ast {
 
     /**
      * A source generic name, its optional compile-time default type and its
-     * optional bound. {@code Sendable} is the only bound: a compiler witness
-     * checked at every call, never a guest interface.
+     * optional bound. {@code Sendable} and {@code Eq} are the only bounds: compiler
+     * witnesses checked at every call, never guest interfaces.
      */
     public record GenericParameter(String name, TypeRef defaultType, String bound) {
         public static final String SENDABLE = "Sendable";
+        public static final String EQ = "Eq";
 
         public GenericParameter(String name, TypeRef defaultType) { this(name, defaultType, null); }
 
         public boolean sendable() { return SENDABLE.equals(bound); }
+
+        /** A call gives this parameter a type whose values {@code eq} can compare. */
+        public boolean equatable() { return EQ.equals(bound); }
 
         /** The names a body may treat as task-safe. */
         public static java.util.Set<String> sendableNames(List<GenericParameter> specs) {
@@ -593,9 +616,9 @@ public final class Ast {
         }
 
         public GenericParameter {
-            if (bound != null && !bound.equals(SENDABLE)) {
+            if (bound != null && !bound.equals(SENDABLE) && !bound.equals(EQ)) {
                 throw new IllegalArgumentException("E_GENERIC_BOUND: generic bound '" + bound
-                        + "' on '" + name + "' is not supported; the only bound is Sendable");
+                        + "' on '" + name + "' is not supported; the bounds are Sendable and Eq");
             }
             if (name == null || name.isBlank() || name.equals("_") || name.startsWith("$")) {
                 throw new IllegalArgumentException("invalid generic parameter name");
@@ -1040,11 +1063,20 @@ public final class Ast {
             List<Param> parameters,
             TypeRef returnType,
             EffectSpec effects,
-            boolean mutableReceiver) implements InterfaceMember {
+            boolean mutableReceiver,
+            boolean suspends) implements InterfaceMember {
         public InterfaceFunctionDecl {
             genericParameters = List.copyOf(genericParameters);
             parameters = List.copyOf(parameters);
             java.util.Objects.requireNonNull(effects, "interface checked effects");
+        }
+
+        /** A signature whose method never waits. */
+        public InterfaceFunctionDecl(String name, boolean structural,
+                                     List<String> genericParameters,
+                                     List<Param> parameters, TypeRef returnType, EffectSpec effects,
+                                     boolean mutableReceiver) {
+            this(name, structural, genericParameters, parameters, returnType, effects, mutableReceiver, false);
         }
 
         /** A signature whose method only reads its object. */
@@ -1257,10 +1289,35 @@ public final class Ast {
     /** Closed nominal enum case. The positive tag is declaration identity metadata. */
     public record EnumCase(String name, TypeRef payload, int tag) { }
 
-    /** Closed nominal enum declaration used by compiler-owned exhaustive matching. */
-    public record EnumDecl(String name, List<EnumCase> cases) implements Decl {
-        public EnumDecl { cases = List.copyOf(cases); }
+    /**
+     * Closed nominal enum declaration used by compiler-owned exhaustive matching.
+     *
+     * @param origin where it is declared, or null for an enum of this file. An
+     *               imported one has the name that this file uses, such as {@code lib.Poll}.
+     */
+    public record EnumDecl(String name, Visibility visibility, List<EnumParameter> genericParameters,
+                           List<EnumCase> cases, EnumOrigin origin) implements Decl {
+        public EnumDecl {
+            genericParameters = List.copyOf(genericParameters);
+            cases = List.copyOf(cases);
+        }
+        public EnumDecl(String name, List<EnumCase> cases) { this(name, List.of(), cases); }
+        public EnumDecl(String name, List<EnumParameter> genericParameters, List<EnumCase> cases) {
+            this(name, Visibility.PRIVATE, genericParameters, cases, null);
+        }
+        public EnumDecl withVisibility(Visibility visibility) {
+            return new EnumDecl(name, visibility, genericParameters, cases, origin);
+        }
+        public EnumDecl importedAs(String local, EnumOrigin origin) {
+            return new EnumDecl(local, visibility, genericParameters, cases, origin);
+        }
     }
+
+    /** The unit that declares an enum, and its name there, such as {@code paint.Color}. */
+    public record EnumOrigin(String unit, String name) { }
+
+    /** A type parameter of an enum. {@code equatable} is the bound {@code Eq}. */
+    public record EnumParameter(String name, boolean equatable) { }
 
     public record TypeAliasDecl(
             String name, Visibility visibility, List<String> genericParameters, TypeRef target) implements Decl {
@@ -1396,6 +1453,9 @@ public final class Ast {
     }
     public record ExprStmt(Expr expression) implements Stmt { }
     public record DeferStmt(Expr expression) implements Stmt {
+        /** {@code susp defer { … }}: the block may wait. */
+        public boolean waits() { return expression instanceof LambdaExpr cleanup && cleanup.suspends(); }
+
         /**
          * Bounded explicit registration factory: (|T x| -> || -> {...})(v).
          * This is a source shape, not an authorization: the type and ownership
@@ -1413,8 +1473,10 @@ public final class Ast {
         }
     }
 
-    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal) implements Stmt {
+    /** {@code stateGuard}: part of a {@code handle_state} body or the steps of one sort, where nothing else can run. */
+    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal, boolean stateGuard) implements Stmt {
         public BlockStmt(List<Stmt> body) { this(body, false); }
+        public BlockStmt(List<Stmt> body, boolean localStreamTerminal) { this(body, localStreamTerminal, false); }
         public BlockStmt { body = List.copyOf(body); }
     }
 
@@ -1657,6 +1719,64 @@ public final class Ast {
         }
     }
 
+    /**
+     * `try … end` where a value is expected (atto-spec try-value-form-v1). The value is the
+     * last expression of the body, or of the catch body when an error was caught. A body
+     * that ends in `throw`, `raise` or `panic` has no value.
+     *
+     * <p>Code that only walks over a program can treat this as its {@link #attempt}.
+     */
+    public record TryExpr(TryStmt attempt) implements Expr {
+        public TryExpr {
+            requireValue(attempt.body());
+            if (attempt.hasCatch()) requireValue(attempt.catchBody());
+            if (valueArmPrefixContainsReturn(attempt)) {
+                throw new IllegalArgumentException("E_TRY_VALUE: 'return' may only stand at the end of a try value");
+            }
+        }
+        private static void requireValue(List<Stmt> body) {
+            if (!body.isEmpty() && body.getLast() instanceof IfStmt choice) {
+                choice.branches().forEach(branch -> requireValue(branch.body()));
+                requireValue(choice.elseBody());
+            } else if (body.isEmpty() || !(body.getLast() instanceof ExprStmt)) {
+                throw new IllegalArgumentException("E_TRY_VALUE: each body of a try value ends in an expression");
+            }
+        }
+        /** The last statements that give the value: one for the body and one for each catch. */
+        public List<ExprStmt> results() {
+            List<ExprStmt> found = new java.util.ArrayList<>();
+            results(attempt.body(), found);
+            if (attempt.hasCatch()) results(attempt.catchBody(), found);
+            return found;
+        }
+        /** Several catches with a type are an 'if' over the error, with a body in each branch. */
+        private static void results(List<Stmt> body, List<ExprStmt> found) {
+            if (body.getLast() instanceof IfStmt choice) {
+                choice.branches().forEach(branch -> results(branch.body(), found));
+                results(choice.elseBody(), found);
+            } else if (!fails(body)) found.add((ExprStmt) body.getLast());
+        }
+        private static boolean fails(List<Stmt> body) {
+            return body.getLast() instanceof ExprStmt last && last.expression() instanceof RuntimeCallExpr call
+                    && java.util.Set.of("throw", "$caught_rethrow", "raise", "panic").contains(call.operation());
+        }
+        /** To run it: every result is a return that the caller takes as the value. */
+        public TryStmt returning() {
+            return new TryStmt(returning(attempt.body()), attempt.errorName(),
+                    attempt.hasCatch() ? returning(attempt.catchBody()) : List.of(), attempt.finallyBody());
+        }
+        private static List<Stmt> returning(List<Stmt> body) {
+            if (fails(body)) return body;
+            List<Stmt> lowered = new java.util.ArrayList<>(body);
+            lowered.set(lowered.size() - 1, body.getLast() instanceof IfStmt choice
+                    ? new IfStmt(choice.branches().stream()
+                            .map(branch -> new IfBranch(branch.condition(), returning(branch.body()))).toList(),
+                            returning(choice.elseBody()))
+                    : new ReturnStmt(((ExprStmt) body.getLast()).expression()));
+            return lowered;
+        }
+    }
+
     public record ForOfStmt(
             BindingKind bindingKind,
             String bindingName,
@@ -1868,7 +1988,7 @@ public final class Ast {
     }
 
     public sealed interface Expr permits LiteralExpr, NameExpr, BinaryExpr, UnaryExpr, AssignExpr, ConditionalExpr, WithExpr, ClosedRecurExpr,
-            MatchExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
+            MatchExpr, TryExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
             CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr, SelectExpr,
             ListExpr, ComprehensionExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
             TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr { }
@@ -2385,6 +2505,57 @@ public final class Ast {
         }
     }
 
+    /** The value after {@code <-} where only its value matters; any other expression is returned as it is. */
+    public static Expr arrowSource(Expr value) {
+        return value instanceof RuntimeCallExpr arrow && arrow.operation().equals("$binding_transfer")
+                && arrow.arguments().size() == 1 ? arrow.arguments().getFirst() : value;
+    }
+
+    /**
+     * What the type checker proved about the right side of {@code set a <- b}: it is a plain value
+     * (number, bool, string), which the arrow reads and never lends or moves. The ownership checker sees
+     * syntax only, so it cannot tell this for a caught error's message or a conditional with a call in it.
+     * Keyed by the exact node, like {@link CheckedClassView}.
+     */
+    public static final class CheckedArrowValue {
+        private CheckedArrowValue() { }
+
+        private static final java.lang.ref.ReferenceQueue<Expr> CLEARED = new java.lang.ref.ReferenceQueue<>();
+        private static final java.util.Map<Key, Boolean> VALUES = new java.util.HashMap<>();
+
+        private static final class Key extends java.lang.ref.WeakReference<Expr> {
+            private final int hash;
+            private Key(Expr source, java.lang.ref.ReferenceQueue<Expr> queue) {
+                super(source, queue);
+                hash = System.identityHashCode(source);
+            }
+            @Override public int hashCode() { return hash; }
+            @Override public boolean equals(Object other) {
+                if (this == other) return true;
+                if (!(other instanceof Key key)) return false;
+                Expr value = get();
+                return value != null && value == key.get();
+            }
+        }
+
+        /** A node that is checked more than once is a value only if every check says so. */
+        public static synchronized void record(Expr source, boolean value) {
+            expunge();
+            VALUES.merge(new Key(source, CLEARED), value, Boolean::logicalAnd);
+        }
+
+        public static synchronized boolean isValue(Expr source) {
+            expunge();
+            return VALUES.getOrDefault(new Key(source, null), false);
+        }
+
+        private static void expunge() {
+            for (java.lang.ref.Reference<? extends Expr> cleared; (cleared = CLEARED.poll()) != null; ) {
+                VALUES.remove(cleared);
+            }
+        }
+    }
+
     /**
      * Compiler-verified static ordinary-class domain for a computed-index
      * receiver. The key is the exact receiver AST node admitted by the type
@@ -2656,8 +2827,12 @@ public final class Ast {
     public record MemberExpr(Expr receiver, String member) implements Expr { }
     public record IndexExpr(Expr receiver, Expr index) implements Expr { }
 
-    public record NewExpr(TypeRef type, List<Expr> arguments) implements Expr {
+    /** {@code struct} marks the literal {@code P{x: 1}}, which is the only way to build a struct. */
+    public record NewExpr(TypeRef type, List<Expr> arguments, boolean struct) implements Expr {
         public NewExpr { arguments = List.copyOf(arguments); }
+        public NewExpr(TypeRef type, List<Expr> arguments) { this(type, arguments, false); }
+        /** The same expression with other arguments. */
+        public NewExpr with(List<Expr> replaced) { return new NewExpr(type, replaced, struct); }
     }
 
     /**
@@ -3052,8 +3227,20 @@ public final class Ast {
         }
     }
 
+    /** What a trap does with an operand whose static type holds an Option. */
+    public enum TrapOption {
+        /** As the parser leaves it: the checker looks at the type of the operand. */
+        BY_TYPE,
+        /** {@code trap!?}: the Option stays. */
+        KEEP,
+        /** Set by the checker: one Option layer goes away, and None is an Err. */
+        REMOVE
+    }
+
     /** Caller-side capture of ordinary failure as a Result. */
-    public record TrapExpr(Expr expression) implements Expr { }
+    public record TrapExpr(Expr expression, TrapOption option) implements Expr {
+        public TrapExpr(Expr expression) { this(expression, TrapOption.BY_TYPE); }
+    }
 
     public record ChannelOpExpr(
             ChannelOperation operation,

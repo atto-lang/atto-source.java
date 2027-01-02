@@ -1,0 +1,17 @@
+// expect: cannot change 'h' while a match reads its fields
+// A method that changes its object could replace the value that the arm still reads.
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+define enum Shape { Empty, One { box: Box } }
+define pub class Hold as
+  pub let Shape s = Shape.Empty;
+  pub clear(): void { set self.s <- Shape.Empty; }
+  pub wipe(): void { self.clear(); }
+end
+pub fnc main(): int {
+  val h = new Hold();
+  set h.s <- Shape.One { box: new Box(3) };
+  match h.s over
+    on One { box } -> { h.wipe(); return box.value; }
+    on _ -> { return 0; }
+  end
+}

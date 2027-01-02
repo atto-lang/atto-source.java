@@ -1,0 +1,4 @@
+// expect: cannot take 'box' from a match that only reads 's'
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val s = lib.Shape.One { box: new lib.Box(9) }; match s over on One { box } -> { val lib.Box b = take! box; return b.n; } on _ -> { return 0; } end }

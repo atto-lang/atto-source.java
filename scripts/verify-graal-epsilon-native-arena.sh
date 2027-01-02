@@ -30,11 +30,16 @@ mkdir -p "$tmp/classes"
 cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared \
   -I "$JAVA_HOME/include" -I "$JAVA_HOME/include/linux" \
   src/main/c/oresarena.c -o "$tmp/liboresarena.so"
-"$JAVA_HOME/bin/javac" -d "$tmp/classes" \
-  src/main/java/dev/oreslang/runtime/ActorNativeArena.java \
-  src/main/java/dev/oreslang/runtime/ActorLinearMemory.java \
-  src/main/java/dev/oreslang/runtime/OresSymbol.java \
-  src/main/java/dev/oreslang/runtime/NativeCarrierExecutor.java \
+# The arena uses other runtime classes, so take what Maven compiled instead of a
+# list of source files that goes stale. META-INF is left out: its Native Image
+# settings belong to the compiler.
+arena=target/classes/dev/oreslang/runtime/ActorNativeArena.class
+if [[ ! -f "$arena" || -n "$(find src/main/java -name '*.java' -newer "$arena" -print -quit)" ]]; then
+  echo "GRAAL_EPSILON_NOT_EXECUTED: run 'mvn clean test-compile' first" >&2
+  exit 2
+fi
+cp -R target/classes/dev "$tmp/classes/dev"
+"$JAVA_HOME/bin/javac" -cp "$tmp/classes" -d "$tmp/classes" \
   src/test/java/dev/oreslang/runtime/ActorNativeArenaSoak.java
 "$JAVA_HOME/bin/native-image" --no-fallback --gc=epsilon \
   -H:Name=atto-native-arena-epsilon -cp "$tmp/classes" \

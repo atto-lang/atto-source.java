@@ -120,6 +120,17 @@ final class SourceActorPipeGuestTest {
         assertTrue(result.stdout().isEmpty() || result.stdout().equals("one\n"), result.stdout());
     }
 
+    @Test void aStageWithoutASupervisorFailsThePipeToo() throws Exception {
+        String main = MAIN.replace(" with { supervisor = workers; resources { mailbox_capacity = 1; } }", "")
+                .replace("pipe Stream.buffered<support.Event>(1) ", "");
+        assertFalse(main.contains("workers") || main.contains("buffered"));
+        assertEquals(new Run(42, "one\n", ""), execute(STAGES + main, "one"));
+        Run result = execute(STAGES + main, "bad\nafter");
+        assertEquals(3, result.exit(), result.stderr());
+        assertEquals("", result.stdout());
+        assertTrue(result.stderr().contains("actor Decode ended after a failure: decode failed"), result.stderr());
+    }
+
     @Test void repeatedPhysicalAliasFailsSetupWithoutSealingOtherGraph() throws Exception {
         String source = """
                 define serial actor Forward receives String emits String as

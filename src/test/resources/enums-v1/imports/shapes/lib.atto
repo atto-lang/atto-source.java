@@ -1,0 +1,6 @@
+define pub enum Color as Red, Green end
+define pub enum Poll<T> { Ready { value: T }, Pending }
+define pub enum Outer<T> { Wrap { inner: Poll<T> } }
+define enum Hidden<T> { Only { value: T } }
+pub fnc green(): Poll<Color> { return Poll.Ready { value: Color.Green }; }
+pub fnc is_green(Poll<Color> p): bool { return p eq green(); }

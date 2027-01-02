@@ -26,14 +26,14 @@ pub fnc main(): int {
   let mut int i = 0;
   while i < expected.size do
     if boundary.byte_copy(i).unwrap_or(-1) != expected.get_copy(i).unwrap_or(-2); do return 18; fi
-    i = i + 1;
+    set i <- i + 1;
   done
   if boundary.append_scalar(-1) || boundary.append_scalar(57343); do return 19; fi
   if boundary.byte_len() != expected.size || boundary.chars().unwrap_or(-1) != 9; do return 20; fi
-  i = 0;
+  set i <- 0;
   while i < expected.size do
     if boundary.byte_copy(i).unwrap_or(-1) != expected.get_copy(i).unwrap_or(-2); do return 21; fi
-    i = i + 1;
+    set i <- i + 1;
   done
   return 0;
 }

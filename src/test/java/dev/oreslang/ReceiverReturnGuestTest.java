@@ -67,7 +67,7 @@ class ReceiverReturnGuestTest {
     @Test
     void chainsTakeLabelsDefaultsAndReadsOfTheObject() throws Exception {
         assertEquals(11, main("const mut c = new C(4); c.add(1).add(times: 2, by: 3); return c.v;"));
-        assertEquals(10, main("const mut c = new C(4); c.add(1).add(c.v); return c.v;"));
+        assertEquals(10, main("const mut c = new C(4); c.add(1); const v = c.v; c.add(v).add(0); return c.v;"));
     }
 
     @Test
@@ -171,7 +171,7 @@ class ReceiverReturnGuestTest {
         refused(method("pub static fnc f(): this { return new C(1); }"), "a static function has no receiver");
         refused(method("pub async mtd f(): this { return self; }"), "a method that can wait");
         refused(method("pub suspends mtd f(): this { return self; }"), "a method that can wait");
-        refused("define actor A as let int n = 0; pub mtd f(): this { return self; } end\n"
+        refused("define actor A as state { let int n = 0; } pub mtd f(): this { return self; } end\n"
                 + "pub fnc main(): int { return 1; }", "E_RETURN_THIS");
     }
 

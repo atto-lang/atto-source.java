@@ -15,7 +15,7 @@ final class SelectReturnCleanupBoundaryTest {
         String source = """
                 fnc guarded(): int {
                   let int value = 1;
-                  defer value = 2;
+                  defer { set value <- 2; }
                   do select {
                     default: {
                       return value;
@@ -36,7 +36,7 @@ final class SelectReturnCleanupBoundaryTest {
         String source = """
                 actor fnc detached(): void {
                   let int value = 1;
-                  defer value = 2;
+                  defer { set value <- 2; }
                   do nb select {
                     default: {
                       return value;
@@ -53,7 +53,7 @@ final class SelectReturnCleanupBoundaryTest {
         String source = """
                 actor fnc detached(): void {
                   let int value = 1;
-                  defer value = 2;
+                  defer { set value <- 2; }
                   nb select {
                     default: {
                       return;

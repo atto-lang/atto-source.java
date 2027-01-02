@@ -96,7 +96,6 @@ final class SourceTypedActorRequestGuestTest {
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "val escaped = take! request; mail.respond_with(escaped.n).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(true).unwrap();"),
                 SOURCE.replace("mail.respond_with(request.n).unwrap();", "mail.respond_with(request.n).unwrap(); mail.respond_with(42).unwrap();"),
-                SOURCE.replace("mail.respond_with(request.n).unwrap();", "val staged = mail.respond_with(request.n); staged.unwrap();"),
                 SOURCE.replace("reader.request(new Ping(42))", "reader.request(42)"),
                 SOURCE.replace("reader.request(new Ping(42))", "reader.send_async(new Ping(42))"),
                 SOURCE.replace("pub val int n;", "pub let int n;")
@@ -104,6 +103,92 @@ final class SourceTypedActorRequestGuestTest {
             assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(write(invalid), Map.of()), invalid);
         }
     }
+
+    /** One request type, so the reply type is known without a match on the mail. */
+    private static String halves(String receive, int total) {
+        return """
+                define class Number implements UnaryRequest<Answer> as pub val int n; end
+                define class Answer as pub val int r; end
+                define enum Way { Up, Down }
+                fnc half(int n): Option<int> { if n > 3 { return Some(n); } return None; }
+                fnc way(int n): Way { if n > 3 { return Way.Up; } return Way.Down; }
+                define serial actor Halves receives Number sends Answer as
+                  state { let int seen = 0; }
+                  receive(ActorMail<Number> mail): void {
+                    val int n = mail.value.n;
+                    %s
+                  }
+                end
+                pub susp fnc main(): int {
+                  val halves = await spawn Halves();
+                  val a = (await halves.request(new Number(5))).unwrap();
+                  val b = (await halves.request(new Number(2))).unwrap();
+                  val c = (await halves.request(new Number(15))).unwrap();
+                  val d = (await halves.request(new Number(11))).unwrap();
+                  if a.r * 1000 + b.r * 100 + c.r * 10 + d.r neq %d do return 1; fi
+                  return 42;
+                }
+                """.formatted(receive, total);
+    }
+
+    private static final String EVERY_PATH = """
+            if n > 10 {
+              do match way(n - 10) over
+                on Up -> { mail.respond_with(new Answer(1)).unwrap(); return; }
+                on Down -> { mail.respond_with(new Answer(2)).unwrap(); return; }
+              end
+            }
+            do match half(n) over
+              on Some(v) -> { mail.respond_with(new Answer(v)).unwrap(); return; }
+              on None -> { mail.respond_with(new Answer(0)).unwrap(); return; }
+            end
+            """;
+
+    @Test @Timeout(20)
+    void everyPathMayReplyOnce() throws Exception {
+        assertEquals(42, run(halves(EVERY_PATH, 5012)));
+        // A case that does not reply runs on to the reply below it.
+        assertEquals(42, run(halves("""
+                if n > 11 { mail.respond_with(new Answer(1)).unwrap(); return; }
+                do match half(n) over
+                  on Some(v) -> { if n == 5 { mail.respond_with(new Answer(v)).unwrap(); return; } }
+                  on None -> { mail.respond_with(new Answer(2)).unwrap(); return; }
+                end
+                mail.respond_with(new Answer(3)).unwrap();
+                """, 5213)));
+        assertEquals(42, run(halves("mail.respond_with(new Answer(7)).unwrap();", 7777)));
+    }
+
+    /** Only the run can tell how often a loop goes round. It refuses a second reply, and the first one counts. */
+    @Test @Timeout(15)
+    void theResultOfAReplyMayBeKeptAndInspected() throws Exception {
+        assertEquals(42, run(SOURCE.replace("mail.respond_with(request.n).unwrap();",
+                "val staged = mail.respond_with(request.n); staged.unwrap();")));
+        assertEquals(42, run(halves("""
+                for (let int i = 0; i < 3; set i <- i + 1) {
+                  val told = mail.respond_with(new Answer(i + 7));
+                  if told.is_ok() != (i == 0) { return; }
+                }
+                """, 7777)));
+    }
+
+    @Test void aPathThatRepliesTwiceIsRefused() throws Exception {
+        for (String receive : new String[]{
+                "mail.respond_with(new Answer(1)).unwrap(); mail.respond_with(new Answer(2)).unwrap();",
+                "if n > 3 { mail.respond_with(new Answer(1)).unwrap(); } mail.respond_with(new Answer(2)).unwrap();",
+                "do match half(n) over on Some(v) -> { mail.respond_with(new Answer(v)).unwrap(); } on None -> { return; } end"
+                        + " mail.respond_with(new Answer(2)).unwrap();",
+                "mail.respond_with(new Answer(1)).unwrap(); do match half(n) over on Some(v) -> { mail.respond_with(new Answer(v)).unwrap(); return; }"
+                        + " on None -> { return; } end",
+        }) {
+            var refused = assertThrows(IllegalArgumentException.class,
+                    () -> LinkedProgramRunner.validate(write(halves(receive, 0)), Map.of()), receive);
+            assertTrue(refused.getMessage().contains("more than one reply"), refused::getMessage);
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> LinkedProgramRunner.validate(write(halves("mail.respond_with(n).unwrap();", 0)), Map.of()));
+    }
+
     private static final String DATA = """
             define pub module data as
               pub define class Row as

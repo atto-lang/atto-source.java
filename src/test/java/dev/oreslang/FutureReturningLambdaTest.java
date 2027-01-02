@@ -14,13 +14,13 @@ import static org.junit.jupiter.api.Assertions.*;
 final class FutureReturningLambdaTest {
     private static final String LIBRARY = """
             fnc inc(int x): Future<int> { const Future<int> r = task { return x + 1; }; return r; }
-            fnc twice((fnc(int) => Future<int>) f, int x): Future<int> {
+            fnc twice(rebind (fnc(int) => Future<int>) f, int x): Future<int> {
               return f(x).flat_map(|int a| -> f(a));
             }
-            fnc generic<T>((fnc(T) => Future<T>) f, T x): Future<T> {
+            fnc generic<T>(rebind (fnc(T) => Future<T>) f, T x): Future<T> {
               return f(x).flat_map(|T a| -> f(a));
             }
-            fnc held((fnc(int) => Future<int>) f, int x): Future<int> {
+            fnc held(rebind (fnc(int) => Future<int>) f, int x): Future<int> {
               const Future<int> a = f(x);
               return a.flat_map(|int b| -> f(b));
             }
@@ -45,7 +45,7 @@ final class FutureReturningLambdaTest {
             "return await held(|int x| -> inc(x), 40);",
             "return await generic<int>(|int x| -> inc(x), 40);",
             "const int k = 1; return await twice(|int x| -> inc(x + k), 38);",
-            "const (fnc(int) => Future<int>) f = |int x| -> inc(x); return await twice(f, 40);",
+            "const (fnc(int) => Future<int>) f = |int x| -> inc(x); return await twice(take! f, 40);",
             "const (fnc(int) => Future<int>) f = |int x| -> inc(x); return await f(40).flat_map(|int a| -> f(a));",
             "const (fnc(int) => Future<int>) f = |int x| -> inc(x); const int v = await f(41); return v;",
             "return sync_twice(|int x| -> plain(x), 40);",

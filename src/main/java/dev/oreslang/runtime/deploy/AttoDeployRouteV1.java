@@ -1,5 +1,10 @@
 package dev.oreslang.runtime.deploy;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
 /**
  * Java host port of the portable hot-deploy routing core,
  * atto-common-source {@code stdlib/core/deploy_route.atto}
@@ -51,6 +56,19 @@ public final class AttoDeployRouteV1 {
     /** {@code deploy_bucket_v1}: splitmix64(key XOR salt) mod 10000, both unsigned 64-bit. */
     public static int bucket(long salt, long key) {
         return (int) Long.remainderUnsigned(splitmix64(key ^ salt), BUCKETS);
+    }
+
+    /**
+     * The key of a text: the first 8 bytes of the SHA-256 of its UTF-8 bytes, most
+     * significant first. An {@code int} is its own key.
+     */
+    public static long textKey(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return ByteBuffer.wrap(digest).getLong();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     /** {@code deploy_bps_valid}. */

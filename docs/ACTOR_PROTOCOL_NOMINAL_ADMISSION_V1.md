@@ -1,8 +1,15 @@
 # AttoLang state-indexed actor protocols: nominal compiler admission v1
 
-Status: **DRAFT, source-local declaration preflight only**. No guest runtime
-protocol handle, stream continuation, actor-state commit, permission to mint a
-reply sidecar, or production full-AOT codegen is implemented by this slice.
+Status: **protocols of unary steps run; streams are checked and refused**.
+
+A file whose protocols have only `replies` steps, without a payload in the
+parentheses, is compiled by `ProtocolSessions`. The rules are in atto-spec,
+`language/actor-protocol-typestate-v1.md`, "Unary protocols that run". On this
+compiler the actor and its handles stay in the file that declares them: `pub`
+functions cannot take or give a handle, and no other file can import the actor.
+
+The rest of this page is about protocols with a `streams` step or a payload.
+They are checked and then refused. Nothing below runs.
 
 ## Source model
 

@@ -1,0 +1,5 @@
+// expect: E_GENERIC_LIMIT: the type arguments of Grow are nested too deeply; does it contain a larger copy of itself?
+define enum Grow<T> { More { next: Grow<Poll<T>> }, End }
+          define enum Poll<T> { Ready { value: T } }
+          fnc use(Grow<int> t): int { return 0; }
+pub fnc main(): int { return 0; }

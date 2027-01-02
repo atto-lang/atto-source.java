@@ -74,7 +74,8 @@ public final class ActorStartupProfile {
                 && !type.arguments().getFirst().isBorrow();
     }
 
-    public static Ast.MethodDecl init(Ast.ClassDecl actor) {
+    /** @param plainEnum whether a name is an enum of plain data, which the source file's own declarations decide */
+    public static Ast.MethodDecl init(Ast.ClassDecl actor, java.util.function.Predicate<String> plainEnum) {
         if (actor.actorKind() == Ast.ActorKind.NONE) return null;
         List<Ast.MethodDecl> hooks = actor.methods().stream().filter(m -> m.name().equals("init")).toList();
         if (hooks.isEmpty()) return null;
@@ -92,14 +93,17 @@ public final class ActorStartupProfile {
         }
         for (Ast.Param parameter : hook.parameters()) {
             if (parameter.consuming() || parameter.mutable() || parameter.structural()
-                    || !copyShape(parameter.type()))
-                throw denied("init parameters require verified immutable scalar or ActorRef transfer");
+                    || !copyShape(parameter.type()) && !(!parameter.type().inferArguments()
+                            && !parameter.type().isBorrow() && parameter.type().arguments().isEmpty()
+                            && plainEnum.test(parameter.type().name())))
+                throw denied("init parameters require an immutable scalar, an ActorRef or an enum of plain data");
         }
         return hook;
     }
 
-    public static List<Ast.Param> requireArity(Ast.ClassDecl actor, int count) {
-        Ast.MethodDecl hook = init(actor);
+    public static List<Ast.Param> requireArity(Ast.ClassDecl actor, int count,
+                                               java.util.function.Predicate<String> plainEnum) {
+        Ast.MethodDecl hook = init(actor, plainEnum);
         List<Ast.Param> parameters = hook == null ? List.of() : hook.parameters();
         if (hook == null && count != 0)
             throw denied("actor '" + actor.name() + "' does not accept constructor/startup arguments");

@@ -32,6 +32,23 @@ public final class GuestIntegerArithmetic {
         return -value;
     }
 
+    /** {@code Integer.div_trunc}: truncates toward zero. */
+    public static long divTrunc(long dividend, long divisor) {
+        if (divisor == -1) return negate(dividend);
+        return dividend / nonzero(divisor);
+    }
+
+    /** {@code Integer.rem}: has the sign of the dividend. */
+    public static long rem(long dividend, long divisor) { return dividend % nonzero(divisor); }
+
+    /** {@code Integer.mod}: never negative. */
+    public static long mod(long dividend, long divisor) { return StrictIntegerArithmetic.mod(dividend, nonzero(divisor)); }
+
+    private static long nonzero(long divisor) {
+        if (divisor == 0) throw GuestOrdinaryThrow.signal(GuestErrorValue.divisionByZero());
+        return divisor;
+    }
+
     private static GuestOrdinaryThrow overflow() {
         return GuestOrdinaryThrow.signal(GuestErrorValue.arithmeticOverflow());
     }

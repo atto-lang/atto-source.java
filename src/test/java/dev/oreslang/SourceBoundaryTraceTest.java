@@ -52,7 +52,8 @@ final class SourceBoundaryTraceTest {
                         pub susp routine main(): void {
                           val worker = spawn Broken();
                           await worker.get_ready();
-                          worker.send("go");
+                          // The fourth failure uses up its restarts and ends it.
+                          for (let int i = 0; i < 4; i++) { worker.send("go"); }
                           await worker.get_done();
                           return;
                         }
@@ -62,7 +63,7 @@ final class SourceBoundaryTraceTest {
                 // #1223: the awaiting task sees the failure snapshot with its own
                 // frames; the failed actor's receive frames stay with that actor.
                 assertTrue(text.toString().contains("source task main"), text.toString());
-                assertTrue(text.toString().contains("terminated: FAILURE"), text.toString());
+                assertTrue(text.toString().contains("actor Broken failed"), text.toString());
                 assertFalse(text.toString().contains("source task receive"), text.toString());
             }
         }

@@ -88,7 +88,6 @@ final class CanonicalCallerTrapParityV1Test {
                 "01-some-int.atto", 42L,
                 "02-some-result-ok.atto", 42L,
                 "03-some-result-err.atto", 7L,
-                "04-some-none.atto", 13L,
                 "09-result-is-not-throw.atto", 17L).entrySet()) {
             Guest actual = execute(entry.getKey());
             assertEquals(entry.getValue().longValue(), actual.value(), entry.getKey());
@@ -101,6 +100,14 @@ final class CanonicalCallerTrapParityV1Test {
         Guest result = execute("07-exactly-once.atto");
         assertEquals(42L, result.value());
         assertEquals("once", result.stdout());
+    }
+
+    @Test
+    void historicalOptionFixtureIsRefusedNow() throws Exception {
+        // The fixture keeps its v1 bytes and its type Result<Option<int>, Error>.
+        // Since trap-result-v1 was amended, a trap takes the Option apart.
+        assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(source("04-some-none.atto")));
     }
 
     @Test

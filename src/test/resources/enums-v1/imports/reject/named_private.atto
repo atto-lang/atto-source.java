@@ -1,0 +1,3 @@
+// expect: import enum 'Hidden' from '../shapes/lib.atto'
+import enum Hidden from "../shapes/lib.atto";
+pub fnc main(): int { return 0; }

@@ -45,7 +45,7 @@ final class AttoNioAffineTaskMoveGuestTest {
                     await echo_session(take! socket);
                     return;
                   };
-                  accepted = accepted + 1;
+                  set accepted <- accepted + 1;
                 }
               }
               await listener.close_async();

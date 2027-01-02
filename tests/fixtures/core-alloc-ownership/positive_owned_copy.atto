@@ -2,7 +2,7 @@
 define module borrow_fixture as
   pub fnc copy_ints(borrow Array<int> input): Array<int> {
     let mut Array<int> output = new Array<int>();
-    for (let int index = 0; index < input.size; index = index + 1) {
+    for (let int index = 0; index < input.size; set index <- index + 1) {
       output.add(input.get(index));
     }
     return rt take output;

@@ -131,7 +131,7 @@ final class MemberSuspensionLanguageTest {
             assertEquals("ok", run("""
                     define module app
                       async generator fnc values(): int {
-                        defer { let mut int spin = 0; while spin < 20000 { spin = spin + 1; } }
+                        defer { let mut int spin = 0; while spin < 20000 { set spin <- spin + 1; } }
                         yield 44;
                         return;
                       }

@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /** One exchange per socket at a time. Socket operations run in bounded
@@ -35,6 +36,8 @@ final class CarrierHttpServer {
     private final InetSocketAddress address;
     private final Consumer<HttpExchange> receive;
     private final int capacity, bodyLimit;
+    private final boolean proxy;
+    private final AtomicLong bodyBytes = new AtomicLong();
     private final long timeout;
     private final Set<Connection> clients = new HashSet<>();
     private final OresFuture<Void> drained = new OresFuture<>();
@@ -46,18 +49,22 @@ final class CarrierHttpServer {
     private int transportDebt;
     private boolean transportRetired;
     // Bound even hostile listeners that configure both a large body limit and
-    // many sockets. Reserve worst-case request/response framing space per
-    // admitted socket, including decoder/buffer copies and header storage.
-    private static final long MAX_FRAMING_BYTES = 1024L * 1024 * 1024;
+    // many sockets. Request bodies are charged as they arrive, so a large limit
+    // does not take connection slots from clients that send no large body.
+    private static final long MAX_BODY_BYTES = 512L * 1024 * 1024;
 
     CarrierHttpServer(OresVM vm, InetSocketAddress address, int capacity, int bodyLimit,
                       int millis, Consumer<HttpExchange> receive) throws IOException {
+        this(vm, address, capacity, bodyLimit, millis, receive, false);
+    }
+
+    CarrierHttpServer(OresVM vm, InetSocketAddress address, int capacity, int bodyLimit,
+                      int millis, Consumer<HttpExchange> receive, boolean proxy) throws IOException {
         this.vm = vm;
+        this.proxy = proxy;
         ready = vm.nioReadiness();
         this.receive = receive;
-        long reservation = 5L * bodyLimit + 128 * 1024;
-        this.capacity = (int) Math.min(Math.min(65536, Math.max(32, 2 * capacity)),
-                MAX_FRAMING_BYTES / reservation);
+        this.capacity = Math.min(65536, Math.max(32, 2 * capacity));
         this.bodyLimit = bodyLimit;
         timeout = TimeUnit.MILLISECONDS.toNanos(millis);
         listener = ServerSocketChannel.open();
@@ -106,14 +113,14 @@ final class CarrierHttpServer {
             if (!retired) keepTransport();
         }
         if (retired) { denied.run(); return; }
-        var turn = new LocalityCarrierPool.DiscardableTurn() {
+        var turn = new LocalityCarrierPool.TransportTurn() {
             @Override public void run() {
                 CarrierHttpServer previous = CURRENT_TRANSPORT.get();
                 CURRENT_TRANSPORT.set(CarrierHttpServer.this);
                 try { work.run(); }
                 finally {
-                    if (previous == null) CURRENT_TRANSPORT.remove();
-                    else CURRENT_TRANSPORT.set(previous);
+                    // Keep the slot: removing it makes every later turn create it again.
+                    CURRENT_TRANSPORT.set(previous);
                     retireTransport();
                 }
             }
@@ -219,7 +226,9 @@ final class CarrierHttpServer {
         private final SocketChannel channel;
         private final InetSocketAddress remote;
         private final ByteBuffer incoming = ByteBuffer.allocate(8192);
-        private Http1Input decoder = new Http1Input(bodyLimit);
+        private Http1Input decoder = newDecoder();
+        private int reserved;
+        private Runnable closeHook;
         private OresFuture<Integer> watch;
         private volatile long expires = System.nanoTime() + timeout;
         private volatile boolean serving;
@@ -235,6 +244,43 @@ final class CarrierHttpServer {
             remote = (InetSocketAddress) channel.getRemoteAddress();
         }
 
+        private Http1Input newDecoder() { return new Http1Input(bodyLimit, proxy, this::reserve); }
+
+        /** Only the carrier turn that owns the decoder reserves or releases. */
+        private boolean reserve(int bytes) {
+            if (bodyBytes.addAndGet(bytes) > MAX_BODY_BYTES) {
+                bodyBytes.addAndGet(-bytes);
+                return false;
+            }
+            reserved += bytes;
+            return true;
+        }
+
+        private synchronized void unreserve() {
+            bodyBytes.addAndGet(-reserved);
+            reserved = 0;
+        }
+
+        /** Runs once when this connection closes for any reason, or now if it already has. */
+        void onClose(Runnable hook) {
+            synchronized (this) {
+                if (!closed) { closeHook = hook; return; }
+            }
+            hook.run();
+        }
+
+        /** Write what the socket takes now. Returns whether everything was written. */
+        synchronized boolean writeNow(ByteBuffer[] buffers) throws IOException {
+            if (closed || closeRequested) throw new IOException("HTTP socket closed");
+            if (expired()) throw new InterruptedByTimeoutException();
+            if (pending != null) throw new IOException("overlapping HTTP writes");
+            int count = 0;
+            long left = 0;
+            while (count < buffers.length && buffers[count] != null) left += buffers[count++].remaining();
+            if (left == 0) return true;
+            return (count == 1 ? channel.write(buffers[0]) : channel.write(buffers, 0, count)) == left;
+        }
+
         OresFuture<Void> close() {
             synchronized (this) {
                 if (closeRequested || closed) return closedFuture;
@@ -246,16 +292,22 @@ final class CarrierHttpServer {
 
         void closeOnCarrier() {
             OresFuture<Void> fail;
+            Runnable hook;
             synchronized (this) {
                 if (closed) return;
+                hook = closeHook;
+                closeHook = null;
                 closed = true;
                 closeRequested = true;
-                if (watch != null) watch.cancel(false);
+                if (watch != null) watch.cancelFromRuntime();
                 try { channel.close(); } catch (IOException ignored) { }
+                ready.closed(channel);
                 fail = pending;
                 pending = null;
                 output = null;
             }
+            unreserve();
+            if (hook != null) hook.run();
             if (fail != null) fail.failFromRuntime(new IOException("HTTP connection closed before flush"));
             closedFuture.completeFromRuntime(null);
             retired(this);
@@ -272,7 +324,7 @@ final class CarrierHttpServer {
             synchronized (this) {
                 if (closed || closeRequested) return;
                 keepTransport();
-                interest = ready.watchDirection(channel, op, expires);
+                interest = ready.watchKept(channel, op, expires);
                 watch = interest;
             }
             interest.whenCompleteRuntime((mask, failure) -> {
@@ -347,10 +399,13 @@ final class CarrierHttpServer {
 
         void next(boolean reusable) {
             serving = false;
+            unreserve();
+            synchronized (this) { closeHook = null; }
             if (stopped || closed || closeRequested || surplus || !reusable) { close(); return; }
             expires = System.nanoTime() + timeout;
-            decoder = new Http1Input(bodyLimit);
-            publish(this::read);
+            decoder = newDecoder();
+            // The next request is still a network round trip away, so a read now would find nothing.
+            waitFor(SelectionKey.OP_READ, this::read);
         }
 
         OresFuture<Void> flush(byte[] bytes) {
@@ -394,7 +449,9 @@ final class CarrierHttpServer {
     /** In-memory request for a single admitted message. The wire buffer spans
      * at most one guest operation. The next operation waits for its drain. */
     final class Exchange extends HttpExchange {
-        private final String method, protocol;
+        private final String method, protocol, target;
+        private final List<String> fields;
+        private final int requestBytes;
         private final URI uri;
         private final Headers requestHeaders;
         private final boolean keepAlive;
@@ -427,6 +484,9 @@ final class CarrierHttpServer {
             this.connection = connection;
             method = request.method();
             protocol = request.protocol();
+            target = request.target();
+            fields = request.fields();
+            requestBytes = request.body().length;
             uri = request.uri();
             requestHeaders = request.headers();
             keepAlive = request.keepAlive();
@@ -471,6 +531,77 @@ final class CarrierHttpServer {
             }
             wire.writeBytes(ascii("\r\n"));
             if (progressiveHostStream) flushHostStream();
+        }
+
+        /** The request target exactly as the client sent it. */
+        String target() { return target; }
+        /** Every request header as name, value pairs in wire order. */
+        List<String> requestFields() { return fields; }
+        int requestBytes() { return requestBytes; }
+
+        void onClose(Runnable hook) { connection.onClose(hook); }
+        SocketChannel channel() { return connection.channel; }
+
+        private boolean http10() { return "HTTP/1.0".equals(protocol); }
+
+        /** Whether a response with this status to this request carries no body. */
+        boolean withoutBody(int code) {
+            return method.equals("HEAD") || code == 204 || code == 205 || code == 304;
+        }
+
+        /** An undeclared length is sent chunked, or until close to an HTTP/1.0 client. */
+        boolean relayChunks() { return !http10(); }
+
+        /**
+         * The complete head of a relayed response. Headers that the guest set replace
+         * those of {@code origin}. From here on no other response can be sent.
+         */
+        byte[] relayHead(int code, long length, boolean bodyless, OriginClient.Head origin) throws IOException {
+            if (status != -1 || ending || wireSubmitted) throw new IOException("HTTP headers already sent");
+            status = code;
+            ending = wireSubmitted = true;
+            var head = new OriginClient.ByteString(1024);
+            head.text("HTTP/1.1 "); head.text(Integer.toString(code)); head.add((byte) ' ');
+            head.text(reason(code)); head.text("\r\n");
+            if (origin != null) origin.copyTo(head, headers.keySet());
+            for (var h : headers.entrySet()) for (String value : h.getValue()) head.field(h.getKey(), value);
+            boolean untilClose = !bodyless && length < 0 && http10();
+            if (code == 205) head.field("Content-Length", "0");
+            else if (length >= 0 && code != 204) head.field("Content-Length", Long.toString(length));
+            else if (!bodyless && !untilClose) head.field("Transfer-Encoding", "chunked");
+            if (!keepAlive || stopped || connection.surplus || untilClose) {
+                head.text("Connection: close\r\n");
+                headers.set("Connection", "close");
+            } else if (http10()) head.text("Connection: keep-alive\r\n");
+            head.text("\r\n");
+            return head.bytes();
+        }
+
+        boolean relayWrite(ByteBuffer[] output) throws IOException { return connection.writeNow(output); }
+        void relayWritable(Runnable next) { connection.waitFor(SelectionKey.OP_WRITE, next); }
+
+        /** Look for a client that closed while the relay waits for its origin. */
+        boolean relayClientGone() {
+            ByteBuffer incoming = connection.incoming;
+            if (!incoming.hasRemaining()) return false;
+            try {
+                int count = connection.channel.read(incoming);
+                if (count > 0) connection.surplus = true;
+                return count < 0;
+            } catch (IOException reset) { return true; }
+        }
+
+        /** Move the client bytes that arrived behind a CONNECT head into {@code target}. */
+        void tunnelSurplus(ByteBuffer target) {
+            connection.incoming.flip();
+            target.put(connection.incoming);
+            connection.incoming.clear();
+        }
+
+        /** The raw socket now belongs to a tunnel; no HTTP response can follow. */
+        void tunnelStarted() {
+            status = 200;
+            ending = wireSubmitted = true;
         }
 
         /** Only the separately admitted trusted host InputStream producer calls
@@ -561,6 +692,11 @@ final class CarrierHttpServer {
             case 204 -> "No Content";
             case 304 -> "Not Modified";
             case 400 -> "Bad Request";
+            case 301 -> "Moved Permanently";
+            case 302 -> "Found";
+            case 303 -> "See Other";
+            case 307 -> "Temporary Redirect";
+            case 308 -> "Permanent Redirect";
             case 401 -> "Unauthorized";
             case 403 -> "Forbidden";
             case 404 -> "Not Found";
@@ -569,6 +705,8 @@ final class CarrierHttpServer {
             case 413 -> "Content Too Large";
             case 417 -> "Expectation Failed";
             case 500 -> "Internal Server Error";
+            case 501 -> "Not Implemented";
+            case 502 -> "Bad Gateway";
             case 503 -> "Service Unavailable";
             case 504 -> "Gateway Timeout";
             default -> "";

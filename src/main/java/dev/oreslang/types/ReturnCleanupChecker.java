@@ -338,6 +338,12 @@ public final class ReturnCleanupChecker {
         } else if (expr instanceof Ast.WithExpr with) {
             expression(with.source(), scope, inDefer, state);
             with.changes().forEach(field -> expression(field.value(), scope, inDefer, state));
+        } else if (expr instanceof Ast.TryExpr tried) {
+            // As for an arm of a value match: the value has its own cleanup boundary.
+            State own = new State();
+            statements(List.of(tried.returning()), new Scope(scope), false, inDefer, true, own);
+            validatePendingReturns(own);
+            if (inDefer) state.reboundInDefer.addAll(own.reboundInDefer);
         } else if (expr instanceof Ast.MatchExpr matched) {
             expression(matched.subject(), scope, inDefer, state);
             for (Ast.MatchValueArm arm : matched.arms()) {

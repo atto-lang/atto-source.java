@@ -57,7 +57,7 @@ final class ActorUpgradeOldMailTest {
         }
 
         ActorUpgrade<String> to(String name) {
-            return ActorUpgrade.<String>sameSchema((previous, context) -> version(name));
+            return ActorUpgrade.<String>same_schema((previous, context) -> version(name));
         }
     }
 

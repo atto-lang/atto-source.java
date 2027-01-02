@@ -3,6 +3,7 @@
 import module path from "std/path_lexical";
 import module sync from "std/sync";
 import module telemetry as Telemetry from "std/telemetry";
+import module spans from alloc.spans;
 
 pub routine main(): void {
   stdio.println(path.normalized_depth("a/./b/../c", false));
@@ -21,10 +22,10 @@ pub routine main(): void {
   stdio.println(sync.semaphore_release_admissible(4, 2, 5, false));
   stdio.println(sync.barrier_is_last(3, 4, false));
   stdio.println(sync.generation_successor_admissible(2147483647, 0));
-  stdio.println(Telemetry.traceparent_v00_header_valid("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"));
-  stdio.println(Telemetry.traceparent_v00_header_valid("00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01"));
-  stdio.println(Telemetry.traceparent_v00_header_valid("00-00000000000000000000000000000000-0123456789abcdef-01"));
-  stdio.println(Telemetry.traceparent_v00_header_valid("00-0123456789abcdef0123456789abcdef-0000000000000000-01"));
+  stdio.println(spans.parse_traceparent("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01").is_some());
+  stdio.println(spans.parse_traceparent("00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01").is_some());
+  stdio.println(spans.parse_traceparent("00-00000000000000000000000000000000-0123456789abcdef-01").is_some());
+  stdio.println(spans.parse_traceparent("00-0123456789abcdef0123456789abcdef-0000000000000000-01").is_some());
   // Cross-OS separator ambiguity and closed-semaphore cleanup.
   stdio.println(path.is_portable_relative("safe\\\\child"));
   stdio.println(sync.semaphore_release_admissible(3, 2, 5, true));

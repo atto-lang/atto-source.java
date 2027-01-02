@@ -11,7 +11,7 @@ define actor Probe as
     });
     self.handle_state(critical[read] |s| -> {
       if s.revision == 42; do
-        outcome = "mutable-state-container-ok";
+        set outcome <- "mutable-state-container-ok";
       fi
     });
     stdio.stdout.write(outcome);

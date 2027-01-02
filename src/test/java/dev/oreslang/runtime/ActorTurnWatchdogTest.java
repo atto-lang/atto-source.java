@@ -183,4 +183,50 @@ final class ActorTurnWatchdogTest {
             assertTrue(lease.preemptionRequested());
         }
     }
+
+    @Test
+    void nestedLeasesAreEachWatchedUntilTheyClose() {
+        AtomicInteger outerNotices = new AtomicInteger();
+        AtomicInteger innerNotices = new AtomicInteger();
+        ActorTurnWatchdog.Lease outer = ActorTurnWatchdog.enter(ignored -> outerNotices.incrementAndGet());
+        ActorTurnWatchdog.Lease inner = ActorTurnWatchdog.enter(ignored -> innerNotices.incrementAndGet());
+        try {
+            inner.close();
+            int before = innerNotices.get(); // the monitor may have run before the close
+            ActorTurnWatchdog.scanAt(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8));
+            assertEquals(before, innerNotices.get(), "a closed inner turn is not reported");
+            assertEquals(1, outerNotices.get(), "the turn around it is still watched");
+        } finally {
+            outer.close();
+        }
+    }
+
+    @Test
+    void leaseClosedBeforeTheOneInsideItLeavesThatOneWatched() {
+        AtomicInteger outerNotices = new AtomicInteger();
+        AtomicInteger innerNotices = new AtomicInteger();
+        ActorTurnWatchdog.Lease outer = ActorTurnWatchdog.enter(ignored -> outerNotices.incrementAndGet());
+        ActorTurnWatchdog.Lease inner = ActorTurnWatchdog.enter(ignored -> innerNotices.incrementAndGet());
+        outer.close();
+        int before = outerNotices.get(); // the monitor may have run before the close
+        try {
+            ActorTurnWatchdog.scanAt(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8));
+            assertEquals(before, outerNotices.get());
+            assertEquals(1, innerNotices.get());
+        } finally {
+            inner.close();
+        }
+    }
+
+    @Test
+    void endedThreadsAreForgotten() throws Exception {
+        for (int i = 0; i < 50; i++) {
+            Thread turn = Thread.ofPlatform().start(() -> ActorTurnWatchdog.enter(ignored -> { }).close());
+            turn.join();
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        // Other tests may keep a few carriers; the fifty ended threads must go.
+        while (ActorTurnWatchdog.slotCount() >= 50 && System.nanoTime() < deadline) Thread.sleep(20);
+        assertTrue(ActorTurnWatchdog.slotCount() < 50, "slots: " + ActorTurnWatchdog.slotCount());
+    }
 }

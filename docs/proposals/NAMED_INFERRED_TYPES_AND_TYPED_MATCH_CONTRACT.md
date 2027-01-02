@@ -5,7 +5,7 @@
 ## 1. Surface syntax and exact inferred type
 
 ```ores
-fnc accountId(): string {
+fnc account_id(): string {
   const T account = infer<T> struct {
     id: "acct_42",
     active: true
