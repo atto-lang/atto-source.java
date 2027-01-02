@@ -98,10 +98,13 @@ actor_decl      = visibility [ "shared" ] "actor" IDENT [ generic_params ]
                   actor_body ;
 actor_body      = "{" { actor_member } "}"
                 | { actor_member } "end" ;
-actor_member    = field_decl
+actor_member    = actor_state_block
+                | field_decl   (* const only *)
                 | final_actor_field_decl
                 | actor_method_decl
                 | static_function_decl ;
+actor_state_block = "state" "{" { ( "let" | "val" ) type_ref IDENT [ "=" expression ] [ ";" ] } "}" ;
+(* A plain let or val field in an actor body is E_ACTOR_FIELD. *)
 final_actor_field_decl = { annotation } visibility "final" IDENT ":" type_ref [ "=" expression ] stmt_terminator ;
 actor_method_decl
                 = { annotation } visibility { callable_modifier } [ "fnc" | "method" ] method_name [ generic_params ]
@@ -515,7 +518,7 @@ channel_expr    = [ channel_wait_mode ] "readch" unary
                 | [ channel_wait_mode ] "writech" unary "," expression
                 | [ channel_wait_mode ] "select" [ select_policy ] "from" unary ;
 channel_wait_mode
-                = "nb" | "try" ;
+                = "nb" | "nb!" | "try" ;
 postfix         = primary { call_suffix | member_suffix | index_suffix } ;
 call_suffix     = "(" [ call_argument_list ] ")" ;
 call_argument_list = call_argument { "," call_argument } ;

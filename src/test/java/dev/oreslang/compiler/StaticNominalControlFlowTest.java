@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import dev.oreslang.runtime.ActorRuntime;
 import dev.oreslang.runtime.GuestFinally;
+import dev.oreslang.runtime.TrapFailurePolicy;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
@@ -259,6 +260,31 @@ final class StaticNominalControlFlowTest {
             assertEquals(List.of(true, false, false), seen.get(20, TimeUnit.SECONDS));
             actor.stop();
         }
+    }
+
+    /** The second of two ordinary errors replaces the first, and inside an actor it is a panic. */
+    @Test
+    void aSecondErrorFromFinally() throws Exception {
+        var first = ordinary();
+        var second = ordinary();
+        assertSame(second, assertThrows(RuntimeException.class, () -> GuestFinally.failed(first, second)));
+        try (var runtime = new ActorRuntime()) {
+            var seen = new CompletableFuture<List<Throwable>>();
+            var alone = ordinary();
+            var actor = runtime.<String>spawnShared(() -> (message, context) -> seen.complete(List.of(
+                    assertThrows(RuntimeException.class, () -> GuestFinally.failed(ordinary(), ordinary())),
+                    assertThrows(RuntimeException.class, () -> GuestFinally.failed(null, alone)))));
+            actor.send("go");
+            var failures = seen.get(20, TimeUnit.SECONDS);
+            assertTrue(failures.get(0).getMessage().startsWith(GuestFinally.SECOND_ERROR), failures::toString);
+            assertTrue(TrapFailurePolicy.isPanic(failures.get(0), StackOverflowError.class));
+            assertSame(alone, failures.get(1));
+            actor.stop();
+        }
+    }
+
+    private static RuntimeException ordinary() {
+        return dev.oreslang.runtime.GuestOrdinaryThrow.signal(dev.oreslang.runtime.GuestErrorValue.optionUnwrap());
     }
 
     @Test

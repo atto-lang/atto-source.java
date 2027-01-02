@@ -118,8 +118,10 @@ final class ChannelFlowOperatorTest {
     void theShorthandWorksInsideAnActorReceiveOnAFieldChannel() throws Exception {
         assertEquals("10|20|30|", run("""
                 define serial actor Relay as
-                  let Channel<int> feed;
-                  let int last;
+                  state {
+                    let Channel<int> feed;
+                    let int last;
+                  }
 
                   on_start(): void {
                     val fresh = Channel.new<int>(4);

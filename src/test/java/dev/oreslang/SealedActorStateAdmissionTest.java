@@ -52,7 +52,7 @@ final class SealedActorStateAdmissionTest {
         }
         assertEquals("42", output.toString(java.nio.charset.StandardCharsets.UTF_8));
         rejected(source.replace("receive(ActorMail", "let int hidden = 0; receive(ActorMail"),
-                "arena isolation and sealed state-loan lowering");
+                "E_ACTOR_FIELD: actor 'Worker' has the plain field 'hidden'");
     }
 
     @Test void typedStateSchemaDoesNotBecomeAnOrdinaryActorField() {
@@ -95,13 +95,13 @@ final class SealedActorStateAdmissionTest {
                   let int legacy = 1;
                   state { let int x = 2; }
                 end
-                """, "cannot mix ordinary actor fields");
+                """, "E_ACTOR_FIELD: actor 'Ledger' has the plain field 'legacy'");
         rejected("""
                 define actor Ledger as
                   state { let int x = 1; }
                   let int legacy = 2;
                 end
-                """, "cannot mix ordinary actor fields");
+                """, "E_ACTOR_FIELD: actor 'Ledger' has the plain field 'legacy'");
         rejected("""
                 define actor Ledger as
                   state { pub let int x = 1; }

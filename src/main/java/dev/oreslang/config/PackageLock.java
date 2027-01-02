@@ -32,8 +32,9 @@ record PackageLock(String root, boolean offline, String usesDigest, Map<String, 
             "\n\\[\\[package]]\nname = \"([^\"\\\\\n]*)\"\nversion = \"([^\"\\\\\n]*)\"\n"
                     + "source = \"([^\"\\\\\n]*)\"\ntree_sha256 = \"([0-9a-f]{64})\"\ndeps = \"([^\"\\\\\n]*)\"\n");
 
-    /** {@code vendor} is null for a package that was never vendored. */
-    record Entry(String name, String version, String vendor, String treeSha256, List<String> deps) {
+    /** At most one local source is present. A registry-only entry cannot be built offline. */
+    record Entry(String name, String version, String vendor, String dependencyPath,
+                 String treeSha256, List<String> deps) {
         String id() { return name + "@" + version; }
     }
 
@@ -59,7 +60,17 @@ record PackageLock(String root, boolean offline, String usesDigest, Map<String, 
         Matcher head = HEAD.matcher(text);
         if (!head.lookingAt()) throw bad("is not in canonical form; regenerate it");
         if (!head.group(1).equals("1")) throw bad("has unsupported version '" + head.group(1) + "'");
-        requireId(head.group(2));
+        String[] roots = head.group(2).split(",", -1);
+        if (roots.length > 4) throw bad("lists more than four roots");
+        var names = new java.util.HashSet<String>();
+        String last = "";
+        for (String id : roots) {
+            requireId(id);
+            if (id.compareTo(last) <= 0 || !names.add(id.substring(0, id.lastIndexOf('@')))) {
+                throw bad("lists a root twice or out of order");
+            }
+            last = id;
+        }
         LinkedHashMap<String, Entry> packages = new LinkedHashMap<>();
         Matcher next = PACKAGE.matcher(text);
         int at = head.end();
@@ -79,10 +90,51 @@ record PackageLock(String root, boolean offline, String usesDigest, Map<String, 
                     throw bad("lists the deps of '" + name + "' twice or out of order");
                 }
             }
-            packages.put(name, new Entry(name, next.group(2), vendor(name, next.group(3)), next.group(4), deps));
+            String version = next.group(2), source = next.group(3), hash = next.group(4);
+            String link = null;
+            String vendor = null;
+            if (source.startsWith("deps:")) {
+                link = source.substring(5);
+                if (!name.startsWith("@")) throw bad("dependency links need a qualified package name");
+                String key = name.substring(1).replace('.', '/') + "/" + version;
+                if (!link.equals(key) && !link.equals(key + "+" + hash.substring(0, 12))) {
+                    throw bad("dependency path does not match " + name + "@" + version);
+                }
+            } else {
+                vendor = vendor(name, source);
+            }
+            packages.put(name, new Entry(name, version, vendor, link, hash, deps));
             if (packages.size() > MAX_PACKAGES) throw bad("lists more than " + MAX_PACKAGES + " packages");
         }
         return new PackageLock(head.group(2), head.group(3).equals("true"), head.group(4), packages);
+    }
+
+    /** Resolve exactly one version link. Never scan siblings or try another installation. */
+    static Path dependencyFolder(Path root, Entry entry) {
+        Path link = root.resolve(entry.dependencyPath());
+        for (Path folder = link.getParent(); folder != null; folder = folder.getParent()) {
+            if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(folder)) {
+                throw missingLink(entry);
+            }
+            if (folder.equals(root.getParent())) break;
+        }
+        try {
+            // A Windows junction is a directory reparse point. Ordinary directories are not links.
+            boolean junction = java.io.File.separatorChar == '\\'
+                    && Files.readAttributes(link, java.nio.file.attribute.BasicFileAttributes.class,
+                            LinkOption.NOFOLLOW_LINKS).isOther();
+            if (!Files.isSymbolicLink(link) && !junction) throw missingLink(entry);
+            Path target = link.toRealPath();
+            if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) throw missingLink(entry);
+            return target;
+        } catch (IOException error) {
+            throw missingLink(entry);
+        }
+    }
+
+    private static IllegalArgumentException missingLink(Entry entry) {
+        return new IllegalArgumentException("E_PACKAGE_MISSING: no version link for " + entry.id()
+                + " at deps:" + entry.dependencyPath() + ". Run zed install.");
     }
 
     private static String vendor(String name, String source) {

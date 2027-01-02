@@ -74,7 +74,7 @@ final class EqualityIdentityOperatorTest {
     }
 
     @Test
-    void equalsInACallArgumentIsALabelAndOnlyAGroupedOneAssigns() {
+    void equalsInACallArgumentIsALabelAndAGroupedOneIsRefused() {
         // atto-spec chapter 27: f(x = 2) and f(x: 2) bind the same parameter.
         Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class,
                 new Parser(new Lexer("callStuff(foo = \"bar\")").scan()).parseExpression());
@@ -83,11 +83,9 @@ final class EqualityIdentityOperatorTest {
         assertEquals("foo", named.name());
         assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, named.value()).value());
 
-        call = assertInstanceOf(Ast.CallExpr.class,
-                new Parser(new Lexer("callStuff((foo = \"bar\"))").scan()).parseExpression());
-        Ast.AssignExpr assignment = assertInstanceOf(Ast.AssignExpr.class, call.arguments().getFirst());
-        assertEquals("foo", assertInstanceOf(Ast.NameExpr.class, assignment.target()).name());
-        assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, assignment.value()).value());
+        var refusal = assertThrows(IllegalArgumentException.class,
+                () -> new Parser(new Lexer("callStuff((foo = \"bar\"))").scan()).parseExpression());
+        assertTrue(refusal.getMessage().contains("E_ASSIGN_NEEDS_ARROW"), refusal::getMessage);
     }
 
     @Test

@@ -28,7 +28,8 @@ import java.util.Set;
  * Actor/interop transport must independently freeze and authorize every key
  * and recursively copy values before crossing isolation boundaries.
  */
-public final class OresKeyedMap<K, V> {
+public final class OresKeyedMap<K, V> implements StepUndo.Part {
+    private static final Object ABSENT = new Object();
     // One authoritative budget shared with the tagged key codec. Keeping the
     // aliases public preserves the runtime/test contract without duplicating
     // literals that can silently drift.
@@ -129,6 +130,12 @@ public final class OresKeyedMap<K, V> {
     // entrySet(), iterator.next() or Entry getters during a putAll snapshot.
     // Reject such reentrant mutation until the whole batch is committed.
     private boolean bulkMutationActive;
+    private StepUndo undo;
+    /** What the running step of an actor changed: the first old value of each key, or {@link #ABSENT}. */
+    private LinkedHashMap<K, Object> oldValues;
+    /** Instead of that, all entries before the step: removing one loses its place in the order. */
+    private LinkedHashMap<K, V> oldEntries;
+    private long oldKeyWireBytes;
 
     private OresKeyedMap(
             KeyDomain domain,
@@ -456,6 +463,7 @@ public final class OresKeyedMap<K, V> {
         // Policy hooks are last in preflight: structurally impossible writes
         // must not trigger validator callbacks.
         runEntryValidator(key, value);
+        changing(key, value);
         V previous = entries.put(key, value);
         storedKeyWireBytes += addedBytes;
         return previous;
@@ -588,6 +596,8 @@ public final class OresKeyedMap<K, V> {
             runEntryValidator(entry.getKey(), entry.getValue());
         }
 
+        changingAll();
+        if (undo != null) for (Map.Entry<K, V> entry : prepared) undo.adopt(entry.getValue());
         entries = staged;
         storedKeyWireBytes += additionalKeyWireBytes;
         } finally {
@@ -620,6 +630,7 @@ public final class OresKeyedMap<K, V> {
         }
         // Compute and validate the refund before mutating live storage so an
         // internal codec/accounting failure cannot partially remove the entry.
+        changingAll();
         entries.remove(key);
         storedKeyWireBytes -= refundBytes;
         return Lookup.present(existing);
@@ -646,8 +657,58 @@ public final class OresKeyedMap<K, V> {
         if (!requiredStringKeys.isEmpty()) {
             throw new IllegalArgumentException("cannot clear Map with required keys");
         }
+        changingAll();
         entries.clear();
         storedKeyWireBytes = 0L;
+    }
+
+    private void changing(K key, V value) {
+        if (undo == null) return;
+        first();
+        if (oldEntries == null && !oldValues.containsKey(key)) {
+            V old = entries.get(key);
+            oldValues.put(key, old == null ? ABSENT : old);
+        }
+        undo.adopt(value);
+    }
+
+    private void changingAll() {
+        if (undo == null) return;
+        first();
+        if (oldEntries == null) oldEntries = before();
+    }
+
+    private void first() {
+        if (oldValues != null) return;
+        undo.first(this);
+        oldValues = new LinkedHashMap<>();
+        oldKeyWireBytes = storedKeyWireBytes;
+    }
+
+    @SuppressWarnings("unchecked")
+    private LinkedHashMap<K, V> before() {
+        LinkedHashMap<K, V> before = new LinkedHashMap<>(entries);
+        oldValues.forEach((key, old) -> {
+            if (old == ABSENT) before.remove(key);
+            else before.put(key, (V) old);
+        });
+        return before;
+    }
+
+    @Override public synchronized StepUndo undoneBy() { return undo; }
+    @Override public synchronized void undoneBy(StepUndo undo) {
+        this.undo = undo;
+        commitStep();
+    }
+    @Override public synchronized Iterable<?> parts() { return new ArrayList<>(entries.values()); }
+    @Override public synchronized void commitStep() {
+        oldValues = null;
+        oldEntries = null;
+    }
+    @Override public synchronized void rollbackStep() {
+        entries = oldEntries != null ? oldEntries : before();
+        storedKeyWireBytes = oldKeyWireBytes;
+        commitStep();
     }
 
     /**

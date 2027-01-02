@@ -15,6 +15,7 @@ public abstract class CompiledFrame {
     /** Where the next {@link #turn} goes on. */
     protected int pc;
     private CompiledFrame called;
+    private TaskHandle<Object> child;
     private OresScheduler.Step<Object> step;
 
     /** Runs until the function returns its result or has to wait. {@code in} is the result of what it waited for. */
@@ -30,6 +31,13 @@ public abstract class CompiledFrame {
     }
 
     protected final Object await(OresFuture<?> future) { return suspend(OresScheduler.await(future)); }
+
+    /** Only a task started by this call is owned. Awaiting an existing
+     * future must never cancel somebody else's work. */
+    protected final Object awaitTask(TaskHandle<Object> task) {
+        child = Objects.requireNonNull(task);
+        return await(child.getDone());
+    }
 
     protected final Object cooperate() { return suspend(OresScheduler.cooperate()); }
 
@@ -63,6 +71,7 @@ public abstract class CompiledFrame {
         private final int quota = LogicalStackQuota.heapCallQuota(), depth = LogicalStackQuota.chargeHeapCall();
         private final TaskContext context = TaskContext.current();
         private Throwable cancelled;
+        private boolean drainingChild;
 
         Driver(ActorRuntime runtime, CompiledFrame first) {
             this.runtime = Objects.requireNonNull(runtime);
@@ -91,6 +100,27 @@ public abstract class CompiledFrame {
         private OresScheduler.Step<Object> run(OresScheduler.Resume resume, boolean cancels) throws Exception {
             Object value = resume.value();
             Throwable failure = resume.failure() == null ? null : OresFuture.unwrap(resume.failure());
+            CompiledFrame owner = frames.peek();
+            if (owner.child != null) {
+                if (cancels) {
+                    // Cancellation interrupts the original wait. Rejoin the
+                    // physical retirement barrier in a shielded cleanup turn.
+                    owner.child.cancel("awaiting caller cancelled");
+                    drainingChild = true;
+                    return OresScheduler.await(owner.child.getDone());
+                }
+                owner.child = null;
+                if (drainingChild) {
+                    drainingChild = false;
+                    cancels = true;
+                } else if (failure == null) {
+                    switch ((TaskHandle.TaskOutcome<?>) value) {
+                        case TaskHandle.Success<?> success -> value = success.value();
+                        case TaskHandle.Failed<?> failed -> failure = failed.failure();
+                        case TaskHandle.Cancelled<?> ignored -> failure = OresScheduler.taskCancelled();
+                    }
+                }
+            }
             // The cancellation of this task itself arrives in a cleanup turn, and only a `finally` sees it.
             if (cancels) failure = cancelled;
             if (!cancels && failure != null && failure.getClass() == java.util.concurrent.CancellationException.class)

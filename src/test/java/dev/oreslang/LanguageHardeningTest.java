@@ -685,7 +685,7 @@ final class LanguageHardeningTest {
     void strictFaasRejectsSharedActorDeclarationsAtAdmission() {
         Ast.Program sharedActor = TypeChecker.check(Parser.parse("""
                 define shared serial actor Account {
-                  let balance = 100;
+                  state { let int balance = 100; }
 
                   pub fnc current(): int {
                     return self.handle_state(critical-read |s| -> s.balance);

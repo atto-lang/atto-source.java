@@ -1,0 +1,87 @@
+// A stream read directly in an actor's receive stays on that actor's carriers.
+// exit: 42
+// lines: 7
+import stream from std.stream;
+
+define actor Shared as
+  susp receive(ActorMail<int> mail): void {
+    val Channel<int> numbers = Channel.new<int>(1);
+    val writer = task<void> {
+      for (const i of [1, 2, 3]) { await process.sleep_async(1); writech numbers, i; }
+      numbers.close();
+      return;
+    };
+    val doubled = stream.map(stream.from_ch(numbers), |int n| : int -> { stdio.println("shared maps"); return n * 2; });
+    let mut int sum = 0;
+    for await (const n of doubled) { set sum <- sum + n; stdio.println("shared step"); }
+    await writer;
+    stdio.println("shared sum " + sum.to_string());
+    return;
+  }
+end
+
+define isolated actor Own as
+  susp receive(ActorMail<int> mail): void {
+    val Channel<int> numbers = Channel.new<int>(1);
+    val writer = task<void> {
+      for (const i of [1, 2, 3]) { await process.sleep_async(1); writech numbers, i; }
+      numbers.close();
+      return;
+    };
+    val doubled = stream.map(stream.from_ch(numbers), |int n| : int -> { stdio.println("own maps"); return n * 2; });
+    let mut int sum = 0;
+    for await (const n of doubled) { set sum <- sum + n; stdio.println("own step"); }
+    await writer;
+    stdio.println("own sum " + sum.to_string());
+    return;
+  }
+end
+
+define isolated actor Other as
+  susp receive(ActorMail<int> mail): void {
+    val Channel<int> numbers = Channel.new<int>(1);
+    val writer = task<void> {
+      for (const i of [1, 2, 3]) { await process.sleep_async(1); writech numbers, i; }
+      numbers.close();
+      return;
+    };
+    val doubled = stream.map(stream.from_ch(numbers), |int n| : int -> { stdio.println("other maps"); return n * 2; });
+    let mut int sum = 0;
+    for await (const n of doubled) { set sum <- sum + n; stdio.println("other step"); }
+    await writer;
+    stdio.println("other sum " + sum.to_string());
+    return;
+  }
+end
+
+susp fnc root(): void {
+  val Channel<int> numbers = Channel.new<int>(1);
+  val writer = task<void> {
+    for (const i of [1, 2, 3]) { await process.sleep_async(1); writech numbers, i; }
+    numbers.close();
+    return;
+  };
+  val doubled = stream.map(stream.from_ch(numbers), |int n| : int -> { stdio.println("root maps"); return n * 2; });
+  let mut int sum = 0;
+  for await (const n of doubled) { set sum <- sum + n; stdio.println("root step"); }
+  await writer;
+  stdio.println("root sum " + sum.to_string());
+  return;
+}
+
+pub susp fnc main(): int {
+  val s = await spawn Shared();
+  val o = await spawn Own();
+  val p = await spawn Other();
+  s.send(1);
+  o.send(1);
+  p.send(1);
+  await root();
+  stop! s;
+  stop! o;
+  stop! p;
+  await s.get_done();
+  await o.get_done();
+  await p.get_done();
+  return 42;
+}

@@ -20,13 +20,15 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 @Timeout(60)
 final class DirectActorStateTest {
-    private static String counter(String head, String members) {
+    private static String counter(String head, String members) { return counter(head, "", members); }
+
+    private static String counter(String head, String fields, String members) {
         return """
                 %s Counter as
-                  let int count = 0;
+                  state { let int count = 0;%s }
                 %s
                 end
-                """.formatted(head, members);
+                """.formatted(head, fields, members);
     }
 
     private static String receive(String body) {
@@ -42,7 +44,7 @@ final class DirectActorStateTest {
                 () -> OresCompiler.parseAndTypeCheck(source), source);
         String message = refusal.getMessage();
         for (String part : new String[] {"E_SEALED", "'Counter'", "'count'",
-                "handle_state(critical-read", "handle_state(critical-write"}) {
+                "handle_state(critical-read", "critical-write"}) {
             assertTrue(message.contains(part), () -> part + " missing from: " + message);
         }
     }
@@ -83,9 +85,11 @@ final class DirectActorStateTest {
     @Test void aGuardMayUseItsFieldsBuiltInMapsAndLists() throws Exception {
         String actor = """
                 define serial actor Counter as
-                  let Map<string, int> totals;
-                  let mut List<int> seen;
-                  let int count = 0;
+                  state {
+                    let Map<string, int> totals;
+                    let List<int> seen;
+                    let int count = 0;
+                  }
                   on_start(): void {
                     val totals = Map.of<string, int>();
                     val List<int> seen = [];
@@ -107,7 +111,6 @@ final class DirectActorStateTest {
                 """;
         assertEquals("31|72", run(actor));
         for (String[] refused : new String[][] {
-                {"let mut List<int> seen;", "let List<int> seen;", "cannot mutate through read-only field 'seen'"},
                 {"s.seen.add(mail.value);", "self.seen.add(mail.value);", "not allowed inside handle_state"},
                 {"s.seen.add(mail.value);", "s.seen.missing(mail.value);", "is not a built-in Map or List method"},
                 {"s.seen.add(mail.value);", "s.count.set(1, 2);", "is not declared as a built-in Map or List"},
@@ -134,8 +137,10 @@ final class DirectActorStateTest {
                   pub set(int a, int b): void { return; }
                 end
                 define actor Relay as
-                  val ActorRef<Counter> child = spawn Counter();
-                  let TYPE box = new TYPE();
+                  state {
+                    val ActorRef<Counter> child = spawn Counter();
+                    let TYPE box = new TYPE();
+                  }
                   receive(ActorMail<int> mail): void {
                     self.handle_state(critical-write |s| -> { CALL });
                     return;
@@ -186,6 +191,42 @@ final class DirectActorStateTest {
         return output.toString(StandardCharsets.UTF_8);
     }
 
+    private static final String SERIAL_VALUE = """
+            define serial actor Counter as
+              state { let int count: 5; }
+              receive(ActorMail<int> input): void {
+                if input.value == 0; do self.end(); return; fi
+                val result = handle_state(critical-write |view| -> {
+                  view.count = view.count + input.value * 2;
+                  view.count;
+                });
+                self.send(result);
+                return;
+              }
+            end
+            """;
+
+    @Test void bareGuardReturnsTheCommittedScalarAndRetainsItForTheNextMail() throws Exception {
+        admitted(SERIAL_VALUE);
+        assertEquals("11|19", run(SERIAL_VALUE));
+    }
+
+    @Test void aBareValueGuardRequiresAnOwnedSerialScalarLoan() {
+        for (String invalid : new String[] {
+                SERIAL_VALUE.replace("serial actor", "actor"),
+                SERIAL_VALUE.replace("let int", "val int"),
+                SERIAL_VALUE.replace(": void {", ": void using state.read {"),
+                SERIAL_VALUE.replace("val result", "let result"),
+                SERIAL_VALUE.replace("|view|", "|input|"),
+                SERIAL_VALUE.replace("input.value * 2", "input"),
+                SERIAL_VALUE.replace("input.value * 2", "self.count"),
+                SERIAL_VALUE.replace("view.count;", "view;"),
+                SERIAL_VALUE.replace("view.count;", "self.send(1); view.count;"),
+                SERIAL_VALUE.replace("view.count;", "await process.sleep_async(1); view.count;"),
+                SERIAL_VALUE.replace("val result = ", "val result = || -> ")
+        }) assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(invalid), invalid);
+    }
+
     @Test void everyGuardedFormOfOneCounterAgrees() throws Exception {
         String block = """
                 define actor Counter as
@@ -200,9 +241,11 @@ final class DirectActorStateTest {
                 """;
         String plain = block.replace("state { let int count = 0; }", "let int count = 0;");
         assertNotEquals(block, plain);
-        for (String actor : new String[] {block, plain}) {
-            assertEquals("3|7", run(actor));
-            assertEquals("3|7", run(actor.replace("define actor", "define serial actor")));
+        for (String kind : new String[] {"define actor", "define serial actor"}) {
+            assertEquals("3|7", run(block.replace("define actor", kind)));
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheck(plain.replace("define actor", kind)));
+            assertTrue(error.getMessage().contains("E_ACTOR_FIELD"), error::getMessage);
         }
     }
 
@@ -230,10 +273,10 @@ final class DirectActorStateTest {
                 {"val f = || -> self.handle_state(critical-read |s| -> s.count);", "inside a closure or task"},
                 {"self.handle_state(critical-write |s| -> { s.count = true; });", ""},
         }) {
-            String step = "  val int step = 2;\n";
-            admitted(counter(head, step + receive("self.handle_state(critical-write |s| -> { s.count = s.step; });")));
+            String step = " val int step = 2;";
+            admitted(counter(head, step, receive("self.handle_state(critical-write |s| -> { s.count = s.step; });")));
             IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class,
-                    () -> OresCompiler.parseAndTypeCheck(counter(head, step + receive(refused[0]))), refused[0]);
+                    () -> OresCompiler.parseAndTypeCheck(counter(head, step, receive(refused[0]))), refused[0]);
             assertTrue(refusal.getMessage().contains(refused[1]), refusal::getMessage);
         }
     }
@@ -263,7 +306,7 @@ final class DirectActorStateTest {
         String program = """
                 declare actor Counter;
                 define actor Counter as
-                  let int count = 0;
+                  state { let int count = 0; }
                   receive(ActorMail<int> mail): void {
                     if mail.value == 0; do self.end(); return; fi
                     self.increment(mail.value);

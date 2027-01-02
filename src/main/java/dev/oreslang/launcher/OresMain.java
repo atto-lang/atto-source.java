@@ -44,6 +44,7 @@ public final class OresMain {
      * Embedders use LinkedProgramRunner.runWithExitStatus() instead.
      */
     public static void main(String[] args) {
+        dev.oreslang.runtime.ProgramStop.onSignal();
         int status = exitStatusForArgs(args);
         if (status != 0) System.exit(status);
     }
@@ -63,6 +64,8 @@ public final class OresMain {
             System.err.println("oreslang: " + safeDiagnosticText(failure.getMessage()));
             return 2;
         } catch (Exception failure) {
+            // The process already ends with the status of its signal.
+            if (dev.oreslang.runtime.ProgramStop.requested()) return 1;
             if (Boolean.getBoolean("atto.debug.stack")) failure.printStackTrace();
             String message = failure.getMessage();
             System.err.println("oreslang: " + safeDiagnosticText(

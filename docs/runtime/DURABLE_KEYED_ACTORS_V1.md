@@ -86,6 +86,37 @@ and an owner that was replaced would take the key back.
 drops the message it stopped on. After a host restarts, call `RETRY` for the keys
 that may have unfinished messages; any other key starts with its next message.
 
+## Watching it
+
+`table.report(20)` says how the table is doing: how many keys are in memory, which keys
+stopped and why (here the first 20), how many messages wait to run and how many outputs to be
+delivered, what each node did, how long the saves take, and why old IDs could not be removed,
+if so. It counts in the store, so ask every few seconds and not for every message.
+
+`openMetrics()` gives the numbers as text that Prometheus and others read. Serve it from the
+host's own HTTP server:
+
+```java
+server.createContext("/metrics", exchange -> {
+    byte[] text = table.report(0).join().openMetrics().getBytes(UTF_8);
+    exchange.getResponseHeaders().set("Content-Type", "application/openmetrics-text; version=1.0.0; charset=utf-8");
+    exchange.sendResponseHeaders(200, text.length);
+    try (var out = exchange.getResponseBody()) { out.write(text); }
+});
+```
+
+| Watch | It means |
+|---|---|
+| `atto_durable_keys_stopped` above 0 | Keys wait for `resume`. `report` has their names and reasons |
+| `atto_durable_messages_waiting` keeps growing | Messages arrive faster than they run, or their keys stopped, or no process has the shard |
+| `atto_durable_outputs_waiting` above 0 for long | The sink fails |
+| `atto_durable_save_seconds` gets slower | The drive or the database is the limit |
+| `atto_durable_removal_failing` is 1 | The store keeps growing |
+
+Names and reasons of keys are not in the text, as they can be private. What waits is counted for
+all processes that share the store, so do not add up these two numbers. The others are for the
+process that is asked.
+
 ## A new version of the code
 
 State that another version saved is converted by the rules of a
@@ -190,8 +221,8 @@ Call it once the old version has ended, and when going back is no longer likely:
 afterwards, every key needs the `downgrade to` block. When `check` reports only the
 current version's state, older blocks can be deleted.
 
-`PostgresDurableActorStore` refuses to save a converted state and does not support
-`check`, `convertIdle` or `removeNode`.
+`AttoPostgresActorStoreV1` supports all of this. The older `PostgresDurableActorStore` refuses
+to save a converted state and does not support `check`, `convertIdle` or `removeNode`.
 
 ## With atto deploy
 
@@ -299,6 +330,37 @@ still in a read, the file's log (`-wal`) cannot be reset and grows with every me
 The tables are `durable_processes` and `durable_shards`. A table without `share` does not
 look at them, so do not use both kinds on one file at the same time.
 
+## Several machines
+
+`AttoPostgresActorStoreV1` keeps the same tables in PostgreSQL 13 or later, so that the
+processes that share the shards can run on different machines:
+
+```java
+var store = new AttoPostgresActorStoreV1(dataSource); // from your driver and connection pool
+var table = new AttoDurableKeyedActorsV1(store, ...).share("machine-1/web-1", Duration.ofSeconds(10));
+```
+
+Everything above applies, with these differences:
+
+- **The program brings the driver and the pool.** Each running call has one connection,
+  so give the pool as many as the table has threads and shards, or calls wait for one.
+ 
+- **Keys do not wait for each other.** Only writes to the same key do. Saves share no
+  transaction; the server writes the commits of several connections together.
+- **Times are the server's**, so the clocks of the machines may differ.
+- **A lost connection or a restart of the server** is no failure. The call is tried again
+  for 30 seconds, and finds out whether its commit had happened. After that it fails,
+  and the key stops until `resume`, or until its shard moves.
+- **A process that stands still in the middle of a write** loses it after 10 seconds, and
+  the others go on.
+- The constructor makes the tables `atto_durable_*` in the first schema of the
+  connection's `search_path`. It refuses a server with `fsync` or `synchronous_commit` off,
+  as an accepted message could be lost there.
+- **Failover.** If a replica that lags behind becomes the primary, what it had not received is
+  lost, also messages that were accepted. Use synchronous replication if that must not happen.
+- Java only so far. All processes must use this class. Each process still has its own
+  deploys, as described above.
+
 ## Storage
 
 `SqliteDurableActorStore` keeps everything in one file, in WAL mode with
@@ -321,7 +383,7 @@ starts at most once an hour. There is no thread for it, so a table that accepts 
 removes nothing. The table `durable_inbox_times` notes which message was the newest at
 each search. A file that is older than this rule is therefore cleaned 7 days after its
 first note. Owners that share a file should use the same time: the shortest one counts
-for all. `PostgresDurableActorStore` does not remove IDs yet.
+for all. The older `PostgresDurableActorStore` does not remove IDs.
 
 The table `durable_state_schemas` holds the fields and types of every state schema
 that was saved, with a fingerprint for each enum. A conversion needs it, because the
@@ -329,8 +391,8 @@ saved bytes do not say what an enum's cases were. State with an enum that was sa
 before this table existed can be converted once the version that saved it has run
 again.
 
-`PostgresDurableActorStore` implements the same interface, but this table has not
-been tested with it.
+`PostgresDurableActorStore` is an older store with other tables. It implements only a part of
+what this table needs and has not been tested with it. Use `AttoPostgresActorStoreV1`.
 
 ## Limits
 
@@ -362,3 +424,15 @@ longer run and `-Datto.durable.seed=N` to repeat its timing choices.
 through the control socket, with the real command if `ATTO_DEPLOY` names one.
 
 SIGKILL does not show what a power loss would do.
+
+`AttoPostgresKeyedActorsGuestTest` runs the tests of this table on PostgreSQL, and one in which
+processes on one server are killed, stand still and lose their connections. It needs a database:
+
+```bash
+mvn test -Dtest=AttoPostgresKeyedActorsGuestTest -Datto.durable.kills=40 \
+  "-Datto.postgres=jdbc:postgresql://localhost/test?user=test" \
+  "-Datto.postgres.crash=docker kill -s KILL pg; docker start pg; until docker exec pg pg_isready; do sleep 0.1; done"
+```
+
+The last option is optional. It also crashes the server, and has to wait until the server is back.
+Without `atto.postgres` these tests are skipped.

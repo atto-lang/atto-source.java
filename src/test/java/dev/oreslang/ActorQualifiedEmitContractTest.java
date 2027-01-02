@@ -68,7 +68,8 @@ final class ActorQualifiedEmitContractTest {
     @Test void qualifiedReceivesAndEmitContractsAreIndependentlyResolved() {
         String qualifiedReceive = "susp receive(ActorMail<payload.Input> mail): void { return; }";
         reject(actor("receives payload.Output emits bool", qualifiedReceive), "E_ACTOR_RECEIVES");
-        reject(actor("receives payload.Input", qualifiedReceive), "cannot transport class instance");
+        // A message may be an object of a class from another file.
+        assertDoesNotThrow(() -> check(actor("receives payload.Input", qualifiedReceive)));
         assertDoesNotThrow(() -> check(actor("receives int", receive("return;"))));
         reject(actor("receives int emits payload.Missing", receive("return;")),
                 "unresolved actor pipe payload type 'payload.Missing'");
