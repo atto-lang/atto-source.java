@@ -6,9 +6,10 @@ import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const [js, root, mode] = process.argv.slice(2);
-assert.ok(!mode || mode === '--main', 'expected --main or no mode');
+assert.ok(!mode || ['--main','--edits'].includes(mode), 'expected --main, --edits or no mode');
 const suites = mode === '--main' ? [['typed-v1',22,13]] :
   [['rendezvous-v1',24,0],['typed-v1',27,16]];
+if (mode === '--edits') suites.push(['edits-v1',10,0]);
 const hosted = {layer:'std', hostedJvm:true};
 const baseline = readFileSync(join(root,'typed-v1','mixed-all.atto'),'utf8');
 for (const target of [undefined, {layer:'core',hostedJvm:true}, {layer:'alloc',hostedJvm:true},

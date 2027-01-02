@@ -37,16 +37,50 @@ class Lane {
         }
     }
 
-    record Arm(long key, Channel send, long payload, int take,
+    // Handles retain only an installation token, never a channel or projection.
+    // Identity comparison is intentional even for an identical replacement.
+    static final class ArmHandle {
+        final long key;
+        ArmHandle(long key) { this.key = key; }
+    }
+
+    record Arm(long key, ArmHandle handle, Channel send, long payload, int take,
                List<Channel> inputs, ToLongFunction<Hit> project) {}
     static Arm send(long key, Channel ch, long payload) {
-        return new Arm(key, ch, payload, 0, List.of(), null);
+        return new Arm(key, new ArmHandle(key), ch, payload, 0, List.of(), null);
     }
     static Arm read(long key, int take, ToLongFunction<Hit> project, Channel... inputs) {
-        return new Arm(key, null, 0, take, List.of(inputs), project);
+        return new Arm(key, new ArmHandle(key), null, 0, take, List.of(inputs), project);
     }
     static class Plan extends LinkedHashMap<Long, Arm> {
+        // Snapshots of one generation share its turn. Publishing a new
+        // generation inherits the turn but isolates subsequent commits.
+        private static final class Turn { int next; }
+        private Turn turn = new Turn();
         long version;
+        ArmHandle handle(long key) {
+            return Objects.requireNonNull(get(key), "missing arm").handle;
+        }
+        void dropHandle(ArmHandle token) {
+            Arm arm = get(token.key);
+            if (arm != null && arm.handle == token) drop(token.key);
+        }
+        List<Arm> pollOrder() {
+            var order = new ArrayList<>(values());
+            Collections.rotate(order, -turn.next);
+            return order;
+        }
+        int commitTurn(Arm arm) {
+            int index = 0;
+            for (Arm current : values()) {
+                if (current == arm) {
+                    turn.next = (index + 1) % size();
+                    return index;
+                }
+                index++;
+            }
+            throw new IllegalStateException("stale winner");
+        }
         final Set<Long> disabled = new HashSet<>();
         boolean changed;
         void drop(long key) { changed |= remove(key) != null; disabled.remove(key); }
@@ -64,6 +98,7 @@ class Lane {
             draft.putAll(this);
             draft.disabled.addAll(disabled);
             draft.version = version;
+            draft.turn = turn;
             return draft;
         }
         void publish(Plan draft) {
@@ -73,6 +108,9 @@ class Lane {
             putAll(draft);
             disabled.clear();
             disabled.addAll(draft.disabled);
+            Turn previous = turn;
+            turn = new Turn();
+            turn.next = previous.next;
             version = next;
         }
     }
@@ -82,7 +120,7 @@ class Lane {
         Hit result;
         RuntimeException failure;
         void finish(Arm arm, List<Part> parts) {
-            int index = new ArrayList<>(plan.keySet()).indexOf(arm.key);
+            int index = plan.commitTurn(arm);
             result = new Hit(plan.version, index, arm.key, List.copyOf(parts));
         }
         void project() {
@@ -140,7 +178,7 @@ class Lane {
         Channel input = group.inputs.get(index);
         for (Ticket writer : pending) {
             if (writer == reader || visited.contains(writer)) continue;
-            for (Arm offer : writer.plan.values()) {
+            for (Arm offer : writer.plan.pollOrder()) {
                 if (offer.send != input || writer.plan.disabled.contains(offer.key)) continue;
                 visited.add(writer);
                 Integer old = used.get(writer);
@@ -194,7 +232,7 @@ class Lane {
         while (true) {
             boolean progressed = false;
             outer: for (Ticket t : pending) {
-                for (Arm arm : t.plan.values()) {
+                for (Arm arm : t.plan.pollOrder()) {
                     if (!t.plan.disabled.contains(arm.key) && commit(t, arm)) {
                         progressed = true;
                         break outer;
