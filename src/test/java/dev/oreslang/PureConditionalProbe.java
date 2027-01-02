@@ -49,7 +49,7 @@ public final class PureConditionalProbe {
                 "if true then 1 else io() fi", "if true then io(); 1 else 2 fi",
                 "if true then const int a = io(); a else 2 fi",
                 "if true then const int a = 2; a else a fi",
-                "if true then x = 3; x else 0 fi", "if true then let int z = 4; z else 0 fi",
+                "if true then set x <- 3; x else 0 fi", "if true then let int z = 4; z else 0 fi",
                 "if true then stdio.stdout.write(x); 2 else 3 fi",
                 "if true then 1 else if false then io() else 0 fi fi",
                 "true ? 1 : io()", "if true then global_counter else 0 fi"}) {
@@ -67,7 +67,7 @@ public final class PureConditionalProbe {
         accept("fnc f(): int { if false do return 1; else do if true then return 2; else return 3; fi fi }");
         for (String bad : new String[]{"if true then 1 else io() fi",
                 "if io() then 2 else 1 fi", "if true then 1 elif io() then 2 else 3 fi",
-                "if true then x = 2; x else 1 fi", "true ? 1 : io()",
+                "if true then set x <- 2; x else 1 fi", "true ? 1 : io()",
                 "if false then stdio.stdout.write(x); x else 1 fi"}) {
             try {
                 Parser.parseStrictAtto(value(bad));

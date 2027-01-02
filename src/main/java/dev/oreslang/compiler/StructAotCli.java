@@ -16,7 +16,7 @@ import javax.tools.*;
 public final class StructAotCli {
     private StructAotCli() {}
 
-    private static String source(ClosedStructLowering.Plan plan) {
+    static String source(ClosedStructLowering.Plan plan) {
         var out = new StringBuilder("""
             public final class AttoGuest {
               public static long run() {

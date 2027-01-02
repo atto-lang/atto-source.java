@@ -665,8 +665,8 @@
       "output": "stdlib/telemetry.atto",
       "source_sha256": "0f4289e0663e2af289e03a42dead61284d7c8c38e658f9701da9443c6ec33d69",
       "extension": "vendor/atto-stdlib/extensions/core/policy/telemetry.atto.inc",
-      "extension_sha256": "981ff5f6e975f1f3be24cbb079ac8ccfe584978fe18b624caa337699ce408467",
-      "output_sha256": "73db95d52652c9d62a0f2c6eb3f830116cd772f32b772314ce558333c42b6840"
+      "extension_sha256": "8c010878fe7e1e2079a03b317980f5561f32588b96d71ee3c15007ecf24dff17",
+      "output_sha256": "b1be909cf426edcf1303a951290e444e9e5f4969bb98dd5e680dc97bb17e2e32"
     },
     {
       "source": "stdlib/core/process_policy.atto",

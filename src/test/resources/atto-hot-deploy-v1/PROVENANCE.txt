@@ -8,8 +8,8 @@ receipt-vectors-v1.txt is from atto-common-source@d54fada86d88f87a55f9674d59690c
 afe4c70984c3a55189258132a0a5ea996016edee1942b7b79fc9593ba2ee46d0  receipt-vectors-v1.txt
 upgrade-wait-vectors-v1.txt is from atto-common-source@d5782b1f41ada87e7d3954aef75ca6e7fd9a2dc2 (same directory):
 be37e74aacc1933a6d7ea1220b8eb80a4594ebcfbdcc1a2bd56a0b16b4b99d78  upgrade-wait-vectors-v1.txt
-deploy_upgrade.atto is stdlib/core/deploy_upgrade.atto of the same commit:
-87c2c70b1356606a228fdd536e4954402936538009bb8f96f19cfb4c72c20a25  deploy_upgrade.atto
+deploy_upgrade.atto is stdlib/core/deploy_upgrade.atto of atto-common-source@b0d2c4e75a5c1251fd716dd647326f3defef139d:
+69a80cea57639ef3d6118a88a9f8a8c49531df3bfd62f9b331727a0222d9ca52  deploy_upgrade.atto
 image-signature-vectors-v1.txt is from atto-common-source@60b0b163f4fcf3e950bee3526b5dec3dc937e8b9 (contracts/v1/hot-deploy/):
 0d5ec28e2fd4ed33ef4776702ad3361e43420f0e53027da1c3c89e2c9661f648  image-signature-vectors-v1.txt
 key-vectors-v1.txt is from atto-common-source@f0f295eb81d20b5e02c9c76eaafc3841b312cea5 (contracts/v1/hot-deploy/):

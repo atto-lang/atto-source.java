@@ -221,7 +221,7 @@ final class ExtensionMethodsTest {
     @Test
     void selfCannotBeAssigned() throws Exception {
         rejects("E_IMMUTABLE_REBIND",
-                "extension mtd (int self) reset(): int { self = 0; return self; }\n" + main("return 0;"));
+                "extension mtd (int self) reset(): int { set self <- 0; return self; }\n" + main("return 0;"));
     }
 
     // Imports

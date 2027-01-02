@@ -250,7 +250,7 @@ A task that an actor starts runs in the pool of that actor, one at a time with i
 - **An awaited method** belongs to its caller. If the caller is stopped, the method is cancelled, and the caller goes on once the method has cleaned up. This also holds outside actors.
 - **Awaiting a cancelled task** gives an error, "the task was cancelled", that `trap!` and `catch` can take. Uncaught, it cancels the awaiting task too. A task cannot catch its own cancellation, only clean up in `finally`.
 
-A graceful stop waits for every admitted receive, also for those that wait in an `await`. Then `tear_down` runs. `on_start` and `tear_down` may call functions and loop, but not wait.
+A graceful stop waits for every admitted receive, also for those that wait in an `await`. Then `tear_down` runs. `on_start` and `tear_down` may wait too, as `susp` methods. The actor is ready after `on_start`. Until such a hook ends, the actor takes no mail, no failure of a child and no upgrade. A stop that comes while `on_start` waits cancels it, and `tear_down` does not run then. A `tear_down` has no time limit of its own; when the program ends, 5 seconds apply to everything.
 
 ### Native threads
 

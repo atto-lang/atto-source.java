@@ -60,6 +60,13 @@ final class BareInvocationRootParserTest {
         }
     }
 
+    @Test void sourceUnitRetainsArgumentGaps() {
+        for (String unit : List.of("app.atto", "app.ores", "")) {
+            assertEquals(Parser.parseSourceUnit(source("return add(40, b=2);"), unit),
+                    Parser.parseSourceUnit(source("return add 40 b=2;"), unit));
+        }
+    }
+
     @Test void namedLineUsesOrdinaryCallArguments() {
         for (String[] pair : List.of(
                 new String[]{"connect host: \"api.com\" port: 443", "connect(host: \"api.com\", port: 443)"},

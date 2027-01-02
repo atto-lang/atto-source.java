@@ -114,7 +114,7 @@ printf 'SG_JAVA_SHARED_CYCLE_NATIVE_PASS blob=%s guest_exit=42\n' "$cycle_blob"
 
 # Canonical if/then source shared byte-identically with LLVM's native parser test.
 canonical=contracts/stategraph-portability/shared-canonical-then.ores
-canonical_blob=ad42a13d1542d8df6215bff42d056a489015c842
+canonical_blob=89b34e7bea0b0bfa404f12f39eedc7a4b093c08b
 [[ -f "$canonical" && ! -L "$canonical" ]]
 git ls-files --error-unmatch -- "$canonical" >/dev/null
 [[ "$(git hash-object "$canonical")" = "$canonical_blob" ]]

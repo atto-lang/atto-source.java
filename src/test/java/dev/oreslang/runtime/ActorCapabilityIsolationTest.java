@@ -190,6 +190,31 @@ final class ActorCapabilityIsolationTest {
     }
 
     @Test
+    void privateActorCannotHideSharedMutexInTheSealedStateOfASerialActor() {
+        String types = """
+                type SharedInt = SharedMutex<int>;
+                define class SharedBox as
+                  let SharedMutex<int> value;
+                end
+                define class Plain as
+                  let int value;
+                end
+                """;
+        for (String field : new String[] {"SharedInt hidden", "SharedBox hidden", "Option<SharedBox> hidden = None",
+                "Plain open; let SharedBox hidden"}) {
+            for (String actor : new String[] {"define serial isoactor", "define isoactor", "define isolated actor"}) {
+                Ast.Program program = Parser.parse(types + actor + " Worker as state { let " + field
+                        + "; } receive(ActorMail<int> mail): void { return; } end");
+                SecurityException error = assertThrows(SecurityException.class,
+                        () -> CapabilityChecker.check(program, IsolatePolicy.developer()), actor + " " + field);
+                assertTrue(error.getMessage().contains("SHARED_MEMORY"), error.getMessage());
+            }
+        }
+        assertDoesNotThrow(() -> CapabilityChecker.check(
+                Parser.parse(types + "define serial isoactor Worker as state { let Plain open; } end"), IsolatePolicy.developer()));
+    }
+
+    @Test
     void privateActorCannotLaunderSharedMemoryThroughOrdinaryHelperFunction() {
         Ast.Program program = Parser.parse("""
 

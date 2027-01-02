@@ -159,11 +159,11 @@ final class CompiledActorDeployTest {
     }
 
     @Test void aCanaryReplacesActorsThatGoOnCounting() throws Exception {
+        Image next = image(PROGRAM.replace(" v1 ", " v2 "), "Cart");
         Running running = start(PROGRAM.replace("ROUNDS", "400"));
         var operator = running.operator("Cart");
         assertEquals("customer:String,number:int", operator.own("arguments"));
         assertEquals("8", operator.own("members"));
-        Image next = image(PROGRAM.replace(" v1 ", " v2 "), "Cart");
         operator.operate(0, "stage", stage(next));
         operator.operate(0, "canary", "--steps", "50,100", "--samples", "20", "--step-timeout", "30");
         assertEquals(next.sha256(), operator.own("stable"));
@@ -393,9 +393,9 @@ final class CompiledActorDeployTest {
                   return 0;
                 }
                 """;
+        Image next = image(program.replace(" v1 ", " v2 "), "Short");
         Running running = start(program);
         var operator = running.operator("Short");
-        Image next = image(program.replace(" v1 ", " v2 "), "Short");
         operator.operate(0, "stage", stage(next, "--key-argument", "first"));
         operator.operate(0, "canary", "--steps", "30,100", "--samples", "60", "--step-timeout", "30");
         assertEquals(next.sha256(), operator.own("stable"));

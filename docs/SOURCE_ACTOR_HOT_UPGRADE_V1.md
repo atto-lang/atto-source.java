@@ -65,6 +65,10 @@ begins.
   back has to be declared. Later, `ActorUpgrade.orKeptState(n)` takes the kept state if the
   present one cannot be carried back and at most `n` changes are lost.
 - **Another upgrade during a trial:** the actor still keeps its oldest state.
+- **A third version that waits while the new code fails for good:** it comes before the old
+  code. The actor starts again on it, with its last committed state, and the trial goes on.
+  Waiting messages that it cannot read are counted as rejected by that upgrade. If the state
+  does not get there, or the third version does not start, the actor goes back as above.
 - **End of the trial:** 100 finished messages and 60 seconds without a failure, or the
   version is promoted.
 

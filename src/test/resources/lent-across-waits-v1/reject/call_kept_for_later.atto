@@ -1,0 +1,12 @@
+// expect: E_MOVED
+// A call that is not awaited where it is made keeps its arguments.
+define class Job as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+end
+susp fnc size_of(Job job): int { await sleep(1); return job.size; }
+pub susp fnc main(): int {
+  val Job job = new Job(21);
+  val pending = size_of(job);
+  return job.size + await pending;
+}

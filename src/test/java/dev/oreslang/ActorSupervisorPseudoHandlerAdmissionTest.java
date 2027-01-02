@@ -52,8 +52,6 @@ final class ActorSupervisorPseudoHandlerAdmissionTest {
     @Test
     void malformedOrDuplicateTeardownIsRejected() {
         for (String declaration : new String[] {
-                "async tear_down(): void { return; }",
-                "suspend tear_down(): void { return; }",
                 "tear_down(int value): void { return; }",
                 "tear_down(): int { return 0; }",
                 "tear_down(): void { return; }\n  tear_down(): void { return; }"
@@ -65,20 +63,15 @@ final class ActorSupervisorPseudoHandlerAdmissionTest {
     }
 
     @Test
-    void explicitAwaitInSynchronousTeardownFailsAtParseTime() {
-        String source = """
+    void aTearDownThatWaitsParsesAsASuspMethod() {
+        assertDoesNotThrow(() -> Parser.parse("""
                 define actor Worker as
-                  tear_down(): void {
+                  susp tear_down(): void {
                     await work;
                     return;
                   }
                 end
-                """;
-        IllegalArgumentException rejected = assertThrows(
-                IllegalArgumentException.class, () -> Parser.parse(source));
-        assertTrue(rejected.getMessage().contains(
-                "actor tear_down cannot await or cooperate"),
-                rejected.getMessage());
+                """));
     }
 
     @Test

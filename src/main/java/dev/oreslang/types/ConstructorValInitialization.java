@@ -1,6 +1,7 @@
 package dev.oreslang.types;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.SealedActorState;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -8,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Definite initialization of ordinary-class instance fields.
+ * Definite initialization of ordinary-class fields and lowered fixed actor state.
  *
  * <p>Tracks MUST and MAY initialized fields on normal constructor paths.
  * A blank immutable val slot can be written only if it is not MAY-initialized;
@@ -29,19 +30,36 @@ public final class ConstructorValInitialization {
     public static void check(Ast.ClassDecl klass) {
         if (klass.actorKind() != Ast.ActorKind.NONE || klass.constructor() == null) return;
 
+        checkFields(klass, klass.constructor().body(), false);
+    }
+
+    /** Only the first startup hook can initialize a blank, fixed lowered state slot.
+     * Sealed scalar state that has its own checker never enters this path. */
+    static boolean checksActorInit(Ast.ClassDecl klass, Ast.MethodDecl method) {
+        if (klass.actorKind() == Ast.ActorKind.NONE || method.isStatic()) return false;
+        if (!method.name().equals("init") && !(method.name().equals("on_start")
+                && klass.methods().stream().noneMatch(m -> m.name().equals("init")))) return false;
+        return klass.fields().stream().anyMatch(field -> SealedActorState.isHidden(field.name())
+                && field.initializer() == null && field.bindingKind() != Ast.BindingKind.LET);
+    }
+
+    static void checkActorInit(Ast.ClassDecl klass, List<Ast.Stmt> body) {
+        checkFields(klass, body, true);
+    }
+
+    private static void checkFields(Ast.ClassDecl klass, List<Ast.Stmt> body, boolean actor) {
         LinkedHashSet<String> required = new LinkedHashSet<>();
         LinkedHashSet<String> fixed = new LinkedHashSet<>();
         for (Ast.FieldDecl field : klass.fields()) {
+            if (actor && !SealedActorState.isHidden(field.name())) continue;
             if (field.initializer() == null) {
                 required.add(field.name());
                 if (field.bindingKind() != Ast.BindingKind.LET) fixed.add(field.name());
             }
         }
-        // Scope this forward port to explicit constructors with blank fields.
-        // Synthesized construction and initialized-only classes retain their
-        // existing admission rules; no full receiver-escape proof is claimed.
+        // Ordinary classes use explicit constructors. Actors use the selected startup hook.
         if (required.isEmpty()) return;
-        State normalExit = block(klass.constructor().body(), new State(required, fixed), required, klass.name());
+        State normalExit = block(body, new State(required, fixed), required, klass.name());
         if (normalExit != null) requireComplete(normalExit, required, klass.name());
     }
 
@@ -212,7 +230,7 @@ public final class ConstructorValInitialization {
         for (String field : required) {
             if (!state.initialized(field)) {
                 throw new IllegalArgumentException("constructor for " + klass
-                        + " did not initialize field '" + field + "' on every normal path");
+                        + " did not initialize field '" + SealedActorState.sourceName(field) + "' on every normal path");
             }
         }
     }
@@ -539,6 +557,6 @@ public final class ConstructorValInitialization {
 
     private static IllegalArgumentException error(String klass, String field, String message) {
         return new IllegalArgumentException(
-                "constructor for '" + klass + "': val field '" + field + "' " + message);
+                "constructor for '" + klass + "': val field '" + SealedActorState.sourceName(field) + "' " + message);
     }
 }

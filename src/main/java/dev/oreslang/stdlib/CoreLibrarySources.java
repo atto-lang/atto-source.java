@@ -115,7 +115,6 @@ public final class CoreLibrarySources {
             "net/udp.atto",
             "net/udp_loopback.atto",
             "net/udp_stream_budget.atto",
-            "perf.atto",
             "perf_ids.atto",
             "policy/alloc/arena_lifecycle.atto",
             "policy/core/arena_limits.atto",

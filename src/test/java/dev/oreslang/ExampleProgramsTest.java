@@ -37,6 +37,11 @@ final class ExampleProgramsTest {
     }
 
     @Test
+    void perfTraceRuns() throws Exception {
+        assertEquals("events=2 dropped=1 probe=27\n", run(Path.of("examples/perf-trace.atto")));
+    }
+
+    @Test
     void tensorLibraryCanBeImported(@TempDir Path directory) throws Exception {
         assertEquals("ok\n", runWithLibrary(directory, "stdlib/tensor.ores", """
                 import fnc can_broadcast_2d from './library';

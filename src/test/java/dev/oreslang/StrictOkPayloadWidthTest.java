@@ -38,7 +38,7 @@ final class StrictOkPayloadWidthTest {
         reject("val r = trap Ok(42.5); return r.unwrap();", "FLOAT but expected INT");
         reject("val r = trap Ok(true); return r.unwrap();", "BOOL but expected INT");
         reject("val r = trap Ok(Ok(42)); return r.unwrap();", "but expected INT");
-        reject("val r = trap Ok(42); r = Ok(7); return r.unwrap();", "E_IMMUTABLE_REBIND");
+        reject("val r = trap Ok(42); set r <- Ok(7); return r.unwrap();", "E_IMMUTABLE_REBIND");
         reject("val r = trap Ok(42); val x = r.unwrap(); return r.unwrap();", "E_MOVED");
     }
 

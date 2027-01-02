@@ -59,7 +59,8 @@ public final class ClosedStructLowering {
         static Value constant(String type, Long n) { return new Value(type, -1, n, false, List.of()); }
         Value supplied(boolean omitted) { return new Value(type, slot, payload, omitted, fields); }
     }
-    private record Param(String type, String name, Value omitted, Value onNone) {}
+    private record Default(Value literal, int begin, int end) {}
+    private record Param(String type, String name, Default omitted, Value onNone) {}
     private record Key(String owner, String name) {}
     private record Member(Key key, List<Param> params, String result, int body) {}
     private record Arg(String label, Value value) {}
@@ -72,7 +73,7 @@ public final class ClosedStructLowering {
     private final Map<String,List<Param>> owners = new LinkedHashMap<>();
     private final Set<String> genericOwners = new HashSet<>();
     private final Map<String,String> vars = new HashMap<>();
-    private final Map<Key,Map<List<String>,Member>> groups = new LinkedHashMap<>();
+    private final Map<Key,StructOverloads<Member>> groups = new LinkedHashMap<>();
     private final Set<Member> active = new HashSet<>();
     private int pos, work, depth, count;
     private boolean checking;
@@ -191,8 +192,45 @@ public final class ClosedStructLowering {
         for (int i = 0; i < ps.size(); i++) if (ps.get(i).name.equals(name)) return i;
         return -1;
     }
-    private Param parameter(List<Param> prior, boolean formal) {
+    // Validate every scalar default in its declaration environment. Replay
+    // only the winning, omitted defaults, against already evaluated slots.
+    private Default defaultExpr(String type, List<Param> prior) {
+        if (option(type)) return new Default(fallback(type), -1, -1);
+        if (!scalar(type)) throw error("E_TYPE", "scalar default required");
+        var bindings = new HashMap<String,Value>();
+        for (Param p : prior) bindings.put(p.name, Value.typed(p.type));
+        int start = pos;
+        boolean previous = checking;
+        checking = true;
+        require(expr(bindings, false, 0), type);
+        checking = previous;
+        return new Default(null, start, pos);
+    }
+
+    private Value evaluateDefault(Param param, Map<String,Value> bound) {
+        Default fallback = param.omitted;
+        if (fallback.literal != null) return fallback.literal;
+        int saved = pos;
+        pos = fallback.begin;
+        Value result = expr(bound, false, 0);
+        if (pos != fallback.end) throw error("E_SYNTAX", "invalid default expression");
+        require(result, param.type);
+        pos = saved;
+        return result;
+    }
+
+    private Param parameter(List<Param> prior, boolean formal, Set<String> inferred) {
         if (prior.size() >= 32) throw error("E_SOURCE_LIMIT", "slot budget");
+        String n = null;
+        boolean optional = false;
+        if (formal && token().type() == IDENT && (tokens.get(pos + 1).type() == COLON
+                || (tokens.get(pos + 1).type() == QUESTION && pos + 2 < tokens.size()
+                    && tokens.get(pos + 2).type() == COLON))) {
+            n = name();
+            optional = eat("?");
+            need(":");
+        }
+        if (formal) inferred.add(word());
         String t;
         if (formal && eat("Option")) {
             need("<"); t = type(); need(">");
@@ -200,20 +238,23 @@ public final class ClosedStructLowering {
             t += "?";
         } else {
             t = type();
-            if (formal && scalar(t) && eat("?")) t += "?";
+            if (formal && scalar(t) && !adjacent("?", "?=") && eat("?")) t += "?";
         }
-        String n = name();
+        if (n == null) {
+            n = name();
+            optional = formal && !adjacent("?", "?") && !adjacent("?", "?=") && eat("?");
+        }
         if (index(prior, n) >= 0) throw error("E_DUPLICATE", "repeated slot " + n);
         if (!formal) return new Param(t, n, null, null);
-        boolean optional = !adjacent("?", "?") && !adjacent("?", "?=") && eat("?");
-        Value none = null, omitted = null;
+        Value none = null;
+        Default omitted = null;
         if (option(t)) {
             if (eat("?=")) none = fallback(t);
             else if (adjacent("?", "?")) { advance(); advance(); none = fallback(t); }
         }
         if (optional) {
-            if (adjacent("?", "?=")) { advance(); advance(); omitted = fallback(t); }
-            else if (option(t)) omitted = Value.typed(t);
+            if (adjacent("?", "?=")) { advance(); advance(); omitted = defaultExpr(t, prior); }
+            else if (option(t)) omitted = new Default(Value.typed(t), -1, -1);
             else throw error("E_TYPE", "scalar omission needs a default");
         }
         return new Param(t, n, omitted, none);
@@ -246,7 +287,7 @@ public final class ClosedStructLowering {
         if (close.equals("}")) need("{");
         var fields = new ArrayList<Param>();
         while (!is(close)) {
-            var f = parameter(fields, false);
+            var f = parameter(fields, false, null);
             if (!scalar(f.type) && !owners.containsKey(f.type))
                 throw error("E_TYPE", "unknown or recursive field type");
             fields.add(f);
@@ -293,7 +334,7 @@ public final class ClosedStructLowering {
         var ps = new ArrayList<Param>();
         var inferred = new HashSet<String>();
         if (!eat(")")) {
-            do { inferred.add(word()); ps.add(parameter(ps, true)); } while (eat(","));
+            do { ps.add(parameter(ps, true, inferred)); } while (eat(","));
             need(")");
         }
         if (!inferred.containsAll(variables)) throw error("E_TYPE", "uninferable type parameter");
@@ -303,8 +344,9 @@ public final class ClosedStructLowering {
             if (!scalar(result)) throw error("E_TYPE", "expected scalar return");
         } else if (explicitOwner) { need(":"); need("self"); }
         var member = new Member(key, List.copyOf(ps), result, pos);
-        var signature = ps.stream().map(Param::type).toList();
-        if (groups.computeIfAbsent(key, k -> new LinkedHashMap<>()).putIfAbsent(signature, member) != null)
+        var signature = ps.stream().map(f ->
+                new StructOverloads.Slot(f.name, f.type, f.omitted != null)).toList();
+        if (!groups.computeIfAbsent(key, k -> new StructOverloads<>()).add(signature, member))
             throw error("E_DUPLICATE", "overlapping signatures on " + key.owner);
         need("{");
         int balance = 1;
@@ -400,57 +442,33 @@ public final class ClosedStructLowering {
         // subsequent values left or participate as a nominal type.
         Value[] slots = new Value[32];
         boolean[] used = new boolean[32];
-        int width = 0, supplied = 0;
+        int width = 0;
         for (int i = 0; i < args.size(); i++) {
             Arg arg = args.get(i);
             int slot = i;
             if (arg.label != null) {
-                slot = -1;
-                for (var m : group.values()) {
-                    charge();
-                    int found = index(m.params, arg.label);
-                    if (found >= 0) { slot = found; break; }
-                }
-                if (slot < 0) throw error("E_ARGUMENT_LABEL", "unknown argument");
-                for (var m : group.values()) {
-                    charge();
-                    if (slot < m.params.size() && !m.params.get(slot).name.equals(arg.label))
-                        throw error("E_ARGUMENT_LABEL", "inconsistent labels");
-                }
+                slot = group.position(arg.label);
+                if (slot == -1) throw error("E_ARGUMENT_LABEL", "unknown argument " + arg.label);
+                if (slot < 0) throw error("E_ARGUMENT_LABEL", "inconsistent labels for " + arg.label);
             }
             if (used[slot]) throw error("E_DUPLICATE", "argument supplied twice");
             used[slot] = true;
             slots[slot] = arg.value;
-            if (arg.value != null) supplied++;
             width = Math.max(width, slot + 1);
         }
-        Member best = null;
-        boolean exact = false, tie = false, mismatch = false;
-        for (var m : group.values()) {
-            charge();
-            if (width > m.params.size()) continue;
-            boolean legal = true, typed = true;
-            for (int i = 0; i < m.params.size(); i++) {
-                Param f = m.params.get(i);
-                Value v = slots[i];
-                if (v == null) { if (f.omitted == null) legal = false; }
-                else if (!v.type.equals(f.type) && !(v.type.equals("None") && option(f.type))) typed = false;
-            }
-            if (!legal) continue;
-            if (!typed) { mismatch = true; continue; }
-            boolean full = supplied == m.params.size();
-            if (best == null || (full && !exact)) { best = m; exact = full; tie = false; }
-            else if (full == exact) tie = true;
-        }
-        if (best == null) throw error(mismatch ? "E_TYPE" : "E_ARITY", "no compatible overload");
-        if (tie) throw error("E_AMBIGUOUS", "ambiguous overload");
+        var types = new ArrayList<String>(width);
+        for (int i = 0; i < width; i++) types.add(slots[i] == null ? null : slots[i].type);
+        var match = group.select(types);
+        if (match.target() == null) throw error(match.code(), receiver.type
+                + (method.isEmpty() ? "::make" : "." + method) + " " + match.reason());
+        Member best = match.target();
         var bound = new HashMap<String,Value>();
         for (int i = 0; i < best.params.size(); i++) {
             var f = best.params.get(i);
             Value v = slots[i];
             // Select from the original input. A default of None must not
             // also trigger the supplied-None default.
-            if (v == null) v = materialize(f.omitted).supplied(true);
+            if (v == null) v = evaluateDefault(f, bound).supplied(true);
             else if (v.type.equals("None")) v = f.onNone == null ? Value.typed(f.type) : f.onNone;
             else v = v.supplied(false);
             bound.put(f.name, v);
@@ -476,6 +494,8 @@ public final class ClosedStructLowering {
             return product(n, values);
         }
         var v = env.get(n);
+        if (v == null && n.equals("self") && !main)
+            throw error("E_STRUCT_INIT", "self is unavailable during construction");
         if (v == null) throw error("E_TYPE", "unknown or premature binding " + n);
         if (!eat(".")) return v;
         var layout = owners.get(v.type);
