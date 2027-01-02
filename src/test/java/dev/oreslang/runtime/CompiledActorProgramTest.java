@@ -543,11 +543,12 @@ final class CompiledActorProgramTest {
         assertEquals(0, result.status());
     }
 
-    /** The panic of message 3 runs no cleanup and undoes the step. */
+    /** The panic of message 3 runs no cleanup and undoes the step. Serial
+     * admission keeps later mail queued until this receive has retired. */
     @Test
     void receivesWaitInsideTry() throws Exception {
         Result result = run("""
-                define actor Work as
+                define serial actor Work as
                   state { let int done_count = 0; let int failed = 0; }
                   private susp fnc risky(int n): int { await sleep(1ms); if n eq 2 { throw! new Error("no twos"); } if n eq 3 { panic! new Error("threes end it"); } return n; }
                   susp receive(ActorMail<int> mail): void using state.read, state.write {
@@ -566,13 +567,14 @@ final class CompiledActorProgramTest {
                     }
                   }
                 end
-                pub susp fnc main(): int {
+                pub fnc main(): int {
                   val w = spawn Work();
-                  for (let int i = 1; i < 6; set i <- i + 1) { w.send(i); await sleep(60ms); }
+                  for (let int i = 1; i < 6; set i <- i + 1) { w.send(i); }
                   return 0;
                 }
                 """);
         assertEquals(List.of("cleaned 1 1/0", "caught no twos", "cleaned 2 1/1", "cleaned 4 5/1", "cleaned 5 10/1"), result.lines());
+        assertTrue(result.errors().contains("threes end it"), result::errors);
         assertEquals(0, result.status());
     }
 
