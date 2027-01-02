@@ -358,6 +358,12 @@
       "output_sha256": "fd7064cc89f408de31b01c69d34ca860e151849a175bb95194d359590d343575"
     },
     {
+      "source": "stdlib/core/backoff.atto",
+      "output": "library/core/backoff.atto",
+      "source_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53",
+      "output_sha256": "e147254ea35432556bbe9ce70517483d5a75097e4098c56900f0c5c8c3158f53"
+    },
+    {
       "source": "stdlib/core/bits.atto",
       "output": "library/core/bits.atto",
       "source_sha256": "b3b0483284d72421651b7a2303fa76fce1dde2d02da8a13a5d05fc02ad96e8e3",

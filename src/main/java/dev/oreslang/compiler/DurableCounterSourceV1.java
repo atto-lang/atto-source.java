@@ -31,6 +31,12 @@ public final class DurableCounterSourceV1 {
         void expect(String... words) {
             for(String word:words) {if(!peek().equals(word))throw deny();i++;}
         }
+        void compound(String first,String second) {
+            int start=i;
+            expect(first,second);
+            Token left=tokens.get(start),right=tokens.get(start+1);
+            if(left.line()!=right.line()||left.column()+1!=right.column())throw deny();
+        }
         /** Every actor, durable ones included, reaches its state through handle_state. */
         void refuseDirectState(String field) {
             for(int k=i;k+2<tokens.size();k++)
@@ -53,7 +59,8 @@ public final class DurableCounterSourceV1 {
         out.writeBytes(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(bytes.length).array());
         out.writeBytes(bytes);
     }
-    public static String emitJava(String source) {
+    // Both emitters consume this closed grammar before creating any executable.
+    static String validatedField(String source) {
         if(source==null||source.length()>16384)throw deny();
         for(int i=0;i<source.length();i++){
             char c=source.charAt(i);
@@ -61,12 +68,18 @@ public final class DurableCounterSourceV1 {
         }
         Cursor c=new Cursor(new Lexer(source).scan());
         c.expect("define","durable","actor","Counter","as","state");
+        boolean block=c.peek().equals("{");
+        if(block)c.expect("{","let","int");
         String field=c.peek();
         if(!field.equals("count")&&!field.equals("balance"))throw deny();
-        c.expect(field,":","int","=","0",";","receive","(","ActorMail","<","int",">");
+        if(block)c.expect(field,":","0",";","}");
+        else c.expect(field,":","int","=","0",";");
+        c.expect("receive","(","ActorMail","<","int",">");
         String mail=c.peek();
         if(!mail.equals("mail")&&!mail.equals("event"))throw deny();
-        c.expect(mail,")","->","void","{");
+        c.expect(mail,")");
+        if(block)c.expect(":","void","using","state",".","write","{");
+        else c.expect("->","void","{");
         // One guarded update: self.handle_state(critical-write |s| -> { s.f = s.f + mail.value; });
         c.refuseDirectState(field);
         if(c.peek().equals("self"))c.expect("self",".");
@@ -74,8 +87,25 @@ public final class DurableCounterSourceV1 {
         String guard=c.peek();
         if(!guard.matches("[A-Za-z_][A-Za-z_0-9]*")||guard.equals(mail)||guard.equals(field)||
            List.of("self","handle_state","critical","read","write","value").contains(guard))throw deny();
-        c.expect(guard,"|","->","{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end");
+        c.expect(guard,"|","->","{");
+        if(block){
+            c.expect("set",guard,".",field);
+            if(c.peek().equals("+"))c.compound("+","=");
+            else {
+                c.compound("<","-");
+                c.expect(guard,".",field,"+");
+            }
+        } else {
+            // The shared broker-v1 fixture predates block state and explicit set.
+            c.expect(guard,".",field,"=",guard,".",field,"+");
+        }
+        c.expect(mail,".","value",";","}",")",";","}","end");
         c.finish();
+        return field;
+    }
+
+    public static String emitJava(String source) {
+        String field=validatedField(source);
 
         ByteArrayOutputStream sig=new ByteArrayOutputStream();
         sig.writeBytes("atto.actor.state.schema.v1".getBytes(StandardCharsets.US_ASCII));
