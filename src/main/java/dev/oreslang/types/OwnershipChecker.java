@@ -161,6 +161,8 @@ public final class OwnershipChecker {
     private Set<Ast.CallExpr> typedParkingSites;
     private final Set<Ast.CallExpr> visitedTypedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private int mutexCriticalSectionDepth;
+    /** Above zero inside a {@code handle_state} body: its loops keep the turn, so a loan may live across a round. */
+    private int stateGuardDepth;
     private int loopDepth;
     private boolean currentAsyncGenerator;
     /** Every active try records outer roots transferred anywhere inside its body. */
@@ -2861,7 +2863,7 @@ public final class OwnershipChecker {
                 && method.name().equals("receive")) {
             sourceTask = true;
         }
-        if (sourceTask && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
+        if (sourceTask && stateGuardDepth == 0 && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
             checkSuspensionBorrows(parent, "implicitly cooperate at a loop backedge");
         }
         loopDepth++;
@@ -3033,7 +3035,12 @@ public final class OwnershipChecker {
         }
         if (stmt instanceof Ast.BlockStmt block) {
             if (block.localStreamTerminal()) checkExplicitSuspension(scope, "stream terminal");
-            checkBlock(block.body(), scope, returnType);
+            if (block.stateGuard()) stateGuardDepth++;
+            try {
+                checkBlock(block.body(), scope, returnType);
+            } finally {
+                if (block.stateGuard()) stateGuardDepth--;
+            }
             return;
         }
         if (stmt instanceof Ast.UsingTelemetrySpanStmt span) {
