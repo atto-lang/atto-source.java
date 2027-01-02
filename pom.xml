@@ -101,6 +101,13 @@
         </includes>
         <excludes><exclude>alloc/**</exclude></excludes>
       </resource>
+      <!-- The legacy std/db_pool resource is an alias of the canonical alloc unit.
+           Keep its resource path and module identity without a second maintained source. -->
+      <resource>
+        <directory>library/alloc</directory>
+        <targetPath>dev/oreslang/std</targetPath>
+        <includes><include>db_pool.atto</include></includes>
+      </resource>
       <!-- Candidate generic allocation units: package the original Atto bytes,
            not host-language replacements or a second source copy. -->
       <resource>

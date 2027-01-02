@@ -7,15 +7,27 @@ import { atto_pure } from './atto_pure_subset.mjs';
 // severity functions and statically inspect queue safety invariants.
 // They DO NOT execute the Atto compiler, guest runtime, AOT, or sink I/O.
 const source = readFileSync(new URL('../stdlib/log.atto', import.meta.url), 'utf8');
+const policy = readFileSync(new URL('../library/std/log.atto', import.meta.url), 'utf8');
 
-const validSeverity = atto_pure(source, 'valid_severity');
-const validThreshold = atto_pure(source, 'valid_threshold', { valid_severity: validSeverity });
-const enabled = atto_pure(source, 'enabled', {
+const validSeverity = atto_pure(policy, 'valid_severity');
+const validThreshold = atto_pure(policy, 'valid_threshold', { valid_severity: validSeverity });
+const enabled = atto_pure(policy, 'enabled', {
   valid_severity: validSeverity,
   valid_threshold: validThreshold
 });
-const severityName = atto_pure(source, 'severity_name');
-const sinkByteBudgetOk = atto_pure(source, 'sink_byte_budget_ok');
+const severityName = atto_pure(policy, 'severity_name');
+const sinkByteBudgetOk = atto_pure(policy, 'sink_byte_budget_ok');
+
+test('legacy namespace delegates all pure severity and byte-budget policies', () => {
+  assert.match(source, /^import module log as log_policy from "atto.std\/log";$/m);
+  for (const name of ['valid_severity', 'valid_threshold', 'enabled', 'severity_name', 'sink_byte_budget_ok']) {
+    const start = source.indexOf('pub fnc ' + name + '(');
+    const end = source.indexOf('\n}', start);
+    assert.ok(start >= 0 && end > start, name);
+    const body = source.slice(source.indexOf('{', start) + 1, end).trim();
+    assert.match(body, new RegExp('^return log_policy\\.' + name + '\\([^;]+\\);$'));
+  }
+});
 
 test('standard numeric severities and OFF are disjoint', () => {
   assert.deepEqual([10,20,30,40,50,60].map(level=>validSeverity(level)), [true,true,true,true,true,true]);
@@ -137,7 +149,7 @@ test('source interpreter rejects arbitrary host code, globals and unsupported st
 });
 
 test('source mutation changes the checked policy rather than relying on a JS oracle', () => {
-  const changed = source.replace('return severity >= threshold;', 'return severity < threshold;');
+  const changed = policy.replace('return severity >= threshold;', 'return severity < threshold;');
   const broken = atto_pure(changed, 'enabled', {
     valid_severity: validSeverity, valid_threshold: validThreshold
   });

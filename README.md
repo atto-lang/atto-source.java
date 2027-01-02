@@ -122,6 +122,13 @@ cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fra
 Programs can import every file in the lock by its name in atto-common-source, for example
 `import module dag from "atto.core/dag";` or `import module tcp_policy from "atto.core/net/tcp_policy";`.
 Older modules of this compiler with the same name still win: `core/cell`, `std/assert`, `std/compute` and `std/time`.
+The legacy `std/db_pool` selectors and their code-unit identity remain available,
+with their packaged resource now backed by `library/alloc/db_pool.atto`.
+The duplicate `stdlib/db_pool.atto` file has been consolidated into this
+canonical alloc source. Prefer the `atto.alloc/db_pool` selector for new guests.
+The relative `stdlib/log.atto` compatibility namespace delegates severity and
+byte-budget rules to `atto.std/log`; the portable ring buffer is available as
+`atto.std/log_buffer`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

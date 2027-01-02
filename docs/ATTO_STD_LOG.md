@@ -1,6 +1,11 @@
 # AttoLang `std/log` — Java-backend native source increment
 
-Implementation: `stdlib/log.atto`, entirely in AttoLang, using the flat file namespace `log` (not a runtime module).
+The legacy flat file namespace `stdlib/log.atto` preserves its public record and queue API.
+Its severity, threshold, name and byte-budget functions delegate to pinned
+`library/std/log.atto` via `atto.std/log`. New callers may import the portable
+record and ring-buffer implementation from `atto.std/log_buffer`. The legacy
+record retains its `actor_id` field and queue compatibility semantics; the
+canonical record names the same metadata `source_id`. Both use AttoLang source.
 
 ## Contract
 

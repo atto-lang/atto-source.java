@@ -1,0 +1,52 @@
+// Guest for stdlib/std/log_buffer.atto. Append this file to the unit, compile, and call
+// main(): 42 is success, any other value names the failing check.
+
+fnc record(int severity, String message): log_buffer.LogEntry {
+  return log_buffer.entry(severity, "guest", message, 0, 12, 34, 56);
+}
+
+// The buffer holds two records and lets level 30 (INFO) and above through.
+pub fnc main(): int {
+  if !log_buffer.valid_entry(record(60, "x")) || log_buffer.valid_entry(record(61, "x")) do return 25; fi
+  let mut log_buffer.Buffer log = log_buffer.buffer(2, 30);
+  if log.has_next() || log.ack_one() || !log.is_drained() do return 2; fi
+  if log.offer(record(20, "debug")) != 0 do return 3; fi
+  if log.offer(log_buffer.entry_with_fields(30, "guest", "x", 0, 1, 1, 1, "", "no key", "", "")) != 4 do return 4; fi
+  if log.offer(log_buffer.entry_with_fields(30, "guest", "x", 0, 1, 1, 1, "k", "1", "k", "2")) != 4 do return 5; fi
+  if log.offer(record(0, "x")) != 4 || log.offer(record(35, "x")) != 4 || log.offer(record(70, "x")) != 4 do return 24; fi
+  if log.offer(log_buffer.entry(30, "guest", "x", -1, 1, 1, 1)) != 4 do return 6; fi
+  if log.offer(record(30, "first")) != 1 || log.offer(record(40, "second")) != 1 do return 7; fi
+  if log.offer(record(50, "third")) != 2 || log.dropped_count() != 1 do return 8; fi
+  if log.pending_count() != 2 || log.peek().message != "first" do return 9; fi
+  // Reading one record makes room for one more, and the order stays the same.
+  if !log.ack_one() || log.offer(record(50, "third")) != 1 do return 10; fi
+  if log.offer(record(50, "fourth")) != 2 || log.peek().message != "second" do return 11; fi
+  if !log.ack_one() || log.peek().message != "third" || log.pending_count() != 1 do return 12; fi
+  if log.offer(record(60, "fifth")) != 1 || log.peek().message != "third" do return 13; fi
+  if !log.set_threshold(70) || log.set_threshold(71) || log.set_threshold(0) || log.current_threshold() != 70 do return 14; fi
+  if log.offer(record(60, "off")) != 0 do return 15; fi
+  log.close();
+  if !log.is_closed() || log.offer(record(60, "late")) != 3 || log.set_threshold(10) do return 16; fi
+  if !log.ack_one() || log.peek().message != "fifth" || log.peek().severity != 60 do return 17; fi
+  if !log.ack_one() || log.ack_one() || !log.is_drained() do return 18; fi
+
+  // A long run through a small buffer keeps every record, in order.
+  let mut log_buffer.Buffer busy = log_buffer.buffer(3, 10);
+  let mut int written = 0;
+  let mut int next = 0;
+  while next < 1000 do
+    if busy.offer(log_buffer.entry(30, "guest", "busy", next, 1, 1, 1)) == 1 do
+      next = next + 1;
+    else
+      if busy.peek().timestamp_ns != written do return 19; fi
+      if !busy.ack_one() do return 20; fi
+      written = written + 1;
+    fi
+  done
+  while busy.has_next() do
+    if busy.peek().timestamp_ns != written || !busy.ack_one() do return 21; fi
+    written = written + 1;
+  done
+  if written != 1000 do return 22; fi
+  return 42;
+}

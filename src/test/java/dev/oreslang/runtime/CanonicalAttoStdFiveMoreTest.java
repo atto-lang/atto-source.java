@@ -32,7 +32,12 @@ final class CanonicalAttoStdFiveMoreTest {
                     CoreLibrarySources.unitId(legacy));
             assertEquals(CoreLibrarySources.unitId(canonical),
                     CoreLibrarySources.unitId("std/" + stem));
-            String source = Files.readString(Path.of("stdlib", stem + ".atto"));
+            Path sourcePath = Path.of("stdlib", stem + ".atto");
+            if (stem.equals("db_pool")) {
+                assertFalse(Files.exists(sourcePath), "legacy resource is backed by canonical alloc source");
+                sourcePath = Path.of("library/alloc/db_pool.atto");
+            }
+            String source = Files.readString(sourcePath);
             assertEquals(source, CoreLibrarySources.source(canonical));
             assertEquals(source, CoreLibrarySources.source(legacy));
             var guest = MixedSourceUnit.parse(

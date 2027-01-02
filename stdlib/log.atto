@@ -10,34 +10,24 @@
 // OFF=70 is a filter threshold ONLY, never an emitted event severity.
 namespace log;
 
+import module log as log_policy from "atto.std/log";
+
+// Keep this relative-import namespace's public API while sourcing policy
+// decisions from the pinned portable std/log implementation.
 pub fnc valid_severity(int severity) -> bool {
-  return severity == 10 || severity == 20 || severity == 30
-      || severity == 40 || severity == 50 || severity == 60;
+  return log_policy.valid_severity(severity);
 }
 
 pub fnc valid_threshold(int threshold) -> bool {
-  return valid_severity(threshold) || threshold == 70;
+  return log_policy.valid_threshold(threshold);
 }
 
-// Fail closed on malformed severity/threshold; no string formatting.
 pub fnc enabled(int severity, int threshold) -> bool {
-  if !valid_severity(severity) || !valid_threshold(threshold); do
-    return false;
-  fi
-  if threshold == 70; do
-    return false;
-  fi
-  return severity >= threshold;
+  return log_policy.enabled(severity, threshold);
 }
 
 pub fnc severity_name(int severity) -> String {
-  if severity == 10; do return "TRACE"; fi
-  if severity == 20; do return "DEBUG"; fi
-  if severity == 30; do return "INFO"; fi
-  if severity == 40; do return "WARN"; fi
-  if severity == 50; do return "ERROR"; fi
-  if severity == 60; do return "FATAL"; fi
-  return "UNKNOWN";
+  return log_policy.severity_name(severity);
 }
 
 // Immutable, closed-world record shape: two optional string attributes.
@@ -90,18 +80,11 @@ pub fnc valid_entry(LogEntry record) -> bool {
   return true;
 }
 
-// Overflow-safe policy for a trusted sink that has computed authoritative
-// UTF-8 bytes. This helper does NOT compute bytes, enforce quotas by itself,
-// authorize an I/O effect, or trust caller-controlled lengths for admission.
+// The caller supplies measured UTF-8 byte counts from the trusted sink.
 pub fnc sink_byte_budget_ok(int queued_bytes, int record_bytes,
                             int max_record_bytes, int max_pending_bytes) -> bool {
-  if queued_bytes < 0 || record_bytes < 0
-      || max_record_bytes < 0 || max_pending_bytes < 0; do
-    return false;
-  fi
-  if queued_bytes > max_pending_bytes; do return false; fi
-  if record_bytes > max_record_bytes; do return false; fi
-  return record_bytes <= max_pending_bytes - queued_bytes;
+  return log_policy.sink_byte_budget_ok(queued_bytes, record_bytes,
+                                         max_record_bytes, max_pending_bytes);
 }
 
 // Return from offer:

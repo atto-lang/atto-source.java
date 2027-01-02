@@ -77,7 +77,7 @@ export function atto_pure(source, name, deps={}) {
       if(peek()==='if'){
         consume();
         const condition=expression(0);
-        expect(';');
+        if(peek()===';')consume();
         expect('do');
         const then=statements('fi');
         expect('fi');

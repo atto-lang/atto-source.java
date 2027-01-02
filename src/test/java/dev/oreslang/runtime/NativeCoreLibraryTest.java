@@ -84,8 +84,13 @@ final class NativeCoreLibraryTest {
                 assertTrue(registered.add(unselectable),
                         () -> unselectable + " is registered as both importable and unselectable");
             }
+            // The legacy resource is packaged directly from the canonical alloc file.
+            assertTrue(registered.remove("db_pool.atto"));
+            assertFalse(actual.contains("db_pool.atto"));
+            assertEquals(Files.readString(Path.of("library/alloc/db_pool.atto")),
+                    CoreLibrarySources.source("std/db_pool"));
             assertEquals(registered, actual,
-                    "every packaged .atto/.ores file must be explicitly registered and vice versa");
+                    "every physical stdlib source must be explicitly registered and vice versa");
 
             for (Path module : modules) {
                 String source = Files.readString(module);

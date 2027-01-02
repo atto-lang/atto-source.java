@@ -4,6 +4,10 @@ on:
     paths:
       - 'stdlib/log.atto'
       - 'stdlib/log_sink.atto'
+      - 'library/std/log.atto'
+      - 'library/std/log_buffer.atto'
+      - 'src/test/java/dev/oreslang/runtime/SharedLogGuestTest.java'
+      - 'src/test/resources/stdlib-parity/shared/std/*.atto'
       - 'tests/log_sink_contract.test.mjs'
       - 'examples/log-namespace-guest-smoke.atto'
       - 'tests/log_module_contract.test.mjs'
@@ -14,6 +18,10 @@ on:
     paths:
       - 'stdlib/log.atto'
       - 'stdlib/log_sink.atto'
+      - 'library/std/log.atto'
+      - 'library/std/log_buffer.atto'
+      - 'src/test/java/dev/oreslang/runtime/SharedLogGuestTest.java'
+      - 'src/test/resources/stdlib-parity/shared/std/*.atto'
       - 'tests/log_sink_contract.test.mjs'
       - 'tests/log_module_contract.test.mjs'
       - 'tests/atto_pure_subset.mjs'
@@ -98,3 +106,5 @@ jobs:
           java -version
           mvn -B -ntp -DskipTests compile exec:java -Dexec.args="examples/log-namespace-guest-smoke.atto" | tee /tmp/atto-log-guest.out
           grep -F 'ATTO_STD_LOG_GUEST_OK' /tmp/atto-log-guest.out
+      - name: Execute canonical log admission and buffer guests
+        run: mvn -B -ntp -Dtest=SharedLogGuestTest test
