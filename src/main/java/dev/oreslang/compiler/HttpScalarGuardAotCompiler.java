@@ -81,6 +81,8 @@ final class HttpScalarGuardAotCompiler {
     }
 
     private Scalar expression(Ast.Expr expression, Map<String, Scalar> locals) {
+        String mail = SealedScalarState.mailValue(expression, binder, locals.keySet());
+        if (mail != null) return outer.apply(mail);
         if (expression instanceof Ast.LiteralExpr literal) {
             if (literal.value() instanceof Long integer) return new Scalar("int", integer + "L");
             if (literal.value() instanceof Boolean flag) return new Scalar("bool", flag.toString());

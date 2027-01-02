@@ -279,6 +279,10 @@ atto-deploy release --service shop --from old/shop.atto --source shop.atto --com
   file do not count.
 - `inspect` shows the same digests: `main_code`, and `stable_code` and `candidate_code` for
   each type.
+- `inspect` also shows `runtime_code`, a SHA-256 of the class files of the Atto runtime that
+  the process has. No image changes that. `atto-deploy changed --runtime "$(atto-java
+  print-runtime-code-v1)"` says whether the processes have the runtime of this compiler. It
+  does not cover the JVM, and a native image has no such line.
 - An `ActorRef<T>` says which messages it takes, not which actor it is. So a send counts for
   every type that takes those messages, and `release` can be stricter than needed.
 

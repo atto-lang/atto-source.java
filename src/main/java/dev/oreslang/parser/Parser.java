@@ -8551,6 +8551,15 @@ public final class Parser {
             }
             if (match(MATCH)) return parseMatch(true);
             if (match(SWITCH)) return parseSwitch(true);
+            // The statement form of try. Without 'do', 'try … end' is a value.
+            if (match(TRY)) {
+                if (check(LBRACE)) throw error(peek(), "E_TRY_VALUE: 'do try' takes no braces; write 'try { … }' or 'do try … end'");
+                if (check(READCH) || check(WRITECH)) {
+                    throw error(peek(), "E_TRY_VALUE: 'try " + peek().lexeme() + "' is one attempt that does not wait; "
+                            + "begin a try body with 'do " + peek().lexeme() + "'");
+                }
+                return parseTry();
+            }
             // Explicitly discard a channel read result (or write's unit result)
             // without changing the operation's cooperative suspension mode.
             // An nb channel operation returns a Future and must not be silently
@@ -8584,7 +8593,7 @@ public final class Parser {
                 return new Ast.ExprStmt(awaited);
             }
             throw error(previous(),
-                    "'do' requires match, switch, await, readch, writech, or a braced select");
+                    "'do' requires match, switch, try, await, readch, writech, or a braced select");
         }
         // Legacy statement syntax remains accepted during migration.
         if (match(MATCH)) {
@@ -8597,7 +8606,13 @@ public final class Parser {
             return parseMatch(false);
         }
         if (match(SWITCH)) return parseSwitch(false);
-        if (match(TRY)) return parseTry();
+        if (match(TRY)) {
+            boolean braced = check(LBRACE);
+            Ast.TryStmt attempted = parseTry();
+            // Programs still use 'try … end' as a statement. At the end of a value body it is a value.
+            if (!braced) keywordTries.add(attempted);
+            return attempted;
+        }
         if (check(LOOP) && (checkNext(LBRACE) || checkNext(DO))) {
             advance();
             return new Ast.LoopStmt(parseLoopBody());
@@ -12242,9 +12257,61 @@ public final class Parser {
      * {@code catch (T e)} handles only a T. Any other error goes to the next
      * catch, or on to the caller, after `finally` in both cases.
      */
-    private Ast.TryStmt parseTry() {
+    private Ast.TryStmt parseTry() { return parseTry(false); }
+
+    /** 'try … end' statements without 'do', by identity. */
+    private final Set<Ast.TryStmt> keywordTries = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+    private Ast.TryExpr parseTryValue() {
+        Token start = previous();
+        if (check(LBRACE)) throw error(peek(), "E_TRY_VALUE: 'try { … }' is a statement and gives no value; write 'try … end'");
+        Ast.TryStmt attempted = parseTry(true);
+        if (inlineTaskHasEscapingTransfer(List.of(attempted), 0)) {
+            throw error(start, "E_TRY_VALUE: break, continue and yield cannot leave a try value; write 'do try … end'");
+        }
+        return new Ast.TryExpr(attempted);
+    }
+
+    /** Ends a body of a try value in the expression that gives the value. */
+    private List<Ast.Stmt> tryValueBody(List<Ast.Stmt> body) {
+        Ast.Expr value = body.isEmpty() ? null : switch (body.getLast()) {
+            case Ast.ExprStmt last when !(last.expression() instanceof Ast.AssignExpr) -> last.expression();
+            case Ast.ReturnStmt last -> last.value();
+            case Ast.TryStmt last when keywordTries.contains(last) -> new Ast.TryExpr(new Ast.TryStmt(
+                    tryValueBody(last.body()), last.errorName(),
+                    last.hasCatch() ? catchValueBody(last.catchBody()) : List.of(), last.finallyBody()));
+            default -> null;
+        };
+        if (value == null) {
+            throw error(previous(), "E_TRY_VALUE: this body of a try value ends without an expression; "
+                    + "add one, or write 'do try … end' for the statement");
+        }
+        List<Ast.Stmt> prefix = body.subList(0, body.size() - 1);
+        if (valueArmPrefixContainsReturn(prefix)) {
+            throw error(previous(), "E_TRY_VALUE: 'return' may only stand at the end of a try value; "
+                    + "write 'do try … end' to leave the function");
+        }
+        List<Ast.Stmt> ended = new ArrayList<>(prefix);
+        ended.add(new Ast.ExprStmt(value));
+        return ended;
+    }
+
+    /** As {@link #tryValueBody}, for each of several catches with a type. */
+    private List<Ast.Stmt> catchValueBody(List<Ast.Stmt> body) {
+        if (body.size() == 1 && body.getFirst() instanceof Ast.IfStmt choice
+                && choice.branches().getFirst().condition() instanceof Ast.TypeTestExpr test
+                && test.value() instanceof Ast.NameExpr caught && caught.name().equals("$caught")) {
+            return List.of(new Ast.IfStmt(
+                    List.of(new Ast.IfBranch(test, tryValueBody(choice.branches().getFirst().body()))),
+                    catchValueBody(choice.elseBody())));
+        }
+        return tryValueBody(body);
+    }
+
+    private Ast.TryStmt parseTry(boolean value) {
         boolean braced = check(LBRACE);
         List<Ast.Stmt> body = braced ? parseBlock() : parseTryKeywordBody(CATCH, FINALLY, END);
+        if (value) body = tryValueBody(body);
         if (!check(CATCH) && !check(FINALLY)) {
             throw error(peek(), "expected catch or finally after try block");
         }
@@ -12279,6 +12346,7 @@ public final class Parser {
                             new Ast.NameExpr(errorName), type, clause.name()), clause.body())), catchBody));
                 }
             }
+            if (value) catchBody = catchValueBody(catchBody);
         }
 
         List<Ast.Stmt> finallyBody = List.of();
@@ -12854,6 +12922,9 @@ public final class Parser {
             if (first == null && (check(RETURN) || check(CARET) || check(DO) || check(FI)
                     || check(ELSE) || check(ELSEIF))) {
                 throw error(peek(), "E_VALUE_ARM: expected implicit final expression");
+            }
+            if (first == null && explicitLocalUpdateHere()) {
+                throw error(peek(), "E_IF_EFFECT: a value branch cannot change a variable with 'set'");
             }
             Ast.Expr value = first == null ? parseExpression() : first;
             first = null;
@@ -15768,6 +15839,7 @@ public final class Parser {
             return value;
         }
         if (match(MATCH)) return parseValueMatch();
+        if (match(TRY)) return parseTryValue();
         // Value-position if has no legacy statement ambiguity. Use the same
         // conditional-expression AST in numeric runtime and strict source lanes.
         if (match(IF, IFNOT, UNLESS)) return parseValueIf(previous().type());

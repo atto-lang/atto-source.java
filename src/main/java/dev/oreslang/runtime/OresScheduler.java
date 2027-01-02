@@ -1,5 +1,6 @@
 package dev.oreslang.runtime;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -887,9 +888,15 @@ public final class OresScheduler implements AutoCloseable {
         notifyActorStopQuiescent();
     }
 
-    /** The program has to stop: cancel every task, except what a running cleanup waits for. */
+    /**
+     * The program has to stop: cancel every task, except what a running cleanup waits for.
+     * A task is cancelled before the tasks that it started. They run on while this goes on,
+     * and a scope whose tasks were all cancelled ends normally: its owner would go on after it.
+     */
     void cancelProgramTasks() {
-        for (TaskRunner<?> runner : Set.copyOf(tasks)) {
+        List<TaskRunner<?>> oldestFirst = new ArrayList<>(tasks);
+        oldestFirst.sort(java.util.Comparator.comparingLong(runner -> runner.executionContext.id().execution()));
+        for (TaskRunner<?> runner : oldestFirst) {
             if (!runner.partOfCleanup) runner.completion.cancel(false);
         }
     }

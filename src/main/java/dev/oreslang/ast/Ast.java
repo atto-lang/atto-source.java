@@ -1717,6 +1717,64 @@ public final class Ast {
         }
     }
 
+    /**
+     * `try … end` where a value is expected (atto-spec try-value-form-v1). The value is the
+     * last expression of the body, or of the catch body when an error was caught. A body
+     * that ends in `throw`, `raise` or `panic` has no value.
+     *
+     * <p>Code that only walks over a program can treat this as its {@link #attempt}.
+     */
+    public record TryExpr(TryStmt attempt) implements Expr {
+        public TryExpr {
+            requireValue(attempt.body());
+            if (attempt.hasCatch()) requireValue(attempt.catchBody());
+            if (valueArmPrefixContainsReturn(attempt)) {
+                throw new IllegalArgumentException("E_TRY_VALUE: 'return' may only stand at the end of a try value");
+            }
+        }
+        private static void requireValue(List<Stmt> body) {
+            if (!body.isEmpty() && body.getLast() instanceof IfStmt choice) {
+                choice.branches().forEach(branch -> requireValue(branch.body()));
+                requireValue(choice.elseBody());
+            } else if (body.isEmpty() || !(body.getLast() instanceof ExprStmt)) {
+                throw new IllegalArgumentException("E_TRY_VALUE: each body of a try value ends in an expression");
+            }
+        }
+        /** The last statements that give the value: one for the body and one for each catch. */
+        public List<ExprStmt> results() {
+            List<ExprStmt> found = new java.util.ArrayList<>();
+            results(attempt.body(), found);
+            if (attempt.hasCatch()) results(attempt.catchBody(), found);
+            return found;
+        }
+        /** Several catches with a type are an 'if' over the error, with a body in each branch. */
+        private static void results(List<Stmt> body, List<ExprStmt> found) {
+            if (body.getLast() instanceof IfStmt choice) {
+                choice.branches().forEach(branch -> results(branch.body(), found));
+                results(choice.elseBody(), found);
+            } else if (!fails(body)) found.add((ExprStmt) body.getLast());
+        }
+        private static boolean fails(List<Stmt> body) {
+            return body.getLast() instanceof ExprStmt last && last.expression() instanceof RuntimeCallExpr call
+                    && java.util.Set.of("throw", "$caught_rethrow", "raise", "panic").contains(call.operation());
+        }
+        /** To run it: every result is a return that the caller takes as the value. */
+        public TryStmt returning() {
+            return new TryStmt(returning(attempt.body()), attempt.errorName(),
+                    attempt.hasCatch() ? returning(attempt.catchBody()) : List.of(), attempt.finallyBody());
+        }
+        private static List<Stmt> returning(List<Stmt> body) {
+            if (fails(body)) return body;
+            List<Stmt> lowered = new java.util.ArrayList<>(body);
+            lowered.set(lowered.size() - 1, body.getLast() instanceof IfStmt choice
+                    ? new IfStmt(choice.branches().stream()
+                            .map(branch -> new IfBranch(branch.condition(), returning(branch.body()))).toList(),
+                            returning(choice.elseBody()))
+                    : new ReturnStmt(((ExprStmt) body.getLast()).expression()));
+            return lowered;
+        }
+    }
+
     public record ForOfStmt(
             BindingKind bindingKind,
             String bindingName,
@@ -1928,7 +1986,7 @@ public final class Ast {
     }
 
     public sealed interface Expr permits LiteralExpr, NameExpr, BinaryExpr, UnaryExpr, AssignExpr, ConditionalExpr, WithExpr, ClosedRecurExpr,
-            MatchExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
+            MatchExpr, TryExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
             CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr, SelectExpr,
             ListExpr, ComprehensionExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
             TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr { }

@@ -99,6 +99,27 @@ final class CompiledActorProgramTest {
     }
 
     @Test
+    void aGuardReadsTheValueOfTheMail() throws Exception {
+        String program = """
+                define actor Sum as
+                  state { let int total = 0; }
+                  receive(ActorMail<int> mail): void using state.read, state.write {
+                    self.handle_state(critical-write |s| -> { set s.total <- s.total + mail.value + mail.value; });
+                    stdio.println(to_string(self.handle_state(critical-read |s| -> s.total - mail.value)));
+                  }
+                end
+                pub susp fnc main(): int {
+                  val sum = spawn Sum(); sum.send(3); sum.send(4);
+                  stop! sum; await sum.get_done();
+                  return 0;
+                }
+                """;
+        Result result = run(program);
+        assertEquals(0, result.status(), result::errors);
+        assertEquals(List.of("3", "10"), result.lines());
+    }
+
+    @Test
     void returnedTaskPropagatesChildFailureAfterSuspending() throws Exception {
         String source = RETURNED_TASK.replace("return item.x;", "throw! new Error(\"child failure\");");
         Result result = run(source);

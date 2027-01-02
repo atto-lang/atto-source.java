@@ -306,6 +306,10 @@ public final class ConstructorValInitialization {
             scan(item.whenFalse(), state, required, klass, immediate);
             return;
         }
+        if (node instanceof Ast.TryExpr item) {
+            scan(item.attempt(), state, required, klass, immediate);
+            return;
+        }
         if (node instanceof Ast.MatchExpr item) {
             scan(item.subject(), state, required, klass, immediate);
             scan(item.arms(), state, required, klass, immediate);

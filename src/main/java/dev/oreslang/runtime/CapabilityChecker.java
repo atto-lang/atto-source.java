@@ -697,6 +697,7 @@ public final class CapabilityChecker {
             checkType(target, policy);
         }
         // Value matches: the subject, every pattern, guard, prefix statement and arm value.
+        else if (expr instanceof Ast.TryExpr e) checkStatements(List.of(e.attempt()), policy);
         else if (expr instanceof Ast.MatchExpr e) {
             checkExpr(e.subject(), policy);
             if (e.resultType() != null) checkType(e.resultType(), policy);

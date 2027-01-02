@@ -225,7 +225,7 @@ final class StaticNominalControlFlowTest {
     }
 
     @ParameterizedTest(name = "{0}")
-    @MethodSource({"matches", "maybes", "cleanups"})
+    @MethodSource({"matches", "maybes", "cleanups", "tries"})
     void bothGiveTheSameResult(String name, Object expected, String source) throws Exception {
         String program = SUPPORT + source;
         boolean fails = expected.equals("error");
@@ -236,6 +236,73 @@ final class StaticNominalControlFlowTest {
         }
         if (fails) assertThrows(InvocationTargetException.class, () -> run(program));
         else assertEquals(expected, run(program));
+    }
+
+    /** {@code small(n)} gives n, and fails with an ordinary error for n over 7. */
+    static List<Arguments> tries() {
+        return List.of(
+            of("a value from either body", 107L, pick("""
+                let int v = try small(n); catch (Error e) 7; end; return v;
+                """)),
+            of("return at the end of a body", 104L, pick("""
+                let int v = try let int r = small(n); return r; catch (e) let int k = 3; k + 1 end; return v;
+                """)),
+            of("a returned try", 150L, pick("""
+                return try small(n) catch (e) n end;
+                """)),
+            of("finally runs after the value is computed", 2575L, pick("""
+                let int log = 1; let int v = try small(n) + log; catch (e) 7; finally set log <- 5; end; return v * 10 + log;
+                """)),
+            of("finally without a catch", 504L, pick("""
+                let int log = 1; do try let int v = try small(n); finally set log <- log + 3; end; return v + log; catch (e) return log; end
+                """)),
+            of("a try inside a try", 109L, pick("""
+                return try try small(n) catch (e) small(n + 1) end catch () 9 end;
+                """)),
+            of("an object from either body", 142L, pick("""
+                let mut P c = try let mut P t = new P(); set t.v <- small(n); take! t catch (e) new P() end; return c.v;
+                """)),
+            of("an object passed on", 4205L, pick("""
+                return eat(try let int q = small(n); new P() catch (e) let mut P t = new P(); set t.v <- 5; take! t end);
+                """)),
+            of("what stands before a try runs first", 321L, pick("""
+                let int s = 1; return s + try set s <- 10; small(n) catch (e) s end * 2;
+                """)),
+            of("a try behind other arguments", 25155L, pick("""
+                let int s = 2; return three(s, eat(new P()), try set s <- 7; small(n) catch (e) s end) + s - 1;
+                """)),
+            of("an object behind other arguments", 4206L, pick("""
+                return heavier(n - n + 1, try let int q = small(n); new P() catch (e) let mut P t = new P(); set t.v <- 6; take! t end);
+                """)),
+            of("a statement try inside a match value behind an operand", 110L, pick("""
+                let int s = 1; return s + match n over on 0 -> 0, on _ -> :: let int r = 0; try { set r <- small(n) - 1; } catch (e) { set r <- 9; } return r; end end;
+                """)),
+            of("a try in a loop", 257L, pick("""
+                let int s = 0; let int i = 0; while i < n do set i <- i + 1; set s <- s + try small(i) catch (e) 3 end; done return s;
+                """)),
+            of("do try leaves the function", 107L, pick("""
+                do try let int r = small(n); return r; catch (Error e) return 7; end
+                """)),
+            of("do try and the loop around it", 1122L, pick("""
+                let int i = 0; while true do set i <- i + 1; do try let int q = small(i); if i eq n do break; fi catch (e) break; finally set i <- i + 10; end done return i;
+                """)),
+            of("a string", 102L, pick("""
+                let string s = try let int q = small(n); "ab" catch (e) "c" end; if s eq "ab" do return 1; fi return 2;
+                """)),
+            of("a call in a try is no tail call", 101L, pick("""
+                if n eq 1 do return 1; fi return try return small(n); catch (e) return 1; end;
+                """)));
+    }
+
+    private static String pick(String body) {
+        return """
+                fnc small(int n): int { let int big = 9223372036854775800; let int r = big + n; return r - big; }
+                fnc three(int a, int b, int c): int { return a * 100 + b + c; }
+                fnc heavier(int a, rebind P p): int { return p.v + a - 1; }
+                fnc pick(int n): int { """ + " " + body + """
+                }
+                pub fnc main(): int { return pick(1) * 100 + pick(50); }
+                """;
     }
 
     private void refused(String reason, String source) {
@@ -292,7 +359,7 @@ final class StaticNominalControlFlowTest {
         refused("finally is cleanup-only", """
                 pub fnc main(): int { while true do try over_by(0); finally break; end done return 1; }
                 """);
-        refused("match arm needs an owned object", """
+        refused("value block needs an owned object", """
                 pub fnc main(): int { let a = new P(); let b = match 1 over on 1 -> a, on _ -> new P() end; return b.v; }
                 """);
     }

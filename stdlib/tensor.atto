@@ -1,7 +1,7 @@
-// Native Oreslang tensor-view *metadata*, not a buffer or access authority.
-// This module intentionally contains no Java/host interop, device driver calls,
-// implicit transfers or actor access. Runtime-owned buffers and loans must be
-// validated separately before dereferencing any described view.
+// Shared AttoLang core source: stdlib/core/tensor.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Checks for descriptions of vectors and matrices in a buffer. A description is
+// only numbers: it does not hold the buffer and does not allow access to it.
 define module tensor as
 
   pub define class TensorSpan as
@@ -11,29 +11,10 @@ define module tensor as
     pub val int element_stride;
   end
 
-  // Floor division for a >= 0 and b > 0: int / int is a float in .ores units.
-  // Binary long division, so no step can overflow i64.
-  fnc floor_div(int a, int b): int {
-    let mut int quotient = 0;
-    let mut int rest = a;
-    while rest >= b do
-      let mut int chunk = b;
-      let mut int count = 1;
-      while chunk <= rest - chunk do
-        set chunk <- chunk + chunk;
-        set count <- count + count;
-      done
-      set rest <- rest - chunk;
-      set quotient <- quotient + count;
-    done
-    return quotient;
-  }
-
-  // All fields are signed i64. Check bounds before arithmetic. The
-  // division-based last-index bound cannot overflow even for i64::MAX.
-  // The empty view may start at backing_elements, never beyond it, and
-  // every span (even empty) requires a positive stride.
-  pub fnc valid_tensor_span(borrow TensorSpan span): bool {
+  // True if every element of the span lies inside the buffer. An empty span may
+  // start at the end of the buffer, but not after it. The stride is always
+  // positive. Dividing instead of multiplying means that nothing can overflow.
+  pub fnc valid_tensor_span(TensorSpan span): bool {
     if span.backing_elements < 0 || span.start_element < 0; do
       return false;
     fi
@@ -50,12 +31,10 @@ define module tensor as
       return false;
     fi
     return (span.element_count - 1) <=
-      floor_div(span.backing_elements - 1 - span.start_element, span.element_stride);
+      Integer.div_trunc(span.backing_elements - 1 - span.start_element, span.element_stride);
   }
 
-
-  // Reconciled rank-2 metadata predicates; preserve existing span API.
-
+  // Strides count elements, not bytes.
   pub define class TensorView2D as
     pub val int rows;
     pub val int cols;
@@ -66,10 +45,11 @@ define module tensor as
     pub val bool writable;
   end
 
-  // This is a rank-2 non-negative-stride view, not a general tensor allocator.
-  // Writable views use a conservative row-major no-overlap sufficient proof.
-  // Read-only views may broadcast with zero strides.
-  pub fnc valid_tensor_view_2d(borrow TensorView2D view): bool {
+  // True if every element of the view lies inside its bytes. A writable view must
+  // also be row by row, so that no two places share an element; some views that
+  // would be safe in another order are refused. A view that is only read may
+  // repeat rows or columns with a stride of 0.
+  pub fnc valid_tensor_view_2d(TensorView2D view): bool {
     if view.rows < 0 || view.cols < 0; do
       return false;
     fi
@@ -90,22 +70,20 @@ define module tensor as
       return false;
     fi
 
-    // The two guarded products cannot overflow i64.
+    // So that the two products below cannot overflow.
     if view.rows > 1; do
-      if view.row_stride > floor_div(9223372036854775807, view.rows - 1); do
+      if view.row_stride > Integer.div_trunc(9223372036854775807, view.rows - 1); do
         return false;
       fi
     fi
     if view.cols > 1; do
-      if view.col_stride > floor_div(9223372036854775807, view.cols - 1); do
+      if view.col_stride > Integer.div_trunc(9223372036854775807, view.cols - 1); do
         return false;
       fi
     fi
 
-    // Reject possibly overlapping writable non-contiguous views rather than
-    // accepting based solely on the last indexed byte.
     if view.writable && view.rows > 1 && view.cols > 1; do
-      if view.col_stride > floor_div(9223372036854775807, view.cols); do
+      if view.col_stride > Integer.div_trunc(9223372036854775807, view.cols); do
         return false;
       fi
       if view.row_stride < view.cols * view.col_stride; do
@@ -123,15 +101,14 @@ define module tensor as
       return false;
     fi
     val int required_elements = last_index + 1;
-    if view.element_bytes > floor_div(9223372036854775807, required_elements); do
+    if view.element_bytes > Integer.div_trunc(9223372036854775807, required_elements); do
       return false;
     fi
     return required_elements * view.element_bytes <= view.capacity_bytes;
   }
 
-  // An exact row-major, canonical, owned-layout descriptor. Byte capacity
-  // must match the logical matrix size exactly; no padding or hidden bytes.
-  pub fnc valid_contiguous_tensor_2d(borrow TensorView2D view): bool {
+  // True if the matrix fills its bytes exactly, row after row, without gaps.
+  pub fnc valid_contiguous_tensor_2d(TensorView2D view): bool {
     if !valid_tensor_view_2d(view); do
       return false;
     fi
@@ -141,18 +118,18 @@ define module tensor as
     if view.rows == 0 || view.cols == 0; do
       return view.capacity_bytes == 0;
     fi
-    if view.rows > floor_div(9223372036854775807, view.cols); do
+    if view.rows > Integer.div_trunc(9223372036854775807, view.cols); do
       return false;
     fi
     val int elements = view.rows * view.cols;
-    if view.element_bytes > floor_div(9223372036854775807, elements); do
+    if view.element_bytes > Integer.div_trunc(9223372036854775807, elements); do
       return false;
     fi
     return view.capacity_bytes == elements * view.element_bytes;
   }
 
-  // Broadcasting is a pure shape check. No buffer allocation, shared borrow,
-  // implicit GPU/CPU conversion, or elementwise evaluation is authorized.
+  // True if an operation can combine the two shapes: in each direction the sizes
+  // are equal, or one of them is 1 and is repeated.
   pub fnc can_broadcast_2d(
     int lhs_rows, int lhs_cols, int rhs_rows, int rhs_cols
   ): bool {

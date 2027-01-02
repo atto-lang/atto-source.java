@@ -200,6 +200,7 @@ public final class CallbackParameterEffects {
                 else if (expr instanceof Ast.SpreadExpr s) expression(s.expression(), true);
                 // Which formal a label fills is not resolved here, so treat its value as a spread's.
                 else if (expr instanceof Ast.NamedArgExpr n) expression(n.value(), true);
+                else if (expr instanceof Ast.TryExpr t) block(List.of(t.attempt()), deferred);
                 else if (expr instanceof Ast.MatchExpr m) {
                     expression(m.subject(), deferred);
                     for (Ast.MatchValueArm arm : m.arms()) {

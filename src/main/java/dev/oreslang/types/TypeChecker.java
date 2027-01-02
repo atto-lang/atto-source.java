@@ -225,6 +225,16 @@ public final class TypeChecker {
     private final IdentityHashMap<Ast.Expr, Env> checkedAotBuiltinIntCallableScopes = new IdentityHashMap<>();
     // Only a fully checked value match may publish this narrow width witness.
     // The lexical environment identity prevents reuse in another checking scope.
+    /** What the last statement of each body of a try value must fit, and what it gave. */
+    private static final class TryValue {
+        private final Type expected;
+        private Type result;
+        private boolean first = true;
+        private String width;
+        private TryValue(Type expected) { this.expected = expected; }
+    }
+    private final IdentityHashMap<Ast.ExprStmt, TryValue> tryValues = new IdentityHashMap<>();
+
     private final IdentityHashMap<Ast.MatchExpr, Env> checkedIntMatchScopes =
             new IdentityHashMap<>();
     // Exact return-width evidence only after the actual linked call is checked.
@@ -3363,6 +3373,7 @@ public final class TypeChecker {
                 || expr instanceof Ast.ChannelOpExpr
                 || expr instanceof Ast.DynamicSelectExpr
                 || expr instanceof Ast.SelectExpr
+                || expr instanceof Ast.TryExpr
                 || expr instanceof Ast.AssignExpr) return true;
         if (expr instanceof Ast.RuntimeCallExpr read
                 && read.operation().equals(dev.oreslang.compiler.FileConstants.ENVIRONMENT)) return false;
@@ -5447,6 +5458,11 @@ public final class TypeChecker {
             return;
         }
         if (stmt instanceof Ast.ExprStmt expression) {
+            TryValue tryValue = tryValues.get(expression);
+            if (tryValue != null) {
+                checkTryResult(tryValue, expression.expression(), env, generics, self);
+                return;
+            }
             if ((expression.expression() instanceof Ast.SelectExpr selection
                     && selection.select().mode() == Ast.WaitMode.NONBLOCKING)
                     || (expression.expression() instanceof Ast.TaskExpr task
@@ -6778,14 +6794,19 @@ public final class TypeChecker {
                     return resolve(plan.result(), generics, self);
                 }
                 String result = dev.oreslang.runtime.SealedScalarState.resultType(currentInstanceMethodOwner, runtime, name -> {
-                    Env.Binding binding = env.lookup(name);
-                    if (binding == null) return null;
-                    Type type = binding.type();
+                    String mail = dev.oreslang.runtime.SealedScalarState.mailName(name);
+                    Env.Binding binding = env.lookup(mail == null ? name : mail);
+                    if (binding == null || mail != null && !(binding.type() instanceof Named owner && owner.name().equals("ActorMail")))
+                        return null;
+                    Type type = mail == null ? binding.type()
+                            : typeOf(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), env, generics, self);
                     if (type == Primitive.INT) {
                         // The checked guard may return a capture or use it in
                         // int arithmetic. Erased numeric types cannot attest
                         // an exact source width in the closed AOT profile.
-                        if (closedAotNominals && !"int".equals(strictNumericName(env.lookupStrictSourceType(name))))
+                        Ast.TypeRef source = env.lookupStrictSourceType(mail == null ? name : mail);
+                        if (mail != null) source = source == null || source.arguments().size() != 1 ? null : source.arguments().getFirst();
+                        if (closedAotNominals && (source == null || !"int".equals(strictNumericName(source))))
                             return null;
                         return "int";
                     }
@@ -10423,6 +10444,7 @@ public final class TypeChecker {
                 case IMMEDIATE -> new Named("Option", List.of(element));
             };
         }
+        if (expr instanceof Ast.TryExpr tried) return typeOfTry(tried, null, env, generics, self);
         if (expr instanceof Ast.MatchExpr valueMatch) {
             checkedIntMatchScopes.remove(valueMatch);
             Type subject = deref(typeOf(valueMatch.subject(), env, generics, self));
@@ -12116,7 +12138,65 @@ public final class TypeChecker {
                         || type.name().equals("Bytes"));
     }
 
+    /** Checks the try as a statement; its last statements report their types to one {@link TryValue}. */
+    private Type typeOfTry(Ast.TryExpr tried, Type expected, Env env, Set<String> generics, Type self) {
+        TryValue value = new TryValue(expected);
+        List<Ast.ExprStmt> results = tried.results();
+        if (results.isEmpty()) throw new IllegalArgumentException("E_TRY_VALUE: no body of this try gives a value");
+        Map<Env.Binding, Set<String>> before = env.initializationSnapshot();
+        int previousLoopDepth = loopDepth;
+        Env previousTypeScope = currentTypeScope;
+        results.forEach(result -> tryValues.put(result, value));
+        loopDepth = 0;
+        try {
+            checkStatementsInExistingScope(List.of(tried.attempt()), new Env(env), generics, Primitive.VOID, self);
+        } finally {
+            results.forEach(tryValues::remove);
+            loopDepth = previousLoopDepth;
+            currentTypeScope = previousTypeScope;
+            env.restoreInitialization(before);
+        }
+        if (value.width != null) env.checkedTryWidths.put(tried, value.width);
+        else env.checkedTryWidths.remove(tried);
+        return value.result;
+    }
+
+    private void checkTryResult(TryValue value, Ast.Expr expr, Env env, Set<String> generics, Type self) {
+        Type actual = value.expected == null ? typeOf(expr, env, generics, self)
+                : typeOfAgainstExpected(expr, value.expected, env, generics, self);
+        if (actual == Primitive.VOID || actual == Unknown.INSTANCE) {
+            throw new IllegalArgumentException(
+                    "E_TRY_VALUE: a try value needs a known value, not " + actual + "; write 'do try … end' for the statement");
+        }
+        if (value.expected != null) {
+            requireReadonlyCapabilityPreserved(actual, value.expected, "try value");
+            requireAssignable(actual, value.expected, "try value");
+        }
+        String width = strictNumericSource(expr, env);
+        if (value.first) {
+            value.result = actual;
+            value.width = width;
+        } else {
+            if (value.expected != null && !actual.equals(value.result)) {
+                value.result = value.expected;
+            } else {
+                if (!actual.equals(value.result)) {
+                    actual = widenLiteralForInference(actual);
+                    value.result = widenLiteralForInference(value.result);
+                }
+                requireReadonlyCapabilityPreserved(actual, value.result, "try value");
+                requireAssignable(actual, value.result, "try value");
+                requireAssignable(value.result, actual, "try value");
+            }
+            if (width == null || !width.equals(value.width)) value.width = null;
+        }
+        value.first = false;
+    }
+
     private Type typeOfAgainstExpected(Ast.Expr expr, Type expected, Env env, Set<String> generics, Type self) {
+        if (expr instanceof Ast.TryExpr tried && expected != null && !containsUnknown(expected)) {
+            return typeOfTry(tried, expected, env, generics, self);
+        }
         if (expected != null && expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
                 && Set.of("get_ready", "cancel_task").contains(member.member())) {
             Type receiver = deref(typeOf(member.receiver(), env, generics, self));
@@ -15995,7 +16075,8 @@ public final class TypeChecker {
      */
     private static boolean hasSuspendingSumCallbackSyntax(Ast.Expr expr) {
         if (expr instanceof Ast.AwaitExpr || expr instanceof Ast.ChannelOpExpr
-                || expr instanceof Ast.DynamicSelectExpr || expr instanceof Ast.SelectExpr) return true;
+                || expr instanceof Ast.DynamicSelectExpr || expr instanceof Ast.SelectExpr
+                || expr instanceof Ast.TryExpr) return true; // its statements are not audited here
         if (expr instanceof Ast.LiteralExpr || expr instanceof Ast.NameExpr) return false;
         if (expr instanceof Ast.BinaryExpr binary)
             return hasSuspendingSumCallbackSyntax(binary.left())
@@ -17706,6 +17787,8 @@ public final class TypeChecker {
         // Conservative literal and direct tagged-payload match join proof. Do not consult the outer
         // environment for a name declared or shadowed by an arm pattern/prefix.
         // Explicit result annotations alone cannot prove exact numeric width.
+        // Each body proved its width where its names are known.
+        if (expr instanceof Ast.TryExpr tried) return env.checkedTryWidths.get(tried);
         if (expr instanceof Ast.MatchExpr match) {
             String checkedLocal = env.checkedLocalMatchWidths.get(match);
             if (checkedLocal != null) return checkedLocal;
@@ -22310,6 +22393,7 @@ public final class TypeChecker {
         private final Map<String, Binding> bindings = new HashMap<>();
         // Successful match checks only; scoped to the exact checking environment and AST.
         private final IdentityHashMap<Ast.MatchExpr, String> checkedLocalMatchWidths = new IdentityHashMap<>();
+        private final IdentityHashMap<Ast.TryExpr, String> checkedTryWidths = new IdentityHashMap<>();
         // Strict-only source spellings, kept separate from legacy erasure types.
         private final Map<String, Ast.TypeRef> strictSourceTypes = new HashMap<>();
         private void defineStrictSourceType(String name, Ast.TypeRef source) {

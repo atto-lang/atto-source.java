@@ -1,6 +1,7 @@
 package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.SealedActorState;
 import dev.oreslang.ast.CallableSelector;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.stdlib.CoreLibrarySources;
@@ -15,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1174,6 +1176,9 @@ public final class StaticNominalAotCompiler {
                     completes = false;
                     if (ret.value() == null) { require(VOID, function.result); line(fields != null ? "return null;" : "return;"); }
                     else returned(ret.value(), depth + 1);
+                } else if (stmt instanceof Ast.ExprStmt last && tryValues.get(last) instanceof Type[] result) {
+                    give(last.expression(), result, depth + 1);
+                    completes = false;
                 } else if (stmt instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                     assignment(assign, depth + 1);
                 } else if (stmt instanceof Ast.ExprStmt expr && spawns != null
@@ -1902,22 +1907,111 @@ public final class StaticNominalAotCompiler {
                 default -> throw unsupported("unsupported pattern " + pattern.getClass().getSimpleName());
             }
         }
+        /** Yields the value of an arm or a try body out of the Java expression around it. */
+        private Type give(Ast.Expr given, Type[] result, int depth) {
+            Value value = expression(given, false, depth, result[0]);
+            if (result[0] == null) result[0] = value.type;
+            require(result[0], value.type);
+            if (value.type == VOID) throw unsupported("value block without a value");
+            if (value.type.reference() && value.mode != ValueMode.OWNER)
+                throw unsupported("value block needs an owned object");
+            String name = "v" + nextLocal++;
+            line(javaType(result[0]) + " " + name + " = " + value.code + ";");
+            line("yield " + name + ";");
+            return value.type;
+        }
+        /** The last statements of the try values around the current statement, with the type each must give. */
+        private final Map<Ast.ExprStmt, Type[]> tryValues = new IdentityHashMap<>();
+        private Value tryValue(Ast.TryExpr tried, int depth, Type expected) {
+            Type[] result = {expected};
+            int start = java.length(), loops = loopDepth;
+            tried.results().forEach(last -> tryValues.put(last, result));
+            loopDepth = 0;
+            if (attempt(tried.attempt(), depth)) throw unsupported("try body never gives its value");
+            loopDepth = loops;
+            tried.results().forEach(tryValues::remove);
+            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
+            java.setLength(start);
+            return new Value(result[0], code, mode(result[0]));
+        }
+        private final Map<Object, Boolean> containsTry = new IdentityHashMap<>();
+        private boolean containsTry(Object node) {
+            if (node instanceof Ast.TryExpr || node instanceof Ast.TryStmt) return true;
+            if (node instanceof Ast.LambdaExpr || node instanceof Ast.TaskExpr) return false;
+            Boolean known = containsTry.get(node);
+            if (known == null) {
+                known = SealedActorState.children(node).stream().anyMatch(this::containsTry);
+                containsTry.put(node, known);
+            }
+            return known;
+        }
+        /** The parts of {@code expr} that Java holds on its operand stack while it computes the next one. */
+        private static List<Ast.Expr> operands(Ast.Expr expr) {
+            return switch (expr) {
+                case Ast.BinaryExpr binary when !Set.of("&&", "||").contains(binary.operator()) ->
+                        List.of(binary.left(), binary.right());
+                case Ast.CallExpr call -> call.arguments();
+                case Ast.NewExpr fresh -> fresh.arguments();
+                default -> List.of();
+            };
+        }
+        /**
+         * javac (at least up to 27) crashes on a switch expression that contains a try while a long
+         * is on the operand stack. So what comes before such an operand goes into a variable first.
+         */
+        private boolean spills(Ast.Expr expr) {
+            List<Ast.Expr> operands = operands(expr);
+            return operands.size() > 1 && operands.subList(1, operands.size()).stream().anyMatch(this::containsTry);
+        }
+        private Value spilled(Ast.Expr expr, int depth, Type expected) {
+            if (expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
+                    && !(member.receiver() instanceof Ast.NameExpr)) throw unsupported("try value after another operand; bind it first");
+            int start = java.length(), last = 0;
+            List<Ast.Expr> operands = new ArrayList<>(operands(expr));
+            for (int i = 1; i < operands.size(); i++) if (containsTry(operands.get(i))) last = i;
+            List<String> names = new ArrayList<>();
+            for (int i = 0; i <= last; i++) {
+                Ast.Expr operand = operands.get(i);
+                // A name of an object is only a reference, which may wait on the stack.
+                if (operand instanceof Ast.RuntimeCallExpr of && of.arguments().size() == 1
+                        && of.arguments().getFirst() instanceof Ast.NameExpr inner && reference(inner)) continue;
+                if (operand instanceof Ast.NameExpr name && reference(name)) continue;
+                Value value = expression(operand, false, depth + 1);
+                boolean owned = value.mode == ValueMode.OWNER;
+                if (value.type == VOID || value.type.reference() && !owned)
+                    throw unsupported("try value after another operand; bind it first");
+                String name = "$spilled" + nextLocal, code = "v" + nextLocal++, type = javaType(value.type);
+                line(owned ? "Slot<" + type + "> " + code + " = new Slot<>(" + value.code + ");"
+                        : type + " " + code + " = " + value.code + ";");
+                locals.put(name, new Local(value.type, code, owned, false, false));
+                names.add(name);
+                operands.set(i, owned ? new Ast.RuntimeCallExpr("take", List.of(new Ast.NameExpr(name))) : new Ast.NameExpr(name));
+            }
+            Value value = expression(switch (expr) {
+                case Ast.BinaryExpr binary -> new Ast.BinaryExpr(binary.operator(), operands.get(0), operands.get(1));
+                case Ast.CallExpr call -> new Ast.CallExpr(call.callee(), call.typeArguments(), call.typeArgumentsPresent(),
+                        operands, call.origin());
+                default -> ((Ast.NewExpr) expr).with(operands);
+            }, false, depth + 1, expected);
+            locals.keySet().removeAll(names);
+            // A call without a value is a statement, so its variables can stand before it.
+            if (value.type == VOID) return value;
+            line("yield " + value.code + ";");
+            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
+            java.setLength(start);
+            return new Value(value.type, code, value.mode);
+        }
+        private boolean reference(Ast.NameExpr name) {
+            return !locals.containsKey(name.name()) || local(name.name()).type.reference();
+        }
         /** A match that gives a value, as one Java expression, so that what stands before it runs first. */
         private Value matchValue(Ast.MatchExpr choice, int depth, Type expected) {
             Type[] result = {choice.resultType() == null ? expected : type(callable.module, choice.resultType())};
             int start = java.length();
             match(choice.subject(), valueArms(choice), depth, arm -> {
                 prefix(arm, depth);
-                Value value = expression(arm.value, false, depth + 1, result[0]);
-                if (arm.type != null) require(type(callable.module, arm.type), value.type);
-                if (result[0] == null) result[0] = value.type;
-                require(result[0], value.type);
-                if (value.type == VOID) throw unsupported("match arm without a value");
-                if (value.type.reference() && value.mode != ValueMode.OWNER)
-                    throw unsupported("match arm needs an owned object");
-                String name = "v" + nextLocal++;
-                line(javaType(result[0]) + " " + name + " = " + value.code + ";");
-                line("yield " + name + ";");
+                Type given = give(arm.value, result, depth + 1);
+                if (arm.type != null) require(type(callable.module, arm.type), given);
                 return false;
             });
             String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
@@ -2141,9 +2235,11 @@ public final class StaticNominalAotCompiler {
                     return copy(shared(value.type), "new SharedRef<>(" + value.code + ")");
                 }
             }
+            if (spills(expr)) return spilled(expr, depth, expected);
             if (spawns != null && expr instanceof Ast.RuntimeCallExpr op) return actorOperation(op, depth);
             if (expr instanceof Ast.BinaryExpr binary) return binary(binary, depth);
             if (expr instanceof Ast.MatchExpr choice) return matchValue(choice, depth + 1, expected);
+            if (expr instanceof Ast.TryExpr tried) return tryValue(tried, depth + 1, expected);
             if (expr instanceof Ast.ConditionalExpr choice) {
                 Value test = expression(choice.condition(), false, depth + 1); require(BOOL, test.type);
                 Value yes = expression(choice.whenTrue(), false, depth + 1, expected);
@@ -2527,6 +2623,8 @@ public final class StaticNominalAotCompiler {
                 started.add(actor.key());
                 List<Ast.Expr> given = selection.target().arguments();
                 if (given.size() != actor.arguments.size()) throw unsupported("spawn arity mismatch");
+                if (given.stream().skip(1).anyMatch(this::containsTry))
+                    throw unsupported("try value after another operand; bind it first");
                 List<Value> values = new ArrayList<>();
                 for (int index = 0; index < given.size(); index++) {
                     Value value = expression(given.get(index), false, depth + 1, actor.arguments.get(index));
@@ -2554,10 +2652,15 @@ public final class StaticNominalAotCompiler {
             Map<String, String> copies = new LinkedHashMap<>();
             int id = nextLocal++;
             var lowered = HttpScalarGuardAotCompiler.lower(callable.owner.ast, op, name -> {
-                Local local = locals.get(name);
-                if (local == null || !scalar(local.type)) return null;
-                String copy = copies.computeIfAbsent(local.code, code -> "c" + id + "_" + copies.size());
-                return new HttpScalarGuardAotCompiler.Scalar(local.type == TEXT ? "String" : local.type == INT ? "int" : "bool", copy);
+                String mail = SealedScalarState.mailName(name);
+                Local local = locals.get(mail == null ? name : mail);
+                if (local == null || mail != null && local.type.kind != Kind.MAIL) return null;
+                Type type = mail == null ? local.type : local.type.element;
+                if (!scalar(type)) return null;
+                String from = mail == null ? local.code
+                        : expression(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), false, 0).code;
+                String copy = copies.computeIfAbsent(from, code -> "c" + id + "_" + copies.size());
+                return new HttpScalarGuardAotCompiler.Scalar(type == TEXT ? "String" : type == INT ? "int" : "bool", copy);
             });
             Type type = switch (lowered.type()) {
                 case "String" -> TEXT;

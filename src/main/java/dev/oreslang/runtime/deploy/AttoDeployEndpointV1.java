@@ -980,6 +980,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
     }
 
     private volatile String mainCode;
+    private final String runtimeCode = AttoRuntimeCodeV1.sha256();
 
     /** What the compiler says that the program's code outside its actors is, a SHA-256. {@code inspect} shows it. */
     public void mainCode(String sha256) {
@@ -995,6 +996,7 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         StringBuilder text = new StringBuilder(head(AttoDeployRouteV1.OK));
         put(text, "pid", ProcessHandle.current().pid());
         code(text, "main_code", mainCode);
+        code(text, "runtime_code", runtimeCode);
         put(text, "held_canary", 1);
         put(text, "rollout_key", 1);
         put(text, "drain_policy", 1);

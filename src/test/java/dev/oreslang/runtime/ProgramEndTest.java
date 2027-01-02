@@ -138,6 +138,25 @@ final class ProgramEndTest {
         inOrder(lines, "waits", "young cleanup", "young down");
     }
 
+    /**
+     * The tasks run on while they are cancelled. If a scope's tasks were cancelled before the
+     * task that waits for them, the scope would end normally and its owner would go on.
+     */
+    @Test
+    void aTaskIsCancelledBeforeTheTasksThatItStarted() {
+        int count = 50;
+        List<Integer> cancelled = java.util.Collections.synchronizedList(new ArrayList<>());
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Object> never = new OresFuture<>();
+            for (int i = 0; i < count; i++) {
+                int number = i;
+                scheduler.start(resume -> OresScheduler.await(never)).whenCompleteRuntime((value, failure) -> cancelled.add(number));
+            }
+            scheduler.cancelProgramTasks();
+            assertEquals(java.util.stream.IntStream.range(0, count).boxed().toList(), List.copyOf(cancelled));
+        }
+    }
+
     @Test
     void tearDownSeesWhatACleanupWrote() throws Exception {
         assertEquals(List.of("down 4"), fails("""
