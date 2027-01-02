@@ -62,7 +62,7 @@ final class IntDivisionTest {
                 + "&& !(f(zero, zero) eq f(zero, zero)) then return 42; fi return 1; }").replace("T ", type + " ")));
         var error = assertThrows(PolyglotException.class, () -> run(
                 "pub fnc main(): int { val T a = 4; val T b = 2; val T n = a / b; return 1; }".replace("T ", type + " ")));
-        assertTrue(error.getMessage().contains("FLOAT") && error.getMessage().contains("INT"), error::getMessage);
+        assertTrue(error.getMessage().contains("FLOAT but expected "), error::getMessage);
     }
 
     @Test

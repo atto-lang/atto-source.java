@@ -4157,7 +4157,8 @@ public final class OwnershipChecker {
         };
         if (!branches.isEmpty())
             return branches.stream().allMatch(branch -> !(branch instanceof Ast.NameExpr) && operatorValue(branch, scope));
-        if (expr instanceof Ast.UnaryExpr unary) return VALUE_OPERATORS.contains(unary.operator());
+        if (expr instanceof Ast.UnaryExpr unary)
+            return VALUE_OPERATORS.contains(unary.operator()) || IntegerWidths.resultType(unary.operator()) != null;
         return expr instanceof Ast.BinaryExpr binary && VALUE_OPERATORS.contains(binary.valueOperator());
     }
 

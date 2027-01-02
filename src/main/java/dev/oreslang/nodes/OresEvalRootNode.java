@@ -8633,30 +8633,7 @@ public final class OresEvalRootNode extends RootNode {
                                         continuation.accept(t, value, null);
                                         return;
                                     }
-                                    boolean matches =
-                                            oresTypeMatches(
-                                                    value,
-                                                    cast.targetType());
-                                    if (cast.mode()
-                                            == Ast.CastMode.OPTIONAL) {
-                                        continuation.accept(
-                                                t,
-                                                new OptionValue(
-                                                        matches,
-                                                        matches ? value : null),
-                                                null);
-                                    } else if (!matches) {
-                                        continuation.accept(
-                                                t,
-                                                null,
-                                                new OresCastError(
-                                                        "cannot cast runtime type "
-                                                                + oresRuntimeTypeName(value)
-                                                                + " to "
-                                                                + cast.targetType().name()));
-                                    } else {
-                                        continuation.accept(t, value, null);
-                                    }
+                                    continuation.accept(t, castValue(cast, value), null);
                                 } catch (RuntimeException | Error failure2) {
                                     continuation.accept(t, null, failure2);
                                 }
@@ -11532,8 +11509,12 @@ public final class OresEvalRootNode extends RootNode {
                 case "~" -> ~integralLong(value);
                 case "-" -> negate(value);
                 case Ast.VerifiedI64.CHECK_I32 -> checkedI32(integralLong(value));
-                default -> throw new IllegalArgumentException(
-                        "unsupported unary operator " + operator);
+                default -> {
+                    String sized = dev.oreslang.types.IntegerWidths.resultType(operator);
+                    if (sized == null) throw new IllegalArgumentException(
+                            "unsupported unary operator " + operator);
+                    yield requireFits(sized, integralLong(value));
+                }
             };
         }
 
@@ -15181,15 +15162,7 @@ public final class OresEvalRootNode extends RootNode {
             if (expr instanceof Ast.CastExpr cast) {
                 Object value = eval(cast.value(), env);
                 if (cast.mode() == Ast.CastMode.STATIC_CALLABLE) return value;
-                boolean matches = oresTypeMatches(value, cast.targetType());
-                if (cast.mode() == Ast.CastMode.OPTIONAL) {
-                    return new OptionValue(matches, matches ? value : null);
-                }
-                if (!matches) {
-                    throw new OresCastError("cannot cast runtime type " + oresRuntimeTypeName(value)
-                            + " to " + cast.targetType().name());
-                }
-                return value;
+                return castValue(cast, value);
             }
             if (expr instanceof Ast.SpreadExpr) {
                 throw new IllegalArgumentException("spread expressions are only valid inside call argument lists");
@@ -19753,8 +19726,10 @@ public final class OresEvalRootNode extends RootNode {
             if (name.equals("int") || name.equals("i8") || name.equals("i16") || name.equals("i32")
                     || name.equals("i64") || name.equals("u8") || name.equals("u16")
                     || name.equals("u32") || name.equals("u64") || name.equals("uint")
-                    || name.equals("bigint")) return value instanceof Byte || value instanceof Short
-                            || value instanceof Integer || value instanceof Long;
+                    || name.equals("bigint")) return (value instanceof Byte || value instanceof Short
+                            || value instanceof Integer || value instanceof Long)
+                            && (!checkedI64Arithmetic
+                                || dev.oreslang.types.IntegerWidths.fits(name, ((Number) value).longValue()));
             if (name.equals("float") || name.equals("f32") || name.equals("f64")
                     || name.equals("decimal")) return value instanceof Float || value instanceof Double;
             if (name.equals("bool") || name.equals("Bool")) return value instanceof Boolean;
@@ -19919,6 +19894,30 @@ public final class OresEvalRootNode extends RootNode {
                         + " is outside [" + minimum + ", " + maximum + "]");
             }
             return value;
+        }
+
+        /** The value of {@code value as T}, or of {@code value as? T}, which gives None instead of failing. */
+        private Object castValue(Ast.CastExpr cast, Object value) {
+            Ast.TypeRef target = cast.targetType();
+            boolean optional = cast.mode() == Ast.CastMode.OPTIONAL;
+            if (!optional && target.arguments().isEmpty() && dev.oreslang.types.IntegerWidths.isInteger(target.name())
+                    && value instanceof Number number && isIntegral(number)) {
+                return requireFits(target.name(), number.longValue());
+            }
+            boolean matches = oresTypeMatches(value, target);
+            if (optional) return new OptionValue(matches, matches ? value : null);
+            if (!matches) {
+                throw new OresCastError("cannot cast runtime type " + oresRuntimeTypeName(value)
+                        + " to " + target.name());
+            }
+            return value;
+        }
+
+        /** The number itself when the integer type holds it; otherwise an ordinary overflow error. */
+        private long requireFits(String type, long number) {
+            if (dev.oreslang.types.IntegerWidths.fits(type, number)) return number;
+            throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
+                    dev.oreslang.runtime.GuestErrorValue.arithmeticOverflow());
         }
 
         private long checkedI32(long value) {

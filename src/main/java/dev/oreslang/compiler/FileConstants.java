@@ -296,7 +296,7 @@ public final class FileConstants {
         if (target(node, bound) instanceof Key key) {
             replacements.put(node, used(key) instanceof Variable variable
                     ? new Ast.RuntimeCallExpr(ENVIRONMENT, List.of(new Ast.LiteralExpr(variable.name())))
-                    : new Ast.LiteralExpr(used(key)));
+                    : new Ast.LiteralExpr(used(key), true));
             return;
         }
         if (node instanceof Ast.TryStmt attempt) {

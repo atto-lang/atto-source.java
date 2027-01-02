@@ -767,7 +767,8 @@ public final class CapabilityChecker {
         if (target == null || target.isBorrow() || target.inferArguments()
                 || !target.arguments().isEmpty()) return false;
         return switch (target.name()) {
-            case "int", "bool", "boolean", "float", "string" ->
+            case "int", "bool", "boolean", "float", "string",
+                    "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "uint" ->
                     !classes.containsKey(target.name()) && !ambiguousClasses.contains(target.name())
                             && !interfaces.containsKey(target.name())
                             && !ambiguousInterfaces.contains(target.name())

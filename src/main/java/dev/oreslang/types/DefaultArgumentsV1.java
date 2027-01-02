@@ -131,7 +131,7 @@ final class DefaultArgumentsV1 {
     /** A fresh copy of a default value; {@code Parser.parseDefaultValue} admits only these forms. */
     private static Ast.Expr copy(Ast.Expr value) {
         return switch (value) {
-            case Ast.LiteralExpr literal -> new Ast.LiteralExpr(literal.value());
+            case Ast.LiteralExpr literal -> new Ast.LiteralExpr(literal.value(), literal.named());
             case Ast.NameExpr name -> new Ast.NameExpr(name.name());
             case Ast.UnaryExpr unary -> new Ast.UnaryExpr(unary.operator(), copy(unary.operand()));
             case Ast.CallExpr some -> new Ast.CallExpr(copy(some.callee()), List.of(copy(some.arguments().getFirst())));
