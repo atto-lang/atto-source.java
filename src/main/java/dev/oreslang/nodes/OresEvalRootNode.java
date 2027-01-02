@@ -3877,6 +3877,8 @@ public final class OresEvalRootNode extends RootNode {
         /** Lexically registered, once-disarmed source cleanup capability. */
         private static final class SourceCleanupFrame {
             private final SourceCleanupAction action;
+            /** Cancels the tasks of the scope that this frame closes, or null. */
+            private Runnable cancelTasks;
             private boolean disarmed;
 
             private SourceCleanupFrame(SourceCleanupAction action) {
@@ -4260,6 +4262,7 @@ public final class OresEvalRootNode extends RootNode {
                     pendingLoopContinuation = null;
                     pendingLoopGuardEnv = null;
                     immediateSourceCallbacks.clear();
+                    cancelStartedTasks(null);
                     unwindCancelledSource();
                 } else {
                     SourceValueCont continuation = awaitingContinuation;
@@ -4310,6 +4313,18 @@ public final class OresEvalRootNode extends RootNode {
                 SourceCleanupFrame frame = new SourceCleanupFrame(action);
                 activeCleanup.addLast(frame);
                 return frame;
+            }
+
+            /**
+             * The code inside {@code outer}, or all code of this task if null, is about to clean
+             * up. The tasks it has started are cancelled first, and clean up at the same time.
+             */
+            private void cancelStartedTasks(SourceCleanupFrame outer) {
+                boolean inside = outer == null;
+                for (SourceCleanupFrame frame : List.copyOf(activeCleanup)) {
+                    if (inside && !frame.disarmed && frame.cancelTasks != null) frame.cancelTasks.run();
+                    if (frame == outer) inside = true;
+                }
             }
 
             private void disarmSourceCleanup(SourceCleanupFrame frame) {
@@ -4374,12 +4389,15 @@ public final class OresEvalRootNode extends RootNode {
                 cancellationCause = new java.util.concurrent.CancellationException(
                         "task scope body stopped: a child failed");
                 fatalCleanupFailure = null;
+                runningCleanups++; // a stop of the program or the actor does not cut it off
+                cancelStartedTasks(failed.cleanup);
                 unwindCancelledSource();
             }
 
             private void finishScopeStop() {
                 OpenScope stopped = stoppingScope;
                 Throwable fatal = fatalCleanupFailure;
+                runningCleanups--;
                 stopped.cleanupFailures = cancellationCause.getSuppressed();
                 stoppingScope = stopped.outerStopping;
                 openScopeFloor = stopped.outerFloor;
@@ -6670,6 +6688,7 @@ public final class OresEvalRootNode extends RootNode {
                         finishStructuredTaskScope(owner, runtimeScope,
                                 SourceFlow.throwing(owner.cancellationCause), taskScope.supervise(), finished);
                     });
+                    scopeCleanup.cancelTasks = runtimeScope::cancelChildren;
                     OpenScope[] open = new OpenScope[1];
                     SourceFlowCont exit = (t, flow) ->
                             finishStructuredTaskScope(
@@ -6804,9 +6823,9 @@ public final class OresEvalRootNode extends RootNode {
                             (t, flow) -> {
                                 // Normal throw/return path explicitly owns
                                 // finally below. Cancellation of a suspended
-                                // try body owns it via the heap cleanup stack.
-                                t.disarmSourceCleanup(pendingFinally);
+                                // try or catch body owns it via the heap cleanup stack.
                                 if (skipsGuestCleanup(flow)) {
+                                    t.disarmSourceCleanup(pendingFinally);
                                     continuation.accept(t, flow);
                                     return;
                                 }
@@ -6823,6 +6842,7 @@ public final class OresEvalRootNode extends RootNode {
                                             attempted.catchBody(),
                                             caught,
                                             (t2, catchFlow) -> {
+                                                t2.disarmSourceCleanup(pendingFinally);
                                                 if (skipsGuestCleanup(catchFlow)) {
                                                     continuation.accept(t2, catchFlow);
                                                     return;
@@ -6837,6 +6857,7 @@ public final class OresEvalRootNode extends RootNode {
                                                                         mergeFinallyFlow(catchFlow, finallyFlow))));
                                             });
                                 } else {
+                                    t.disarmSourceCleanup(pendingFinally);
                                     runBlock(
                                             t,
                                             attempted.finallyBody(),
@@ -12300,6 +12321,7 @@ public final class OresEvalRootNode extends RootNode {
                     if (lexical.scope == null) finished.accept(owner, cancelled);
                     else finishStructuredTaskScope(owner, lexical.scope, cancelled, false, true, finished);
                 });
+                cleanup.cancelTasks = () -> { if (lexical.scope != null) lexical.scope.cancelChildren(); };
                 SourceFlowCont returned = continuation;
                 continuation = (owner, flow) -> {
                     // Keep the cancellation frame armed while this normal

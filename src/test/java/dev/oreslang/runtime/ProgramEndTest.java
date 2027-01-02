@@ -257,6 +257,110 @@ final class ProgramEndTest {
                 """, "closes"));
     }
 
+    /** The task is told first, and its tasks are told before its own cleanup runs. */
+    @Test
+    void theTasksOfACancelledTaskCleanUpWhileItCleansUp() throws Exception {
+        String slow = """
+                susp fnc slow(string name): int {
+                  susp defer { await process.sleep_async(10); stdio.println(name); };
+                  await process.sleep_async(600000);
+                  return 1;
+                }
+                """;
+        String end = """
+                pub susp fnc main(): int {
+                  val w = task<int> { return await work(); };
+                  await process.sleep_async(300);
+                  w.cancel();
+                  val n = trap! await w;
+                  return 3;
+                }
+                """;
+        assertEquals(3, returns(slow + """
+                susp fnc work(): int {
+                  susp defer {
+                    val t = task<int> { await process.sleep_async(1000); return 7; };
+                    val n = trap! await t;
+                    if n.is_ok() do stdio.println("own"); else stdio.println("lost"); fi
+                  };
+                  val s = task<int> { return await slow("child"); };
+                  return await s;
+                }
+                """ + end, List.of("child", "own")));
+        assertEquals(3, returns(slow + """
+                susp fnc work(): int {
+                  task scope {
+                    val s = task<int> { return await slow("child"); };
+                    try { await process.sleep_async(600000); }
+                    finally { await process.sleep_async(1000); stdio.println("own"); }
+                  }
+                  return 1;
+                }
+                """ + end, List.of("child", "own")));
+    }
+
+    /** A failed task stops the body of its scope: what the body started is told before the body cleans up. */
+    @Test
+    void theTasksOfAStoppedScopeBodyCleanUpWhileItCleansUp() throws Exception {
+        assertEquals(3, returns("""
+                pub susp fnc main(): int {
+                  try {
+                    task scope {
+                      val c = task<int> { await process.sleep_async(50); throw! new Error("boom"); };
+                      task scope {
+                        val s = task<int> { try { await process.sleep_async(600000); } finally { stdio.println("child"); } return 1; };
+                        try { await process.sleep_async(600000); }
+                        finally { await process.sleep_async(1000); stdio.println("own"); }
+                      }
+                    }
+                  } catch (e) { stdio.println(e.message); }
+                  return 3;
+                }
+                """, List.of("child", "own", "boom")));
+    }
+
+    /** The cleanup of a scope body that a failed task stopped goes on, and the signal is seen at the next wait. */
+    @Test
+    void aSignalDoesNotCutOffTheCleanupOfAStoppedScopeBody() throws Exception {
+        assertEquals(List.of("closes", "closed", "caught", "told"), stopped("""
+                pub susp fnc main(): int {
+                  try {
+                    task scope {
+                      val c = task<int> { await process.sleep_async(5); throw! new Error("boom"); };
+                      try { await process.sleep_async(600000); }
+                      finally {
+                        stdio.println("closes");
+                        await process.sleep_async(3000);
+                        await process.sleep_async(1);
+                        stdio.println("closed");
+                      }
+                    }
+                  } catch (e) { stdio.println("caught"); await process.sleep_async(600000); stdio.println("late"); }
+                  finally { stdio.println("told"); }
+                  return 1;
+                }
+                """, "closes"));
+    }
+
+    @Test
+    void finallyRunsWhenTheTaskIsCancelledInCatch() throws Exception {
+        assertEquals(3, returns("""
+                susp fnc work(): int {
+                  try { throw! new Error("boom"); }
+                  catch (e) { await process.sleep_async(600000); stdio.println("late"); }
+                  finally { await process.sleep_async(5); stdio.println("told"); }
+                  return 1;
+                }
+                pub susp fnc main(): int {
+                  val t = task<int> { return await work(); };
+                  await process.sleep_async(200);
+                  t.cancel();
+                  val n = trap! await t;
+                  return 3;
+                }
+                """, List.of("told")));
+    }
+
     @Test
     void aWaitingDeferRunsInPlaceAndInReverseOrder() throws Exception {
         assertEquals(42, returns("""
