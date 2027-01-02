@@ -5272,7 +5272,7 @@ public final class OwnershipChecker {
                     && source.kind == ValueKind.MOVE_ONLY
                     && source.borrowSource == null
                     && update.source() instanceof Ast.RuntimeCallExpr ownership
-                    && (ownership.operation().equals("copy")
+                    && (ownership.operation().equals("copy") && !lends(ownership.arguments().getFirst(), scope)
                             || ownership.operation().equals("take"));
             if (!recordCopy && !nominalCopy) {
                 throw error(E_UNSUPPORTED, "with requires an owned readonly Copy record or "
@@ -14535,6 +14535,11 @@ public final class OwnershipChecker {
                 && type.name().equals("Shared") && type.arguments().size() == 1
                 && findClass("Shared") == null && !hasLocalTypeAliasNamed("Shared")
                 && withCopyEligibleClass(type.arguments().getFirst());
+    }
+
+    private boolean lends(Ast.Expr place, Scope scope) {
+        Ast.TypeRef type = receiverType(place, scope);
+        return type != null && type.isBorrow();
     }
 
     /** Whether {@code source} is, or lends, an object that {@code copy!} or, with {@code deep}, {@code copy!!} may copy. */
