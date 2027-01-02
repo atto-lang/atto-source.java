@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** std/stream, std/timer, std/observable, std/async_io and std/stream_io are the shared .atto modules, reached by a plain import. */
+/** std/stream, std/timer, std/observable, std/async_io, std/stream_io and actor/request are the shared .atto modules, reached by a plain import. */
 @Timeout(60)
 final class SharedStreamModulesTest {
     private static final String CALLBACKS = """
@@ -26,6 +26,31 @@ final class SharedStreamModulesTest {
                   stdio.stdout.write("|");
                   val Option<int> left = try readch ch;
                   stdio.stdout.write(left.unwrap() - 2);
+                }
+                """));
+    }
+
+    @Test
+    void requestAnswerFailsAStreamWithTheReasonOfTheActor() throws Exception {
+        assertEquals("1 actor Squarer failed: two is bad", LinkedGuest.run("import module stream from \"atto.std/stream\";\n"
+                + "import module request from \"atto.actor/request\";\n" + """
+                define class Square implements UnaryRequest<int> as pub val int n; end
+                define actor Squarer receives Square sends int as
+                  susp receive(ActorMail<Square> mail): void {
+                    val int n = mail.value.n;
+                    if n == 2; do throw! new Error("two is bad"); fi
+                    mail.respond_with(n * n).unwrap();
+                  }
+                end
+                pub susp fnc main(): void {
+                  val Channel<int> ch = Channel.new<int>(2);
+                  writech ch, 1; writech ch, 2;
+                  val squarer = spawn Squarer();
+                  val squares = stream.map_limit<int, int>(stream.from_ch<int>(ch), 1,
+                    susp |int n| : int -> request.answer<int>(await squarer.ask(new Square(n))));
+                  try { for await (const n of squares) { stdio.stdout.write(n.to_string() + " "); } }
+                  catch (e) { stdio.stdout.write(e.message); }
+                  stop! squarer;
                 }
                 """));
     }
