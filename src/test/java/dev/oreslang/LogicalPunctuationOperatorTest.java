@@ -40,6 +40,56 @@ final class LogicalPunctuationOperatorTest {
         }
     }
 
+    /** `and` and `or` are `&&` and `||`, and still name callables. */
+    @Test
+    void andAndOrAreTheWordsForTheirPunctuation() throws Exception {
+        assertEquals("true\ntrue\nfalse\n1\ntrue\n", run("""
+                fnc fail(): bool { stdio.println("evaluated"); return true; }
+                define class Flag as let int n = 1; pub fnc or(int other): int { return other; } end
+                pub fnc main(): void {
+                  val t = true;
+                  val f = false;
+                  stdio.println(t or f and f);
+                  stdio.println(t or fail());
+                  stdio.println(f and fail());
+                  val flag = new Flag();
+                  stdio.println(flag.or(1));
+                  stdio.println(1 < 2 and 3 eq 3);
+                }
+                """));
+        assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse("""
+                pub fnc main(): void { val x = 1 and true; }
+                """)));
+    }
+
+    /** `not` is `!`: the same value, precedence and type rule. */
+    @Test
+    void notIsTheWordForBang() throws Exception {
+        assertEquals("false\ntrue\ntrue\nfalse\ntrue\n", run("""
+                fnc even(int n): bool { return Integer.rem(n, 2) eq 0; }
+                pub fnc main(): void {
+                  val t = true;
+                  stdio.println(not t);
+                  stdio.println(not not t);
+                  stdio.println(not even(3));
+                  stdio.println(not t or not (t and true));
+                  stdio.println(not false and !false);
+                }
+                """));
+        // It binds like `!`, so this compares `!a` with `b`.
+        assertEquals("true\ntrue\n", run("""
+                pub fnc main(): void {
+                  val a = false;
+                  val b = true;
+                  stdio.println(not a eq b);
+                  stdio.println(!a eq b);
+                }
+                """));
+        assertThrows(RuntimeException.class, () -> TypeChecker.check(Parser.parse("""
+                pub fnc main(): void { val x = not 1; }
+                """)));
+    }
+
     @Test
     void fullTruthTablesAndPrecedenceCompileAndExecute() throws Exception {
         String source = Files.readString(Path.of("contracts", "logical-punctuation-v1",

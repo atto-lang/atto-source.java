@@ -1,12 +1,29 @@
 name: Native Oreslang CLI source contract
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   push:
-    branches: [main, 'feat/**']
+    branches:
+      - main
+      - feat/**
+    paths:
+      - .github/workflows/native-cli-contract.yml
+      - src/test/java/dev/oreslang/runtime/NativeCliIoTest.java
   pull_request:
+    paths:
+      - .github/workflows/native-cli-contract.yml
+      - src/test/java/dev/oreslang/runtime/NativeCliIoTest.java
+  schedule:
+    - cron: 10 8 * * *
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-cli-contract-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   native-cli-typecheck-and-io:

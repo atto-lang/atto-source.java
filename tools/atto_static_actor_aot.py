@@ -30,10 +30,22 @@ class CompileError(ValueError):
     pass
 
 
-def source_tokens(source, *, actor_mail=False):
+# Longest first. A guard mode is one word: `critical-readable` is not a mode.
+GUARD_SYMBOL = re.compile(r"critical-(?:read|write)(?![A-Za-z_0-9-])|->|\|", re.ASCII)
+
+
+def source_tokens(source, *, actor_mail=False, guards=False):
     pos = 0
     tokens = []
     while pos < len(source):
+        if guards:
+            symbol = GUARD_SYMBOL.match(source, pos)
+            if symbol:
+                tokens.append(symbol.group())
+                if len(tokens) > 50000:
+                    raise CompileError("source token limit")
+                pos = symbol.end()
+                continue
         if actor_mail and source.startswith(("critical-write", "->"), pos):
             symbol = "->" if source[pos] == "-" else "critical-write"
             tokens.append(symbol)
@@ -50,6 +62,11 @@ def source_tokens(source, *, actor_mail=False):
         pos = found.end()
         if value.isspace() or value.startswith("//"):
             continue
+        if value == "stop" and source.startswith("!", pos):
+            pos += 1
+            if pos >= len(source) or source[pos] not in " \t\r\n\v\f":
+                raise CompileError("E_BANG_KEYWORD_WHITESPACE: whitespace required after 'stop!'")
+            value = "stop!"
         tokens.append(value)
         if len(tokens) > 50000:
             raise CompileError("source token limit")
@@ -97,8 +114,41 @@ class Parser:
             raise CompileError("expected 'return' or '^'")
         return marker
 
+    def refuse_direct_state(self, field):
+        """Every actor, serial ones included, reaches its state through handle_state."""
+        after = self.tokens[self.pos:self.pos + 3]
+        if after[:1] == [field] or after == ["self", ".", field]:
+            raise CompileError(
+                "E_SEALED: state '" + field + "' cannot be read or written directly; use "
+                "self.handle_state(critical-read |s| -> s." + field + ") or "
+                "self.handle_state(critical-write |s| -> { s." + field + " = ...; })")
+
+    def guard_head(self, mode, parameter):
+        """`[self.]handle_state(MODE |binder| ->`; returns the binder."""
+        if self.peek() == "self":
+            self.take("self")
+            self.take(".")
+        self.take("handle_state")
+        self.take("(")
+        self.take(mode)
+        self.take("|")
+        binder = self.identifier()
+        self.take("|")
+        self.take("->")
+        if binder in ("self", parameter):
+            raise CompileError("handle_state parameter hides '" + binder + "'")
+        return binder
+
+    def state_field(self, binder, field):
+        self.refuse_direct_state(field)
+        self.take(binder)
+        self.take(".")
+        self.take(field)
+
     def actor(self):
         self.take("define")
+        if self.peek() == "serial":
+            self.take("serial")
         self.take("actor")
         name = self.identifier()
         self.take("as")
@@ -120,19 +170,30 @@ class Parser:
         self.take(":")
         self.take("int")
         self.take("{")
-        self.take(field)
+        if parameter == field:
+            raise CompileError("actor message name aliases state field")
+        # self.handle_state(critical-write |s| -> { s.f = s.f + message; });
+        self.refuse_direct_state(field)
+        binder = self.guard_head("critical-write", parameter)
+        self.take("{")
+        self.state_field(binder, field)
         self.take("=")
-        self.take(field)
+        self.state_field(binder, field)
         self.take("+")
         self.take(parameter)
         self.take(";")
+        self.take("}")
+        self.take(")")
+        self.take(";")
+        # return self.handle_state(critical-read |s| -> s.f);
         self.return_marker()
-        self.take(field)
+        self.refuse_direct_state(field)
+        binder = self.guard_head("critical-read", parameter)
+        self.state_field(binder, field)
+        self.take(")")
         self.take(";")
         self.take("}")
         self.take("}")
-        if parameter == field:
-            raise CompileError("actor message name aliases state field")
         return (name, field, parameter, initial)
 
     def main(self, kinds):
@@ -173,8 +234,11 @@ class Parser:
                 seen.add(variable)
                 live[variable] = actor_name
                 actions.append(("spawn", variable, actor_name))
-            elif token == "stop":
-                self.take("stop")
+            elif token == "stop" and self.tokens[self.pos + 1:self.pos + 2] != ["."]:
+                # `stop` is an ordinary name, so `stop.send(1);` is a message.
+                raise CompileError("E_STOP_REQUIRES_BANG: write 'stop! handle;' to stop an actor")
+            elif token == "stop!":
+                self.take("stop!")
                 variable = self.identifier()
                 self.take(";")
                 if variable not in live:
@@ -232,7 +296,7 @@ class Parser:
 
 
 def parse_atto(source):
-    p = Parser(source_tokens(source))
+    p = Parser(source_tokens(source, guards=True))
     kinds = {}
     while p.peek() == "define":
         actor = p.actor()

@@ -1,0 +1,11 @@
+define class P as
+  pub let mut int v = 1;
+end
+define class Q as
+  pub let mut P p = new P();
+  pub let mut int v = 1;
+end
+pub fnc main(): int {
+  let mut n = 0;
+  let mut a = new Q(); let mut b = new Q(); let mut c = new Q(); let mut x = new P(); if n == 0 do set a <- b; set x <- a.p; else set a <- c; fi set b.p <- new P(); return x.v;
+}

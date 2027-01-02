@@ -140,7 +140,7 @@ final class ChannelSelectSyntaxTest {
                   return;
                 }
 
-                actor fnc consumeLater(): void {
+                actor fnc consume_later(): void {
                   val Channel<int> input = Channel.new<int>(1);
                   do nb select random {
                     case readch input: const value {

@@ -14,7 +14,7 @@ define module arena as
     end
   }
   pub fnc advance(int used, int capacity, int size, int align): int {
-    match arena.place(used, capacity, size, align) over
+    match place(used, capacity, size, align) over
       on Some(at) -> { return at + size; }
       on None -> { return used; }
     end

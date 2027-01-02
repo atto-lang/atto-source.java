@@ -22,9 +22,9 @@ final class TupleFixedArraySpreadTest {
                     return (5, "hi", true);
                   }
 
-                  fnc use(): void {
+                  fnc consume_all(): void {
                     val (x, y, z) = returns_tuple();
-                    val (a, b, c): (int, string, bool) = returns_tuple();
+                    val (a, b, c) = returns_tuple();
                     val int number = x;
                     val string message = y;
                     val bool flag = z;
@@ -52,7 +52,7 @@ final class TupleFixedArraySpreadTest {
                     return (1, "one");
                   }
 
-                  fnc fixed_value(): FixedArray<int, 2> {
+                  fnc fixed_value(): FixedArray[2 of int] {
                     return [1, 2];
                   }
                 end
@@ -63,12 +63,8 @@ final class TupleFixedArraySpreadTest {
     void tupleGroupingOneElementAndEmptyTupleStayUnambiguous() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define module app as
-                  fnc one(): (int,) {
+                  fnc one(): Tuple[int] {
                     return (5,);
-                  }
-
-                  fnc empty(): () {
-                    return ();
                   }
 
                   fnc grouped(): int {
@@ -78,7 +74,7 @@ final class TupleFixedArraySpreadTest {
                   fnc use(): void {
                     val (x,) = one();
                     val int number = x;
-                    empty();
+                    val nothing = ();
                     grouped();
                     return;
                   }
@@ -93,7 +89,7 @@ final class TupleFixedArraySpreadTest {
                   type Scalar = int | string | bool;
 
                   fnc use(): void {
-                    let FixedArray[Scalar, 3] values = [5, "hi", true];
+                    val FixedArray[3 of Scalar] values = [5, "hi", true];
                     val Scalar first = values[0];
                     values[0] = "changed";
                     val Scalar dynamic = values[1];
@@ -105,7 +101,7 @@ final class TupleFixedArraySpreadTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define module app as
                   fnc broken(): void {
-                    val FixedArray[int, 3] values = [1, 2];
+                    val FixedArray[3 of int] values = [1, 2];
                     return;
                   }
                 end
@@ -127,7 +123,7 @@ final class TupleFixedArraySpreadTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define module app as
                   fnc good(): void {
-                    let FixedArray[int, 3] values = [1, 2, 3];
+                    val FixedArray[3 of int] values = [1, 2, 3];
                     values[0] = 9;
                     return;
                   }
@@ -185,7 +181,7 @@ final class TupleFixedArraySpreadTest {
                         val tuple = (5, "hi", true);
                         mixed(...tuple);
 
-                        val FixedArray[int, 3] values = [1, 2, 3];
+                        val FixedArray[3 of int] values = [1, 2, 3];
                         val int total = sum3(...values);
                         stdio.println(total);
                         return;
@@ -206,7 +202,7 @@ final class TupleFixedArraySpreadTest {
                       }
 
                       fnc use(): void {
-                        val FixedArray[int, 1] values = [7];
+                        val FixedArray[1 of int] values = [7];
                         consume(...values);
                         return;
                       }
@@ -227,7 +223,7 @@ final class TupleFixedArraySpreadTest {
                   }
 
                   fnc use(): void {
-                    val FixedArray[Scalar, 3] values = [5, "hi", true];
+                    val FixedArray[3 of Scalar] values = [5, "hi", true];
                     consume(...values);
                     return;
                   }
@@ -243,7 +239,7 @@ final class TupleFixedArraySpreadTest {
                   }
 
                   fnc broken(): void {
-                    val FixedArray[Scalar, 3] values = [5, "hi", true];
+                    val FixedArray[3 of Scalar] values = [5, "hi", true];
                     positional(...values);
                     return;
                   }
@@ -267,7 +263,7 @@ final class TupleFixedArraySpreadTest {
                           }
                         end
                         """)));
-        assertTrue(error.getMessage().contains("dynamic Array/List"));
+        assertTrue(error.getMessage().contains("Runtime-length spread arguments"));
     }
 
     @Test
@@ -302,6 +298,7 @@ final class TupleFixedArraySpreadTest {
 
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                 .out(output)
                 .err(diagnostics)
                 .build()) {

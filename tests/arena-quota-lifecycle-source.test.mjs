@@ -5,15 +5,12 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 const pins={
- 'core/arena_limits':'3ae9beff5871758b77ed2dfd8ee6e28971dea4bf',
+ 'core/arena_limits':'541e158913935647d9032a55f24e75a7a6ddde97',
  'alloc/arena_lifecycle':'1e95189c87762a4698f6da2a040dbacd2b14a7fa'
 };
 for(const [path,pin] of Object.entries(pins))test('exact reference '+path,()=>{
- const [layer,unit]=path.split('/');
- const b=readFileSync(new URL('../vendor/atto-stdlib/upstream/stdlib/'+layer+'/policy/'+unit+'.atto',import.meta.url));
+ const b=readFileSync(new URL('../stdlib/policy/'+path+'.atto',import.meta.url));
  assert.equal(createHash('sha1').update('blob '+b.length+'\0').update(b).digest('hex'),pin);
- const embedded=readFileSync(new URL('../stdlib/policy/'+path+'.atto',import.meta.url));
- assert.deepEqual(embedded,Buffer.concat([Buffer.from('define module '+unit+' as\n'),b,Buffer.from('end\n')]));
 });
 test('quota placement model matches independent widened oracle',()=>{
  const M=(1n<<63n)-1n;

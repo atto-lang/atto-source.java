@@ -9,6 +9,11 @@ on:
     branches: [main]
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: ndarray-view-host-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   ndarray-view-smoke:
     runs-on: ubuntu-24.04

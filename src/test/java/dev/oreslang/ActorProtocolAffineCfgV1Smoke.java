@@ -143,6 +143,10 @@ public final class ActorProtocolAffineCfgV1Smoke {
                 b(0,List.of(init()),1,2),
                 b(1,List.of(new Take(1,2)),3),
                 b(2,List.of(),3),ret(3)));
+        fails("branches must agree on returning a handle","E_PROTOCOL_RETURN_JOIN",p(false,
+                b(0,List.of(init()),1,2),
+                b(1,List.of(new Take(1,2),new ReturnHandle(2)),3),
+                b(2,List.of(),3),ret(3)));
         fails("branch-unbalanced loan","E_PROTOCOL_LOAN_JOIN",p(false,
                 b(0,List.of(init()),1,2),
                 b(1,List.of(new Borrow(1,9,LoanKind.READ)),3),

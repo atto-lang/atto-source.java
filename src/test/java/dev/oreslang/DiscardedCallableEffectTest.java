@@ -24,14 +24,14 @@ final class DiscardedCallableEffectTest {
     }
 
     @Test
-    void suspendsTrapFunctionFailsClosedUntilSuspensionAwareTrapIsImplemented() {
+    void suspendingTrapFunctionKeepsBothEffectsInEitherOrder() {
         for (String spelling : new String[] {
                 "trap suspends fnc action(): void { return; }",
-                "suspends trap fnc action(): void { return; }",
-                "trap async fnc action(): void { return; }"
+                "suspends trap fnc action(): void { return; }"
         }) {
-            assertThrows(IllegalArgumentException.class,
-                    () -> Parser.parse(spelling), spelling);
+            var fn = assertInstanceOf(dev.oreslang.ast.Ast.FunctionDecl.class,
+                    Parser.parse(spelling).modules().getFirst().declarations().getFirst());
+            assertTrue(fn.trapped() && fn.suspends(), spelling);
         }
     }
 

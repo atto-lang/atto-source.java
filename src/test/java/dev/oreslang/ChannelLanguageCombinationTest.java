@@ -103,7 +103,7 @@ final class ChannelLanguageCombinationTest {
     @Test
     void actorNbSelectExecutesDetachedReadArmThroughActorMailbox() throws Exception {
         assertEquals("4242", run("""
-                actor fnc worker(): int {
+                actor susp fnc worker(): int {
                   val Channel<int> channel = Channel.new<int>(0);
                   nb select {
                   case readch channel: val value {
@@ -114,7 +114,7 @@ final class ChannelLanguageCombinationTest {
                   await written;
                   return 42;
                 }
-                pub routine main(): void {
+                pub susp routine main(): void {
                   stdio.stdout.write(worker());
                   return;
                 }

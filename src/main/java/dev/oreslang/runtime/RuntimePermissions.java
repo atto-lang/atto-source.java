@@ -361,7 +361,7 @@ public final class RuntimePermissions {
             // of silently crossing the IPv4/IPv6 permission boundary.
             if (!literal.contains(":") || !literal.matches("[0-9a-f:.]+")) return null;
             try {
-                java.net.InetAddress address = java.net.InetAddress.getByName(literal);
+                java.net.InetAddress address = java.net.InetAddress.ofLiteral(literal);
                 if (!(address instanceof java.net.Inet6Address)) return null;
                 byte[] bytes = address.getAddress();
                 StringBuilder canonical = new StringBuilder("[");
@@ -371,7 +371,7 @@ public final class RuntimePermissions {
                             ((bytes[i] & 0xff) << 8) | (bytes[i + 1] & 0xff)));
                 }
                 host = canonical.append(']').toString();
-            } catch (java.net.UnknownHostException invalid) {
+            } catch (IllegalArgumentException invalid) {
                 return null;
             }
             if (closing + 1 < text.length()) {

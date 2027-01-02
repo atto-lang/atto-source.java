@@ -6,9 +6,9 @@ The Java/Graal frontend recognizes an explicit `suspends` callable modifier on f
 | --- | --- | --- |
 | `fnc work(): T` | `T` | Ordinary calls and future creation |
 | `suspends fnc work(): T` | `T` after potential task suspension | Direct suspends calls and `await` |
-| `async fnc work(): T` | `Future<T>` immediately | Direct suspends calls and `await` |
+| `async fnc work(): T` | Same as `suspends`: `T`, not `Future<T>` | Direct suspends calls and `await` |
 
-The modifier pair `async suspends` is invalid. The synchronous-looking `*_blocking` spelling requires a `suspends` declaration rather than `async`; it describes logical blocking of the task, not the carrier thread. The type checker rejects direct calls to explicitly suspending declarations from ordinary function/method bodies. Ownership checking treats those calls as borrow-sensitive suspension boundaries.
+The modifier pair `async suspends` is invalid. The synchronous-looking `*_blocking` spelling requires a suspending declaration (`susp`, `suspends` or `async`); it describes logical blocking of the task, not the carrier thread. The type checker rejects direct calls to explicitly suspending declarations from ordinary function/method bodies. Ownership checking treats those calls as borrow-sensitive suspension boundaries.
 
 **Compatibility caveat:** Legacy unannotated `fnc` bodies containing an explicit `await`, `readch`, or blocking `select` are still accepted; strict enforcement of no-suspension for all ordinary functions requires migration of existing source files and tests. Dynamic callable effects, imported signature effects, and callbacks are not fully enforced yet.
 

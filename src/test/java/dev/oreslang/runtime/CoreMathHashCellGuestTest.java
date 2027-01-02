@@ -12,7 +12,12 @@ final class CoreMathHashCellGuestTest {
     @TempDir Path temp;
     @Test
     void freestandingSourcesAreRegisteredWithoutLegacyAliases() throws Exception {
-        for (String name : new String[]{"math", "hash", "cell"}) {
+        for (String name : new String[]{"math", "hash"}) {
+            var unit = CoreLibrarySources.libraryUnit("ores.core/" + name);
+            assertEquals(unit, CoreLibrarySources.libraryUnit("atto.core/" + name));
+            assertTrue(CoreLibrarySources.librarySource(unit).contains("define module " + name + " as"));
+        }
+        for (String name : new String[]{"cell"}) {
             assertTrue(CoreLibrarySources.packagedCorePaths().contains(name + ".atto"));
             String code = CoreLibrarySources.oresCoreSource("ores.core/" + name);
             assertTrue(code.contains("define module " + name + " as"));

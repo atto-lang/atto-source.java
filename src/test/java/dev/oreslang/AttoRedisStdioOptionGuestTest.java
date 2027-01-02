@@ -19,7 +19,7 @@ final class AttoRedisStdioOptionGuestTest {
                   if first.is_none() {
                     stdio.println("unexpected");
                     return;
-                  } fi
+                  }
                   stdio.println(first.unwrap());
                   val Option<string> eof = stdio.stdin.read_line();
                   stdio.println(eof.is_none());
@@ -43,7 +43,7 @@ final class AttoRedisStdioOptionGuestTest {
     void stringMapDistinguishesMissingAndEmptyInsideRealGuest() throws Exception {
         String source = """
                 pub routine main(): void {
-                  let Map<string,string> kv = ~map<string,string>();
+                  val Map<string,string> kv = Map.of<string,string>();
                   stdio.println(kv.get_optional("a").is_none());
                   kv.set("a", "");
                   stdio.println(kv.get_optional("a").is_none());

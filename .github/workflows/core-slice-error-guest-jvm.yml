@@ -2,8 +2,8 @@ name: Atto core slice/error borrowed-copy real guest (exact head)
 on:
   pull_request:
     paths:
-      - 'src/main/resources/dev/oreslang/core/slice.atto'
-      - 'src/main/resources/dev/oreslang/core/error.atto'
+      - 'library/core/slice.atto'
+      - 'library/core/error.atto'
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'src/test/java/dev/oreslang/CoreSliceErrorGuestTest.java'
       - 'docs/CORE_SLICE_ERROR_SOURCE_V1.md'
@@ -36,8 +36,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           for path in \
-            src/main/resources/dev/oreslang/core/slice.atto \
-            src/main/resources/dev/oreslang/core/error.atto \
+            library/core/slice.atto \
+            library/core/error.atto \
             src/test/java/dev/oreslang/CoreSliceErrorGuestTest.java; do
             test "$(git hash-object "$path")" = "$(git rev-parse "HEAD:$path")"
           done

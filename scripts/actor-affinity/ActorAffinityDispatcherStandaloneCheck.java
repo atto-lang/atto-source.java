@@ -18,7 +18,8 @@ public final class ActorAffinityDispatcherStandaloneCheck {
 
     public static void main(String[] args) throws Exception {
         var dispatcher = new ActorAffinityDispatcher(
-                2, 4, new int[0], ignored -> Executors.newSingleThreadExecutor());
+                // Spilling on its own: an idle lane must not steal the queued turns.
+                2, 4, new int[0], ignored -> Executors.newSingleThreadExecutor(), false, -1L);
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var migrated = new CountDownLatch(1);

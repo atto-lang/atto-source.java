@@ -123,21 +123,25 @@ final class StructuredTaskScopeV2Test {
     }
 
     @Test
-    void actorStructuredScopeRemainsFailClosed() {
-        var failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck("""
-                        define actor Worker as
-                          receive(ActorMail<int> mail): void {
-                            task scope {
-                              let Future<void> child = task { return; };
-                            }
-                            return;
-                          }
-                        end
-                        """));
-        assertTrue(failure.getMessage().contains("actor"),
-                failure::getMessage);
+    void sharedActorsMayOpenScopesAndUntrustedActorsMayNot() {
+        String worker = """
+                define %s actor Worker as
+                  %s receive(ActorMail<int> mail): void {
+                    task scope {
+                      let Future<void> child = task { return; };
+                    }
+                    return;
+                  }
+                end
+                """;
+        OresCompiler.parseAndTypeCheck(worker.formatted("shared", "susp"));
+        // Leaving the scope waits for its tasks, so the receive must be able to suspend.
+        var plain = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(worker.formatted("shared", "")));
+        assertTrue(plain.getMessage().contains("suspension point"), plain::getMessage);
+        var untrusted = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(worker.formatted("untrusted", "susp")));
+        assertTrue(untrusted.getMessage().contains("untrusted actors"), untrusted::getMessage);
     }
 
     private static String run(String sourceText) throws Exception {

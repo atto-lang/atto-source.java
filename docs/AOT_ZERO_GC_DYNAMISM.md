@@ -13,7 +13,7 @@ Only optional optimization of existing AOT code and authorized instrumentation o
 - Declare **memory profile:** managed host GC, no guest tracing GC, or proven process zero-GC. Native/off-heap actor heaps do not automatically imply process zero-GC.
 - In sealed full guest AOT, **reject before executable IR**: runtime `eval`/source compilation, dynamic class or prototype/method mutation, unrestricted reflection/unknown proxy targets, runtime emitted guest code, and hidden interpreter/JIT fallback.
 - Preserve virtual dispatch, inheritance, typeclasses, generics, hygienic macros, typed closures, task state machines and **compile-time** proxy wrappers through finite reachability, generated descriptors and explicit effects/ownership. Instance proxy forwarding must not escalate private access; static methods need a separate class-level facade.
-- Check every `rt take`/`rt copy`/`rt share`/`rt borrow` use, closure environment, actor heap and suspended frame for lifetime, generation, quota, OOM and exactly-once teardown. No unrestricted shared cycles; release memory during long-lived actor operation. No closure/method transport across channels/pub-sub.
+- Check every `rt take`/`rt copy`/`share!`/`rt borrow` use, closure environment, actor heap and suspended frame for lifetime, generation, quota, OOM and exactly-once teardown. No unrestricted shared cycles; release memory during long-lived actor operation. No closure/method transport across channels/pub-sub.
 - Existing language rules are unchanged: no implicit conversions or operator overloading, prohibited `%`/`^`/`^^` operators, and no implicit nested `Option`/`Future` flattening. Experimental existing behavior is not certified by this policy.
 
 ## Backend-specific boundary

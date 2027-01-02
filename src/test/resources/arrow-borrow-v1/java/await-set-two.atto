@@ -1,0 +1,7 @@
+define class P as
+  pub let mut int v = 42;
+end
+fnc keep(rebind P p): P { return take! p; }
+pub susp fnc main(): int {
+  let b = new P(); let c = new P(); let a <- c; set a <- await b; let j = keep(take! b); return a.v;
+}

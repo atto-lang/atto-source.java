@@ -1,0 +1,64 @@
+// A lazy stream whose steps are suspending lambdas: each one owns the stream it reads.
+define module stream as
+  define pub class Step<T> as
+    pub let bool ended;
+    pub let Option<T> item;
+    pub constructor(bool ended, rebind Option<T> item) { self.ended = ended; self.item = take! item; }
+  end
+  define pub class Stream<T> as
+    let (susp fnc() => Step<T>) pull;
+    pub constructor(rebind (susp fnc() => Step<T>) pull) { self.pull = take! pull; }
+    pub susp fnc next(): Step<T> { return await self.pull(); }
+  end
+  pub fnc yielded<T>(rebind T value): Step<T> { return new Step<T>(false, Some(take! value)); }
+  pub fnc ended<T>(): Step<T> { return new Step<T>(true, None); }
+  pub fnc from_ch<T: Sendable>(Channel<T> ch): Stream<T> {
+    return new Stream<T>(susp || : Step<T> -> {
+      try { return yielded<T>(readch ch); } catch (e) { return ended<T>(); }
+    });
+  }
+  pub fnc map_stream<T: Sendable, U: Sendable>(rebind Stream<T> source, rebind (fnc(T) => U) f): Stream<U> {
+    return new Stream<U>(susp || : Step<U> -> {
+      val step = await source.next();
+      match step.item over
+        on Some(v) -> { return yielded<U>(f(v)); }
+        on None -> { return ended<U>(); }
+      end
+    });
+  }
+  pub fnc filter_stream<T: Sendable>(rebind Stream<T> source, rebind (fnc(T) => bool) keep): Stream<T> {
+    return new Stream<T>(susp || : Step<T> -> {
+      while true do
+        val step = await source.next();
+        match step.item over
+          on Some(v) -> { if keep(v) do return yielded<T>(take! v); fi }
+          on None -> { return ended<T>(); }
+        end
+      done
+    });
+  }
+  pub fnc take_stream<T: Sendable>(rebind Stream<T> source, int count): Stream<T> {
+    let mut int left = count;
+    return new Stream<T>(susp || : Step<T> -> {
+      if left <= 0 do return ended<T>(); fi
+      set left <- left - 1;
+      return await source.next();
+    });
+  }
+end
+pub susp fnc main(): int {
+  val Channel<int> ch = Channel.new<int>(10);
+  let mut int i = 0;
+  while i < 8 do writech ch, i; set i = i + 1; done
+  ch.close();
+  val a = stream.from_ch<int>(ch);
+  val b = stream.filter_stream<int>(take! a, |int v| -> Integer.rem(v, 2) == 1);
+  val c = stream.map_stream<int, int>(take! b, |int v| -> v * 10);
+  val d = stream.take_stream<int>(take! c, 3);
+  let mut bool more = true;
+  while more do
+    val step = await d.next();
+    if step.ended do set more <- false; else stdio.println(step.item.unwrap_or(-1)); fi
+  done
+  return 0;
+}

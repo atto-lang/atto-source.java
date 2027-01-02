@@ -10,32 +10,32 @@ pub routine main(): void {
     arr[#busy, #paused, #idle, #paused, #busy]
   );
 
-  validate(&chart);
-  val Symbol after_start = step(&chart, #idle, #start);
+  validate(rt borrow chart);
+  val Symbol after_start = step(rt borrow chart, #idle, #start);
   if !(after_start eq #busy) {
     throw! new Error("statechart failed to start");
-  } fi
+  }
 
   // The nearest leaf rule overrides the ancestor #running/#stop rule.
-  val Symbol leaf_wins = step(&chart, after_start, #stop);
+  val Symbol leaf_wins = step(rt borrow chart, after_start, #stop);
   if !(leaf_wins eq #paused) {
     throw! new Error("leaf override failed");
-  } fi
+  }
 
-  val Symbol resumed = step(&chart, leaf_wins, #resume);
+  val Symbol resumed = step(rt borrow chart, leaf_wins, #resume);
   if !(resumed eq #busy) {
     throw! new Error("resumption failed");
-  } fi
+  }
 
   // An unhandled event stutters, without emitting any side effect.
-  if !(step(&chart, resumed, #no_such_event) eq #busy) {
+  if !(step(rt borrow chart, resumed, #no_such_event) eq #busy) {
     throw! new Error("unhandled event should stutter");
-  } fi
+  }
 
   // Different logical instances of the same #symbol select the same rule.
-  if !(step(&chart, #busy, #pause) eq #paused) {
+  if !(step(rt borrow chart, #busy, #pause) eq #paused) {
     throw! new Error("symbol-key equality failed");
-  } fi
+  }
 
   stdio.println("STATECHART_GUEST_PASS");
   return;

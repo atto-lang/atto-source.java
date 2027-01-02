@@ -1,0 +1,18 @@
+import namespace base from "./lib.atto";
+define pub class Box as pub let int n; pub constructor(int n) { self.n = n; } end
+define pub enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define pub enum Shape { Empty, One { box: Box } }
+define pub enum Mode as Idle, Busy
+  label(): string { return match self over on Idle -> "idle", on Busy -> "busy" end; }
+end
+define pub enum Far { Held { color: base.Color } }
+pub fnc insert(mut Tree<int> tree, int key): Tree<int> {
+  return match take! tree over
+    on Leaf -> Tree<int>.Node { left: Tree<int>.Leaf, value: key, right: Tree<int>.Leaf },
+    on Node { left, value, right } -> key < value
+      ? Tree<int>.Node { left: insert(take! left, key), value: value, right: right }
+      : Tree<int>.Node { left: left, value: value, right: insert(take! right, key) }
+  end;
+}
+pub fnc total(Tree<int> tree): int { return match tree over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end; }
+pub fnc far(): Far { return Far.Held { color: base.Color.Green }; }

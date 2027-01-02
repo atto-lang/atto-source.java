@@ -87,18 +87,17 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void legacyMutableBorrowOrderingIsRejected() {
-        var failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> Parser.parse("""
-                        pub fnc main(): void {
-                          let Box owner = new Box();
-                          val loan = rt borrow mut owner;
-                          return;
-                        }
-                        """));
-        assertTrue(failure.getMessage().contains("rt mut borrow"),
-                failure::getMessage);
+    void compatibilityMutableBorrowOrderingMatchesTheCanonicalOne() {
+        // Spec 04 and 16 keep `rt borrow mut` as a compatibility spelling.
+        String source = """
+                pub fnc main(): void {
+                  let mut int value = 1;
+                  val loan = %s value;
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> Parser.parse(source.formatted("rt borrow mut")));
+        assertDoesNotThrow(() -> Parser.parse(source.formatted("rt mut borrow")));
     }
 
     @Test
@@ -292,37 +291,37 @@ final class TaskBorrowBoundaryV2Test {
     @Test
     void rcAndUnconstrainedGenericCapturesFailSendProof() {
         rejectsRawWith("""
-                pub fnc moveRc(Rc<int> owner): Future<void> {
+                pub susp fnc move_rc(Rc<int> owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
 
         rejectsRawWith("""
-                pub fnc moveGeneric<T>(T owner): Future<void> {
+                pub susp fnc move_generic<T>(T owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
 
         rejectsRawWith("""
                 define class Envelope<T> as
                   pub let T value;
                 end
-                pub fnc moveEnvelope(Envelope<Rc<int>> owner): Future<void> {
+                pub susp fnc move_envelope(Envelope<Rc<int>> owner): Future<void> {
                   let Future<void> child = task {
                     val grabbed = owner;
                     return;
                   };
                   return child;
                 }
-                """, "non-Send", "capability");
+                """, "concrete owned task-safe data", "non-Send", "capability");
     }
 
     @Test
@@ -737,14 +736,14 @@ final class TaskBorrowBoundaryV2Test {
     }
 
     @Test
-    void canonicalRtCopyAndRtShareScalarsRemainSafeInTasks() {
+    void explicitScalarCopiesRemainSafeInTasks() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
                 pub async fnc main(): void {
                   const int original = 40;
                   val int copied = rt copy original;
-                  val int shared = rt share original;
+                  val int second = copy! original;
                   let Future<int> child = task {
-                    return copied + shared - original + 2;
+                    return copied + second - original + 2;
                   };
                   stdio.stdout.write(await child);
                   stdio.stdout.write(original);

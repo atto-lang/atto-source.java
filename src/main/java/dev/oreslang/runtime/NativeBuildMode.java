@@ -10,8 +10,22 @@ public final class NativeBuildMode {
     private static final Kind KIND = imageBuildKind();
     private static final ManagedReferenceMode MANAGED_REFERENCE_MODE =
             imageManagedReferenceMode();
+    /**
+     * Whether this image is the library of a polyglot isolate. A constant of the image, because only such an image can hold
+     * code that calls the host's JVM: in the others, Native Image does not know the types for it and the build fails.
+     */
+    static final boolean ISOLATE =
+            ImageInfo.inImageBuildtimeCode() && Boolean.getBoolean("atto.native.isolate");
 
     private NativeBuildMode() { }
+
+    /**
+     * For the loop of a thread that lives as long as the process. An isolate ends before its process does: Native Image then
+     * interrupts all threads of the isolate and waits for them, so a loop that goes on keeps the host waiting forever.
+     */
+    static boolean isolateEnds() {
+        return ISOLATE && Thread.currentThread().isInterrupted();
+    }
 
     private static Kind imageBuildKind() {
         if (!ImageInfo.inImageBuildtimeCode()) return Kind.JVM;

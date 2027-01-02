@@ -1,4 +1,4 @@
-// Existing Result values pass through. Option.None remains a successful value.
+// Existing Result values pass through. trap!? keeps an Option, and None stays a success.
 fnc result_value(bool success): Result<int, String> {
   if success then
     return Ok(7);
@@ -14,7 +14,7 @@ trap! fnc trapped_result(): Result<int, String> {
 pub fnc main(): void {
   val Result<int, Error | String> failed = trap result_value(false);
   val Result<int, Error | String> succeeded = trap! result_value(true);
-  val Result<Option<int>, Error> absent = trap! optional_value();
+  val Result<Option<int>, Error> absent = trap!? optional_value();
   val Result<int, Error | String> twice = trap trapped_result();
   stdio.stdout.write(failed.is_err());
   stdio.stdout.write(":");

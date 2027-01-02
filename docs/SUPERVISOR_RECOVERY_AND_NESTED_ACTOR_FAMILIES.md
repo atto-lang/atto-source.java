@@ -42,14 +42,14 @@ Each *admitted actor message invocation* and each *admitted supervisor callback*
 
 ```ores
 define actor A as
-    receive(Message m) {
+    receive(ActorMail<Message> mail) {
         const b = await spawn B();
         b.send(infer struct { action: "start" });
     }
 end
 
 define actor B as
-    receive(Message m) {
+    receive(ActorMail<Message> mail) {
         const c = spawn C();
         await c.get_ready();
         c.send(infer struct { action: "work" });

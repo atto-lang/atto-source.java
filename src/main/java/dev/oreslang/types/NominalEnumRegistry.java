@@ -27,15 +27,57 @@ public final class NominalEnumRegistry {
         }
     }
 
-    public record EnumType(String name, List<Case> cases) {
+    /**
+     * @param parameters the type parameters, in the order of the declaration
+     * @param origin     the unit that declares an imported enum, or null for one of this file
+     */
+    public record EnumType(String name, List<Ast.EnumParameter> parameters, List<Case> cases, String origin) {
         public EnumType {
+            parameters = List.copyOf(parameters);
             cases = List.copyOf(cases);
+        }
+
+        /** The name in the file that declares it: {@code Poll} for {@code lib.Poll}. */
+        public String declaredName() {
+            return origin == null ? name : name.substring(name.lastIndexOf('.') + 1);
+        }
+
+        public List<String> parameterNames() {
+            return parameters.stream().map(Ast.EnumParameter::name).toList();
+        }
+
+        /**
+         * What a case carries in the enum {@code of}, such as {@code Poll<int>},
+         * or null for a case without fields. A missing argument is inferred.
+         */
+        public Ast.TypeRef payload(Case of, List<Ast.TypeRef> arguments) {
+            if (of.payload() == null || parameters.isEmpty()) return of.payload();
+            List<Ast.TypeRef> ordered = ordered(arguments);
+            Map<String, Ast.TypeRef> bound = new LinkedHashMap<>();
+            for (int i = 0; i < parameters.size(); i++) bound.put(parameters.get(i).name(), ordered.get(i));
+            return substitute(of.payload(), bound);
+        }
+
+        /** One argument per parameter: {@code <R=int>} goes to its name, and a missing one is inferred. */
+        public List<Ast.TypeRef> ordered(List<Ast.TypeRef> arguments) {
+            List<Ast.TypeRef> ordered = new ArrayList<>();
+            for (int i = 0; i < parameters.size(); i++) {
+                String name = parameters.get(i).name();
+                Ast.TypeRef positional = i < arguments.size() && !arguments.get(i).isNamedParameter()
+                        ? arguments.get(i) : Ast.TypeRef.inferred();
+                ordered.add(arguments.stream()
+                        .filter(each -> each.isNamedParameter() && each.namedParameterName().equals(name))
+                        .map(Ast.TypeRef::namedParameterValue).findFirst().orElse(positional));
+            }
+            return ordered;
         }
     }
 
-    public record Registry(Map<String, EnumType> enums) {
+    /** @param recursive the enums that contain themselves, directly or through another type */
+    public record Registry(Map<String, EnumType> enums, Set<String> recursive) {
         public Registry {
             enums = Map.copyOf(enums);
+            recursive = Set.copyOf(recursive);
         }
 
         public EnumType requireEnum(String name) {
@@ -46,12 +88,10 @@ public final class NominalEnumRegistry {
             return enumeration;
         }
 
+        /** A variant written {@code Poll.Ready}, or {@code lib.Poll.Ready} for an enum of another file. */
         public Case caseOrNull(String qualified) {
-            int dot = qualified.indexOf('.');
-            if (dot <= 0 || dot != qualified.lastIndexOf('.')
-                    || dot == qualified.length() - 1) {
-                return null;
-            }
+            int dot = qualified.lastIndexOf('.');
+            if (dot <= 0 || dot == qualified.length() - 1) return null;
             EnumType owner = enums.get(qualified.substring(0, dot));
             if (owner == null) return null;
             String caseName = qualified.substring(dot + 1);
@@ -59,6 +99,18 @@ public final class NominalEnumRegistry {
                 if (candidate.name().equals(caseName)) return candidate;
             }
             return null;
+        }
+
+        /** The variant that an expression names, such as {@code Poll.Ready}; null if it is anything else. */
+        public Case caseOrNull(Ast.Expr expression) {
+            return expression instanceof Ast.MemberExpr member
+                    ? caseOrNull(ownerName(member.receiver()) + "." + member.member()) : null;
+        }
+
+        /** The variant that a pattern names. A bare name is one of the matched enum, if that is an enum. */
+        public Case patternCase(String constructor, String subject) {
+            return subject != null && enums.containsKey(subject) && constructor.indexOf('.') < 0
+                    ? caseOrNull(subject + "." + constructor) : caseOrNull(constructor);
         }
 
         public Case requireCase(String qualified) {
@@ -104,8 +156,6 @@ public final class NominalEnumRegistry {
                 "ActorMail", "ActorRef", "Channel", "Future",
                 "Mutex", "SharedMutex", "MutexGuard");
 
-        rejectPayloadCycles(declarations);
-
         Map<String, EnumType> enums = new LinkedHashMap<>();
         for (Ast.EnumDecl enumeration : declarations.values()) {
             String name = enumeration.name();
@@ -121,6 +171,13 @@ public final class NominalEnumRegistry {
                         "nominal enum must declare 1..4096 cases");
             }
 
+            Set<String> parameters = new HashSet<>();
+            for (Ast.EnumParameter parameter : enumeration.genericParameters()) {
+                if (!parameters.add(parameter.name()) || reserved.contains(parameter.name())) {
+                    throw new IllegalArgumentException("duplicate or reserved type parameter "
+                            + parameter.name() + " of enum " + name);
+                }
+            }
             List<Case> cases = new ArrayList<>(enumeration.cases().size());
             Set<String> names = new HashSet<>();
             Set<Integer> tags = new HashSet<>();
@@ -144,77 +201,99 @@ public final class NominalEnumRegistry {
                         source.payload(),
                         source.tag()));
             }
-            enums.put(name, new EnumType(name, cases));
+            enums.put(name, new EnumType(name, enumeration.genericParameters(), cases, enumeration.origin()));
         }
-        return new Registry(enums);
+        requirePossibleValues(enums);
+        return new Registry(enums, recursive(enums));
     }
 
-    private static void rejectPayloadCycles(
-            Map<String, Ast.EnumDecl> declarations) {
-        Set<String> complete = new HashSet<>();
-        Set<String> active = new HashSet<>();
-        for (String name : declarations.keySet()) {
-            visitPayloadDependencies(
-                    name,
-                    declarations,
-                    complete,
-                    active);
-        }
+    /** The first name of a dotted path, or null for an expression that is not one. */
+    public static String rootName(Ast.Expr expression) {
+        return expression instanceof Ast.NameExpr name ? name.name()
+                : expression instanceof Ast.MemberExpr member ? rootName(member.receiver()) : null;
     }
 
-    private static void visitPayloadDependencies(
-            String name,
-            Map<String, Ast.EnumDecl> declarations,
-            Set<String> complete,
-            Set<String> active) {
-        if (complete.contains(name)) return;
-        if (!active.add(name)) {
-            throw new IllegalArgumentException(
-                    "nominal enum payload cycle involving " + name);
-        }
-        Ast.EnumDecl declaration = declarations.get(name);
-        if (declaration != null) {
-            for (Ast.EnumCase variant : declaration.cases()) {
-                if (variant.payload() == null) continue;
-                Set<String> dependencies = new HashSet<>();
-                collectEnumDependencies(
-                        variant.payload(),
-                        declarations.keySet(),
-                        dependencies);
-                for (String dependency : dependencies) {
-                    visitPayloadDependencies(
-                            dependency,
-                            declarations,
-                            complete,
-                            active);
+    private static String ownerName(Ast.Expr expression) {
+        return expression instanceof Ast.NameExpr name ? name.name()
+                : expression instanceof Ast.MemberExpr member
+                        ? ownerName(member.receiver()) + "." + member.member() : "";
+    }
+
+    public static Ast.TypeRef substitute(Ast.TypeRef type, Map<String, Ast.TypeRef> bound) {
+        Ast.TypeRef replacement = type.arguments().isEmpty() ? bound.get(type.name()) : null;
+        if (replacement != null) return replacement;
+        if (type.arguments().isEmpty()) return type;
+        return new Ast.TypeRef(type.name(),
+                type.arguments().stream().map(argument -> substitute(argument, bound)).toList(),
+                type.inferArguments());
+    }
+
+    /** An enum may contain itself, but then some variant has to end: otherwise no value can be made. */
+    private static void requirePossibleValues(Map<String, EnumType> enums) {
+        Set<String> possible = new HashSet<>();
+        boolean found = true;
+        while (found) {
+            found = false;
+            for (EnumType enumeration : enums.values()) {
+                if (!possible.contains(enumeration.name()) && enumeration.cases().stream().anyMatch(
+                        variant -> fields(variant.payload()).stream().allMatch(
+                                field -> !enums.containsKey(field.name()) || possible.contains(field.name())))) {
+                    found = possible.add(enumeration.name());
                 }
             }
         }
-        active.remove(name);
-        complete.add(name);
-    }
-
-    private static void collectEnumDependencies(
-            Ast.TypeRef type,
-            Set<String> enumNames,
-            Set<String> dependencies) {
-        if (enumNames.contains(type.name())) {
-            dependencies.add(type.name());
-        }
-        for (Ast.TypeRef argument : type.arguments()) {
-            collectEnumDependencies(
-                    argument,
-                    enumNames,
-                    dependencies);
-        }
-        if (type.isRecordType()) {
-            for (Ast.TypeRef member : type.recordMembers().values()) {
-                collectEnumDependencies(
-                        member,
-                        enumNames,
-                        dependencies);
+        for (String name : enums.keySet()) {
+            if (!possible.contains(name)) {
+                throw new IllegalArgumentException("every variant of " + name
+                        + " contains another " + name + ", so no value of it can be made");
             }
         }
+    }
+
+    /** The types that a case holds directly. An Option, an Array or an object can be empty or made first. */
+    private static List<Ast.TypeRef> fields(Ast.TypeRef payload) {
+        return payload == null ? List.of()
+                : payload.isRecordType() ? List.copyOf(payload.recordMembers().values()) : List.of(payload);
+    }
+
+    /** Follows each enum with its type arguments, so that one that contains a larger copy of itself is found. */
+    private static Set<String> recursive(Map<String, EnumType> enums) {
+        Set<String> recursive = new HashSet<>();
+        for (EnumType start : enums.values()) {
+            Ast.TypeRef first = new Ast.TypeRef(start.name(),
+                    start.parameterNames().stream().map(Ast.TypeRef::simple).toList(), false);
+            Set<Ast.TypeRef> seen = new HashSet<>();
+            List<Ast.TypeRef> open = new ArrayList<>(List.of(first));
+            while (!open.isEmpty()) {
+                Ast.TypeRef next = open.removeLast();
+                for (Ast.TypeRef argument : next.arguments()) open.add(argument);
+                EnumType enumeration = enums.get(next.name());
+                if (enumeration == null || !seen.add(next)) continue;
+                if (seen.size() > MAX_COPIES || depth(next) > MAX_DEPTH) {
+                    throw new IllegalArgumentException("E_GENERIC_LIMIT: the type arguments of " + start.name()
+                            + " are nested too deeply; does it contain a larger copy of itself?");
+                }
+                for (Case variant : enumeration.cases()) {
+                    for (Ast.TypeRef field : fields(enumeration.payload(variant, next.arguments()))) {
+                        open.add(field);
+                        if (mentions(field, start.name())) recursive.add(start.name());
+                    }
+                }
+            }
+        }
+        return recursive;
+    }
+
+    private static final int MAX_COPIES = 4096;
+    private static final int MAX_DEPTH = 32;
+
+    private static int depth(Ast.TypeRef type) {
+        return 1 + type.arguments().stream().mapToInt(NominalEnumRegistry::depth).max().orElse(0);
+    }
+
+    private static boolean mentions(Ast.TypeRef type, String name) {
+        return type.name().equals(name)
+                || type.arguments().stream().anyMatch(argument -> mentions(argument, name));
     }
 
     private static String declarationName(Ast.Decl declaration) {

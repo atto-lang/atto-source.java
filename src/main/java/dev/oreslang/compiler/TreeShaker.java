@@ -231,6 +231,7 @@ public final class TreeShaker {
             if (expression instanceof Ast.CaptureExpr capture) return containsLambda(capture.value());
             if (expression instanceof Ast.CastExpr cast) return containsLambda(cast.value());
             if (expression instanceof Ast.SpreadExpr spread) return containsLambda(spread.expression());
+            if (expression instanceof Ast.NamedArgExpr named) return containsLambda(named.value());
             if (expression instanceof Ast.BinaryExpr binary) {
                 return containsLambda(binary.left()) || containsLambda(binary.right());
             }
@@ -360,6 +361,9 @@ public final class TreeShaker {
             if (expression instanceof Ast.SpreadExpr spread) {
                 return new Ast.SpreadExpr(substitute(spread.expression(), substitutions, shadowed));
             }
+            if (expression instanceof Ast.NamedArgExpr named) {
+                return new Ast.NamedArgExpr(named.name(), substitute(named.value(), substitutions, shadowed), named.pun());
+            }
             if (expression instanceof Ast.BinaryExpr binary) {
                 return new Ast.BinaryExpr(
                         binary.operator(),
@@ -367,7 +371,8 @@ public final class TreeShaker {
                         substitute(binary.right(), substitutions, shadowed));
             }
             if (expression instanceof Ast.TrapExpr trapped) {
-                return new Ast.TrapExpr(substitute(trapped.expression(), substitutions, shadowed));
+                return new Ast.TrapExpr(substitute(trapped.expression(), substitutions, shadowed),
+                        trapped.option());
             }
             if (expression instanceof Ast.UnaryExpr unary) {
                 return new Ast.UnaryExpr(
@@ -423,10 +428,13 @@ public final class TreeShaker {
                 for (Ast.Expr argument : created.arguments()) {
                     arguments.add(substitute(argument, substitutions, shadowed));
                 }
-                return new Ast.NewExpr(created.type(), arguments);
+                return created.with(arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
-                return new Ast.AwaitExpr(substitute(awaited.expression(), substitutions, shadowed));
+                Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
+                        substitute(awaited.expression(), substitutions, shadowed), awaited.coreAdapter());
+                Ast.copyCheckedMetadata(awaited, rebuilt);
+                return rebuilt;
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -459,7 +467,8 @@ public final class TreeShaker {
                         substitute(lambda.expressionBody(), substitutions, nestedShadowed),
                         lambda.blockBody(),
                         lambda.nonLexical(),
-                        lambda.declaredReturnType());
+                        lambda.declaredReturnType(),
+                        lambda.suspends());
             }
             throw new IllegalStateException(
                     "unhandled expression during specialization " + expression.getClass().getSimpleName());
@@ -621,7 +630,7 @@ public final class TreeShaker {
                         function.returnType(),
                         function.annotations(),
                         rewriteStatements(function.body(), module, locals),
-                        function.genericSpecs());
+                        function.genericSpecs(), function.effects(), function.namedLifetimes());
             }
             if (declaration instanceof Ast.FieldDecl field) {
                 Ast.Expr initializer = rewriteExpression(field.initializer(), module, Map.of());
@@ -637,7 +646,9 @@ public final class TreeShaker {
                         field.type(),
                         field.annotations(),
                         initializer,
-                        field.mutableReferent());
+                        field.mutableReferent(),
+                        field.finalDeclaration(),
+                        field.compileTimeRequired());
             }
             if (declaration instanceof Ast.ClassDecl klass) {
                 List<Ast.FieldDecl> fields = new ArrayList<>();
@@ -692,7 +703,8 @@ public final class TreeShaker {
                         // contract: shaking only prunes unreachable members.
                         klass.sealedStateFields(),
                         klass.annotations(),
-                        klass.actorMessageContract());
+                        klass.actorMessageContract(),
+                        klass.migrations());
             }
             return declaration;
         }
@@ -753,7 +765,8 @@ public final class TreeShaker {
             }
             if (statement instanceof Ast.BlockStmt block) {
                 return List.of(new Ast.BlockStmt(
-                        rewriteStatements(block.body(), module, new LinkedHashMap<>(locals))));
+                        rewriteStatements(block.body(), module, new LinkedHashMap<>(locals)),
+                        block.localStreamTerminal()));
             }
             if (statement instanceof Ast.TaskScopeStmt scope) {
                 // Preserve the structured-concurrency boundary exactly. It is
@@ -962,6 +975,9 @@ public final class TreeShaker {
             if (expression instanceof Ast.SpreadExpr spread) {
                 return new Ast.SpreadExpr(rewriteExpression(spread.expression(), module, locals));
             }
+            if (expression instanceof Ast.NamedArgExpr named) {
+                return new Ast.NamedArgExpr(named.name(), rewriteExpression(named.value(), module, locals), named.pun());
+            }
             if (expression instanceof Ast.BinaryExpr binary) {
                 Ast.Expr left = rewriteExpression(binary.left(), module, locals);
                 Ast.Expr right = rewriteExpression(binary.right(), module, locals);
@@ -971,7 +987,7 @@ public final class TreeShaker {
             }
             if (expression instanceof Ast.TrapExpr trapped) {
                 // A trap is an effect boundary, never a constant-folding shortcut.
-                return new Ast.TrapExpr(rewriteExpression(trapped.expression(), module, locals));
+                return new Ast.TrapExpr(rewriteExpression(trapped.expression(), module, locals), trapped.option());
             }
             if (expression instanceof Ast.UnaryExpr unary) {
                 Ast.UnaryExpr rewritten = new Ast.UnaryExpr(
@@ -1042,10 +1058,13 @@ public final class TreeShaker {
                 for (Ast.Expr argument : created.arguments()) {
                     arguments.add(rewriteExpression(argument, module, locals));
                 }
-                return new Ast.NewExpr(created.type(), arguments);
+                return created.with(arguments);
             }
             if (expression instanceof Ast.AwaitExpr awaited) {
-                return new Ast.AwaitExpr(rewriteExpression(awaited.expression(), module, locals));
+                Ast.AwaitExpr rebuilt = new Ast.AwaitExpr(
+                        rewriteExpression(awaited.expression(), module, locals), awaited.coreAdapter());
+                Ast.copyCheckedMetadata(awaited, rebuilt);
+                return rebuilt;
             }
             if (expression instanceof Ast.TaskExpr task) {
                 return new Ast.TaskExpr(
@@ -1067,7 +1086,7 @@ public final class TreeShaker {
                 return new Ast.DynamicSelectExpr(
                         selected.mode(),
                         selected.policy(),
-                        rewriteExpression(selected.cases(), module, locals));
+                        rewriteExpression(selected.cases(), module, locals), selected.explicitAwait());
             }
             if (expression instanceof Ast.SelectExpr selected) {
                 List<Ast.SelectArm> arms = new ArrayList<>();
@@ -1084,7 +1103,7 @@ public final class TreeShaker {
                     values.add(rewriteExpression(selected.armValues().get(i), module, armLocals));
                 }
                 return new Ast.SelectExpr(new Ast.SelectStmt(selected.select().mode(),
-                        selected.select().policy(), arms, false), values, selected.armResultTypes());
+                        selected.select().policy(), arms, false), values, selected.armResultTypes(), selected.resultType());
             }
             if (expression instanceof Ast.ListExpr list) {
                 List<Ast.Expr> elements = new ArrayList<>();
@@ -1119,7 +1138,8 @@ public final class TreeShaker {
                                 ? null
                                 : rewriteStatements(lambda.blockBody(), module, lambdaLocals),
                         lambda.nonLexical(),
-                        lambda.declaredReturnType());
+                        lambda.declaredReturnType(),
+                        lambda.suspends());
             }
             throw new IllegalStateException("unhandled expression " + expression.getClass().getSimpleName());
         }
@@ -1274,6 +1294,7 @@ public final class TreeShaker {
                 // immutable public/behavioral ABI. They must keep their nominal
                 // dependencies reachable even when no body mentions them.
                 scanType(klass.actorMessageContract().receives());
+                scanType(klass.actorMessageContract().emits());
                 scanType(klass.actorMessageContract().sends());
                 for (Ast.ProtectedStateField field : klass.sealedStateFields()) {
                     scanType(field.type());
@@ -1331,7 +1352,10 @@ public final class TreeShaker {
             if (!type.name().startsWith("$")) {
                 String internal = resolveSymbol(type.name(), false);
                 if (internal != null) mark(internal);
-                else externalBindings.add(firstSegment(type.name()));
+                else {
+                    externalBindings.add(firstSegment(type.name()));
+                    externalBindings.add(moduleOf(type.name()));
+                }
             }
             for (Ast.TypeRef argument : type.arguments()) scanType(argument);
         }
@@ -1490,6 +1514,8 @@ public final class TreeShaker {
                 scanType(cast.targetType());
             } else if (expression instanceof Ast.SpreadExpr spread) {
                 scanExpression(module, spread.expression(), locals);
+            } else if (expression instanceof Ast.NamedArgExpr named) {
+                scanExpression(module, named.value(), locals);
             } else if (expression instanceof Ast.BinaryExpr binary) {
                 scanExpression(module, binary.left(), locals);
                 scanExpression(module, binary.right(), locals);
@@ -1529,7 +1555,9 @@ public final class TreeShaker {
             } else if (expression instanceof Ast.DynamicSelectExpr selected) {
                 scanExpression(module, selected.cases(), locals);
             } else if (expression instanceof Ast.SelectExpr selected) {
+                if (selected.resultType() != null) scanType(selected.resultType());
                 for (Ast.SelectArm arm : selected.select().arms()) {
+                    if (arm.bindingType() != null) scanType(arm.bindingType());
                     scanExpression(module, arm.channel(), locals);
                     scanExpression(module, arm.value(), locals);
                 }
@@ -1640,6 +1668,7 @@ public final class TreeShaker {
         }
 
         private boolean importIsUsed(Ast.ImportDecl imported) {
+            if (dev.oreslang.imports.ImportRules.isReexport(imported)) return true; // used by importers
             if (imported.namespace() != null && !imported.namespace().isBlank()) {
                 return externalBindings.contains(imported.namespace());
             }
@@ -1704,8 +1733,9 @@ public final class TreeShaker {
             return module + "." + name;
         }
 
+        // A module name may contain dots; a declaration name never does.
         private static String moduleOf(String qualified) {
-            int dot = qualified.indexOf('.');
+            int dot = qualified.lastIndexOf('.');
             return dot < 0 ? Parser.ROOT_MODULE : qualified.substring(0, dot);
         }
 

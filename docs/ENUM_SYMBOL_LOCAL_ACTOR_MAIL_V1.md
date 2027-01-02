@@ -102,7 +102,13 @@ payloads. An explicit receives declaration names one closed scalar enum
 family as a type-only protocol dependency. It does not authorize unrelated
 same-file declarations, ambient state, untrusted schema import or CONTROL.
 All declared variants must fit the supported slice even if inactive.
-Named multi-field payloads, recursive ADT transport, cross-source nominal
+Since 2026-12-31 a trusted actor may also use any plain-data enum of its file, as
+state or in its code (atto-spec S-73). Since 2027-01-01 a payload may also be the
+`ActorRef` of a declared actor. Such an enum is copied like the reference itself,
+survives a hot upgrade, and cannot be saved with the state of a durable actor.
+The same enums may be sent as mail and given to `init`, except as mail to an
+untrusted actor.
+Recursive ADT transport, cross-source nominal
 imports, hot-load schema evolution and sends-effect checking remain out of
 scope. The source syntax currently exercised uses the existing
 `define enum Work as ... end` constructor syntax, not the proposed

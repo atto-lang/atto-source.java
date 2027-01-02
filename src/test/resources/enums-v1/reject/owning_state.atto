@@ -1,0 +1,14 @@
+// expect: sealed actor state requires scalar int/bool/String fields or checked owned nominal slots
+define enum Poll<T> { Ready { value: T }, Pending }
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Tree<T> { Leaf, Node { left: Tree<T>, value: T, right: Tree<T> } }
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+fnc or_else<T>(Poll<T> poll, T other): T { return match poll over on Ready { value } -> value, on Pending -> other end; }
+fnc identity<T>(T value): T { return value; }
+fnc total(Tree<int> t): int { return match t over on Leaf -> 0, on Node { left, value, right } -> total(left) + value + total(right) end; }
+fnc two(Poll<int> a, int b): int { return or_else(a, b); }
+define actor Keeper receives int as
+  state { let Tree<int> last = Tree.Leaf; }
+  receive(ActorMail<int> mail): void { return; }
+end
+pub fnc main(): int { val keeper = spawn Keeper(); return 0; }

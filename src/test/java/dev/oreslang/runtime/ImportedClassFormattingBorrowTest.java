@@ -25,8 +25,12 @@ final class ImportedClassFormattingBorrowTest {
               pub fnc make() -> Box {
                 return new Box(7, "x");
               }
-              pub fnc consume(Box item) -> String {
+              pub fnc consume(rebind Box item) -> String {
+                val Box kept = item;
                 return "consumed";
+              }
+              pub fnc ignore(Box item) -> String {
+                return "ignored";
               }
               pub fnc edit(borrow mut Box item) -> String {
                 item.n = 8;
@@ -91,8 +95,16 @@ final class ImportedClassFormattingBorrowTest {
     void importedProjectionStillPinsItsOwnerAgainstLaterMoves() {
         assertRejected("""
                   val b = lib.make();
-                  stdio.println(b.s, lib.consume(b));
+                  stdio.println(b.s, lib.consume(take! b));
                 """, "cannot move 'b' while it is borrowed");
+    }
+
+    @Test
+    void importedReaderSharesTheOwnerWithAProjection() throws Exception {
+        assertEquals("xignored", run("""
+                  val b = lib.make();
+                  stdio.println(b.s, lib.ignore(b));
+                """));
     }
 
     @Test

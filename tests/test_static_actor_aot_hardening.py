@@ -14,7 +14,8 @@ FILE = ROOT / "tools/atto_static_actor_aot.py"
 SPEC = importlib.util.spec_from_file_location("atto_static_actor_aot_hardened", FILE)
 atto = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(atto)
-ORIGINAL = (ROOT / "fixtures/m4/shared_actor_counter.atto").read_text()
+ORIGINAL = (ROOT / "fixtures/m4/shared_actor_counter_v2.atto").read_text()
+COUNTER = ROOT / "fixtures/actor_counter.atto"
 ACTOR = ORIGINAL.split("pub fnc main()", 1)[0]
 
 def program(actors=2, messages=(("a0", 7), ("a1", 9), ("a0", 8)),
@@ -23,7 +24,7 @@ def program(actors=2, messages=(("a0", 7), ("a1", 9), ("a0", 8)),
             "\npub fnc main(): int {\n" +
             "".join("  const a%d = spawn %s();\n" % (i, actor_type) for i in range(actors)) +
             "".join("  %s.send(%s);\n" % (actor, value) for actor, value in messages) +
-            "".join("  stop a%d;\n" % i for i in range(actors)) +
+            "".join("  stop! a%d;\n" % i for i in range(actors)) +
             "  return %d;\n}\n" % main_return)
 
 class HardenedStaticCompilerTests(unittest.TestCase):
@@ -46,10 +47,54 @@ class HardenedStaticCompilerTests(unittest.TestCase):
         self.assertFalse(produced, "rejected input published an artifact")
 
     def test_source_identical_to_m4_contract(self):
-        self.assertIn("define actor Counter", ORIGINAL)
+        self.assertIn("define serial actor Counter", ORIGINAL)
         kinds, actions, result, sends = atto.parse_atto(ORIGINAL)
         self.assertEqual((len(kinds), result, sends), (1, 43, 3))
         self.assertEqual(sum(op[0] == "spawn" for op in actions), 2)
+
+    WRITE = "self.handle_state(critical-write |s| -> { s.total = s.total + increment; });"
+    READ = "self.handle_state(critical-read |s| -> s.total)"
+
+    def mutate(self, old, new, source=None):
+        source = ORIGINAL if source is None else source
+        self.assertEqual(source.count(old), 1, old)
+        return source.replace(old, new)
+
+    def test_no_actor_uses_its_state_directly(self):
+        for head in ("define actor", "define serial actor"):
+            source = self.mutate("define serial actor", head)
+            self.assertEqual(self.compile(source)[0].returncode, 0, head)
+            for old, new in (
+                    (self.WRITE, "total = total + increment;"),
+                    (self.WRITE, "self.total = self.total + increment;"),
+                    (self.READ, "total"),
+                    (self.READ, "self.total"),
+                    ("s.total = s.total + increment", "s.total = total + increment"),
+                    ("s.total = s.total + increment", "total = s.total + increment"),
+                    ("-> s.total);", "-> self.total);")):
+                with self.subTest(head=head, new=new):
+                    self.rejects(self.mutate(old, new, source), "E_SEALED")
+
+    def test_guard_shape_is_exact(self):
+        for old, new, marker in (
+                ("critical-write", "critical-read", "expected 'critical-write'"),
+                ("(critical-read", "(critical-write", "expected 'critical-read'"),
+                ("critical-write", "critical-writer", "unsupported AttoLang token"),
+                ("critical-write", "critical", "expected 'critical-write'"),
+                ("s.total + increment; }", "s.total + increment; s.total = 1; }", "expected '}'"),
+                ("s.total = s.total", "s.other = s.total", "expected 'total'"),
+                ("s.total = s.total", "t.total = s.total", "expected 's'"),
+                ("(critical-read |s| -> s.total)", "(critical-read |increment| -> increment.total)", "hides 'increment'"),
+                ("(critical-read |s| -> s.total)", "(critical-read |self| -> self.total)", "hides 'self'")):
+            with self.subTest(new=new):
+                self.rejects(self.mutate(old, new), marker)
+
+    def test_a_guard_may_omit_self_and_name_its_parameter_freely(self):
+        expected = atto.generate(*atto.parse_atto(ORIGINAL)[:3])
+        for source in (ORIGINAL.replace("self.handle_state", "handle_state"),
+                       self.mutate("(critical-read |s| -> s.total)", "(critical-read |state| -> state.total)")):
+            self.assertNotEqual(source, ORIGINAL)
+            self.assertEqual(atto.generate(*atto.parse_atto(source)[:3]), expected)
 
     def test_state_digest_mutation_is_preflighted_before_commit(self):
         java = atto.generate(*atto.parse_atto(ORIGINAL)[:3])
@@ -79,11 +124,26 @@ class HardenedStaticCompilerTests(unittest.TestCase):
         self.assertEqual(sends, atto.MAX_SENDS)
         self.assertEqual(sum(op[0] == "stop" for op in actions), 1)
 
+    def test_stop_is_an_ordinary_name(self):
+        source = COUNTER.read_text()
+        self.assertIn("stop! first;", source)
+        expected = atto.parse_atto(source)[1]
+        renamed = atto.parse_atto(re.sub(r"\bfirst\b", "stop", source))[1]
+        self.assertEqual([op[0] for op in renamed], [op[0] for op in expected])
+        self.assertIn(("stop", "stop", None), renamed)
+
+    def test_stop_without_bang_is_refused(self):
+        self.rejects(ORIGINAL.replace("stop! first;", "stop first;"), "E_STOP_REQUIRES_BANG")
+
+    def test_stop_bang_needs_whitespace(self):
+        with self.assertRaisesRegex(atto.CompileError, "E_BANG_KEYWORD_WHITESPACE"):
+            atto.parse_atto(COUNTER.read_text().replace("stop! first;", "stop!first;"))
+
     def test_unicode_identifier_spoofing_deny(self):
         self.rejects(ORIGINAL.replace("increment", "incrеment"), "unsupported AttoLang token")
 
     def test_block_comment_not_silently_ignored(self):
-        self.rejects(ORIGINAL.replace("stop first;", "/* hidden */ stop first;"),
+        self.rejects(ORIGINAL.replace("stop! first;", "/* hidden */ stop! first;"),
                      "unsupported AttoLang token")
 
     def test_forbid_unimplemented_ownership_semantics(self):

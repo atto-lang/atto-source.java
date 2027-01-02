@@ -44,7 +44,7 @@ final class CleanupReturnFinalityTest {
                   try { return 1; }
                   catch (err) { return 2; }
                   finally {
-                    if (true) { return 3; } fi
+                    if (true) { return 3; }
                   }
                 }
                 """, "return is not allowed inside finally");
@@ -119,7 +119,7 @@ final class CleanupReturnFinalityTest {
                   if (true) {
                     let mut int result = 0;
                     defer result = 1;
-                  } fi
+                  }
                   return result;
                 }
                 """);

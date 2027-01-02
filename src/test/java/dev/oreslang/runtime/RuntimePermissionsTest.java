@@ -181,7 +181,7 @@ final class RuntimePermissionsTest {
         assertEquals("allowed", Files.readString(allowed));
 
         Files.writeString(source, """
-                pub routine main(): void {
+                pub susp routine main(): void {
                   await fs.write_text("%s", "blocked");
                   return;
                 }

@@ -36,19 +36,24 @@ final class ActorRollingHttpSocketTest {
             throws Exception {
         long pidBefore = ProcessHandle.current().pid();
         CountDownLatch oldEntered = new CountDownLatch(1);
-        CountDownLatch releaseOld = new CountDownLatch(1);
+        OresFuture<Void> releaseOld = new OresFuture<>();
         CountDownLatch oldHandled = new CountDownLatch(1);
         CountDownLatch newHandled = new CountDownLatch(1);
-        try (ActorRuntime actors = new ActorRuntime();
+        // Exercise the one-shared-carrier case deterministically. Holding G1
+        // must preserve its mailbox order without parking the only carrier.
+        try (ActorRuntime actors = new ActorRuntime(IsolatePolicy.developer(),
+                     new ActorRuntime.DispatcherConfig(1, 1, 64));
              HttpClient client = HttpClient.newHttpClient();
              var io = Executors.newVirtualThreadPerTaskExecutor()) {
-            var g1 = actors.<byte[]>spawnShared(() -> (message, ctx) -> {
-                oldEntered.countDown();
-                if (!releaseOld.await(10, TimeUnit.SECONDS))
-                    throw new AssertionError("held old actor exceeded test deadline");
-                oldHandled.countDown();
+            var g1 = actors.<Integer>spawnShared(() -> (message, ctx) -> {
+                if (message == 1) {
+                    ctx.runtime().suspendCurrentUserMailboxUntil(releaseOld);
+                    oldEntered.countDown();
+                } else if (message == 2) {
+                    oldHandled.countDown();
+                } else fail("unexpected old-generation message " + message);
             });
-            var g2 = actors.<byte[]>spawnShared(() -> (message, ctx) -> {
+            var g2 = actors.<Integer>spawnShared(() -> (message, ctx) -> {
                 newHandled.countDown();
             });
             g1.getReady().get(8, TimeUnit.SECONDS);
@@ -62,7 +67,10 @@ final class ActorRollingHttpSocketTest {
                     try (var pinned = route.acquire()) {
                         // Bind the exact message to the epoch captured on
                         // HTTP admission. Do not refund the lease on send().
-                        pinned.target().send(new byte[] {1});
+                        pinned.target().send(1);
+                        // Only the original actor can acknowledge the held
+                        // request, and only after its first receive resumes.
+                        if (pinned.epoch() == 1L) pinned.target().send(2);
                         boolean delivered = pinned.epoch() == 1L
                                 ? oldHandled.await(8, TimeUnit.SECONDS)
                                 : newHandled.await(8, TimeUnit.SECONDS);
@@ -97,7 +105,8 @@ final class ActorRollingHttpSocketTest {
                     assertEquals(boundPort, listener.getAddress().getPort());
                     assertEquals(pidBefore, ProcessHandle.current().pid());
 
-                    releaseOld.countDown();
+                    assertEquals(1L, oldHandled.getCount(), "G1 acknowledgement overtook a suspended turn");
+                    assertTrue(releaseOld.completeFromRuntime(null));
                     HttpResponse<String> completedOld =
                             oldRequest.get(8, TimeUnit.SECONDS);
                     assertEquals(200, completedOld.statusCode());
@@ -116,14 +125,14 @@ final class ActorRollingHttpSocketTest {
                             "actor termination without Task/FFI/code proof must not reclaim G1");
                     assertEquals(2, route.snapshot().liveGenerations());
                 } finally {
-                    releaseOld.countDown();
+                    releaseOld.completeFromRuntime(null);
                     listener.stop(0);
                 }
             }
             g2.stop();
             g2.getDone().get(8, TimeUnit.SECONDS);
         } finally {
-            releaseOld.countDown();
+            releaseOld.completeFromRuntime(null);
         }
     }
 }

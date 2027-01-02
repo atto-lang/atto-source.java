@@ -1,0 +1,63 @@
+{
+  "schema": 3,
+  "sourceRepository": "atto-lang/atto-source.net",
+  "sourceHead": "7885adf2d86f000856ba040e6bf1ab015210cba7",
+  "sourcePath": "tests/fixtures/task-inline-cil",
+  "cases": [
+    {
+      "name": "inline-assignment-writeback",
+      "blob": "22f78a5070db129397ec250f2779167a5179a73c",
+      "expected": 42
+    },
+    {
+      "name": "inline-conditional-writeback",
+      "blob": "84c0e81f83361e00be1f3441fc4171546654609f",
+      "refused": "E_IF_EFFECT"
+    },
+    {
+      "name": "inline-cooperate",
+      "blob": "f0b0e1e4d27a24a43fd72b4936a4661968e607af",
+      "expected": 42
+    },
+    {
+      "name": "inline-early-conditional",
+      "blob": "60d6134bfe3f2c9bce11aae78e49accf026d4807",
+      "expected": 42
+    },
+    {
+      "name": "inline-local-loops",
+      "blob": "1dad36b38c4d34aba8c11cc55b5aa4504ffe6690",
+      "expected": 42
+    },
+    {
+      "name": "inline-local-loops-do",
+      "blob": "4ecad1e95de4d7285adaccd6127d8a1762c28eb1",
+      "expected": 42
+    },
+    {
+      "name": "inline-match-writeback",
+      "blob": "2a85a1d585bb8b3ff98afcea5d0f201c911c8de3",
+      "expected": 42
+    },
+    {
+      "name": "inline-multi-conditional",
+      "blob": "cc32e3027598d5082c4d930d2db9529ba7e8e374",
+      "expected": 42
+    },
+    {
+      "name": "inline-shortcircuit-writeback",
+      "blob": "adea3e544fd92d4b79387f7dc9881e36ecae65f3",
+      "expected": 42
+    },
+    {
+      "name": "inline-ternary-writeback",
+      "blob": "3c756a785b22eea6b3d076f1c506c642dce4a839",
+      "refused": "E_IF_EFFECT"
+    },
+    {
+      "name": "inline-value",
+      "blob": "7136c973a255f3b97d41420ed83d4c231c850400",
+      "expected": 42
+    }
+  ]
+}

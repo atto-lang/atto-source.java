@@ -1,5 +1,6 @@
 package dev.oreslang.types;
 
+import dev.oreslang.ast.ActorMigration;
 import dev.oreslang.ast.Ast;
 import org.junit.jupiter.api.Test;
 import java.lang.reflect.RecordComponent;
@@ -9,13 +10,20 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class AstOwnershipReflectionMetadataTest {
     @Test
     void everyAstRecordAccessorHasExactlyScopedNativeMetadata() throws Exception {
-        String expected = Arrays.stream(Ast.class.getDeclaredClasses())
+        assertMetadata("ast-record-ownership", Arrays.stream(Ast.class.getDeclaredClasses()));
+        assertMetadata("actor-migration", Stream.concat(
+                Stream.of(ActorMigration.class), Arrays.stream(ActorMigration.class.getDeclaredClasses())));
+    }
+
+    private static void assertMetadata(String directory, Stream<Class<?>> types) throws Exception {
+        String expected = types
                 .filter(Class::isRecord)
                 .sorted(Comparator.comparing(Class::getName))
                 .map(type -> {
@@ -25,10 +33,10 @@ final class AstOwnershipReflectionMetadataTest {
                             .map(name -> "{\"name\":\"" + name + "\",\"parameterTypes\":[]}")
                             .collect(Collectors.joining(","));
                     return "  {\"name\":\"" + type.getName()
-                            + "\",\"allRecordComponents\":true,\"methods\":[" + methods + "]}";
+                            + "\",\"allRecordComponents\":true,\"allDeclaredConstructors\":true,\"methods\":[" + methods + "]}";
                 })
                 .collect(Collectors.joining(",\n", "[\n", "\n]\n"));
-        assertEquals(expected, Files.readString(Path.of("src/main/resources/META-INF/native-image/dev.oreslang/ast-record-ownership/reflect-config.json")));
+        assertEquals(expected, Files.readString(Path.of("src/main/resources/META-INF/native-image/dev.oreslang/" + directory + "/reflect-config.json")));
     }
 
     @Test

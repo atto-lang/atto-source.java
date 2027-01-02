@@ -17,9 +17,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Expiration settles an OresFuture; it NEVER executes guest code. An
  * OresScheduler await resumes on the original scheduler's next dispatch.
- * Owners must explicitly close this helper until OresVM lifecycle wiring
- * exists. Close revokes registrations but is NOT a barrier for already-running
- * clock callbacks or guest-frame quiescence. Actor heap reclamation requires a
+ * A guest context owns this helper and closes it before retiring the VM.
+ * Standalone host users close it explicitly. Close revokes registrations;
+ * already-running callbacks and guest frames require physical settlement. Actor heap reclamation requires a
  * separate scheduler/continuation retirement acknowledgement.</p>
  */
 public final class OresTimers implements AutoCloseable {
@@ -53,11 +53,21 @@ public final class OresTimers implements AutoCloseable {
     static int availableGlobalIntervalSlots() {
         return GLOBAL_INTERVAL_SLOTS.availablePermits();
     }
-    // One driver, one nearest-deadline wakeup; all owner admission limits remain unchanged.
-    // Do not resolve the shared driver from a class initializer: a native-image
+    // Standalone host timers use the shared monotonic clock.
+    // Do not resolve that driver from a class initializer: a native-image
     // build must not start a process timer thread or capture its nanoTime origin.
     private static MonotonicTimerDriver clock() {
         return MonotonicTimerDriver.shared();
+    }
+
+    private final NioReadinessGroup vmReadiness;
+
+    public OresTimers() {
+        this.vmReadiness = null;
+    }
+
+    OresTimers(NioReadinessGroup vmReadiness) {
+        this.vmReadiness = Objects.requireNonNull(vmReadiness);
     }
 
     private final Object admission = new Object();
@@ -76,7 +86,10 @@ public final class OresTimers implements AutoCloseable {
         // arbitrary System.nanoTime() origin: signed overflow is legal there.
         final long startedNs = System.nanoTime();
         AtomicLong scheduled = new AtomicLong();
+        AtomicReference<OresFuture<Void>> vmAlarm = new AtomicReference<>();
         OresFuture<Void> future = new OresFuture<>(() -> {
+            OresFuture<Void> alarm = vmAlarm.getAndSet(null);
+            if (alarm != null) alarm.cancel(false);
             long event = scheduled.getAndSet(0);
             if (event != 0) clock().cancel(event);
         });
@@ -101,6 +114,26 @@ public final class OresTimers implements AutoCloseable {
                 });
                 registeredCleanup = true;
                 active.add(future);
+                if (vmReadiness != null) {
+                    // Retain the same owner and global admission credits. The
+                    // VM wheel owns the deadline and the existing poll lease
+                    // publishes its result on a CONTROL carrier.
+                    OresFuture<Void> alarm = vmReadiness.afterNanos(delayNanos);
+                    vmAlarm.set(alarm);
+                    alarm.whenCompleteRuntime((ignored, failure) -> {
+                        vmAlarm.compareAndSet(alarm, null);
+                        boolean wasClock = Boolean.TRUE.equals(IN_CLOCK_THREAD.get());
+                        IN_CLOCK_THREAD.set(Boolean.TRUE);
+                        try {
+                            if (alarm.isCancelled()) future.cancel(false);
+                            else if (failure != null) future.failFromRuntime(OresFuture.unwrap(failure));
+                            else future.completeFromRuntime(null);
+                        } finally {
+                            if (!wasClock) IN_CLOCK_THREAD.remove();
+                        }
+                    });
+                    return future;
+                }
                 // A scheduler or platform timer may fire before its nominal
                 // deadline. Recheck the same monotonic origin before settling.
                 // Rescheduling is only an implementation detail of the host

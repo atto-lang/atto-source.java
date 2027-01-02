@@ -1,0 +1,3 @@
+pub fnc main(): int {
+    let a = 42; set a <- a; return a;
+}

@@ -115,6 +115,34 @@ final class DeterministicActorDispatchTest {
         }
     }
 
+    @Test
+    void cancellingAQuiescentSourceActorDoesNotPublishAnEmptyTurn() throws Exception {
+        for (boolean shared : List.of(false, true)) {
+            var driver = new ControlledDispatchers();
+            var config = new ActorRuntime.DispatcherConfig(1, 1, 1, 8);
+            try (var runtime = new ActorRuntime(IsolatePolicy.developer(), config, Runnable::run,
+                    ActorRuntime.ControlDispatcher.unavailable(), null, driver)) {
+                List<Integer> completed = new ArrayList<>();
+                java.util.function.Supplier<ActorRuntime.Behavior<Integer>> factory =
+                        () -> (message, context) -> context.runtime().startActorTask(resume -> {
+                            completed.add(message);
+                            return OresScheduler.done(null);
+                        });
+                var actor = shared ? runtime.spawnShared(factory) : runtime.spawnPrivate(factory);
+                actor.send(42);
+                for (int i = 0; i < 8 && !driver.enabled().isEmpty(); i++) {
+                    driver.choose(driver.enabled().getFirst());
+                }
+                assertEquals(List.of(42), completed);
+                assertTrue(driver.enabled().isEmpty());
+                assertTrue(actor.cancel());
+                assertTrue(driver.enabled().isEmpty(),
+                        "STOP can dispatch teardown or authenticated cleanup, never an empty turn");
+                assertTrue(actor.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     private static Trace run(long seed, Trace replay) throws Exception {
         return run(seed, replay, false, false);
     }

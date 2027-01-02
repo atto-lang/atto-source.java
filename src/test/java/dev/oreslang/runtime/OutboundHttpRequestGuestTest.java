@@ -226,7 +226,7 @@ final class OutboundHttpRequestGuestTest {
         try {
             String output = run("""
                 define actor Worker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val response = await http.request(
                       "GET",
                       mail.value,
@@ -283,7 +283,7 @@ final class OutboundHttpRequestGuestTest {
         try {
             String output = run("""
                 define actor Worker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val response = await http.request("GET", mail.value, []);
                     val body = response.take_body();
                     val first = await body.read_chunk(1);
@@ -338,7 +338,7 @@ final class OutboundHttpRequestGuestTest {
         try {
             String output = run("""
                 define actor Worker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val response = await http.request("GET", mail.value, []);
                     val body = response.take_body();
                     val Bytes first = await body.read_owned_bytes(1);

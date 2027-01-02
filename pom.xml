@@ -65,6 +65,11 @@
     </dependency>
     <dependency>
       <groupId>org.graalvm.sdk</groupId>
+      <artifactId>jniutils</artifactId>
+      <version>${graalvm.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.graalvm.sdk</groupId>
       <artifactId>nativebridge</artifactId>
       <version>${graalvm.version}</version>
       <scope>runtime</scope>
@@ -105,9 +110,6 @@
           <include>box.atto</include>
           <include>vec.atto</include>
           <include>string.atto</include>
-          <include>text_convert.atto</include>
-          <include>text_fmt.atto</include>
-          <include>budget_growth_v2.atto</include>
         </includes>
       </resource>
       <!-- Spin pure scalar units use the closed layered registry. -->
@@ -116,28 +118,21 @@
         <targetPath>dev/oreslang/lib/core</targetPath>
         <includes>
           <include>utf8_width_v1.atto</include>
-          <include>borrow_ranges.atto</include>
-          <include>byte_budget.atto</include>
-        </includes>
-      </resource>
-      <resource>
-        <directory>stdlib/policy/core</directory>
-        <targetPath>dev/oreslang/lib/core</targetPath>
-        <includes><include>arena_limits.atto</include></includes>
-      </resource>
-      <resource>
-        <directory>stdlib/policy/alloc</directory>
-        <targetPath>dev/oreslang/lib/alloc</targetPath>
-        <includes><include>arena_lifecycle.atto</include></includes>
-      </resource>
-      <resource>
-        <directory>stdlib/std</directory>
-        <targetPath>dev/oreslang/lib/std</targetPath>
-        <includes>
+          <include>budget_growth_v2.atto</include>
           <include>html_text_width_v1.atto</include>
-          <include>fs_text_policy.atto</include>
-          <include>stream_watermarks.atto</include>
         </includes>
+      </resource>
+      <!-- The original text of every shared file, and the lock that lists them.
+           Programs import these files by their names in atto-common-source. -->
+      <resource>
+        <directory>vendor/atto-stdlib/upstream/stdlib</directory>
+        <targetPath>dev/oreslang/shared</targetPath>
+        <includes><include>**/*.atto</include></includes>
+      </resource>
+      <resource>
+        <directory>vendor/atto-stdlib</directory>
+        <targetPath>dev/oreslang/shared</targetPath>
+        <includes><include>lock.json</include></includes>
       </resource>
       <!-- The alloc tier has a separate closed, compiler-owned registry. -->
       <resource>
@@ -247,7 +242,7 @@
                 <configuration>
                   <executable>${env.JAVA_HOME}/bin/native-image</executable>
                   <classpathScope>runtime</classpathScope>
-                  <commandlineArgs>${native.image.optimization} ${native.image.reference.args} -p %classpath --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=hybrid --shared --features=com.oracle.svm.truffle.PolyglotIsolateGuestFeature -H:APIFunctionPrefix=truffle_isolate_ -H:+CopyLanguageResources -H:+UnlockExperimentalVMOptions -H:-InitializeVM -H:-UnlockExperimentalVMOptions -Dgraalvm.locatorDisabled=true -o ${project.build.directory}/oresvm</commandlineArgs>
+                  <commandlineArgs>${native.image.optimization} ${native.image.reference.args} -p %classpath --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=hybrid -Datto.native.isolate=true --shared --features=com.oracle.svm.truffle.PolyglotIsolateGuestFeature -H:APIFunctionPrefix=truffle_isolate_ -H:+CopyLanguageResources -H:+UnlockExperimentalVMOptions -H:-InitializeVM -H:-UnlockExperimentalVMOptions -Dgraalvm.locatorDisabled=true -o ${project.build.directory}/oresvm</commandlineArgs>
                 </configuration>
               </execution>
             </executions>

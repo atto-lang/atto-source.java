@@ -41,7 +41,7 @@ end
 ```ores
 define unary http actor Download as
   run(HttpMessage request): HttpResponse {
-    const (body, digestReady) = checksumDownload();
+    const (body, digest_ready) = checksum_download();
 
     return new HttpResponse(body, {
       status: 200,
@@ -49,13 +49,13 @@ define unary http actor Download as
         "Content-Type": "application/octet-stream"
       },
       trailerNames: ["Content-Digest"],
-      trailers: digestReady
+      trailers: digest_ready
     });
   }
 end
 ```
 
-`checksumDownload()` above is a **hypothetical, request-supervised** producer returning
+`checksum_download()` above is a **hypothetical, request-supervised** producer returning
 an owned readable byte stream and `Future<HttpHeaders>`. It is not a built-in.
 The stream remains a live response operation *after* the handler returns.
 Unsupervised background tasks, escaped actor state loans and raw socket handles

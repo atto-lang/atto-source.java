@@ -101,6 +101,24 @@ public final class PostgresDurableActorStore implements DurableActorStore {
         p.setBytes(position, bytes);
     }
 
+    @Override
+    public boolean exists(Address key) {
+        Objects.requireNonNull(key);
+        return transact(c -> {
+            try (PreparedStatement p = c.prepareStatement("SELECT 1 FROM ores_durable_actor WHERE " + KEY)) {
+                bind(p, key);
+                try (ResultSet row = p.executeQuery()) {
+                    return row.next();
+                }
+            }
+        });
+    }
+
+    @Override
+    public boolean bootstrap(Address key, Snapshot initial) {
+        return initialize(key, initial);
+    }
+
     /** Initialize one logical actor explicitly. No guest or network callbacks. */
     public boolean initialize(Address key, Snapshot initial) {
         Objects.requireNonNull(key);

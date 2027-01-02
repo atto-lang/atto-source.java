@@ -92,6 +92,12 @@ public final class LinkedScalarGuestC {
             // annotation expansion must not silently discard unsupported intent.
             Ast.Program raw = Parser.parseStrictAtto(e.getValue());
             Ast.Program program = checked.units().get(e.getKey()).program();
+            if (raw.imports().stream().anyMatch(i -> i.names().stream()
+                    .anyMatch(dev.oreslang.ast.ExtensionMethods::isExtension))
+                    || raw.modules().stream().flatMap(m -> m.declarations().stream())
+                    .anyMatch(d -> d instanceof Ast.FunctionDecl f
+                            && dev.oreslang.ast.ExtensionMethods.isExtension(f.name())))
+                throw deny("E_UNSUPPORTED: extension methods have no scalar C lowering");
             if (raw.namespace() != null || !raw.exports().isEmpty() || raw.modules().size()!=1
                     || !raw.modules().getFirst().name().equals(Parser.ROOT_MODULE)
                     || !raw.equals(program)) throw deny("file-root scalar declarations only");
@@ -174,7 +180,7 @@ public final class LinkedScalarGuestC {
                 } else if(terminal instanceof Ast.IfStmt conditional && conditional.branches().size()==1) {
                     var arm=conditional.branches().getFirst();
                     if(!(arm.condition() instanceof Ast.BinaryExpr test))throw deny("signed comparison required");
-                    var compare=switch(test.operator()) {
+                    var compare=switch(test.valueOperator()) {
                         case "eq" -> LinkedScalarMir.Compare.EQ;
                         case "neq" -> LinkedScalarMir.Compare.NE;
                         case "<" -> LinkedScalarMir.Compare.LT;

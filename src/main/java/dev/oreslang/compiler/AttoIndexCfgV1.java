@@ -80,12 +80,16 @@ public final class AttoIndexCfgV1 {
             if(depth>128) throw bad("loop expression depth");
             if(e instanceof Ast.LiteralExpr || e instanceof Ast.NameExpr) return;
             if(e instanceof Ast.BinaryExpr x) {
-                if(!Set.of("+","-","*","/","eq","neq","<","<=",">",">=").contains(x.operator()))
+                if(!Set.of("+","-","*","eq","neq","<","<=",">",">=").contains(x.valueOperator()))
                     throw bad("loop binary operator");
                 loopExpression(x.left(),depth+1);loopExpression(x.right(),depth+1);return;
             }
             if(e instanceof Ast.UnaryExpr x && x.operator().equals("-")) {
                 loopExpression(x.operand(),depth+1);return;
+            }
+            if(e instanceof Ast.CallExpr x && divTrunc(x)) {
+                for(Ast.Expr argument:x.arguments()) loopExpression(argument,depth+1);
+                return;
             }
             throw bad("unsupported loop expression");
         }
@@ -149,6 +153,20 @@ public final class AttoIndexCfgV1 {
             current=exit;scope.clear();scope.putAll(headerScope);
             return loopInt(ret.value());
         }
+        /** The one library call with its own opcode. int / int is a double, which this lane has not. */
+        boolean divTrunc(Ast.CallExpr c) {
+            return c.origin()==Ast.CallOrigin.DIRECT && !c.typeArgumentsPresent() && c.arguments().size()==2
+                && c.arguments().stream().noneMatch(a->a instanceof Ast.SpreadExpr || a instanceof Ast.NamedArgExpr)
+                && c.callee() instanceof Ast.MemberExpr m && m.member().equals("div_trunc")
+                && m.receiver() instanceof Ast.NameExpr n && n.name().equals("Integer") && !scope.containsKey("Integer");
+        }
+        Value intOp(String result,String opcode,Ast.Expr l,Ast.Expr r,int depth) {
+            Value left=lower(l,depth+1);
+            Value right=lower(r,depth+1);
+            if(!left.type().equals("int") || !right.type().equals("int"))
+                throw bad("unsupported arithmetic type");
+            return op(result,opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
+        }
         Value lower(Ast.Expr e,int depth) {
             if(depth>128) throw bad("expression depth");
             if(e instanceof Ast.LiteralExpr l) {
@@ -161,6 +179,8 @@ public final class AttoIndexCfgV1 {
                 if(v==null) throw bad("nonlocal read");
                 return v;
             }
+            if(e instanceof Ast.CallExpr c && divTrunc(c))
+                return intOp("int","CheckedDivide",c.arguments().get(0),c.arguments().get(1),depth);
             if(e instanceof Ast.CallExpr c) {
                 if(c.origin()!=Ast.CallOrigin.DIRECT || c.typeArgumentsPresent() ||
                     !(c.callee() instanceof Ast.NameExpr n) || scope.containsKey(n.name()))
@@ -193,11 +213,10 @@ public final class AttoIndexCfgV1 {
                 current=join; return v;
             }
             if(e instanceof Ast.BinaryExpr b) {
-                String opcode=switch(b.operator()) {
+                String opcode=switch(b.valueOperator()) {
                     case "+" -> "CheckedAdd";
                     case "-" -> "CheckedSubtract";
                     case "*" -> "CheckedMultiply";
-                    case "/" -> "CheckedDivide";
                     case "eq" -> "EqualI64";
                     case "neq" -> "NotEqualI64";
                     case "<" -> "LessThanI64";
@@ -206,11 +225,7 @@ public final class AttoIndexCfgV1 {
                     case ">=" -> "GreaterThanOrEqualI64";
                     default -> throw bad("unsupported binary operator");
                 };
-                Value left=lower(b.left(),depth+1);
-                Value right=lower(b.right(),depth+1);
-                if(!left.type().equals("int") || !right.type().equals("int"))
-                    throw bad("unsupported arithmetic type");
-                return op(opcode.startsWith("Checked")?"int":"bool",opcode,",\"left\":"+left.id()+",\"right\":"+right.id(),2);
+                return intOp(opcode.startsWith("Checked")?"int":"bool",opcode,b.left(),b.right(),depth);
             }
             if(e instanceof Ast.UnaryExpr u && u.operator().equals("-")) {
                 Value zero=op("int","ConstantI64",",\"integer\":\"0\"",0);

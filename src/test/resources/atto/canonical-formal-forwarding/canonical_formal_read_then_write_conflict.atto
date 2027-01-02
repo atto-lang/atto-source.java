@@ -3,8 +3,8 @@ define class Data as
   pub let int x = 20;
   pub let int y = 22;
 end
-fnc sum(borrow! Data a, borrow! mut Data b) -> int { return a.x + b.y; }
-fnc process(borrow! mut Data data) -> int { return sum(data, borrow! mut data); }
+fnc sum(Data a, mut Data b) -> int { return a.x + b.y; }
+fnc process(mut Data data) -> int { return sum(data, borrow! mut data); }
 pub fnc main() -> int {
   let mut Data data = new Data();
   return process(borrow! mut data);

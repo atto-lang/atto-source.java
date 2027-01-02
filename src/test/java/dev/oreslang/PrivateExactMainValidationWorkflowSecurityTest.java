@@ -12,6 +12,11 @@ final class PrivateExactMainValidationWorkflowSecurityTest {
     private static final Path WORKFLOW =
             Path.of(".github/workflows/private-exact-main-validation.yml");
 
+    /** Comments and blank lines carry no authority; everything else must match exactly. */
+    private static String withoutComments(String yaml) {
+        return java.util.regex.Pattern.compile("(?m)^[ \\t]*(?:#.*)?\\n").matcher(yaml).replaceAll("");
+    }
+
     @Test
     void mainOnlyWorkflowMustRejectUnreviewedTriggersAndHostedFallback() throws Exception {
         String text = Files.readString(WORKFLOW);
@@ -21,8 +26,8 @@ final class PrivateExactMainValidationWorkflowSecurityTest {
         String triggers = between(text, "\non:\n", "\npermissions:");
         assertEquals("\non:\n  workflow_dispatch:\n", triggers,
                 "workflow_dispatch must be the only event");
-        assertEquals("\npermissions:\n  contents: read\n",
-                between(text, "\npermissions:", "\nconcurrency:"),
+        assertEquals("permissions:\n  contents: read\n",
+                withoutComments(between(text, "\npermissions:", "\nconcurrency:") + "\n"),
                 "the workflow token must be read-only");
         assertEquals(1, countLines(text, "permissions:"),
                 "there must be only one global permissions block");
@@ -347,8 +352,8 @@ final class PrivateExactMainValidationWorkflowSecurityTest {
         assertTrue(head.contains("  workflow_dispatch:\n    inputs:\n      candidate_sha:"));
         assertFalse(head.contains("pull_request:"));
         assertFalse(head.contains("pull_request_target:"));
-        assertEquals("\npermissions:\n  contents: read\n",
-                between(workflow, "\npermissions:", "\nconcurrency:"));
+        assertEquals("permissions:\n  contents: read\n",
+                withoutComments(between(workflow, "\npermissions:", "\nconcurrency:") + "\n"));
         assertEquals(1, countLines(workflow, "permissions:"));
         assertEquals(2, java.util.regex.Pattern.compile("(?m)^  [a-z][a-z0-9-]*:$")
                 .matcher(workflow.substring(workflow.indexOf("\njobs:\n")))

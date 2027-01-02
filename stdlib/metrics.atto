@@ -154,8 +154,8 @@ define module metrics as
       if total != accepted_samples; do
         throw! new Error("metrics: snapshot bucket totals differ");
       fi
-      self.finite_bounds = detached_bounds;
-      self.per_bucket = detached_counts;
+      self.finite_bounds = take! detached_bounds;
+      self.per_bucket = take! detached_counts;
       self.accepted_samples = accepted_samples;
       self.accepted_sum = accepted_sum;
       self.rejected_samples = rejected_samples;

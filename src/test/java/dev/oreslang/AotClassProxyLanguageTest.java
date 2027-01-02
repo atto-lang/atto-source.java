@@ -84,12 +84,11 @@ final class AotClassProxyLanguageTest {
     @Test
     void targetIsConstructedExactlyOnce() throws Exception {
         String source = """
-                let int built = 0;
                 define class Foo as
                   constructor() {
-                    built = built + 1;
+                    stdio.stdout.write("built;");
                   }
-                  pub read(): int { return built; }
+                  pub read(): int { return 1; }
                 end
                 pub routine main(): void {
                   val p = new Proxy(new Foo());
@@ -108,7 +107,7 @@ final class AotClassProxyLanguageTest {
         assertEquals("Foo", ((Ast.NewExpr) proxy.arguments().getFirst()).type().name());
         // Checking only the AST shape is insufficient: run the real guest
         // constructor and verify the side effect occurs exactly once.
-        assertEquals("1", run(source));
+        assertEquals("built;1", run(source));
     }
 
     @Test
@@ -1097,7 +1096,7 @@ final class AotClassProxyLanguageTest {
                 new Ast.GpuActorDecl("FooProxy", Ast.Visibility.PRIVATE,
                         List.of(), List.of()),
                 new Ast.StandaloneActorDecl("FooProxy", "receiver", Ast.Visibility.PRIVATE,
-                        Ast.ActorKind.PRIVATE));
+                        Ast.ActorKind.SHARED));
         for (Ast.Decl reserved : reservedTypes) {
             Ast.Program input = new Ast.Program(List.of(
                     new Ast.ModuleDecl("first", List.of(foo, reserved))));

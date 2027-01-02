@@ -65,9 +65,9 @@ final class IncrementalCompilerHistoryTest {
         if (op == Op.CLEAR) { c.clear(); return Reply.CLEAR; }
         if (op == Op.REJECT) {
             var error = assertThrows(SourceUnitDiagnosticException.class,
-                    () -> c.compileStrictAtto(Map.of(ID, "pub fnc main(): bool { return 7 == 7; }")));
+                    () -> c.compileStrictAtto(Map.of(ID, "pub fnc main(): bool { return 7 eq 7.0; }")));
             assertEquals(ID, error.unitId());
-            assertTrue(error.detail().contains("ATTO_STRICT_INVALID_EQUALITY_TOKEN"), error::getMessage);
+            assertTrue(error.detail().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"), error::getMessage);
             return Reply.REJECT;
         }
         boolean strict = op == Op.S1 || op == Op.S2 || op == Op.EMPTY_S;

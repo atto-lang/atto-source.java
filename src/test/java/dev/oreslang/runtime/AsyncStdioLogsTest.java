@@ -42,6 +42,61 @@ final class AsyncStdioLogsTest {
     }
 
     @Test
+    void bufferedFramesAllowOneMiBAndLineFeedWithoutChangingLogLimits() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        String payload = "😀".repeat(262_144);
+        try (var logs = AsyncStdioLogs.standardOutput(new PrintWriter(bytes, false, StandardCharsets.UTF_8))) {
+            assertThrows(IllegalArgumentException.class, () -> logs.logAsync("x".repeat(65_537)));
+            assertThrows(IllegalArgumentException.class, () -> logs.tryAdmitImmediate(payload + "!"));
+            assertThrows(IllegalArgumentException.class, () -> logs.admitBuffered(payload + "!\n"));
+            assertThrows(IllegalArgumentException.class, () -> logs.tryAdmitImmediate("\ud800\n"));
+            assertTrue(logs.tryAdmitImmediate(payload));
+            logs.admitBuffered(payload + "\n").get(2, TimeUnit.SECONDS);
+            logs.logAsync("end").get(2, TimeUnit.SECONDS);
+            assertEquals(payload + payload + "\nend", bytes.toString(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    void fullSizePendingFrameIsChargedAndCancellationReleasesItsBudget() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var sink = new java.io.StringWriter() {
+            @Override public void write(String text, int offset, int length) {
+                started.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) throw new AssertionError("sink timed out");
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+                super.write(text, offset, length);
+            }
+        };
+        String payload = "x".repeat(1_048_576);
+        try (var logs = AsyncStdioLogs.standardOutput(new PrintWriter(sink))) {
+            try {
+                for (int i = 0; i < 4; i++) assertTrue(logs.tryAdmitImmediate(payload));
+                assertTrue(started.await(2, TimeUnit.SECONDS));
+                assertEquals(4 * 1_048_576, logs.retainedAcceptedBytes());
+                assertFalse(logs.tryAdmitImmediate(payload + "\n"));
+                var first = logs.admitBuffered(payload + "\n");
+                assertFalse(first.isDone());
+                assertThrows(ExecutionException.class, () -> logs.admitBuffered("!").get(1, TimeUnit.SECONDS));
+                assertTrue(first.cancel(false));
+                var next = logs.admitBuffered(payload + "\n");
+                assertFalse(next.isDone());
+                release.countDown();
+                next.get(3, TimeUnit.SECONDS);
+                logs.flushAsync().get(3, TimeUnit.SECONDS);
+                assertEquals(payload.repeat(5) + "\n", sink.toString());
+                assertEquals(0, logs.retainedAcceptedBytes());
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    @Test
     void fifoFlushIsABarrierForAlreadyAcceptedRecords() throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (AsyncStdioLogs logs = new AsyncStdioLogs(

@@ -16,13 +16,13 @@ final class FutureCompositionLanguageTest {
     @Test
     void mapComposeFlatMapAndOnSuccessStayOnOresFutureSurface() throws Exception {
         String program = """
-                async fnc base(): int {
+                fnc base(): Future<int> { return task {
                   return 20;
-                }
+                }; }
 
-                async fnc twice(int value): int {
+                fnc twice(int value): Future<int> { return task {
                   return value * 2;
-                }
+                }; }
 
                 pub suspends fnc main(): void {
                   val Future<int> mapped = base().map(|int value| -> {
@@ -33,7 +33,7 @@ final class FutureCompositionLanguageTest {
                     return twice(value);
                   });
 
-                  val Future<int> observed_future = composed.onSuccess(|int value| -> {
+                  val Future<int> observed_future = composed.on_success(|int value| -> {
                     stdio.stdout.write("seen:");
                     stdio.stdout.write(value);
                     stdio.stdout.write(":");
@@ -44,7 +44,7 @@ final class FutureCompositionLanguageTest {
                   stdio.stdout.write(answer);
                   stdio.stdout.write(":");
 
-                  val Future<int> flat = base().flatMap(|int value| -> {
+                  val Future<int> flat = base().flat_map(|int value| -> {
                     return twice(value);
                   });
                   stdio.stdout.write(await flat);
@@ -59,12 +59,12 @@ final class FutureCompositionLanguageTest {
     @Test
     void voidFutureOnSuccessPassesNullThroughOneCallbackSlot() throws Exception {
         String program = """
-                async fnc noValue(): void {
+                fnc no_value(): Future<void> { return task {
                   return;
-                }
+                }; }
 
                 pub suspends fnc main(): void {
-                  val Future<void> observed = noValue().onSuccess(|void ignored| -> {
+                  val Future<void> observed = no_value().on_success(|void ignored| -> {
                     stdio.stdout.write("seen");
                     return;
                   });
@@ -79,12 +79,12 @@ final class FutureCompositionLanguageTest {
     @Test
     void mapKeepsNestedFutureUntilAnExplicitSecondAwait() throws Exception {
         String program = """
-                pub async fnc initial(): int { return 20; }
-                pub async fnc doubleIt(int value): int { return value * 2; }
+                pub fnc initial(): Future<int> { return task { return 20; }; }
+                pub fnc double_it(int value): Future<int> { return task { return value * 2; }; }
 
                 pub suspends fnc main(): void {
                     val Future<Future<int>> nested = initial().map(|int value| -> {
-                        return doubleIt(value);
+                        return double_it(value);
                     });
                     val Future<int> inner = await nested;
                     stdio.stdout.write(await inner);

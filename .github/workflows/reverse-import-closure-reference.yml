@@ -9,6 +9,11 @@ on:
     branches: ['formal/2513-reverse-import-closure-20261203']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: reverse-import-closure-reference-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   reference:
     runs-on: ubuntu-latest

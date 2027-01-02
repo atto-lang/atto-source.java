@@ -4,10 +4,10 @@
 // This is lexical admission ONLY. It never opens an OS path or confers authority.
 // The trusted filesystem broker must independently validate UTF-8 BYTES,
 // cap allocation, resolve beneath its granted root without following escapes,
-// reject symlink/mount/device and race attacks, and enforce tenant grants.
+// reject symlink/mount/device and race attacks, and enforce filesystem grants.
 // Rejects noncanonical paths rather than silently erasing '.' or '..'.
 //
-// Path "." denotes the tenant-visible root; it is never a mutation target.
+// Path "." denotes the program-visible root; it is never a mutation target.
 // A strict portable subset excludes OS-dependent separators and reserved marks.
 pub fnc fs_path_admissible(String path, int max_scalars, bool allow_root): bool {
   if max_scalars <= 0 do return false; fi

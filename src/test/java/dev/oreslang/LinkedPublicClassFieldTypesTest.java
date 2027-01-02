@@ -140,7 +140,7 @@ final class LinkedPublicClassFieldTypesTest {
         files.put("src/decoder.ores", """
                 import class ImportedOptions from './options';
 
-                pub fnc read(ImportedOptions options): int {
+                pub fnc read(rebind ImportedOptions options): int {
                   const Row row = infer record{id: 7, options: options};
                   const key = "id";
                   return row[key];

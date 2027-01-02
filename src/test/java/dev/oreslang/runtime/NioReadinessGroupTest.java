@@ -2,7 +2,11 @@ package dev.oreslang.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.InterruptedByTimeoutException;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.channels.Pipe;
 import java.nio.channels.SelectionKey;
 import java.util.concurrent.CompletableFuture;
@@ -258,7 +262,19 @@ final class NioReadinessGroupTest {
 
     @Test
     void stalledReadDoesNotStarvePeerAndCancelledWatchCannotConsumeLaterReadiness() throws Exception {
-        NioReadinessGroup group = new NioReadinessGroup(2, 8);
+        int completed = 0;
+        int[] capacities = {4, 8};
+        for (int capacity : capacities) {
+            completed += verifyStalledReadAndRearm(capacity);
+        }
+        assertEquals(128, completed);
+        System.out.println("JAVA_NIO_STALLED_PEER_REARM_PASS peers=" + completed
+                + " profiles=" + capacities.length);
+    }
+
+    private static int verifyStalledReadAndRearm(int commandCapacity) throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup(2, commandCapacity);
+        int completed = 0;
         Pipe stalled = Pipe.open();
         Pipe peer = Pipe.open();
         try (Pipe.SourceChannel stalledSource = stalled.source();
@@ -274,6 +290,7 @@ final class NioReadinessGroupTest {
                 assertNotEquals(0, next.get(2, TimeUnit.SECONDS) & SelectionKey.OP_READ);
                 assertFalse(old.isDone(), "peer progress must not settle stalled watch");
                 assertEquals(1, group.pendingCount(), "peer credit must retire");
+                completed++;
             }
             assertTrue(old.cancel(false));
             assertTrue(group.awaitIdle(5, TimeUnit.SECONDS));
@@ -286,6 +303,34 @@ final class NioReadinessGroupTest {
             assertEquals(0, group.pendingCount());
         } finally {
             group.close();
+            assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
+        }
+        return completed;
+    }
+    @Test
+    void duplexInterestsRetireIndependentlyAndTimeoutAllowsRearm() throws Exception {
+        NioReadinessGroup group = new NioReadinessGroup();
+        try (group; ServerSocketChannel listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress("127.0.0.1", 0));
+            try (SocketChannel client = SocketChannel.open(listener.getLocalAddress());
+                    SocketChannel server = listener.accept()) {
+                OresFuture<Integer> read = group.watchDirection(server, SelectionKey.OP_READ, 0);
+                OresFuture<Integer> write = group.watchDirection(server, SelectionKey.OP_WRITE, 0);
+                assertEquals(SelectionKey.OP_WRITE, write.get(5, TimeUnit.SECONDS));
+                assertFalse(read.isDone(), "writable readiness must leave a read armed");
+                client.write(ByteBuffer.wrap(new byte[] { 1 }));
+                assertEquals(SelectionKey.OP_READ, read.get(5, TimeUnit.SECONDS));
+                assertEquals(1, server.read(ByteBuffer.allocate(1)));
+
+                long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(25);
+                OresFuture<Integer> timed = group.watchDirection(server, SelectionKey.OP_READ, deadline);
+                var expired = assertThrows(ExecutionException.class, () -> timed.get(5, TimeUnit.SECONDS));
+                assertInstanceOf(InterruptedByTimeoutException.class, expired.getCause());
+                OresFuture<Integer> rearmed = group.watchDirection(server, SelectionKey.OP_READ, 0);
+                client.write(ByteBuffer.wrap(new byte[] { 2 }));
+                assertEquals(SelectionKey.OP_READ, rearmed.get(5, TimeUnit.SECONDS));
+            }
+        } finally {
             assertTrue(group.awaitStopped(5, TimeUnit.SECONDS));
         }
     }

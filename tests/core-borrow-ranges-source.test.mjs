@@ -55,7 +55,7 @@ function compileRestricted(src) {
     const body=rawBody.replace(
       /if\s+([\s\S]*?)\s+do\s+return\s+([^;]+);\s*fi/g,
       (_,condition,value)=>"if ("+condition.trim()+") return "+value.trim()+";");
-    assert.doesNotMatch(body,/\b(?:do|then|fi|let|val|while|for|await|class|rt|ffi|asm|import|new)\b|[{}]/,
+    assert.doesNotMatch(body,/\b(?:then|do|fi|let|val|while|for|await|class|rt|ffi|asm|import|new)\b|[{}]/,
       "unexpected Atto construct in source-only model: "+name);
     const allowed=new Set(["if","return","true","false",...args.map(x=>x.name),
       ...Object.keys(contract.api)]);
@@ -113,6 +113,9 @@ test("seven mutation negatives reject unsafe core loan decisions and host escape
      "return java:host_call;"]
   ];
   for(const [before,after]of edits)
-    assert.throws(()=>verify(alter(before,after)),undefined,
+  {
+    const mutated=alter(before,after); // outside throws: a stale anchor must fail
+    assert.throws(()=>verify(mutated),undefined,
       "mutated guest source cannot be admitted by the oracle");
+  }
 });

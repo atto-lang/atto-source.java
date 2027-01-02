@@ -93,7 +93,7 @@ needs independent exact-head executed backend receipts.
 
 ## Exact-head evidence requirement
 
-Run `.github/workflows/atto-cart-virtual-guest-current-main.yml` with
+Run `.github/workflows/fast-ci.yml`, the full test suite, with
 actual nonzero job steps and `HEAD^{tree}` readback. It must execute
 `AttoCartPhysicalActivationGuestTest` (5 cases) plus the 37 parent-stack host JUnit
 methods and preserve Surefire XML showing nonzero passed tests with no errors,

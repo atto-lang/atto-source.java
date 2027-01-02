@@ -96,23 +96,25 @@ final class ContinuationCarrierGuestTest {
     @RepeatedTest(5)
     void actorsAwaitChannelsInsideReceiveAndReplyInOrder() throws Exception {
         String program = """
-                define actor Doubler as
+                define serial actor Doubler as
                   let Channel<int> feed;
                   let int seen;
 
                   on_start(): void {
-                    self.feed = Channel.new<int>(4);
-                    self.seen = 0;
+                    val fresh = Channel.new<int>(4);
+                    self.handle_state(critical-write |s| -> { s.feed = fresh; });
+                    self.handle_state(critical-write |s| -> { s.seen = 0; });
                     return;
                   }
 
-                  receive(ActorMail<int> mail): void {
-                    writech self.feed, mail.value <<< 1;
-                    val int doubled = await (nb readch self.feed);
+                  susp receive(ActorMail<int> mail): void {
+                    val feed = self.handle_state(critical-read |s| -> s.feed);
+                    writech feed, mail.value <<< 1;
+                    val int doubled = await (nb readch feed);
                     // Actor state written after the suspension: the resumed turn
                     // still owns the actor, possibly on a different carrier.
-                    self.seen = self.seen + 1;
-                    val int turn = self.seen;
+                    self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; });
+                    val int turn = self.handle_state(critical-read |s| -> s.seen);
                     self.send((doubled >>> 1) + turn * 1000);
                     if turn == 5 then
                       self.end();

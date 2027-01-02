@@ -86,7 +86,7 @@ public final class ThreadSafetyTraits {
      * from broader type-relation rewrites. Depth is part of the memo key so a
      * shared DAG proven on a shallow path cannot hide an over-deep path.
      */
-    private static boolean isStructurallyWellFormed(Type type) {
+    static boolean isStructurallyWellFormed(Type type) {
         if (type == null) return false;
         return isStructurallyWellFormed(
                 type,

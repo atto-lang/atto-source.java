@@ -23,6 +23,11 @@ on:
     branches: ['formal/2673-eager-immutable-local-reference-20261203', 'integration/2672-mir-budget-branch-stack-20261203', 'formal/2748-stack-heap-placement-20261203', 'refactor/2654-verified-scalar-mir-20261203', 'fix/2684-constant-v-runtime-overflow-fixture-20261203']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: linked-scalar-offline-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -46,9 +51,9 @@ jobs:
           test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = bd7ece035c6947be07749a07f7a130b4a284e0b9
-          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = 3664e0e1cf81b31505a8518daeb80d52ea69c561
-          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 59b8ca0d4486dd05f9452f7eae58ac3e9d9cc1a8
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarGuestC.java)" = de0763d31e746aa93d548d2345c2d41c7fdbb7de
+          test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarGuestCTest.java)" = c16ada484433a2b945151f0960cffe663d4cc116
+          test "$(git hash-object src/main/java/dev/oreslang/types/TypeChecker.java)" = 9a9bffef21bb33557a5228dae92f2c91c62a6ec7
           test "$(git hash-object src/test/java/dev/oreslang/LinkedScalarRuntimeInputTest.java)" = fd617050cbf0a01c681b8dd2727e7684b8bac868
           test "$(git hash-object src/main/java/dev/oreslang/compiler/LinkedScalarMir.java)" = d8481f724ab53e99e60af35984ad3e5f5d0d9144
           test "$(git hash-object src/test/java/dev/oreslang/compiler/LinkedScalarMirTest.java)" = c6429ad3fb79ebc8aad7636e2d3cd9195918162f

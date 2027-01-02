@@ -1,0 +1,29 @@
+// A function that only probes a channel never waits, so a lambda gets its value at once.
+pub define class Box as
+  pub let int n;
+  pub constructor(int n) { self.n = n; }
+end
+pub define class Pair as
+  pub let Box box;
+  pub constructor(rebind Box box) { self.box = take! box; }
+end
+fnc probe(int n): Box {
+  val Channel<int> ch = Channel.new<int>(1);
+  for (let int i = 0; i < 2; set i <- i + 1) do val written = try writech ch, n; done
+  val got = try readch ch;
+  ch.close();
+  return new Box(got.unwrap_or(0));
+}
+fnc open(Box box): int { return box.n; }
+
+pub susp fnc main(): int {
+  val in_pair = || : (Box, int) -> (probe(1), 10);
+  val (box, ten) = in_pair();
+  stdio.println(box.n + ten);
+  val in_call = || : int -> open(probe(2));
+  stdio.println(in_call());
+  val in_object = || : Pair -> new Pair(probe(3));
+  val pair = in_object();
+  stdio.println(pair.box.n);
+  return 0;
+}

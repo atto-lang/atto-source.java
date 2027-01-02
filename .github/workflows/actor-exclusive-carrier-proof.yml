@@ -1,13 +1,48 @@
 name: Oreslang actor-exclusive carrier proof
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
-  pull_request:
   push:
-    branches: [feat/logical-race-snapshot-cas-v1-20261011]
+    branches:
+      - feat/logical-race-snapshot-cas-v1-20261011
+    paths:
+      - .github/workflows/actor-exclusive-carrier-proof.yml
+      - scripts/verify_actor_carrier_exclusivity.py
+      - scripts/verify_actor_dispatch_tickets.py
+      - src/test/java/dev/oreslang/runtime/ActorContinuationLedgerIntegrationTest.java
+      - src/test/java/dev/oreslang/runtime/ActorContinuationLedgerTest.java
+      - src/test/java/dev/oreslang/runtime/ActorDispatchIdentityTest.java
+      - src/test/java/dev/oreslang/runtime/ActorMailboxExecutionBoundaryTest.java
+      - src/test/java/dev/oreslang/runtime/ActorOffCarrierTurnExecutorTest.java
+      - src/test/java/dev/oreslang/runtime/ActorSupervisorControlV2Test.java
+      - src/test/java/dev/oreslang/runtime/ActorSupervisorMailChannelBoundaryTest.java
+      - src/test/java/dev/oreslang/runtime/VersionedActorCellTest.java
+      - tools/test-actor-continuation-workflow-selection.sh
+  pull_request:
+    paths:
+      - .github/workflows/actor-exclusive-carrier-proof.yml
+      - scripts/verify_actor_carrier_exclusivity.py
+      - scripts/verify_actor_dispatch_tickets.py
+      - src/test/java/dev/oreslang/runtime/ActorContinuationLedgerIntegrationTest.java
+      - src/test/java/dev/oreslang/runtime/ActorContinuationLedgerTest.java
+      - src/test/java/dev/oreslang/runtime/ActorDispatchIdentityTest.java
+      - src/test/java/dev/oreslang/runtime/ActorMailboxExecutionBoundaryTest.java
+      - src/test/java/dev/oreslang/runtime/ActorOffCarrierTurnExecutorTest.java
+      - src/test/java/dev/oreslang/runtime/ActorSupervisorControlV2Test.java
+      - src/test/java/dev/oreslang/runtime/ActorSupervisorMailChannelBoundaryTest.java
+      - src/test/java/dev/oreslang/runtime/VersionedActorCellTest.java
+      - tools/test-actor-continuation-workflow-selection.sh
+  schedule:
+    - cron: 15 5 * * *
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-exclusive-carrier-proof-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   finite-models:

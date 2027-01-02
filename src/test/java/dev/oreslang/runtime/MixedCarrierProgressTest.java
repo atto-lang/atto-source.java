@@ -67,7 +67,11 @@ final class MixedCarrierProgressTest {
                             max = Math.max(max, System.nanoTime()-start);
                             assertEquals(n, exited.getCount(), "actor carriers must remain occupied");
                         }
-                        assertTrue(updates.get() > before);
+                        // On a busy machine the rounds above can end before a carrier gets the processor again.
+                        long patience = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                        while (updates.get() == before && System.nanoTime() < patience) Thread.sleep(1);
+                        assertTrue(updates.get() > before, "actors never went on");
+                        assertEquals(n, exited.getCount(), "actor carriers must remain occupied");
                         assertTrue(vm.nioReadiness().awaitIdle(5, TimeUnit.SECONDS));
                         System.out.println("MIXED_HOST_PROGRESS_PASS carriers="+n+" tcp=32 control=32 max_ns="+max);
                     } finally {

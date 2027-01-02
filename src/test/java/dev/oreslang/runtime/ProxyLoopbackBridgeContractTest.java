@@ -266,9 +266,10 @@ final class ProxyLoopbackBridgeContractTest {
                             + " proxy.loopback.copy.physical",
                     access.publicationPermission().get(),
                     "physical publication must re-check the exact endpoint scope");
-            assertEquals(0, io.outstandingActorOperations(actor.id()));
             actor.cancel();
             assertTrue(actor.awaitTermination(3, TimeUnit.SECONDS));
+            // The receipt arrives before the operation is counted down; termination waits for both.
+            assertEquals(0, io.outstandingActorOperations(actor.id()));
         } finally {
             server.stop(0);
             OresContext.joinActorsAndNativeIo(runtime, io);

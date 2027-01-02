@@ -380,10 +380,13 @@ public final class AttoIndexFactsV1 {
             case Ast.LiteralExpr l -> { return l.value() instanceof Boolean ? "bool" : (l.value() instanceof Byte || l.value() instanceof Short || l.value() instanceof Integer || l.value() instanceof Long) ? "int" : "?"; }
             case Ast.NameExpr n -> { String k = fn.lookup(n.name()); return k == null ? "?" : fn.types.getOrDefault(k, "?"); }
             case Ast.UnaryExpr u -> { return u.operator().equals("!") || u.operator().equals("not") ? "bool" : typeOf(fn, u.operand()); }
+            // int / int is a double, which these facts have no name for.
+            case Ast.BinaryExpr b when b.operator().equals("/") && "int".equals(typeOf(fn, b.left())) -> { return "?"; }
             case Ast.BinaryExpr b -> { return BOOL_OPS.contains(b.operator()) ? "bool" : typeOf(fn, b.left()); }
             case Ast.CallExpr c when c.callee() instanceof Ast.NameExpr n && directLocalCall(fn, c, n) -> {
                 return functionReturns.get(n.name());
             }
+            case Ast.CallExpr c when divTrunc(fn, c) -> { return "int"; }
             default -> { return "?"; }
         }
     }
@@ -420,9 +423,20 @@ public final class AttoIndexFactsV1 {
             case Ast.LiteralExpr l -> { if ("?".equals(typeOf(fn, l))) fn.gaps.add("non-scalar literal"); return null; }
             case Ast.BinaryExpr b -> { expr(fn, b.left()); expr(fn, b.right()); return null; }
             case Ast.UnaryExpr u -> { expr(fn, u.operand()); return null; }
+            // An operator with a name, not an edge to a function.
+            case Ast.CallExpr c when divTrunc(fn, c) -> {
+                for (Ast.Expr operand : c.arguments()) expr(fn, operand);
+                return null;
+            }
             case Ast.CallExpr c -> { return call(fn, c); }
             default -> { skipped(fn, "expression " + e.getClass().getSimpleName() + " is not indexed"); return null; }
         }
+    }
+
+    private static boolean divTrunc(Fn fn, Ast.CallExpr c) {
+        return c.origin() == Ast.CallOrigin.DIRECT && !c.typeArgumentsPresent() && c.arguments().size() == 2
+            && c.callee() instanceof Ast.MemberExpr m && m.member().equals("div_trunc")
+            && m.receiver() instanceof Ast.NameExpr r && r.name().equals("Integer") && fn.lookup(r.name()) == null;
     }
 
     private boolean directLocalCall(Fn fn, Ast.CallExpr c, Ast.NameExpr n) {

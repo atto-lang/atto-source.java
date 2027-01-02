@@ -28,19 +28,19 @@ final class FuturePipeTrapAwaitContractTest {
                 define class Cat extends Animal as
                 end
 
-                async fnc answer(): int {
+                fnc answer(): Future<int> { return task {
                   rt cooperate;
                   return 21;
-                }
+                }; }
 
-                async fnc invalid(): int {
+                fnc invalid(): Future<int> { return task {
                   rt cooperate;
                   val Animal animal = new Cat();
                   val Dog dog = animal as Dog;
                   return 0;
-                }
+                }; }
 
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   // The trap boundary spans the suspension (#2690): a failure of the
                   // awaited Future, completed or suspended, becomes Err(Error).
                   val Result<int, Error> ok = trap await (answer());
@@ -59,8 +59,8 @@ final class FuturePipeTrapAwaitContractTest {
     @Test
     void awaitTrapIsNotEquivalentToTrapAwait() {
         String source = """
-                async fnc answer(): int { return 21; }
-                pub fnc main(): void {
+                fnc answer(): Future<int> { return task { return 21; }; }
+                pub susp fnc main(): void {
                   val Result<int, Error> value = await trap (answer());
                   return;
                 }
@@ -68,32 +68,33 @@ final class FuturePipeTrapAwaitContractTest {
         IllegalArgumentException error = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse(source)));
-        assertTrue(error.getMessage().contains("await requires Future"),
+        assertTrue(error.getMessage().contains("trap expression cannot wrap Future"),
                 error::getMessage);
     }
 
     @Test
-    void trapWithoutAwaitReturnsResultOfPendingFutureNotResultOfItsValue() {
-        String source = """
-                async fnc answer(): int { return 21; }
-                pub fnc main(): void {
-                  val Result<Future<int>, Error> pending = trap (answer());
-                  return;
-                }
-                """;
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
-
-        String wrongType = source.replace("Result<Future<int>, Error>", "Result<int, Error>");
-        assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse(wrongType)));
+    void trapWithoutAwaitCannotWrapPendingFuture() {
+        // A pending Future is not a settled result (#2690), whatever type is declared.
+        for (String declared : new String[] {"Result<Future<int>, Error>", "Result<int, Error>"}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse("""
+                            fnc answer(): Future<int> { return task { return 21; }; }
+                            pub fnc main(): void {
+                              val %s pending = trap (answer());
+                              return;
+                            }
+                            """.formatted(declared))), declared);
+            assertTrue(error.getMessage().contains("trap expression cannot wrap Future"),
+                    error::getMessage);
+        }
     }
 
     @Test
     void futurePipelineCannotSilentlyPassFutureAsSynchronousStageInput() {
         String source = """
-                async fnc answer(): int { return 21; }
-                async fnc save(int value): int { return value + 1; }
-                pub fnc main(): void {
+                fnc answer(): Future<int> { return task { return 21; }; }
+                fnc save(int value): Future<int> { return task { return value + 1; }; }
+                pub susp fnc main(): void {
                   val Result<int, Error> result = trap await (answer() |> save());
                   return;
                 }

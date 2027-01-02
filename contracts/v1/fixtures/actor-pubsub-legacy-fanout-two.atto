@@ -29,20 +29,20 @@ pub suspends fnc main(): void {
 
   a.send("start");
   b.send("start");
-  val aReady = (await a.outputs.next()).value.unwrap();
-  val bReady = (await b.outputs.next()).value.unwrap();
-  stdio.stdout.write(aReady.value);
+  val a_ready = (await a.outputs.next()).value.unwrap();
+  val b_ready = (await b.outputs.next()).value.unwrap();
+  stdio.stdout.write(a_ready.value);
   stdio.stdout.write("|");
-  stdio.stdout.write(bReady.value);
+  stdio.stdout.write(b_ready.value);
   stdio.stdout.write("|");
 
   await topic.publish("event-42");
 
-  val aValue = (await a.outputs.next()).value.unwrap();
-  val bValue = (await b.outputs.next()).value.unwrap();
-  stdio.stdout.write(aValue.value);
+  val a_value = (await a.outputs.next()).value.unwrap();
+  val b_value = (await b.outputs.next()).value.unwrap();
+  stdio.stdout.write(a_value.value);
   stdio.stdout.write("|");
-  stdio.stdout.write(bValue.value);
+  stdio.stdout.write(b_value.value);
 
   await a.get_done();
   await b.get_done();

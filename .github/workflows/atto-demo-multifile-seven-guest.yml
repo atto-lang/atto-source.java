@@ -2,21 +2,43 @@
 # Zero-step/runner_id=0 jobs are admission failures, not conformance evidence.
 name: AttoLang demo multi-file seven-case Java guest
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
-  pull_request:
-    paths:
-      - 'src/test/java/dev/oreslang/AttoDemoMultifileSevenCaseGuestTest.java'
-      - 'src/test/resources/atto/demo-multifile-v1/**'
-      - 'src/main/java/**'
-      - 'scripts/ci/AttoDemoSevenReceiptVerifier.java'
-      - '.github/workflows/atto-demo-multifile-seven-guest.yml'
   push:
     branches:
-      - 'test/atto-demo-multifile-exact-guest-20261110'
+      - test/atto-demo-multifile-exact-guest-20261110
+    paths:
+      - .github/workflows/atto-demo-multifile-seven-guest.yml
+      - scripts/ci/AttoDemoSevenReceiptVerifier.java
+      - src/test/java/dev/oreslang/AttoDemoMultifileSevenCaseGuestTest.java
+      - src/test/resources/atto/demo-multifile-v1/.atto.pkg.toml
+      - src/test/resources/atto/demo-multifile-v1/module/alias-leak.atto
+      - src/test/resources/atto/demo-multifile-v1/module/contract.atto
+      - src/test/resources/atto/demo-multifile-v1/module/main.atto
+      - src/test/resources/atto/demo-multifile-v1/negative/ambiguous-import.atto
+      - src/test/resources/atto/demo-multifile-v1/negative/conflicts.atto
+      - src/test/resources/atto/demo-multifile-v1/negative/missing-helper.atto
+      - src/test/resources/atto/demo-multifile-v1/negative/ownership-conflict.atto
+      - src/test/resources/atto/demo-multifile-v1/negative/ownership-valid.atto
+      - src/test/resources/atto/demo-multifile-v1/src/main.atto
+      - src/test/resources/atto/demo-multifile-v1/src/math.atto
+  pull_request:
+    paths:
+      - src/test/java/dev/oreslang/AttoDemoMultifileSevenCaseGuestTest.java
+      - src/test/resources/atto/demo-multifile-v1/**
+      - scripts/ci/AttoDemoSevenReceiptVerifier.java
+      - .github/workflows/atto-demo-multifile-seven-guest.yml
+  schedule:
+    - cron: 45 5 * * *
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-demo-multifile-seven-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   exact-java-guest:

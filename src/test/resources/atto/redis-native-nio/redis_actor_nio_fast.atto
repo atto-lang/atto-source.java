@@ -4,11 +4,12 @@
 // codec. It NEVER uses stdio, blocking sockets, synchronous file IO or host KV.
 // One reply tuple per command (status, hex-payload); no GET double-mail.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
-define actor FramedNioKvActor as
+define serial actor FramedNioKvActor as
   let Map<string,string> values;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val next_values = Map.of<string,string>();
+    self.handle_state(critical-write |s| -> { s.values = next_values; });
     return;
   }
 
@@ -19,12 +20,12 @@ define actor FramedNioKvActor as
     const string value = tuple[2];
     if kind == 5; do self.end(); return; fi
     if kind == 3; do
-      self.values.set(key, value);
+      self.handle_state(critical-write |s| -> { s.values.set(key, value); });
       self.send(("OK", ""));
       return;
     fi
     if kind == 2; do
-      val found = self.values.get_optional(key);
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
       if found.is_none(); do
         self.send(("NIL", ""));
       else
@@ -33,7 +34,9 @@ define actor FramedNioKvActor as
       return;
     fi
     if kind == 4; do
-      if self.values.delete(key); do
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
+      self.handle_state(critical-write |s| -> { s.values.delete(key); });
+      if !found.is_none(); do
         self.send(("ONE", ""));
       else
         self.send(("ZERO", ""));

@@ -1,0 +1,4 @@
+// async is an alias of susp, so writing both is a duplicate modifier.
+async susp fnc main(): int {
+  return 0;
+}

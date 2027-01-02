@@ -44,7 +44,7 @@ final class ActorHotUpgradeTest {
      * Version 1 keeps a counter in its heap. "hold" parks an owned Future
      * (generation-N work in flight); "release" completes it.
      */
-    private static final class V1 implements ActorRuntime.Behavior<String> {
+    private static class V1 implements ActorRuntime.Behavior<String> {
         final List<Seen> seen;
         final AtomicReference<OresFuture<String>> held;
         ActorNativeArena.Region counter;
@@ -87,7 +87,7 @@ final class ActorHotUpgradeTest {
     }
 
     private static ActorUpgrade<String> toV2(List<Seen> seen) {
-        return ActorUpgrade.<String>sameSchema((previous, context) -> new V2(seen, ((V1) previous).counter));
+        return ActorUpgrade.<String>same_schema((previous, context) -> new V2(seen, ((V1) previous).counter));
     }
 
     private static List<String> versionsOf(List<Seen> seen) {
@@ -150,7 +150,7 @@ final class ActorHotUpgradeTest {
             });
             ref.send("capture");
             await(() -> stale.get() != null, "target captured");
-            assertEquals(Outcome.COMMITTED, ref.upgrade(ActorUpgrade.<String>sameSchema(
+            assertEquals(Outcome.COMMITTED, ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> (message, turn) -> seen.add(new Seen("v2", message, null, 0))))
                     .get(5, TimeUnit.SECONDS).outcome());
             runtime.enqueueOnCompletion(OresFuture.completed("late"), stale.get(),
@@ -270,7 +270,7 @@ final class ActorHotUpgradeTest {
             ref.send("hold");
             await(() -> held.get() != null, "parked");
             OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(
-                    toV2(seen).drainDeadline(Duration.ofMillis(100)));
+                    toV2(seen).drain_deadline(Duration.ofMillis(100)));
             ref.send("queued");
             ActorUpgrade.Result result = upgrade.get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_DRAIN_TIMEOUT, result.outcome());
@@ -283,27 +283,70 @@ final class ActorHotUpgradeTest {
     }
 
     @Test
-    void queuedMailOfARemovedMessageTypeIsRejectedToItsSink() throws Exception {
+    void queuedMailOfARemovedMessageTypeRunsOnTheOldCodeFirst() throws Exception {
         List<Seen> seen = new CopyOnWriteArrayList<>();
         List<String> rejected = new CopyOnWriteArrayList<>();
         AtomicReference<OresFuture<String>> held = new AtomicReference<>();
+        var queued = new java.util.concurrent.CountDownLatch(1);
         try (ActorRuntime runtime = new ActorRuntime()) {
-            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, held));
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, held) {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> turn) {
+                    super.onMessage(message, turn);
+                    if (!message.equals("hold")) return;
+                    try { assertTrue(queued.await(10, TimeUnit.SECONDS)); }
+                    catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+                }
+            });
             ref.send("hold");
             await(() -> held.get() != null, "parked");
-            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen)
-                    .admitsQueued(message -> !message.startsWith("legacy:"))
-                    .onRejected(mail -> rejected.add(mail.value())));
             for (String message : List.of("legacy:1", "keep:1", "legacy:2", "keep:2")) ref.send(message);
+            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen)
+                    .admits_queued(message -> !message.startsWith("legacy:"))
+                    .on_rejected(mail -> rejected.add(mail.value())));
+            assertThrows(ActorRuntime.ActorMessageClosedException.class, () -> ref.send("legacy:3"));
+            // Complete the message first: once its turn ends, the actor takes the next one from its queue.
             held.get().completeFromRuntime("done");
+            queued.countDown();
             ActorUpgrade.Result result = upgrade.get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, result.outcome());
-            assertEquals(2, result.rejectedMail(), "the outcome counts rejected mail");
+            assertEquals(0, result.rejectedMail());
             ref.send("fresh");
-            await(() -> seen.size() == 5, "v2 turns");
-            assertEquals(List.of("legacy:1", "legacy:2"), rejected);
-            assertEquals(List.of("v1:hold", "v1-continuation:done", "v2:keep:1", "v2:keep:2", "v2:fresh"),
-                    versionsOf(seen), "admitted queued mail keeps its order; fresh mail is not filtered");
+            await(() -> seen.size() == 7, "v2 turns");
+            assertEquals(List.of(), rejected);
+            assertEquals(List.of("v1:hold", "v1-continuation:done", "v1:legacy:1", "v1:keep:1", "v1:legacy:2",
+                    "v2:keep:2", "v2:fresh"), versionsOf(seen), "every accepted message runs, in order");
+        }
+    }
+
+    /** The CANCEL policy switches without the old mail that is left, and says what was lost. */
+    @Test
+    void oldMailLeftAfterACancelledDrainIsCountedAndReported() throws Exception {
+        List<Seen> seen = new CopyOnWriteArrayList<>();
+        List<String> lost = new CopyOnWriteArrayList<>();
+        var late = new java.util.concurrent.CountDownLatch(1);
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, new AtomicReference<>()) {
+                @Override public void onMessage(String message, ActorRuntime.ActorContext<String> turn) {
+                    super.onMessage(message, turn);
+                    if (!message.equals("slow")) return;
+                    try { assertTrue(late.await(10, TimeUnit.SECONDS)); }
+                    catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+                }
+            });
+            ref.send("slow");
+            await(() -> seen.size() == 1, "a running turn");
+            for (String message : List.of("legacy:1", "keep:1", "legacy:2", "keep:2")) ref.send(message);
+            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen)
+                    .admits_queued(message -> !message.startsWith("legacy:"))
+                    .on_rejected(mail -> lost.add(mail.value()))
+                    .drain_deadline(Duration.ofSeconds(1))
+                    .on_drain_deadline(ActorUpgrade.DeadlinePolicy.CANCEL));
+            Thread.sleep(1300); // past the first deadline, and before the second
+            late.countDown();
+            assertEquals(new ActorUpgrade.Result(Outcome.COMMITTED, 2, 2, false, ""), upgrade.get(5, TimeUnit.SECONDS));
+            await(() -> seen.size() == 3, "v2 turns");
+            assertEquals(List.of("legacy:1", "legacy:2"), lost);
+            assertEquals(List.of("v1:slow", "v2:keep:1", "v2:keep:2"), versionsOf(seen));
         }
     }
 
@@ -359,7 +402,7 @@ final class ActorHotUpgradeTest {
                     (message, turn) -> seen.add("v1:" + message));
             ref.send("first");
             await(() -> seen.size() == 1, "initial behavior");
-            var first = ref.upgrade(ActorUpgrade.<String>sameSchema((previous, context) -> {
+            var first = ref.upgrade(ActorUpgrade.<String>same_schema((previous, context) -> {
                 entered.countDown();
                 if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("migration release timeout");
                 return (message, turn) -> seen.add("v2:" + message);
@@ -367,7 +410,7 @@ final class ActorHotUpgradeTest {
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 assertThrows(IllegalStateException.class, () -> ref.upgrade(
-                        ActorUpgrade.<String>sameSchema((previous, context) -> previous)));
+                        ActorUpgrade.<String>same_schema((previous, context) -> previous)));
                 ref.send("queued");
                 assertFalse(first.isDone());
             } finally {
@@ -478,7 +521,7 @@ final class ActorHotUpgradeTest {
             assertNotSame(firstHeap.get(), secondHeap.get());
             assertThrows(IllegalStateException.class, () -> expanded.get().region.readLong(8));
             var finalValue = new CompletableFuture<Long>();
-            var inspect = ref.upgrade(ActorUpgrade.<Long>sameSchema((previous, context) -> {
+            var inspect = ref.upgrade(ActorUpgrade.<Long>same_schema((previous, context) -> {
                 var old = (Version) previous;
                 assertSame(restored.get(), old);
                 assertEquals(150L, old.value());
@@ -540,7 +583,7 @@ final class ActorHotUpgradeTest {
             }
             for (int u = 2; u <= upgrades + 1; u++) {
                 int version = u;
-                ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<Integer>sameSchema(
+                ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<Integer>same_schema(
                         (previous, context) -> new Versioned(version, log))).get(10, TimeUnit.SECONDS);
                 assertEquals(Outcome.COMMITTED, result.outcome());
                 assertEquals(version, result.codeGeneration());
@@ -582,11 +625,11 @@ final class ActorHotUpgradeTest {
         try (ActorRuntime runtime = new ActorRuntime()) {
             var ref = runtime.<String>spawnPrivate(ActorHotUpgradeTest::privateWorker);
             ref.send("start");
-            ActorUpgrade.Result leaky = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result leaky = ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> new LeakyBehavior())).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_MIGRATION_FAILED, leaky.outcome(),
                     "a mutable JVM object cannot become private actor state through an upgrade");
-            ActorUpgrade.Result clean = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result clean = ref.upgrade(ActorUpgrade.<String>same_schema(
                     (previous, context) -> privateWorker(context))).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, clean.outcome());
             assertTrue(ref.isAlive());
@@ -611,16 +654,81 @@ final class ActorHotUpgradeTest {
             });
             ref.send("hold");
             await(() -> held.get() != null, "parked");
-            ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<String>sameSchema(
+            ActorUpgrade.Result result = ref.upgrade(ActorUpgrade.<String>same_schema(
                             (previous, context) -> (message, turn) -> seen.add(new Seen("v2", message, null, 0)))
-                    .drainDeadline(Duration.ofMillis(100))
-                    .onDrainDeadline(ActorUpgrade.DeadlinePolicy.CANCEL)).get(5, TimeUnit.SECONDS);
+                    .drain_deadline(Duration.ofMillis(100))
+                    .on_drain_deadline(ActorUpgrade.DeadlinePolicy.CANCEL)).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, result.outcome(), "cancelling N's work lets the switch proceed");
             assertTrue(held.get().isCancelled(), "generation N's owned Future was cancelled");
             ref.send("next");
             await(() -> seen.size() == 3, "cleanup on N, then N+1");
             assertEquals(List.of("v1:hold", "v1-cleanup:true", "v2:next"), versionsOf(seen),
                     "the cancelled continuation ran its cleanup on generation N before the switch");
+        }
+    }
+
+    /**
+     * The turn has already found no work and is about to give up its carrier when
+     * the upgrade arrives. No later message comes to wake the actor.
+     */
+    @Test
+    void anUpgradeRequestedAsATurnEndsStillRuns() throws Exception {
+        List<Seen> seen = new CopyOnWriteArrayList<>();
+        AtomicReference<Runnable> asTurnEnds = new AtomicReference<>();
+        ActorRuntime.TurnExecutor turns = turn -> {
+            turn.run();
+            // The actor is ready before its start turn has ended, so that turn can still come by here.
+            Runnable hook = seen.isEmpty() ? null : asTurnEnds.getAndSet(null);
+            if (hook != null) hook.run();
+        };
+        try (ActorRuntime runtime = new ActorRuntime(
+                IsolatePolicy.developer(), ActorRuntime.DispatcherConfig.defaults(), turns)) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, new AtomicReference<>()));
+            ref.ready().get(10, TimeUnit.SECONDS);
+            var requested = new CompletableFuture<OresFuture<ActorUpgrade.Result>>();
+            asTurnEnds.set(() -> {
+                Thread host = new Thread(() -> {
+                    try {
+                        requested.complete(ref.upgrade(toV2(seen).drain_deadline(Duration.ofSeconds(3))));
+                    } catch (Throwable failure) {
+                        requested.completeExceptionally(failure);
+                    }
+                });
+                host.start();
+                requested.handle((upgrade, failure) -> null).join();
+            });
+            ref.send("last");
+            ActorUpgrade.Result result = requested.get(10, TimeUnit.SECONDS).get(10, TimeUnit.SECONDS);
+            assertEquals(Outcome.COMMITTED, result.outcome());
+            ref.send("next");
+            await(() -> seen.size() == 2, "v2 turn");
+            assertEquals(List.of("v1:last", "v2:next"), versionsOf(seen));
+        }
+    }
+
+    /** Mail frozen behind a draining upgrade is not runnable, so it must not keep taking turns. */
+    @Test
+    void frozenMailDoesNotSpinTheActorWhileGenerationNDrains() throws Exception {
+        List<Seen> seen = new CopyOnWriteArrayList<>();
+        AtomicReference<OresFuture<String>> held = new AtomicReference<>();
+        var turnCount = new java.util.concurrent.atomic.AtomicLong();
+        try (ActorRuntime runtime = new ActorRuntime(IsolatePolicy.developer(),
+                ActorRuntime.DispatcherConfig.defaults(), turn -> {
+                    turnCount.incrementAndGet();
+                    turn.run();
+                })) {
+            var ref = runtime.<String>spawnSharedTrusted(context -> new V1(seen, held));
+            ref.send("hold");
+            await(() -> held.get() != null, "parked");
+            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(toV2(seen).drain_deadline(Duration.ofSeconds(20)));
+            ref.send("queued");
+            long before = turnCount.get();
+            Thread.sleep(200);
+            long idleTurns = turnCount.get() - before;
+            held.get().completeFromRuntime("done");
+            assertEquals(Outcome.COMMITTED, upgrade.get(10, TimeUnit.SECONDS).outcome());
+            await(() -> versionsOf(seen).contains("v2:queued"), "frozen mail admitted on v2");
+            assertTrue(idleTurns <= 4, "took " + idleTurns + " turns with nothing runnable");
         }
     }
 }

@@ -18,16 +18,16 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void spawnRunsOnStartReceiveAndDoneAcrossActorKinds() throws Exception {
         String program = """
-                define actor SharedWorker as
+                define serial actor SharedWorker as
                   let int started;
 
                   on_start(): void {
-                    self.started = 1;
+                    self.handle_state(critical-write |s| -> { s.started = 1; });
                     return;
                   }
 
                   receive(ActorMail<String> mail): void {
-                    if self.started != 1; do
+                    if self.handle_state(critical-read |s| -> s.started) != 1; do
                       return;
                     fi
                     if mail.value == "stop"; do
@@ -79,17 +79,17 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void sharedActorsReuseCodeWithoutSharingMutableActorState() throws Exception {
         String program = """
-                define actor Counter as
+                define serial actor Counter as
                   let int count;
 
                   on_start(): void {
-                    self.count = 0;
+                    self.handle_state(critical-write |s| -> { s.count = 0; });
                     return;
                   }
 
                   receive(ActorMail<String> mail): void {
-                    self.count = self.count + 1;
-                    self.send(self.count);
+                    self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                    self.send(self.handle_state(critical-read |s| -> s.count));
                     self.end();
                     return;
                   }
@@ -128,14 +128,39 @@ final class SourceActorSpawnExecutionTest {
     void actorPrivateActorRefFieldOwnsChildAndSurvivesReceiveAwait() throws Exception {
         String program = resource("/parity/actorref-child-capability-v1.ores");
         assertEquals(
-                "599d1366b5926e5afc567cb7832d4769ebef6c43cd19b8010aeca22fdf83b585",
+                "87c5c95b8bba7ed87ba6b4e44bbaa6fbac6a988c5eeea8b0e16d908192fb1acd",
                 sha256(program),
-                "fixture bytes must match common-source ActorRef child capability v1");
+                "fixture bytes: ActorRef child capability v1, with Producer marked serial and Parent's receive marked susp");
 
         assertEquals(
                 "42",
                 run(program, "actorref-child-capability-v1.ores"),
                 "actor-private ActorRef fields must retain a structured child capability across await");
+    }
+
+    @Test
+    void childOutputTypeProofIsIndependentOfDeclarationOrder() throws Exception {
+        String program = resource("/parity/actorref-child-capability-v1.ores");
+        int producer = program.indexOf("define serial actor Producer");
+        int entry = program.indexOf("pub async routine main");
+        assertTrue(producer > 0 && entry > producer);
+        String reordered = program.substring(producer, entry) + program.substring(0, producer)
+                + program.substring(entry);
+        assertEquals("42", run(reordered, "actorref-child-capability-forward.ores"));
+    }
+
+    @Test
+    void childOutputTypeProofRejectsMixedOrExternallyExtensibleProducer() throws Exception {
+        String program = resource("/parity/actorref-child-capability-v1.ores");
+        for (String invalid : new String[]{
+                program.replace("self.send(mail.value + 1);", "self.send(\"mixed\"); self.send(mail.value + 1);"),
+                program.replace("define actor Consumer", "define pub actor Consumer")
+        }) {
+            var failure = assertThrows(PolyglotException.class,
+                    () -> run(invalid, "actorref-child-capability-unproven.ores"));
+            assertTrue(failure.getMessage().contains("self.send outbound value must be a concrete owned/sendable data type"),
+                    failure::getMessage);
+        }
     }
 
     @Test
@@ -175,32 +200,32 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void suspendingReceiveResumesBeforeLaterUserMail() throws Exception {
         String program = """
-                define actor Worker as
+                define serial actor Worker as
                   let int phase;
 
                   on_start(): void {
-                    self.phase = 0;
+                    self.handle_state(critical-write |s| -> { s.phase = 0; });
                     return;
                   }
 
                   receive(ActorMail<String> mail): void {
                     if mail.value == "first"; do
-                      self.phase = 1;
+                      self.handle_state(critical-write |s| -> { s.phase = 1; });
                       self.send("before");
                       rt cooperate;
 
-                      if self.phase != 1; do
+                      if self.handle_state(critical-read |s| -> s.phase) != 1; do
                         self.send("interleaved");
                         return;
                       fi
 
-                      self.phase = 2;
+                      self.handle_state(critical-write |s| -> { s.phase = 2; });
                       self.send("after");
                       return;
                     fi
 
                     if mail.value == "second"; do
-                      if self.phase == 2; do
+                      if self.handle_state(critical-read |s| -> s.phase) == 2; do
                         self.send("second");
                       else
                         self.send("interleaved");
@@ -241,16 +266,16 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void awaitSpawnIsAReadinessBarrierThatReturnsTheActorRef() throws Exception {
         String program = """
-                define actor WorkerActor as
+                define serial actor WorkerActor as
                   let int initialized;
 
                   on_start(): void {
-                    self.initialized = 1;
+                    self.handle_state(critical-write |s| -> { s.initialized = 1; });
                     return;
                   }
 
                   receive(ActorMail<String> mail): void {
-                    if self.initialized == 1; do
+                    if self.handle_state(critical-read |s| -> s.initialized) == 1; do
                       self.send("ready");
                     fi
                     self.end();
@@ -427,14 +452,14 @@ final class SourceActorSpawnExecutionTest {
     @Test
     void emptyGroupedSpawnUsesRealActorReadinessReceiveAndTermination() throws Exception {
         String source = """
-                define actor Worker as
+                define serial actor Worker as
                   let int initialized;
                   on_start(): void {
-                    self.initialized = 42;
+                    self.handle_state(critical-write |s| -> { s.initialized = 42; });
                     return;
                   }
                   receive(ActorMail<String> mail): void {
-                    self.send(self.initialized);
+                    self.send(self.handle_state(critical-read |s| -> s.initialized));
                     self.end();
                     return;
                   }

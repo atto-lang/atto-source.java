@@ -1,0 +1,4 @@
+// exit: 4
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { return lib.Mode.Busy.label().length; }

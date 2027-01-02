@@ -35,6 +35,41 @@ final class AttoCheckedI64ProfileTest {
             fnc remainder(int a,int b): int {return Integer.rem(a,b);}
             """;
 
+    @Test
+    void lineCommentsCannotHideDisplacedOrDuplicateSelectors() {
+        for (String ending : List.of("\r", "\n", "\r\n")) {
+            String note = "// ordinary comment" + ending;
+            for (String unit : List.of("main.ores", "main.atto")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> AttoCheckedI64Profile.select(note + HEADER, unit));
+                assertThrows(IllegalArgumentException.class,
+                        () -> AttoCheckedI64Profile.select(HEADER + note + HEADER, unit));
+                assertThrows(IllegalArgumentException.class,
+                        () -> AttoCheckedI64Profile.select(note + "// oreslang:checked-i64-v2\n", unit));
+                assertEquals(unit.endsWith(".atto"),
+                        AttoCheckedI64Profile.select(note + "/* " + HEADER + " */", unit));
+            }
+        }
+    }
+
+    @Test
+    void templateTextIsInertButInterpolationCommentsAreChecked() {
+        String marker = "// oreslang:checked-i64-v2";
+        for (String literal : List.of("`" + marker + "`", "@|" + marker + "|",
+                "@@tag|" + marker + "tag|", "`${`" + marker + "`}`", "`${\"" + marker + "\"}`")) {
+            assertFalse(AttoCheckedI64Profile.select(literal, "main.ores"));
+            assertTrue(AttoCheckedI64Profile.select(literal, "main.atto"));
+            assertTrue(AttoCheckedI64Profile.select(HEADER + literal, "main.ores"));
+        }
+        String hole = "${" + marker + "\n42}";
+        for (String invalid : List.of("`" + hole + "`", "@|" + hole + "|",
+                "@@tag|" + hole + "tag|", "`${`" + hole + "`}`")) {
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> AttoCheckedI64Profile.select(invalid));
+            assertTrue(error.getMessage().contains("checked-i64-v1"));
+        }
+    }
+
     private record Case(String id, String kind, String expression, String expected) { }
 
     private static List<Case> cases() throws Exception {
@@ -154,7 +189,7 @@ final class AttoCheckedI64ProfileTest {
     void canonicalIntQuotientTruncatesAndExplicitFloatDivisionRemainsIeee() throws Exception {
         String signed = """
                 fnc quotient(int numerator, int denominator): int {
-                    return numerator / denominator;
+                    return Integer.div_trunc(numerator, denominator);
                 }
                 pub fnc main(): int { return quotient(-5, 2); }
                 """;
@@ -185,7 +220,7 @@ final class AttoCheckedI64ProfileTest {
         }
         String overflowText = """
                 fnc quotient_after_increment(int numerator, int denominator): int {
-                    return (numerator + 1) / denominator;
+                    return Integer.div_trunc(numerator + 1, denominator);
                 }
                 pub fnc main(): int {
                     return quotient_after_increment(9223372036854775807, 0);
@@ -218,7 +253,7 @@ final class AttoCheckedI64ProfileTest {
             else if (b == 0) zero++;
             else overflow++;
             String id = a + " / " + b;
-            String guest = "fnc calculate(int a,int b):int {return a/b;}\n"
+            String guest = "fnc calculate(int a,int b):int {return Integer.div_trunc(a, b);}\n"
                     + "pub fnc main():int {return calculate(" + boundaryLiteral(a)
                     + "," + boundaryLiteral(b) + ");}\n";
             cases.add(DynamicTest.dynamicTest(id, () -> {

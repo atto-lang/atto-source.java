@@ -6,6 +6,11 @@ on:
     paths: ['verification/ContinuationLedgerRefinement.java','src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java','.github/workflows/continuation-ledger-refinement.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-ledger-refinement-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   ledger:
     runs-on: ubuntu-24.04
@@ -24,7 +29,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object verification/ContinuationLedgerRefinement.java)" = 6f6735e09a5a672b3ebfc96b10d267ac43ad555c
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java)" = 36cda2410ef465e9c005a82f209c929e8afe1989
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java)" = 785cf9e809f1dddc19f66b75bcf85cec5b1a36c5
           javac -version
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/classes" src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java verification/ContinuationLedgerRefinement.java
           for mode in interpreted tiered; do

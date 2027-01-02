@@ -1016,7 +1016,11 @@ public final class ActorEventBus implements AutoCloseable {
     private TopicState requireTopic(String name) {
         String topicName = normalizeTopicName(name);
         TopicState topic = topics.get(topicName);
-        if (topic == null) throw new IllegalArgumentException("unknown ActorGroup event topic: " + topicName);
+        if (topic == null) {
+            // A close that raced with the caller's own open check clears the topics.
+            requireOpen();
+            throw new IllegalArgumentException("unknown ActorGroup event topic: " + topicName);
+        }
         return topic;
     }
 

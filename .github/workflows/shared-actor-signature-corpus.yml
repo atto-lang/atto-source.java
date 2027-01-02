@@ -11,6 +11,11 @@ on:
       - '.github/workflows/shared-actor-signature-corpus.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-actor-signature-corpus-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   shared-corpus:
     runs-on: ubuntu-24.04
@@ -48,7 +53,7 @@ jobs:
           export ATTO_SHARED_SIGNATURE_CORPUS_SHA256="$(sha256sum "$ATTO_SHARED_SIGNATURE_CORPUS" | cut -d' ' -f1)"
           rm -rf target/surefire-reports
           mvn -B -ntp '-P!native-thread-unix' '-Dtest=SharedActorSignatureCorpusTest,ActorContractSignatureWitnessTest,ActorContractSignatureDifferentialTest,ActorContractKindTest,NamespaceActorHeaderAdmissionTest,CrossFileActorReceiverBindingTest,PinnedNamespaceInventoryTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in SharedActorSignatureCorpusTest:1 ActorContractSignatureWitnessTest:12 ActorContractSignatureDifferentialTest:3 ActorContractKindTest:11 NamespaceActorHeaderAdmissionTest:9 CrossFileActorReceiverBindingTest:24 PinnedNamespaceInventoryTest:14; do
+          for pair in SharedActorSignatureCorpusTest:1 ActorContractSignatureWitnessTest:13 ActorContractSignatureDifferentialTest:3 ActorContractKindTest:12 NamespaceActorHeaderAdmissionTest:9 CrossFileActorReceiverBindingTest:24 PinnedNamespaceInventoryTest:26; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"

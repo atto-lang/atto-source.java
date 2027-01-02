@@ -146,12 +146,12 @@ final class CanonicalConditionalJoinCurrentMainTest {
                 fnc choose(): int {
                     do if true then
                         if false { return 1;
-                    fi
+                    }
                     return 2;
                 }
                 """));
         assertDoesNotThrow(() -> Parser.parse("""
-                fnc choose(): int { if true { return 1; } fi return 2; }
+                fnc choose(): int { if true { return 1; } return 2; }
                 """));
     }
 

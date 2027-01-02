@@ -22,14 +22,14 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 source="${ATTO_STATIC_GUEST_FIXTURE:-${ATTO_M4_FIXTURE:-fixtures/actor_counter.atto}}"
 case "$source" in
-  fixtures/actor_counter.atto|fixtures/m4/shared_actor_counter.atto) expected_result=43 ;;
+  fixtures/actor_counter.atto|fixtures/m4/shared_actor_counter_v2.atto) expected_result=43 ;;
   fixtures/actor_counter_guard.atto) expected_result=7 ;;
   fixtures/actor_counter_caret.atto) expected_result=7 ;;
   *) echo "ATTO_STATIC_AOT_NOT_EXECUTED: fixture path not admitted" >&2; exit 2 ;;
 esac
-if [[ "$source" == "fixtures/m4/shared_actor_counter.atto" ]]; then
+if [[ "$source" == "fixtures/m4/shared_actor_counter_v2.atto" ]]; then
   exact_blob="$(git hash-object "$source")"
-  if [[ "$exact_blob" != "0f9aca24deb195d7f604a1bfb944e237629803f4" ]]; then
+  if [[ "$exact_blob" != "78b820bd20f43b91404b94541383c59ecb9ea7f8" ]]; then
     echo "ATTO_M4_JAVA_REFUSED: not the identical M4 source Git blob" >&2; exit 2;
   fi
   echo "ATTO_M4_IDENTICAL_SOURCE_GIT_BLOB=$exact_blob"

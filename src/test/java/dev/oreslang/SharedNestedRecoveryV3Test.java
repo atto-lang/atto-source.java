@@ -66,10 +66,10 @@ final class SharedNestedRecoveryV3Test {
     @Test void unsupportedThrowsRemainDenied() {
         for (String source : new String[] {
                 "pub fnc main():int{throw 42;}",
-                "pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}",
-                "pub fnc main():int{try{return 1/0;}catch(e){throw e;}finally{}}",
-                "pub fnc main():int{try{return 1/0;}catch(e){if e is type Error{return 73;}else{throw e;}}finally{}}",
-                "pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e.message;}}finally{}}"
+                "pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}",
+                "pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){throw e;}finally{}}",
+                "pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type Error{return 73;}else{throw e;}}finally{}}",
+                "pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e.message;}}finally{}}"
         }) {
             var failure = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(source), source);
@@ -84,6 +84,6 @@ final class SharedNestedRecoveryV3Test {
     }
 
     @Test void explicitReturnIsNotRethrow() throws Exception {
-        assertEquals(99L, run("pub fnc main():int{try{return 1/0;}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}", "explicit-return"));
+        assertEquals(99L, run("pub fnc main():int{try{return Integer.div_trunc(1, 0);}catch(err){if err is type ArithmeticOverflowError{return 73;}else{return 99;}}finally{}}", "explicit-return"));
     }
 }

@@ -1,5 +1,6 @@
 package dev.oreslang;
 
+import dev.oreslang.compiler.IncrementalCompiler;
 import dev.oreslang.runtime.ExecutionProfile;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.runtime.LinkedProgramRunner;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AttoMQ's 2026-11-02 exact-run guest diagnostic was
@@ -153,7 +156,7 @@ final class AttoImportedModuleClassGuestTest {
                   return;
                 }
                 """);
-        org.junit.jupiter.api.Assertions.assertThrows(
+        assertThrows(
                 RuntimeException.class, () -> run(entry));
 
         // A public class does not imply public access to its private fields.
@@ -191,7 +194,7 @@ final class AttoImportedModuleClassGuestTest {
                   return;
                 }
                 """);
-        org.junit.jupiter.api.Assertions.assertThrows(
+        assertThrows(
                 RuntimeException.class, () -> run(privateField));
     }
 
@@ -227,7 +230,7 @@ final class AttoImportedModuleClassGuestTest {
                   return;
                 }
                 """);
-        org.junit.jupiter.api.Assertions.assertThrows(
+        assertThrows(
                 RuntimeException.class, () -> run(entry));
 
         // Aliasing a module must not also expose its unaliased namespace.
@@ -240,7 +243,7 @@ final class AttoImportedModuleClassGuestTest {
                   return;
                 }
                 """);
-        org.junit.jupiter.api.Assertions.assertThrows(
+        assertThrows(
                 RuntimeException.class, () -> run(leakedAlias));
 
         // A correctly resolved source file does not authorize a different
@@ -272,7 +275,96 @@ final class AttoImportedModuleClassGuestTest {
                   return;
                 }
                 """);
-        org.junit.jupiter.api.Assertions.assertThrows(
+        assertThrows(
                 RuntimeException.class, () -> run(wrongModule));
+    }
+
+    @Test
+    void importedReadParametersPreserveOwnerAndInvalidateStaleCalls() throws Exception {
+        String provider = """
+                define pub module cells as
+                  pub define class Item as
+                    pub let int value = 21;
+                    pub static fnc inspect(Item item): int { return item.value; }
+                  end
+                end
+                """;
+        String consumer = """
+                import module cells as api from "./cells.atto";
+                pub routine main(): void {
+                  val item = new api.Item();
+                  val a = api.Item.inspect(item);
+                  val b = api.Item.inspect(item);
+                  stdio.stdout.write(a + b);
+                  return;
+                }
+                """;
+        Files.writeString(temp.resolve("cells.atto"), provider);
+        Path entry = temp.resolve("main.atto");
+        Files.writeString(entry, consumer);
+        assertEquals("42", run(entry));
+
+        var compiler = new IncrementalCompiler();
+        var fixture = Map.of("cells.atto", provider, "main.atto", consumer);
+        compiler.compile(fixture);
+        // Changing the body alone must never upgrade the incoming read permission.
+        String invalid = provider.replace("return item.value;", "val owned = take! item; return owned.value;");
+        var invalidBody = assertThrows(IllegalArgumentException.class,
+                () -> compiler.compile(Map.of("cells.atto", invalid, "main.atto", consumer)));
+        assertTrue(invalidBody.getMessage().contains("E_BORROW"), invalidBody::getMessage);
+        // Declaring consumption changes the exported ownership contract.
+        String consuming = invalid.replace("inspect(Item item)", "inspect(rebind Item item)");
+        var problem = assertThrows(IllegalArgumentException.class,
+                () -> compiler.compile(Map.of("cells.atto", consuming, "main.atto", consumer)));
+        assertTrue(problem.getMessage().contains("must give it up with take!"), problem::getMessage);
+        compiler.compile(fixture);
+    }
+
+    @Test
+    void importedArrayReaderAllowsRepeatUseButNeverReborrowsForAWriter() throws Exception {
+        String provider = """
+                define pub module records as
+                  fnc head(Array<int> items): int { return items.get_copy(0).unwrap(); }
+                  pub define class Reader as
+                    pub first(Array<int> items): int { return head(borrow! items); }
+                  end
+                end
+                """;
+        String consumer = """
+                import module records from "./records.atto";
+                pub routine main(): void {
+                  val r = new records.Reader();
+                  val items = Array.of(21);
+                  val a = r.first(items);
+                  val b = r.first(items);
+                  stdio.stdout.write(a + b);
+                  return;
+                }
+                """;
+        Files.writeString(temp.resolve("records.atto"), provider);
+        Path entry = temp.resolve("main.atto");
+        Files.writeString(entry, consumer);
+        assertEquals("42", run(entry));
+        String writer = provider.replace("head(Array", "head(mut Array");
+        var problem = assertThrows(IllegalArgumentException.class,
+                () -> new IncrementalCompiler().compile(
+                        Map.of("records.atto", writer, "main.atto", consumer)));
+        assertTrue(problem.getMessage().contains("E_BORROW"), problem::getMessage);
+    }
+
+    @Test
+    void intrinsicStringChainsAndArrayReadsKeepTheirCopyProof() throws Exception {
+        Path entry = temp.resolve("main.atto");
+        Files.writeString(entry, """
+                pub routine main(): void {
+                  val digits = Array.of("0", "1");
+                  let String line = "AB";
+                  set line <- line.replace_literal("A", "4").replace_literal("B", "2");
+                  set line <- line + digits.get(1);
+                  stdio.stdout.write(line);
+                  return;
+                }
+                """);
+        assertEquals("421", run(entry));
     }
 }

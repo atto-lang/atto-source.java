@@ -4,11 +4,12 @@
 // GET returns one result message VALUE|hex-value, not separate envelope+body.
 // Transport and binary RESP2 decoding stay in the real Atto NIO runtime.
 // Ephemeral/single-client: WAL, sealed state, and shared multi-client remain gated.
-define actor RedisKvSingleMail as
+define serial actor RedisKvSingleMail as
   let Map<string,string> values;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val next_values = Map.of<string,string>();
+    self.handle_state(critical-write |s| -> { s.values = next_values; });
     return;
   }
 
@@ -20,12 +21,15 @@ define actor RedisKvSingleMail as
     let List<string> parts = mail.value.split_literal("|");
     val string op = parts[0];
     if op == "SET" && parts.size == 3; do
-      self.values.set(parts[1], parts[2]);
+      val key = parts[1];
+      val value = parts[2];
+      self.handle_state(critical-write |s| -> { s.values.set(key, value); });
       self.send("OK");
       return;
     fi
     if op == "GET" && parts.size == 2; do
-      val found = self.values.get_optional(parts[1]);
+      val key = parts[1];
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
       if found.is_none(); do
         self.send("NIL");
       else
@@ -34,7 +38,10 @@ define actor RedisKvSingleMail as
       return;
     fi
     if op == "DEL" && parts.size == 2; do
-      if self.values.delete(parts[1]); do
+      val key = parts[1];
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
+      self.handle_state(critical-write |s| -> { s.values.delete(key); });
+      if !found.is_none(); do
         self.send("ONE");
       else
         self.send("ZERO");

@@ -8,6 +8,11 @@ on:
       - '.github/workflows/native-carrier-affinity-mask.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-carrier-affinity-mask-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   mask:
     runs-on: ubuntu-24.04
@@ -25,7 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           JDK=$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")
-          test "$(git hash-object src/main/c/oresthread.c)" = 2023e3ed713b18682ab5ae10b2bc23ffbe194f02
+          test "$(git hash-object src/main/c/oresthread.c)" = a7b09dd83647993bc2d10d04c59b491a749b9291
           test "$(git hash-object src/test/c/affinity_mask_test.c)" = 1a4ac8dd4c8f02f35b5acccd734515840fcb97b0
           for compiler in gcc clang; do
             flags=(-O2 -DNDEBUG)

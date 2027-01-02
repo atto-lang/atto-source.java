@@ -41,7 +41,7 @@ define module Perf as
     fi
     // Division is guarded above; quotient*divisor cannot exceed sample_key.
     // This avoids the reserved '%' source token across Atto compilers.
-    return (sample_key / every_n) * every_n == sample_key;
+    return Integer.div_trunc(sample_key, every_n) * every_n == sample_key;
   }
 
   // Actor/supervisor-owned bounded buffer; NEVER share a mutable instance

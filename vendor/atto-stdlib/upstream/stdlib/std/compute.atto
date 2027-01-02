@@ -9,8 +9,8 @@ pub fnc compute_alignment_valid(int alignment): bool {
   let n: int = alignment;
   for (let int i = 0; i < 21; set i <- i + 1) {
     if n == 1 do return true; fi
-    if (n - (n / 2) * 2) != 0 do return false; fi
-    set n <- n / 2;
+    if Integer.rem(n, 2) != 0 do return false; fi
+    set n <- Integer.div_trunc(n, 2);
   }
   return false;
 }
@@ -25,7 +25,7 @@ pub fnc compute_exact_buffer_layout(
   fi
   if !compute_alignment_valid(alignment) do return false; fi
   if element_count == 0 do return byte_length == 0; fi
-  if element_bytes > 9223372036854775807 / element_count do
+  if element_bytes > Integer.div_trunc(9223372036854775807, element_count) do
     return false;
   fi
   return byte_length == element_bytes * element_count;
@@ -45,17 +45,17 @@ pub fnc compute_workgroup_valid(
   if max_invocations <= 0 do return false; fi
   if local_x > max_invocations do return false; fi
   let xy: int = local_x;
-  if local_y > max_invocations / xy do return false; fi
+  if local_y > Integer.div_trunc(max_invocations, xy) do return false; fi
   set xy <- xy * local_y;
-  if local_z > max_invocations / xy do return false; fi
+  if local_z > Integer.div_trunc(max_invocations, xy) do return false; fi
   return true;
 }
 
 // Compute ceil(global_size/local_size) without global_size+local_size-1.
 pub fnc compute_groups_for_axis(int global_size, int local_size): int {
   if global_size <= 0 || local_size <= 0 do return -1; fi
-  let groups: int = global_size / local_size;
-  if (global_size - (global_size / local_size) * local_size) != 0 do set groups <- groups + 1; fi
+  let groups: int = Integer.div_trunc(global_size, local_size);
+  if Integer.rem(global_size, local_size) != 0 do set groups <- groups + 1; fi
   return groups;
 }
 

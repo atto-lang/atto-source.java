@@ -255,11 +255,11 @@ pub fnc require_success(borrow RunSummary summary): void {
 // Owned entrypoint for linked callers until the linked lifetime ABI is qualified.
 // The suite and options are consumed at the import boundary; ordinary
 // borrow checks still apply to the module-local implementation.
-pub fnc run_suite_owned(TestSuite suite, TestOptions options): RunSummary {
+pub fnc run_suite_owned(rebind TestSuite suite, rebind TestOptions options): RunSummary {
   return run_suite(rt borrow suite, rt borrow options);
 }
 
-pub fnc require_success_owned(RunSummary summary): void {
+pub fnc require_success_owned(rebind RunSummary summary): void {
   require_success(rt borrow summary);
   return;
 }

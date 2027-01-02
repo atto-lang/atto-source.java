@@ -14,6 +14,29 @@ final class ActorTransportConcurrencyContractTest {
         return (Ast.ClassDecl) parsed.modules().getFirst().declarations().getFirst();
     }
 
+    @Test void unaryHttpReceiveHasTypedTransportOnlyContract() {
+        String example = """
+                define unary http actor Echo receives HttpRequest sends HttpResponse as
+                  susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+                    val text = await mail.value.body_text();
+                    return http.response(200, "text/plain", text);
+                  }
+                end
+                """;
+        assertTrue(actor(example).actorConcurrency().unaryHttp());
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(example)));
+        for (String invalid : new String[]{
+                example.replace("receives HttpRequest", "receives String"),
+                example.replace("sends HttpResponse", "sends String"),
+                example.replace("ActorMail<HttpRequest>", "ActorMail<String>"),
+                example.replace("return http.response(200, \"text/plain\", text);", "return;"),
+                example + "pub fnc main(): void { val ref = spawn Echo(); return; }",
+                example.replace("return http.response(200, \"text/plain\", text);", "self.send(text); return http.response(200, \"text/plain\", text);")
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(invalid)), invalid);
+        }
+    }
+
     @Test void serialQualifierIsNotEquivalentToExplicitOneOneCapacity() {
         Ast.ClassDecl alias = actor("""
                 define serial http actor CriticalSectionActor as
@@ -21,8 +44,8 @@ final class ActorTransportConcurrencyContractTest {
                 """);
         Ast.ClassDecl explicit = actor("""
                 define http actor CriticalSectionActor as
-                  int requestConcurrency = 1;
-                  int messageConcurrency = 1;
+                  int request_concurrency = 1;
+                  int message_concurrency = 1;
                 end
                 """);
         assertEquals(Ast.ActorKind.SHARED, alias.actorKind());
@@ -44,8 +67,8 @@ final class ActorTransportConcurrencyContractTest {
                 """)));
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define http actor CriticalSectionActor as
-                  int requestConcurrency = 1;
-                  int messageConcurrency = 1;
+                  int request_concurrency = 1;
+                  int message_concurrency = 1;
                   receive(ActorMail<int> mail): void { return; }
                 end
                 """)));
@@ -76,8 +99,8 @@ final class ActorTransportConcurrencyContractTest {
     @Test void annotationExpansionPreservesTransportPolicyBeforeSafetyChecking() {
         String source = """
                 define http actor ConcurrentEndpoint as
-                  int requestConcurrency = 3;
-                  int messageConcurrency = 4;
+                  int request_concurrency = 3;
+                  int message_concurrency = 4;
                 end
                 """;
         Ast.Program parsed = Parser.parse(source);
@@ -103,8 +126,8 @@ final class ActorTransportConcurrencyContractTest {
     @Test void parallelConfigurationParsesButCannotEscapeSingleWriterRuntimeGate() {
         String source = """
                 define http actor HighThroughput as
-                  int requestConcurrency = 3;
-                  int messageConcurrency = 4;
+                  int request_concurrency = 3;
+                  int message_concurrency = 4;
                   receive(ActorMail<String> mail): void { return; }
                 end
                 """;
@@ -133,20 +156,29 @@ final class ActorTransportConcurrencyContractTest {
                 denied::getMessage);
     }
 
+    @Test void theOldCamelCaseSpellingsNameTheirReplacement() {
+        for (String[] names : new String[][]{{"requestConcurrency", "request_concurrency"},
+                {"messageConcurrency", "message_concurrency"}}) {
+            var refused = assertThrows(RuntimeException.class, () -> Parser.parse(
+                    "define http actor Server as int " + names[0] + " = 3; end"));
+            assertTrue(refused.getMessage().contains(names[0] + " is now spelled " + names[1]), refused.getMessage());
+        }
+    }
+
     @Test void invalidConfigurationsAndKeywordMisuseAreRejectedEarly() {
         String[] invalid = {
-            "define serial http actor Server as int requestConcurrency = 2; end",
-            "define http actor Server as int requestConcurrency = 0; end",
-            "define http actor Server as int messageConcurrency = 0; end",
-            "define http actor Server as int requestConcurrency = 1; int requestConcurrency = 1; end",
-            "define http actor Server as int messageConcurrency = 1; int messageConcurrency = 1; end",
-            "define http actor Server as int requestConcurrency = 1 + 1; end",
-            "define http actor Server as int messageConcurrency = -1; end",
-            "define http actor Server as int requestConcurrency = 2147483648; end",
+            "define serial http actor Server as int request_concurrency = 2; end",
+            "define http actor Server as int request_concurrency = 0; end",
+            "define http actor Server as int message_concurrency = 0; end",
+            "define http actor Server as int request_concurrency = 1; int request_concurrency = 1; end",
+            "define http actor Server as int message_concurrency = 1; int message_concurrency = 1; end",
+            "define http actor Server as int request_concurrency = 1 + 1; end",
+            "define http actor Server as int message_concurrency = -1; end",
+            "define http actor Server as int request_concurrency = 2147483648; end",
             "define http tcp actor Server as end",
             "define serial serial http actor Server as end",
             "define serial class Server as end",
-            "define actor Server as int requestConcurrency = 1; end"
+            "define actor Server as int request_concurrency = 1; end"
         };
         for (String invalidSource : invalid) {
             assertThrows(IllegalArgumentException.class, () -> Parser.parse(invalidSource),
@@ -184,8 +216,8 @@ final class ActorTransportConcurrencyContractTest {
         Ast.Program parsed = Parser.parse("""
                 define module sample as
                   define serial http actor Endpoint as
-                    int requestConcurrency = 1;
-                    int messageConcurrency = 1;
+                    int request_concurrency = 1;
+                    int message_concurrency = 1;
                   end
                 end
                 """);

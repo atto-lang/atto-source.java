@@ -54,7 +54,7 @@ pub routine main(): void {
   check(due.remaining(rt borrow later).expect("late").as_ns() == 0, "remaining-zero");
   check(due.expired(rt borrow alien).is_err(), "deadline-domain");
 
-  let mut timer = time.one_shot(due);
+  let mut timer = time.one_shot(take! due);
   check(timer.next_due().expect("timer due").ticks_ns == 1500000000, "timer-next-due");
   check(!timer.poll(rt borrow start).expect("before"), "timer-not-early");
   check(timer.poll(rt borrow later).expect("on-time"), "timer-fire");

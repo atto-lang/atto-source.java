@@ -7,10 +7,19 @@ on:
       - 'src/main/java/dev/oreslang/runtime/SealedActorStateRegion.java'
       - 'src/main/java/dev/oreslang/runtime/ActorRuntime.java'
       - 'src/test/java/dev/oreslang/runtime/SharedSealedScalarLifecycleTest.java'
+      # The job counts the tests in these classes.
+      - 'src/test/java/dev/oreslang/runtime/ActorStateLoansTest.java'
+      - 'src/test/java/dev/oreslang/runtime/SealedActorStateRegionTest.java'
+      - 'src/test/java/dev/oreslang/SealedActorStateAdmissionTest.java'
       - '.github/workflows/shared-sealed-scalar-lifecycle.yml'
       - 'pom.xml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-sealed-scalar-lifecycle-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   host:
     runs-on: ubuntu-24.04
@@ -34,8 +43,8 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object --no-filters contracts/sealed-scalar-lifecycle-traces-v1.json)" = f0af94eb072fa148bbf6db4780f05bd0c567ef5f
           rm -rf target/surefire-reports
-          mvn -B -ntp '-P!native-thread-unix' '-Dtest=SharedSealedScalarLifecycleTest,ActorStateLoansTest,SealedActorStateRegionTest,SealedActorStateAdmissionTest' -Dsurefire.failIfNoSpecifiedTests=true test
-          for pair in runtime.SharedSealedScalarLifecycleTest:2 runtime.ActorStateLoansTest:8 runtime.SealedActorStateRegionTest:6 SealedActorStateAdmissionTest:13; do
+          mvn -B -ntp '-Dtest=SharedSealedScalarLifecycleTest,ActorStateLoansTest,SealedActorStateRegionTest,SealedActorStateAdmissionTest' -Dsurefire.failIfNoSpecifiedTests=true test
+          for pair in runtime.SharedSealedScalarLifecycleTest:2 runtime.ActorStateLoansTest:8 runtime.SealedActorStateRegionTest:6 SealedActorStateAdmissionTest:14; do
             suite="${pair%:*}"
             count="${pair#*:}"
             report="target/surefire-reports/TEST-dev.oreslang.$suite.xml"

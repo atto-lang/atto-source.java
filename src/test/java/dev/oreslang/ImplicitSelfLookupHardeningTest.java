@@ -348,7 +348,7 @@ final class ImplicitSelfLookupHardeningTest {
     }
 
     @Test
-    void unqualifiedHandleStateCannotInventStateAuthorityBeforeLowering() {
+    void unqualifiedHandleStateCannotInventStateAuthority() {
         assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
@@ -364,11 +364,10 @@ final class ImplicitSelfLookupHardeningTest {
                   pub run(): void { return; }
                 end
                 """;
-        var parsed = assertDoesNotThrow(() -> Parser.parse(sealed));
-        IllegalArgumentException gated = assertThrows(IllegalArgumentException.class,
-                () -> TypeChecker.check(parsed));
-        assertTrue(gated.getMessage().contains("state ownership and handle_state lowering"),
-                gated.getMessage());
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(sealed)));
+        assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(sealed.replace("{ return; }", "{ handle_state(); return; }"))),
+                "declared state does not make the unqualified spelling a guard");
     }
 
 

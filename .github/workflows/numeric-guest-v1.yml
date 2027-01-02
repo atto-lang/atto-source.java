@@ -1,0 +1,241 @@
+name: Numeric guest v1 pinned differential
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
+on:
+  push:
+    branches:
+      - codex/checked-scalar-frontend
+    paths:
+      - .github/workflows/numeric-guest-v1.yml
+      - .github/numeric-guest-v1/runner.patch
+      - src/test/java/dev/oreslang/ConditionalReturnScalarTest.java
+  pull_request:
+    paths:
+      - .github/workflows/numeric-guest-v1.yml
+      - .github/numeric-guest-v1/runner.patch
+      - pom.xml
+      - src/test/java/dev/oreslang/ConditionalReturnScalarTest.java
+  schedule:
+    - cron: 40 8 * * *
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: numeric-guest-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  numeric:
+    if: >-
+      (github.event_name == 'pull_request' && github.head_ref == 'codex/checked-scalar-frontend') ||
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/codex/checked-scalar-frontend')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PARITY_SHA: 24f73edcdbc3a0ff455f8a6416d72a05a30bb6ed
+      HOST_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      PATCH_SHA: 8029542d0b388479d93ad7a7ea51aa8bbe00eb06fe695241ce1fe7eaa2000b09
+      JAVA_SHA: e8667238db3b466cf54d6a965e4d30c0ddee938e
+      JIT_SHA: 1262332558370a8b005d93a5890192979475a68f
+      FIXTURE_SHA: 1aa44560c2b2c7f7c962e0ba9bfabe991450af8c
+      RUSTUP_TOOLCHAIN: '1.99.1'
+    steps:
+      - name: Identify pinned replay and trigger
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PARITY_SHA" =~ ^[a-f0-9]{40}$ ]]
+          echo "Trigger $GITHUB_REPOSITORY $GITHUB_SHA, pinned replay only"
+          echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-compilers-parity-testing
+          ref: ${{ env.PARITY_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.java
+          ref: ${{ env.JAVA_SHA }}
+          path: inputs/java
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-source.cranelift
+          ref: ${{ env.JIT_SHA }}
+          path: inputs/jit
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-platform-conformance
+          ref: ${{ env.FIXTURE_SHA }}
+          path: inputs/conformance
+          persist-credentials: false
+      - name: Check out the reviewed runner patch from the triggering Java revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.HOST_SHA }}
+          path: inputs/host
+          sparse-checkout: .github/numeric-guest-v1
+          persist-credentials: false
+      - name: Verify commits and trees before building
+        run: |
+          set -euo pipefail
+          verify() {
+            test "$(git -C "$1" rev-parse HEAD)" = "$2"
+            git -C "$1" diff --exit-code HEAD --
+            git -C "$1" log -1 --format="$1 %H %T"
+          }
+          verify . "$PARITY_SHA"
+          verify inputs/host "$HOST_SHA"
+          verify inputs/java "$JAVA_SHA"
+          verify inputs/jit "$JIT_SHA"
+          verify inputs/conformance "$FIXTURE_SHA"
+          test "$(git -C inputs/conformance rev-parse HEAD:fixtures/numeric-guest-v1/manifest.json)" = 8be4f89e994a4ace92f5de0f6d4b678ab60c1797
+      - name: Apply only the pinned differential runner changes
+        run: |
+          set -euo pipefail
+          patch=inputs/host/.github/numeric-guest-v1/runner.patch
+          echo "$PATCH_SHA  $patch" | sha256sum -c -
+          git apply --check "$patch"
+          git apply "$patch"
+          git diff --name-only
+          sha256sum tools/run-java-rust-differential.mjs
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '25.0.3'
+      - name: Install verified Maven and pinned Rust
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --proto '=https' -o maven.tgz https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.tar.gz
+          echo 'bcfe4fe305c962ace56ac7b5fc7a08b87d5abd8b7e89027ab251069faebee516b0ded8961445d6d91ec1985dfe30f8153268843c89aa392733d1a3ec956c9978  maven.tgz' | sha512sum -c -
+          tar -xzf maven.tgz
+          echo "$RUNNER_TEMP/apache-maven-3.9.11/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -Vv
+          [[ $(rustc -V) == "rustc 1.99.1 "* ]]
+          cargo -V
+      - name: Build Java and extract Surefire classpath including Truffle
+        working-directory: inputs/java
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          [[ $(javac -version) == 'javac 25.0.3' ]]
+          mvn -v
+          test "$(command -v mvn)" = "$RUNNER_TEMP/apache-maven-3.9.11/bin/mvn"
+          mvn -B -ntp clean test -Dtest=ConditionalReturnScalarTest -DfailIfNoTests=true
+          npm install --prefix "$RUNNER_TEMP/xml" --ignore-scripts --no-save --no-audit --no-fund sax@1.4.1
+          NODE_PATH="$RUNNER_TEMP/xml/node_modules" node - "$RUNNER_TEMP/classpath.txt" <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const parser = require('sax').parser(true);
+          const stack = [];
+          let cp;
+          parser.onopentag = ({ name, attributes }) => {
+            stack.push(name);
+            if (stack.length === 1) {
+              const { tests, skipped } = attributes;
+              if (!/^\d+$/.test(tests) || !/^\d+$/.test(skipped) || Number(tests) <= Number(skipped))
+                throw Error('no executed Surefire tests');
+            }
+            if (stack.length === 3 && stack[1] === 'properties' && name === 'property' &&
+                attributes.name === 'java.class.path' && cp === undefined)
+              cp = attributes.value;
+          };
+          parser.onclosetag = () => stack.pop();
+          parser.write(fs.readFileSync('target/surefire-reports/TEST-dev.oreslang.ConditionalReturnScalarTest.xml', 'utf8')).close();
+          // Drop empty entries so the working directory never enters the classpath.
+          const paths = cp.split(path.delimiter).filter(Boolean);
+          if (!paths.every(p => path.isAbsolute(p) && fs.existsSync(p)))
+            throw Error('invalid runtime classpath');
+          for (const jar of ['truffle-api-25.3.4.1.jar', 'polyglot-25.3.4.1.jar']) {
+            if (!paths.some(p => path.basename(p) === jar)) throw Error('missing ' + jar);
+            console.log(jar);
+          }
+          fs.writeFileSync(process.argv[2], paths.join(path.delimiter));
+          NODE
+      - name: Build locked debug JIT in a fresh target directory
+        working-directory: inputs/jit
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin orescranelift --target-dir "$RUNNER_TEMP/target"
+          test -x "$RUNNER_TEMP/target/debug/orescranelift"
+      - name: Execute 11 pinned fixtures on both compilers
+        id: differential
+        run: |
+          set -euo pipefail
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test "$(realpath "$(command -v java)")" = "$(realpath "$JAVA_HOME/bin/java")"
+          java -version
+          node --test tests/java-rust-differential.test.mjs
+          rc=0
+          node tools/run-java-rust-differential.mjs --numeric-guest-v1 \
+            "$PWD/inputs/conformance" "$PWD/inputs/java" "$PWD/inputs/jit" \
+            "$RUNNER_TEMP/classpath.txt" "$RUNNER_TEMP/target/debug/orescranelift" \
+            "$RUNNER_TEMP/evidence.json" || rc=$?
+          echo "exit_code=$rc" | tee -a "$GITHUB_OUTPUT"
+          test -s "$RUNNER_TEMP/evidence.json"
+          git -C inputs/conformance diff --exit-code HEAD -- fixtures/numeric-guest-v1
+      - name: Check records and print results
+        env:
+          RESULT: ${{ steps.differential.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { isDeepStrictEqual: equal } = require('node:util');
+          const e = process.env;
+          const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+          const { records } = read(path.join(e.RUNNER_TEMP, 'evidence.json'));
+          const { cases } = read('inputs/conformance/fixtures/numeric-guest-v1/manifest.json');
+          if (!Array.isArray(cases) || !Array.isArray(records) || cases.length !== 11 || records.length !== 11)
+            throw Error('incomplete corpus');
+          const pins = { java: e.JAVA_SHA, cranelift: e.JIT_SHA, fixtures: e.FIXTURE_SHA, parity_base: e.PARITY_SHA };
+          const context = {};
+          for (const key of ['REPOSITORY', 'RUN_ID', 'RUN_ATTEMPT', 'SHA', 'WORKFLOW_SHA', 'JOB', 'EVENT_NAME'])
+            context[key] = e['GITHUB_' + key];
+          Object.assign(context, { host_commit: e.HOST_SHA, runner_patch_sha256: e.PATCH_SHA,
+            pins, runner_exit: Number(e.RESULT), observation: records[0].run_id });
+          if (Object.values(context).includes(undefined) || Object.values(pins).includes(undefined) ||
+              !/^-?\d+$/.test(e.RESULT)) throw Error('missing run metadata');
+          fs.writeFileSync(path.join(e.RUNNER_TEMP, 'run.json'), JSON.stringify(context, null, 2));
+          console.log(JSON.stringify(context));
+          console.log('| Fixture | Java | Cranelift | Parity | Steps |');
+          console.log('|---|---|---|---|---|');
+          let ok = true;
+          for (const [i, fixture] of cases.entries()) {
+            const row = records[i];
+            if (row.test_id !== fixture.id || row.blob !== fixture.blob || !equal(row.expected, fixture.expected))
+              throw Error('fixture identity mismatch');
+            for (const [key, sha] of Object.entries(pins))
+              if (row.revisions[key].commit !== sha) throw Error('revision mismatch');
+            const { conformance: c, parity, executed_steps: steps } = row;
+            const display = Array.isArray(steps) ? '[' + steps.join(', ') + ']' : JSON.stringify(steps);
+            console.log('| %s | %s | %s | %s | %s |', fixture.id, c.java, c.cranelift, parity, display);
+            if (!equal(steps, [2*i+1, 2*i+2]) || parity !== 'MATCH') ok = false;
+            for (const backend of ['java', 'cranelift']) {
+              const obs = row[backend];
+              if (c[backend] !== 'PASS' || !equal(obs.outcome, fixture.expected) ||
+                  !Object.hasOwn(obs, 'error') || !Object.hasOwn(obs, 'signal') || obs.error || obs.signal)
+                ok = false;
+            }
+          }
+          if (!ok || e.RESULT !== '3') throw Error('numeric differential incomplete or discrepant');
+          NODE
+      - name: Preserve evidence even on discrepancies
+        if: always() && steps.differential.outcome != 'skipped'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: numeric-guest-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/evidence.json
+            ${{ runner.temp }}/run.json
+          if-no-files-found: error

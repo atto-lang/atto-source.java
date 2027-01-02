@@ -18,6 +18,22 @@ import time
 ROOT = Path(__file__).resolve().parent
 
 
+# Fixtures executed by JUnit or tests/ instead of this runner. The list is closed, so a
+# new fixture must name its owner here or in a case file.
+OTHER_SOURCES = {
+    "fixtures/actor-pubsub-reject-suspends-capability.ores",
+    "fixtures/clients-core-client-contract.ores",
+    "fixtures/flags2env-client-abi-status.ores",
+    "fixtures/ores-interfaces-route-contract.ores",
+}
+
+
+def sources_owned_elsewhere():
+    pubsub = json.loads((ROOT / "actor-pubsub-v1-cases.json").read_text(encoding="utf-8"))
+    return OTHER_SOURCES | {case["fixture"].removeprefix("contracts/v1/")
+                            for case in pubsub["cases"] if case["fixture"].endswith(".ores")}
+
+
 def validate_suite():
     try:
         import jsonschema
@@ -45,6 +61,7 @@ def validate_suite():
         if "pending" not in case["backends"].values() and "pending_reason" in case:
             raise ValueError(f"obsolete pending reason: {cid}")
     all_sources = {case["file"] for case in suite["cases"]}
+    all_sources |= sources_owned_elsewhere()
     disk_sources = {"fixtures/" + p.name for p in (ROOT / "fixtures").glob("*.ores")}
     if disk_sources != all_sources:
         raise ValueError(f"orphan/missing fixture files: {sorted(disk_sources ^ all_sources)}")

@@ -24,7 +24,7 @@ fnc pixel(int mask, int row, int col): int {
     if col < 0 then return 0; fi
     if col > 3 then return 0; fi
     val int d = power2(row*4+col);
-    return mask/d-2*(mask/(2*d));
+    return Integer.div_trunc(mask, d)-2*Integer.div_trunc(mask, 2*d);
 }
 fnc clip8(int v): int {
     if v < -128 then return -128; fi
@@ -39,14 +39,14 @@ fnc depth(int mask, int row, int col): int {
     return clip8(2*pixel(mask,row,col)-pixel(mask,row-1,col)+pixel(mask,row,col+1)-1);
 }
 fnc pool(int mask, int row, int col): int {
-    val int y = (row/2)*2;
-    val int x = (col/2)*2;
+    val int y = Integer.div_trunc(row, 2)*2;
+    val int x = Integer.div_trunc(col, 2)*2;
     return max2(max2(depth(mask,y,x),depth(mask,y,x+1)),max2(depth(mask,y+1,x),depth(mask,y+1,x+1)));
 }
 fnc quant(int v): int {
     val int a = 3*v;
-    if a < 0 then return clip8(-((-a+1)/2)-2); fi
-    return clip8((a+1)/2-2);
+    if a < 0 then return clip8(-Integer.div_trunc(-a+1, 2)-2); fi
+    return clip8(Integer.div_trunc(a+1, 2)-2);
 }
 pub fnc graph_cell(int mask, int channel, int row, int col): int {
     if mask < 0 then return -129; fi

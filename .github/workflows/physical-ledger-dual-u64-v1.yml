@@ -7,6 +7,11 @@ on:
     paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java', 'verification/PhysicalLedgerDualU64V1.java', '.github/workflows/physical-ledger-dual-u64-v1.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: physical-ledger-dual-u64-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   host:
     runs-on: ubuntu-24.04

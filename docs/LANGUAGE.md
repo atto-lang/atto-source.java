@@ -1004,8 +1004,10 @@ Panics are distinct from ordinary recoverable errors. Normal `try/catch` does no
 Built-in numeric families include integral, floating, decimal, and complex types. Imaginary literals use `i`:
 
 ```ores
-const complex z = 3 + 4i;
+const complex z = 3i + 4i;
 ```
+
+Arithmetic operands must have the same numeric type, so `3 + 4i` is rejected.
 
 Numeric widening is loss-aware; real values can widen toward complex values, but silent lossy narrowing is not performed.
 
@@ -1069,7 +1071,7 @@ interop, indexing, argument expansion, map ordering and template-string status.
 
 ## Conditionals
 
-`fi` is a real, distinct conditional terminator. It is not an alias for module/class `end`.
+`fi` ends an `if` that opened with `do` or `then`. It is not an alias for module/class `end`, and braces never take one.
 
 ```ores
 if ready, authorized | process.is_admin; do
@@ -1088,7 +1090,7 @@ Inline captures preserve their initializer value and use ordinary `let` ownershi
 ```ores
 if is_ready(some_call() as let value) {
   consume(value);
-fi
+}
 if (some_call() as let value) > 0 then
   consume(value);
 fi
@@ -1135,18 +1137,15 @@ The exception does not turn the keywords back into general identifiers. For exam
 
 Oreslang follows the useful parts of the C# Task-based Asynchronous Pattern while keeping ownership/isolation stricter than a shared managed heap:
 
-- an `async fnc` or `async routine` is typed as returning `Future<T>`, where `T` is the declared source return type;
-- calling an async callable returns the future immediately; `await` unwraps its result and propagates cancellation and the original failure rather than leaking a host-specific wrapper exception;
-- `async main` is allowed and is awaited exactly once at the process boundary;
-- async task arguments and results cross an owned-data boundary. Move-only arguments are consumed by the async call under Oreslang's normal affine rules; the reference interpreter then detaches supported data graphs before execution/completion so no hidden caller/task mutable alias is introduced. Copy-like scalars retain their ordinary copy semantics;
-- futures, mutex/guard capabilities, functions/closures, unresolved generic values, actor instances, and host capabilities cannot cross that detached task boundary;
-- generic async callables are temporarily rejected until Oreslang has an explicit task-safe/sendable generic bound;
-- async instance methods are temporarily rejected until receiver move/borrow semantics are explicit. Use an async top-level/module callable or async static class function instead;
-- an async actor callable is also rejected for now. Actor `await` needs compiler continuation lowering that suspends a mailbox turn and later resumes it; an actor dispatcher carrier must never park on an incomplete future.
+- `async` is another spelling of `susp` (atto-spec decision 2026-12-31). `async fnc f(): T` may suspend its caller, and a call evaluates to `T`, not to a `Future<T>`. `susp` is the preferred spelling, and writing both is an error;
+- `task { return f(); }` starts independent work and yields a `Future<T>`; an ordinary `fnc` may also return a `Future<T>`;
+- `await` unwraps a future's result and propagates cancellation and the original failure rather than leaking a host-specific wrapper exception;
+- `susp main` is allowed and runs exactly once at the process boundary;
+- a task's captures and result cross an owned-data boundary, so no hidden mutable alias is shared between the caller and the task. Copy-like scalars retain their ordinary copy semantics.
 
-The initial interpreter backend uses host-owned virtual threads for ordinary async tasks. That is an implementation detail, not a language promise. The compiler is free to replace it with C#-style continuation/state-machine lowering. Guest source receives no raw thread handle and does not gain `THREAD_CREATE` authority merely by using `async`.
+The initial interpreter backend uses host-owned virtual threads for ordinary async tasks. That is an implementation detail, not a language promise. The compiler is free to replace it with C#-style continuation/state-machine lowering. Guest source receives no raw thread handle and does not gain `THREAD_CREATE` authority merely by using `async` or `task`.
 
-This preserves the central async rule: **I/O/task latency should compose through futures and continuations; CPU-bound work that intentionally monopolizes a carrier must be explicit rather than hidden inside `async`.**
+This preserves the central async rule: **I/O/task latency should compose through futures and continuations; CPU-bound work that intentionally monopolizes a carrier must be explicit rather than hidden inside a suspending call.**
 
 ## Generators and async iterators
 
@@ -1211,11 +1210,11 @@ pub actor fnc worker(int value): int {
   return value;
 }
 
-shared actor Account {
+define shared serial actor Account {
   let int balance = 100;
 
   pub fnc withdraw(int amount): void {
-    self.balance = self.balance - amount;
+    self.handle_state(critical-write |s| -> { s.balance = s.balance - amount; });
     return;
   }
 }
@@ -1226,9 +1225,9 @@ shared actor Account {
 - private and shared actors are scheduled on **different dispatcher pools** for bulkheading;
 - compiler-generated/context-aware actor factories are capture-free for **both** actor kinds; mutable host state must enter through messages or explicit runtime-owned capabilities rather than Java closure capture;
 - trusted host embedding has separately named supervisor-only construction escape hatches, and adversarial policies reject them;
-- both kinds still process their own mailbox serially;
-- actor-owned `let` fields may mutate during a mailbox turn because that turn is the exclusive mutation capability for `self`;
-- no lock is required around ordinary actor-owned fields, including fields of a shared actor;
+- an actor may have several receives in flight unless it is declared `serial`;
+- every actor, `serial` actors included, reads and writes its state through `self.handle_state(critical-read |s| -> ...)` or `self.handle_state(critical-write |s| -> ...)`. A direct `self.field` is rejected with `E_SEALED`, in `receive`, methods and lifecycle hooks alike. A `serial` actor handles one message at a time, so its guard may skip the lock, but the source looks the same;
+- inside a guard, the built-in `Map` and `List` methods may be called on a state field (`s.totals.set("a", 1)`). Every other call, `send`, `spawn` and `await` are refused there;
 - actor `self` and move-only state rooted at `self` cannot escape the mailbox turn by value or returned borrow; copy-like values such as integers, booleans, and strings may be returned normally;
 - synchronized shared memory requires the host-granted `SHARED_MEMORY` capability.
 
@@ -1334,12 +1333,12 @@ define class Worker as
   }
 end
 
-fnc useCallbacks(Worker worker): void {
-  doWork(|int value| -> {
+fnc use_callbacks(Worker worker): void {
+  do_work(|int value| -> {
     rebuild(value);
   });
 
-  doWork(|int value| -> {
+  do_work(|int value| -> {
     worker.process(value);
   });
 }
@@ -1674,10 +1673,10 @@ stdio.stdout.log("ORES_TEST|", status, "|", full_name, "|", detail);
 
 val parts = arr["ORES_TEST|", status, "|", full_name, "|", detail];
 stdio.stdout.log(...parts);
-stdio.stdout.logList(parts);
+stdio.stdout.log_list(parts);
 ```
 
-`stdout.log(...)` stringifies each argument, concatenates the values with no inserted separator, and appends one newline. This makes it a compact replacement for a run of `write(...)` calls followed by `println(...)`. `stdout.logList(sequence)` is exactly the sequence form of the same operation and is equivalent to `stdout.log(...sequence)`.
+`stdout.log(...)` stringifies each argument, concatenates the values with no inserted separator, and appends one newline. This makes it a compact replacement for a run of `write(...)` calls followed by `println(...)`. `stdout.log_list(sequence)` is exactly the sequence form of the same operation and is equivalent to `stdout.log(...sequence)`.
 
 The `...expression` syntax is an argument-list spread operator. In this initial variadic surface the spread value must be an Array/List/tuple. Oreslang keeps fixed-arity calls statically sound: dynamic spread is rejected for ordinary fixed-arity functions and methods until the language has an explicit variadic callable type.
 
@@ -1787,7 +1786,7 @@ structural fnc encode(structural Message value): Bytes {
 Callable contract comparison preserves parameter/result types, generic arity,
 parameter mutation mode, and async mode. Parameter types are contravariant and
 results are covariant; `mut` authority and async-vs-sync mode must match exactly.
-Consequently an `async fnc ... -> T` is not silently treated as the same callable
+Consequently a `susp fnc ... -> T` (or `async fnc`) is not silently treated as the same callable
 contract as a synchronous `fnc ... -> Future<T>`.
 
 The structural marker never weakens actor isolation or ownership rules. An actor
@@ -1817,7 +1816,7 @@ Methods may also be used as first-class callbacks:
 
 ```ores
 val Fnc<int> callback = box.get;
-doWork(self.get);
+do_work(self.get);
 ```
 
 A method value is a small bound-method/fat-pointer value: receiver identity plus shared method identity/slot information. It never contains a copied method body. Calling `callback()` always uses the receiver captured at extraction time; there is no JavaScript-style dynamic `this` rebinding.
@@ -1827,7 +1826,7 @@ Direct calls allocate no bound-method carrier. First-class extraction logically 
 If a method name is overloaded by arity, an expected function type may select the slot:
 
 ```ores
-fnc doWork(Fnc<int> callback): int {
+fnc do_work(Fnc<int> callback): int {
   return callback();
 }
 
@@ -1836,7 +1835,7 @@ define class Box as
   pub get(int fallback): int { return fallback; }
 
   pub run(): int {
-    return doWork(self.get); // selects get/0
+    return do_work(self.get); // selects get/0
   }
 end
 ```
@@ -1981,7 +1980,7 @@ the lambda body is laid out across multiple lines.
 Closures are lexical. A lambda resolves free variables from the scope where the lambda is created, not from the scope where it is called.
 
 ```ores
-fnc makeCounter(): (() => int) {
+fnc make_counter(): (() => int) {
   let int count = 0;
 
   return || -> {
@@ -2129,10 +2128,18 @@ Oreslang keeps four related operations separate:
 - `match` performs proof-checked pattern partitioning, while `switch` is
   constant/equality case dispatch.
 
-Every `if` closes with `fi`. In braced conditionals, `{` replaces `then`,
-`} elif` / `} else` separate branches, and `fi` closes the final branch; there
-is no final `}` before `fi`. The historical `} fi` is accepted with a migration
-diagnostic.
+An `if` has two spellings. Braces and `do … fi` are statements; `then … else …
+fi` is a value:
+
+```ores
+if ready { serve(); } elif late { retry(); } else { reject(); }
+if ready do serve(); elif late do retry(); else reject(); fi
+val int n = if ready then 1 elif late then 2 else 3 fi;
+```
+
+Braces end an `if` on their own and take no `fi`. The old spelling `} fi` is
+still read, with a migration diagnostic. The prefix form `do if c then … fi` is
+also a statement.
 Executable match/switch arms use `->`; `=>` remains type-level syntax.
 
 Plain `match` is exclusive-by-default. The checker proves every pair of

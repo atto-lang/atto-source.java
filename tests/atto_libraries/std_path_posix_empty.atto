@@ -1,0 +1,9 @@
+// flags: --target-os=linux
+// expect-exit: 42
+import module path from "atto.std/path";
+pub fnc main(): int {
+  if path.join("", "leaf") != "leaf" do return 2; fi
+  if path.join("leaf", "") != "leaf" do return 3; fi
+  if path.join("", "") != "" do return 4; fi
+  return 42;
+}

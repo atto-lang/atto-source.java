@@ -1,17 +1,17 @@
-define actor SourceStage implements StreamOperator<int, int> as
+define serial actor SourceStage implements StreamOperator<int, int> as
   let int count;
   on_start(): void {
-    self.count = 0;
+    self.handle_state(critical-write |s| -> { s.count = 0; });
     return;
   }
   receive(ActorMail<int> mail): void {
     if mail.value < 0; do
-      self.count = self.count - mail.value;
-      self.send(self.count);
+      self.handle_state(critical-write |s| -> { s.count = s.count - mail.value; });
+      self.send(self.handle_state(critical-read |s| -> s.count));
       self.end();
     else
-      self.count = self.count + mail.value;
-      self.send(self.count);
+      self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
+      self.send(self.handle_state(critical-read |s| -> s.count));
     fi
     return;
   }

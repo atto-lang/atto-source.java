@@ -21,11 +21,10 @@ final class CoreTypesGuestTest {
         Path module = Path.of("library", "policy", "core", "types.atto");
         assertTrue(Files.isRegularFile(module));
         String source = Files.readString(module);
-        assertTrue(source.contains("use namespace core_types;"));
         assertFalse(source.contains("define pub module types as"));
         var parsed = Parser.parseStrictAtto(source);
-        assertEquals("core_types", parsed.namespace());
-        assertTrue(parsed.imports().isEmpty(), "namespace header is not an implicit import");
+        assertNull(parsed.namespace(), "shared sources leave the namespace to the folder");
+        assertTrue(parsed.imports().isEmpty(), "core/types needs no other unit");
         assertDoesNotThrow(() -> TypeChecker.checkTypes(parsed),
                 "strict Atto AST must type-check; permissive legacy parse is not proof");
     }

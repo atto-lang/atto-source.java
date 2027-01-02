@@ -40,15 +40,15 @@ pub fnc fs_io_read_completion_valid(int requested_bytes, int completed_bytes): b
 
 // Append preflight with checked subtraction, never addition that can overflow.
 // Host must snapshot sizes atomically and recheck before any side effect.
-pub fnc fs_io_append_fits_budget(int file_bytes, int tenant_used_bytes, int append_bytes, int file_limit_bytes, int tenant_limit_bytes): bool {
+pub fnc fs_io_append_fits_budget(int file_bytes, int quota_used_bytes, int append_bytes, int file_limit_bytes, int quota_limit_bytes): bool {
   if file_bytes < 0 do return false; fi
-  if tenant_used_bytes < 0 do return false; fi
+  if quota_used_bytes < 0 do return false; fi
   if append_bytes < 0 do return false; fi
   if file_limit_bytes < 0 do return false; fi
-  if tenant_limit_bytes < 0 do return false; fi
+  if quota_limit_bytes < 0 do return false; fi
   if file_bytes > file_limit_bytes do return false; fi
-  if file_bytes > tenant_used_bytes do return false; fi
-  if tenant_used_bytes > tenant_limit_bytes do return false; fi
+  if file_bytes > quota_used_bytes do return false; fi
+  if quota_used_bytes > quota_limit_bytes do return false; fi
   if append_bytes > file_limit_bytes - file_bytes do return false; fi
-  return append_bytes <= tenant_limit_bytes - tenant_used_bytes;
+  return append_bytes <= quota_limit_bytes - quota_used_bytes;
 }

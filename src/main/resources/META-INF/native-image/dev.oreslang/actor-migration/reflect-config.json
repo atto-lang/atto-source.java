@@ -1,0 +1,5 @@
+[
+  {"name":"dev.oreslang.ast.ActorMigration","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"computed","parameterTypes":[]},{"name":"dropped","parameterTypes":[]},{"name":"header","parameterTypes":[]},{"name":"index","parameterTypes":[]},{"name":"reverse","parameterTypes":[]}]},
+  {"name":"dev.oreslang.ast.ActorMigration$Assignment","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"field","parameterTypes":[]},{"name":"value","parameterTypes":[]}]},
+  {"name":"dev.oreslang.ast.ActorMigration$Field","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"name","parameterTypes":[]},{"name":"type","parameterTypes":[]}]}
+]

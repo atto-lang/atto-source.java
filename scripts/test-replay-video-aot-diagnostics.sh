@@ -7,12 +7,8 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/examples" "$tmp/target"
 cp "$root/scripts/run-replay-video-aot-smoke.sh" "$tmp/scripts/"
 touch "$tmp/examples/replay-video-disconnect-smoke.atto"
-# Independent exact transcript from native carrier run 46972653144.
+# Independent exact transcript from the GraalVM 25.3 Native AOT job.
 cat > "$tmp/target/warning" <<'WARNING'
-[To redirect Truffle log output to a file use one of the following options:
-* '--log.file=<path>' if the option is passed using a guest language launcher.
-* '-Dpolyglot.log.file=<path>' if the option is passed using the host Java launcher.
-* Configure logging using the polyglot embedding API.]
 [engine] WARNING: The polyglot engine uses a fallback runtime that does not support runtime compilation to native code.
 Execution without runtime compilation will negatively impact the guest application performance.
 The following cause was found: The fallback runtime was explicitly selected using the -Dtruffle.UseFallbackRuntime option.

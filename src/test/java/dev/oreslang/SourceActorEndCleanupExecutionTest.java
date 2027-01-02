@@ -22,11 +22,11 @@ final class SourceActorEndCleanupExecutionTest {
                   receive(ActorMail<String> mail): void {
                     self.send("before|");
 
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("cleanup");
                     });
 
-                    // self.endWithCleanup is non-blocking for the current turn. This runs
+                    // self.end_with_cleanup is non-blocking for the current turn. This runs
                     // before cleanup, but no later receive() can start.
                     self.send("after|");
                     return;
@@ -65,7 +65,7 @@ final class SourceActorEndCleanupExecutionTest {
 
                   receive(ActorMail<String> mail): void {
                     self.send("receive|");
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("final");
                     });
                     return;
@@ -103,12 +103,15 @@ final class SourceActorEndCleanupExecutionTest {
                   val worker = spawn Worker();
                   await worker.get_ready();
                   worker.send("go");
+                  stop! worker;
                   await worker.get_done();
                   return;
                 }
                 """;
-        assertThrows(Exception.class,
-                () -> run(program, "source-actor-tear-down-not-callable.ores"));
+        var reports = new ByteArrayOutputStream();
+        run(program, "source-actor-tear-down-not-callable.ores", reports);
+        assertTrue(reports.toString(StandardCharsets.UTF_8).contains(
+                "actor Worker restarted after a failure: "), reports::toString);
     }
 
     @Test
@@ -117,7 +120,7 @@ final class SourceActorEndCleanupExecutionTest {
                 define untrusted actor Worker as
                   receive(ActorMail<String> mail): void {
                     self.send("turn|");
-                    self.endWithCleanup(|| -> {
+                    self.end_with_cleanup(|| -> {
                       self.send("cleanup");
                     });
                     self.send("after|");
@@ -145,6 +148,22 @@ final class SourceActorEndCleanupExecutionTest {
     }
 
     @Test
+    void actorSelfCannotEscapeThroughFinalCleanup() {
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.OwnershipChecker.check(Parser.parse("""
+                        define actor Worker as
+                          receive(ActorMail<String> mail): void {
+                            self.end_with_cleanup(|| -> {
+                              val escaped = self;
+                            });
+                            return;
+                          }
+                        end
+                        """)));
+        assertTrue(failure.getMessage().contains("E_ACTOR_LOAN_ESCAPE"), failure.getMessage());
+    }
+
+    @Test
     void finalCleanupMayCaptureActorSelfButNotAnOrdinaryBorrow() {
         IllegalArgumentException failure = assertThrows(
                 IllegalArgumentException.class,
@@ -153,7 +172,7 @@ final class SourceActorEndCleanupExecutionTest {
                           receive(ActorMail<String> mail): void {
                             let int value = 7;
                             val view = rt borrow value;
-                            self.endWithCleanup(|| -> {
+                            self.end_with_cleanup(|| -> {
                               stdio.println(view);
                             });
                             return;
@@ -199,10 +218,15 @@ final class SourceActorEndCleanupExecutionTest {
     }
 
     private static String run(String program, String name) throws Exception {
+        return run(program, name, new ByteArrayOutputStream());
+    }
+
+    private static String run(String program, String name, ByteArrayOutputStream err) throws Exception {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID)
                 .allowAllAccess(false)
                 .out(output)
+                .err(err)
                 .build()) {
             context.eval(Source.newBuilder(OresLanguage.ID, program, name)
                     .mimeType(OresLanguage.MIME_TYPE)

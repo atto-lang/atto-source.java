@@ -289,7 +289,7 @@ final class ForwardTypeDeclarationHardeningTest {
         rejects("declare actor Worker as end", "cannot supply a body");
         rejects("declare class User;", "supports only");
         rejects("declare enum Status;", "supports only");
-        rejects("declare type Token = int;", "cannot supply a body");
+        assertDoesNotThrow(() -> TypeChecker.checkTypes(Parser.parse("declare type Token = int;")));
         rejects("declare interface Named as end", "cannot supply a body");
         rejects("declare pub pub type Token;", "duplicate");
         rejects("pub declare type Token;", "forward declarations must start");

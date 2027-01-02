@@ -96,24 +96,24 @@ final class SourceLoopSoftPreemptionTest {
     void synchronousReceiveLoopAutoPreemptsWithoutOvertakingLaterMailboxMessages()
             throws Exception {
         String output = run("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count;
 
                   on_start(): void {
-                    self.count = 0;
+                    self.handle_state(critical-write |s| -> { s.count = 0; });
                     return;
                   }
 
                   receive(ActorMail<String> mail): void {
                     if mail.value == "first"; do
                       for (let i = 0; i < 4000; i = i + 1) do
-                        self.count = self.count + 1;
+                        self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
                       done
-                      self.send(self.count);
+                      self.send(self.handle_state(critical-read |s| -> s.count));
                       return;
                     fi
                     if mail.value == "second"; do
-                      self.send(self.count + 1);
+                      self.send(self.handle_state(critical-read |s| -> s.count) + 1);
                       self.end();
                     fi
                     return;
@@ -402,18 +402,18 @@ final class SourceLoopSoftPreemptionTest {
         System.setProperty(setting, "1");
         try {
             String output = run("""
-                    define actor Greedy as
+                    define serial actor Greedy as
                       let int spins;
 
                       on_start(): void {
-                        self.spins = 0;
+                        self.handle_state(critical-write |s| -> { s.spins = 0; });
                         return;
                       }
 
                       receive(ActorMail<String> mail): void {
                         self.send("entered");
                         while (true) do
-                          self.spins = self.spins + 1;
+                          self.handle_state(critical-write |s| -> { s.spins = s.spins + 1; });
                         done
                       }
                     end
@@ -468,7 +468,7 @@ final class SourceLoopSoftPreemptionTest {
         // call/loop continuation through the same actor SourceTask trampoline.
         // This tests a transitive loop, rather than a loop directly in receive.
         String output = run("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count;
                   count_in_helper(n: int): int {
                     let result = 0;
@@ -478,17 +478,18 @@ final class SourceLoopSoftPreemptionTest {
                     return result;
                   }
                   on_start(): void {
-                    self.count = 0;
+                    self.handle_state(critical-write |s| -> { s.count = 0; });
                     return;
                   }
                   receive(ActorMail<String> mail): void {
                     if mail.value == "first"; do
-                      self.count = self.count_in_helper(4096);
-                      self.send(self.count);
+                      val next_count = self.count_in_helper(4096);
+                      self.handle_state(critical-write |s| -> { s.count = next_count; });
+                      self.send(self.handle_state(critical-read |s| -> s.count));
                       return;
                     fi
                     if mail.value == "second"; do
-                      self.send(self.count + 1);
+                      self.send(self.handle_state(critical-read |s| -> s.count) + 1);
                       self.end();
                     fi
                     return;
@@ -655,10 +656,10 @@ final class SourceLoopSoftPreemptionTest {
                       }
                     end
 
-                    define actor Peer as
+                    define serial actor Peer as
                       let int count;
                       on_start(): void {
-                        self.count = 0;
+                        self.handle_state(critical-write |s| -> { s.count = 0; });
                         return;
                       }
                       receive(ActorMail<String> mail): void {
@@ -666,8 +667,8 @@ final class SourceLoopSoftPreemptionTest {
                           self.end();
                           return;
                         fi
-                        self.count = self.count + 1;
-                        self.send(self.count);
+                        self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                        self.send(self.handle_state(critical-read |s| -> s.count));
                         return;
                       }
                     end
@@ -818,10 +819,10 @@ final class SourceLoopSoftPreemptionTest {
                           }
                         end
 
-                        define actor Peer as
+                        define serial actor Peer as
                           let int count;
                           on_start(): void {
-                            self.count = 0;
+                            self.handle_state(critical-write |s| -> { s.count = 0; });
                             return;
                           }
                           receive(ActorMail<String> mail): void {
@@ -829,8 +830,8 @@ final class SourceLoopSoftPreemptionTest {
                               self.end();
                               return;
                             fi
-                            self.count = self.count + 1;
-                            self.send(self.count);
+                            self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                            self.send(self.handle_state(critical-read |s| -> s.count));
                             return;
                           }
                         end

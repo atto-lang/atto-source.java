@@ -19,8 +19,8 @@ final class IfnotUnlessTest {
                 pub fnc main(): void {
                   ifnot false then stdio.stdout.write(1); else stdio.stdout.write(9); fi
                   unless true then stdio.stdout.write(9); else stdio.stdout.write(2); fi
-                  unless false { stdio.stdout.write(3); fi
-                  ifnot true { stdio.stdout.write(9); } elif true { stdio.stdout.write(4); fi
+                  unless false { stdio.stdout.write(3); }
+                  ifnot true { stdio.stdout.write(9); } elif true { stdio.stdout.write(4); }
                   return;
                 }
                 """));

@@ -87,7 +87,6 @@ final class NativeAttoMetricsJsonZordeTest {
     }
     @Test
     void coreBorrowAdmissionGuestIsFreestandingAndExact() throws Exception {
-        assertTrue(CoreLibrarySources.packagedCorePaths().contains("borrow_admission.atto"));
         assertTrue(CoreLibrarySources.packagedCorePaths().contains("collections.atto"),
                 "main's freestanding collections module must survive integration");
         for (String hosted : Set.of("telemetry.atto", "metrics.atto", "json.atto",
@@ -95,9 +94,9 @@ final class NativeAttoMetricsJsonZordeTest {
             assertTrue(CoreLibrarySources.packagedSourcePaths().contains(hosted),
                     "existing hosted module was lost during integration: " + hosted);
         }
-        assertEquals("@ores.core/borrow_admission.atto",
-                CoreLibrarySources.oresCoreUnitId("ores.core/borrow_admission"));
-        String source = CoreLibrarySources.oresCoreSource("ores.core/borrow_admission");
+        var unit = CoreLibrarySources.libraryUnit("ores.core/borrow_admission");
+        assertEquals("@atto.core/borrow_admission.atto", unit.unitId());
+        String source = CoreLibrarySources.librarySource(unit);
         assertTrue(source.contains("define module borrow_admission as"));
         assertFalse(source.contains("java:"));
         assertFalse(source.contains("import java"));
@@ -107,7 +106,7 @@ final class NativeAttoMetricsJsonZordeTest {
         var program = LinkedProgramRunner.run(
                 Path.of(DIR + "core-borrow-admission.atto"),
                 IsolatePolicy.developer(), ExecutionProfile.serverJit(), out, err);
-        assertTrue(program.units().containsKey("@ores.core/borrow_admission.atto"),
+        assertTrue(program.units().containsKey("@atto.core/borrow_admission.atto"),
                 "core module must be linked as real guest source");
         assertEquals(String.join("\n", "true", "false", "false", "true", "false", "true", "false", "true", "false", "true", "true", "false", "false", "false", "false", "false"),
                 out.toString(StandardCharsets.UTF_8).trim().replace("\r", ""),

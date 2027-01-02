@@ -1,12 +1,28 @@
 name: Exact shared sequence index corpus Java
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/test/java/dev/oreslang/SharedSequenceIndexCorpusIT.java'
-      - 'src/main/java/**'
-      - '.github/workflows/shared-sequence-index-corpus.yml'
+      - src/test/java/dev/oreslang/SharedSequenceIndexCorpusIT.java
+      - .github/workflows/shared-sequence-index-corpus.yml
+      - src/test/java/dev/oreslang/FixedCollectionWriteSafetyTest.java
+      - src/test/java/dev/oreslang/SequenceIndexArrayGuestTest.java
+      - src/test/java/dev/oreslang/SequenceIndexGuestTest.java
+      - src/test/java/dev/oreslang/SequenceIndexOptimizedGuestTest.java
+      - src/test/java/dev/oreslang/SequenceIndexRefinementTest.java
+      - src/test/java/dev/oreslang/SequenceWriteFrameTest.java
+      - src/test/java/dev/oreslang/SequenceWriteObservationTest.java
+  schedule:
+    - cron: 35 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-sequence-index-corpus-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   qualify:
     runs-on: ubuntu-24.04
@@ -14,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
@@ -24,7 +40,7 @@ jobs:
       - name: Execute exact shared corpus
         env:
           GIT_TERMINAL_PROMPT: '0'
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

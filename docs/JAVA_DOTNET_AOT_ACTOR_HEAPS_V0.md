@@ -67,7 +67,7 @@ the `System.Math.Abs/Min/Max(Int64)` milestone is not a general library importer
   exclusive end against `2^32` **before** advancing its monotonic cursor.
   Host-only JUnit checks the last valid byte, wrap rejection, alignment failure,
   cursor rollback, and neighboring actor independence.
-- Borrow checker `rt borrow`, `rt mut borrow`, `rt take` and `rt share`
+- Borrow checker `rt borrow`, `rt mut borrow`, `rt take` and `share!`
   must enforce ownership at the typed guest boundary and across suspension.
   Neither Java nor .NET host references become Sendable merely by being
   obtained from an imported library. Lifetime, capabilities, actor generations,

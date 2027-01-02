@@ -1,18 +1,26 @@
 # Private source stays in its own source repository. This is actual linked .atto
 # JIT guest execution, not a host arithmetic checksum or parser-only test.
 name: AttoLang DOP Java scalar JIT guest exact-head
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'contracts/dop-scalar-guest-v1/**'
-      - 'src/test/java/dev/oreslang/DopScalarGuestParityTest.java'
-      - 'scripts/ci/DopGuestJUnitReceiptVerifier.java'
-      - '.github/workflows/dop-scalar-java-guest.yml'
-      - 'src/main/java/**'
-      - 'pom.xml'
+      - contracts/dop-scalar-guest-v1/**
+      - src/test/java/dev/oreslang/DopScalarGuestParityTest.java
+      - scripts/ci/DopGuestJUnitReceiptVerifier.java
+      - .github/workflows/dop-scalar-java-guest.yml
+      - pom.xml
+  schedule:
+    - cron: 5 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: dop-scalar-java-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   scalar-dop-java-jit:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}

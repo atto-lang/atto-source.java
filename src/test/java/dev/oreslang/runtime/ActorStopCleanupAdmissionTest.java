@@ -619,6 +619,53 @@ final class ActorStopCleanupAdmissionTest {
         }
     }
 
+    /** parent, child and grandchild, so the child's STOP submits another STOP. */
+    private static ActorRuntime.ActorRef<String> spawnThreeGenerations(ActorRuntime runtime)
+            throws Exception {
+        String token = java.util.UUID.randomUUID().toString();
+        StopFenceFixture fixture = new StopFenceFixture();
+        STOP_FENCE_FIXTURES.put(token, fixture);
+        try {
+            var parent = runtime.<String>spawnShared(() -> (message, context) ->
+                    context.runtime().spawnShared(
+                            ActorStopCleanupAdmissionTest::stopFenceTreeOwnerChild).send(message));
+            parent.send(token + "#create");
+            assertTrue(fixture.grandchildCreated.await(3, TimeUnit.SECONDS));
+            return parent;
+        } finally {
+            STOP_FENCE_FIXTURES.remove(token);
+        }
+    }
+
+    private static ActorRuntime runtimeWithStopDispatcher(ActorRuntime.PhysicalStopDispatcher stops) {
+        return new ActorRuntime(IsolatePolicy.developer(),
+                new ActorRuntime.DispatcherConfig(2, 4, 16, 64),
+                ActorRuntime.TurnExecutor.direct(),
+                ActorRuntime.ControlDispatcher.unavailable(), stops);
+    }
+
+    @Test
+    void stopWorkerMayLaterRunTheGrandchildStopItQueued() throws Exception {
+        // One worker: the child's STOP queues the grandchild's STOP, then the
+        // same thread picks it up. That is queued work, not inline execution.
+        try (var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+             ActorRuntime runtime = runtimeWithStopDispatcher((work, discarded) -> worker.execute(work))) {
+            var parent = spawnThreeGenerations(runtime);
+            assertTrue(parent.cancel());
+            assertTrue(parent.awaitTermination(3, TimeUnit.SECONDS),
+                    "a clean three-generation STOP must retire the whole tree");
+        }
+    }
+
+    @Test
+    void stopDispatcherThatRunsWorkInlineIsStillQuarantined() throws Exception {
+        ActorRuntime runtime = runtimeWithStopDispatcher((work, discarded) -> work.run());
+        var parent = spawnThreeGenerations(runtime);
+        parent.cancel();
+        assertFalse(parent.awaitTermination(200, TimeUnit.MILLISECONDS));
+        assertThrows(IllegalStateException.class, runtime::close);
+    }
+
     @Test
     void missingOrDuplicatedPhysicalStopDiscardReceiptCannotAuthorizeReclamation()
             throws Exception {

@@ -31,7 +31,7 @@ def fixture_ir():
 class M5CanonicalIrChecks(unittest.TestCase):
     def test_validated_shape_lowers_to_identical_static_java(self):
         kinds, actions, result, sends = compiler.validate_checked_actor_ir(fixture_ir())
-        src = (ROOT / "fixtures/m4/shared_actor_counter.atto").read_text()
+        src = (ROOT / "fixtures/m4/shared_actor_counter_v2.atto").read_text()
         old_kinds, old_actions, old_result, old_sends = compiler.parse_atto(src)
         self.assertEqual((kinds, actions, result, sends),
                          (old_kinds, old_actions, old_result, old_sends))

@@ -6,24 +6,21 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Explicit canonical parser profile; legacy migration parser remains distinct. */
+/** `async` is a source alias of `susp` in every parser profile (atto-spec decision 2026-12-31). */
 final class AttoCanonicalAsyncModifierTest {
     private static final String BODY = "fnc answer(): int { return 42; }";
-    @Test void legacyModifierRejectedInStrictAndVersionedCanonicalProfiles() {
-        for (String source : List.of("async " + BODY, "pub async " + BODY,
-                "async pub " + BODY)) {
-            var strict = assertThrows(IllegalArgumentException.class,
-                    () -> Parser.parseStrictAtto(source));
-            assertTrue(strict.getMessage().contains("E_LEGACY_ASYNC"), strict.getMessage());
-            for (int version : List.of(1,2)) {
-                var error = assertThrows(IllegalArgumentException.class,
-                        () -> Parser.parseVersionedAtto(source,version));
-                assertTrue(error.getMessage().contains("E_LEGACY_ASYNC"), error.getMessage());
+    @Test void asyncCannotBeCombinedWithAnotherSuspensionMarker() {
+        for (String markers : List.of("async susp", "susp async", "async suspends", "suspends async", "async async", "async ⧖")) {
+            String source = markers + " " + BODY;
+            for (Runnable parse : List.<Runnable>of(() -> Parser.parse(source), () -> Parser.parseStrictAtto(source),
+                    () -> Parser.parseVersionedAtto(source, 1), () -> Parser.parseVersionedAtto(source, 2))) {
+                var error = assertThrows(IllegalArgumentException.class, parse::run, markers);
+                assertTrue(error.getMessage().contains("duplicate"), error.getMessage());
             }
         }
     }
     @Test void canonicalAliasesStillProduceTheSuspensionEffect() {
-        for (String marker : List.of("susp","suspends","⧖","∂")) {
+        for (String marker : List.of("susp","suspends","async","⧖","∂")) {
             String source = marker + " " + BODY;
             var strict = assertInstanceOf(Ast.FunctionDecl.class,
                     Parser.parseStrictAtto(source).modules().getFirst().declarations().getFirst());
@@ -37,10 +34,10 @@ final class AttoCanonicalAsyncModifierTest {
             }
         }
     }
-    @Test void unversionedMigrationRetainsLegacyEffectIdentity() {
-        var old = assertInstanceOf(Ast.FunctionDecl.class,
+    @Test void unversionedParserUsesTheSameMeaning() {
+        var fn = assertInstanceOf(Ast.FunctionDecl.class,
                 Parser.parse("async " + BODY).modules().getFirst().declarations().getFirst());
-        assertTrue(old.async());
-        assertFalse(old.suspends());
+        assertTrue(fn.suspends());
+        assertFalse(fn.async());
     }
 }

@@ -63,6 +63,11 @@ final class ActorTurnWatchdog {
     }
 
     /** True once the monitor thread exists (diagnostics and tests). */
+    static long monitorThreadId() {
+        Thread thread = monitor;
+        return thread == null ? 0 : thread.threadId();
+    }
+
     static boolean monitorStarted() {
         return monitor != null;
     }
@@ -82,7 +87,7 @@ final class ActorTurnWatchdog {
     }
 
     private static void monitorLoop() {
-        for (;;) {
+        while (!NativeBuildMode.isolateEnds()) {
             if (ACTIVE.isEmpty()) {
                 idle = true;
                 if (ACTIVE.isEmpty()) LockSupport.parkNanos(IDLE_PARK_NANOS);

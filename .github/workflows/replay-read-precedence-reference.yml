@@ -7,6 +7,11 @@ on:
       - '.github/workflows/replay-read-precedence-reference.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: replay-read-precedence-reference-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     runs-on: ubuntu-24.04
@@ -24,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/ReplayReadPrecedenceReference.mjs)" = '562cd98fef43d461ed1e9aae9c0f96afa387a1fd'
-          test "$(git hash-object stdlib/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
+          test "$(git hash-object stdlib/replay_stream.atto)" = '86a042b83bf8897f506351c27515c6e4ddd41016'
           actual="$(timeout 60s node formal/ReplayReadPrecedenceReference.mjs)"
           test "$actual" = '{"states":198,"checks":45738,"accepted":3120,"rejected":42618,"mutants":{"sizeBeforeGeneration":13068,"offsetBeforeSize":1854,"expiredAsEmpty":2472,"futureAsEmpty":3120,"relativeRingIndex":796,"ignoreReadMaximum":684,"emptyTailAsError":792}}'
           printf '%s\n' "$actual"

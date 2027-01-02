@@ -2,14 +2,14 @@ name: Spin scalar policy linked guest
 on:
   pull_request:
     paths:
-      - 'stdlib/alloc/budget_growth_v2.atto'
+      - 'stdlib/core/budget_growth_v2.atto'
       - 'stdlib/alloc/string.atto'
       - 'tests/fixtures/alloc-collections-source/utf8-*.atto'
       - 'src/test/java/dev/oreslang/AllocStringLinkedGuestTest.java'
       - 'src/test/java/dev/oreslang/AuditCallReceiverLoanTest.java'
       - 'formal/Utf8CursorProgress.smt2'
       - 'stdlib/core/utf8_width_v1.atto'
-      - 'stdlib/std/html_text_width_v1.atto'
+      - 'stdlib/core/html_text_width_v1.atto'
       - 'tests/fixtures/alloc-budget-growth*.atto'
       - 'tests/fixtures/html-text-width-v1.atto'
       - 'tests/fixtures/escape-reserve-composition-v7.atto'
@@ -20,6 +20,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: spin-scalar-policy-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   spin-scalar-guest:
     runs-on: ubuntu-24.04

@@ -50,8 +50,8 @@ final class PipelineMatchExpressionTest {
         assertEquals(expected, returned("flag |> match over is bool -> 42; end"));
         assertThrows(IllegalArgumentException.class,
                 () -> returned("flag |> match over { true -> 42; on _ -> 0; }"));
-        assertThrows(IllegalArgumentException.class,
-                () -> returned("flag |> match over { _ -> 0; }"));
+        assertEquals(returned("flag |> match over { on _ -> 0; }"),
+                returned("flag |> match over { _ -> 0; }"));
         assertThrows(IllegalArgumentException.class,
                 () -> returned("flag |> match over { is -> 42; }"));
     }
@@ -174,10 +174,11 @@ final class PipelineMatchExpressionTest {
             context.eval(Source.newBuilder(OresLanguage.ID, source, name).build());
         }
         assertEquals("5424242", output.toString(StandardCharsets.UTF_8));
+        // Type and value patterns may share one Pattern[] (first-class-pattern-values-v1).
+        Parser.parseStrictAtto("const Pattern[] z = [is int,on 5]; fnc f():int { return 42; }");
         for (String bad : new String[] {
                 "const Pattern p = on q; fnc f():int { return 42; }",
                 "const Pattern[] z = [is int,is int]; fnc f():int { return 42; }",
-                "const Pattern[] z = [is int,on 5]; fnc f():int { return 42; }",
                 "const Pattern p = on 5; fnc f():int { return p; }",
                 "const Pattern p = on 5; fnc f(int p):int { return match p over on p -> 42, on _ -> 0 end; }"
         }) assertThrows(IllegalArgumentException.class, () -> Parser.parseStrictAtto(bad), bad);

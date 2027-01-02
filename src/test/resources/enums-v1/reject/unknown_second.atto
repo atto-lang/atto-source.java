@@ -1,0 +1,31 @@
+// expect: nothing says what R is; write Either<L, R>
+define enum Color as Red, Green end
+define enum Poll<T> as
+  Ready { value: T }
+  Pending
+end
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Count<T> as Some: T, None end
+define enum Step<T> { Go { next: Poll<T>, by: T }, Halt }
+define enum Key<K: Eq> { Of { key: K }, Any }
+define enum Tag<T> { A, B }
+define enum Mark<K: Eq> { On, Off }
+define pub class Box<T> as
+  pub val T value;
+  pub constructor(T value) { self.value = value; }
+end
+fnc or_else<T>(Poll<T> poll, T other): T {
+  return match poll over on Ready { value } -> value, on Pending -> other end;
+}
+fnc ready<T>(T value): Poll<T> { return Poll.Ready { value: value }; }
+fnc pending<T>(): Poll<T> { return Poll.Pending; }
+fnc swap<L, R>(Either<L, R> it): Either<R, L> {
+  return match<Either<R, L>> it over
+    on Left { value } -> Either.Right { value: value },
+    on Right { value } -> Either.Left { value: value }
+  end;
+}
+fnc number(Poll<int> poll): int { return or_else(poll, 0); }
+fnc same<T: Eq>(T a, T b): bool { return a eq b; }
+
+pub fnc main(): int { val e = Either.Left { value: 1 }; return 0; }

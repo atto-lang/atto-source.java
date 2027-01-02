@@ -31,6 +31,14 @@ public final class DurableCounterSourceV1 {
         void expect(String... words) {
             for(String word:words) {if(!peek().equals(word))throw deny();i++;}
         }
+        /** Every actor, durable ones included, reaches its state through handle_state. */
+        void refuseDirectState(String field) {
+            for(int k=i;k+2<tokens.size();k++)
+                if(tokens.get(k).lexeme().equals("self")&&tokens.get(k+1).lexeme().equals(".")&&
+                   tokens.get(k+2).lexeme().equals(field))
+                    throw new IllegalArgumentException("E_SEALED: actor state '"+field+
+                        "' is reachable only through self.handle_state");
+        }
         void finish() {
             if(i+1!=tokens.size()||tokens.get(i).type()!=Token.Type.EOF)throw deny();
         }
@@ -58,7 +66,15 @@ public final class DurableCounterSourceV1 {
         c.expect(field,":","int","=","0",";","receive","(","ActorMail","<","int",">");
         String mail=c.peek();
         if(!mail.equals("mail")&&!mail.equals("event"))throw deny();
-        c.expect(mail,")","->","void","{","self",".",field,"=","self",".",field,"+",mail,".","value",";","}","end");
+        c.expect(mail,")","->","void","{");
+        // One guarded update: self.handle_state(critical-write |s| -> { s.f = s.f + mail.value; });
+        c.refuseDirectState(field);
+        if(c.peek().equals("self"))c.expect("self",".");
+        c.expect("handle_state","(","critical","-","write","|");
+        String guard=c.peek();
+        if(!guard.matches("[A-Za-z_][A-Za-z_0-9]*")||guard.equals(mail)||guard.equals(field)||
+           List.of("self","handle_state","critical","read","write","value").contains(guard))throw deny();
+        c.expect(guard,"|","->","{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end");
         c.finish();
 
         ByteArrayOutputStream sig=new ByteArrayOutputStream();

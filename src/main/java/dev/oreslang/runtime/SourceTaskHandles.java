@@ -34,6 +34,40 @@ public final class SourceTaskHandles {
         return result;
     }
 
+    /** Mint the source composite result/control capability on the admitted task's future. */
+    public static <T> OresFuture<T> registerPrincipal(TaskHandle<T> handle, Object owner) {
+        OresFuture<T> future = register(handle);
+        future.mintSourceTaskPrincipal(owner, OresScheduler.currentTaskDomain());
+        return future;
+    }
+
+    public static OresFuture<?> getReady(OresFuture<?> task, Object owner) {
+        task.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+        task.claimPrincipalResult();
+        OresFuture<Object> receipt = new OresFuture<>(() -> false, () -> { });
+        receipt.mintSourceTaskReceipt();
+        task.whenCompleteRuntime((value, failure) -> {
+            if (failure == null) receipt.completeFromRuntime(value);
+            else receipt.failFromRuntime(OresFuture.unwrap(failure));
+        });
+        return receipt;
+    }
+
+    public static void cancelTask(OresFuture<?> task, Object owner) {
+        task.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+        lookup(task).cancel("cancelled");
+    }
+
+    public static void projectLegacy(OresFuture<?> task, Object owner) {
+        if (task.isSourceTaskPrincipal()) task.projectLegacyTaskResult(owner, OresScheduler.currentTaskDomain());
+    }
+
+    public static void claimAwait(OresFuture<?> future, Object owner) {
+        if (future.isSourceTaskPrincipal())
+            future.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+        future.claimSourceResultObservation();
+    }
+
     /** Compiler/runtime only: a fresh empty counted result has no work to schedule. */
     public static <T> OresFuture<T> completedWithoutWork(T value) {
         return register(TaskHandle.completedWithoutWork(value));

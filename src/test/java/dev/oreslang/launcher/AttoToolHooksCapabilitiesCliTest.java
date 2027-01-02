@@ -26,7 +26,7 @@ class AttoToolHooksCapabilitiesCliTest {
         assertTrue(m.contains("\"schema\": \"atto.tool-hooks.capabilities.v1\""), m);
         assertTrue(m.contains("\"contract\": \"atto.tool-hooks.v1\""), m);
         assertTrue(m.contains("\"index\": {\"modes\": [\"aot\"], \"level\": \"L1\"}"), m);
-        assertTrue(m.contains("\"coverage\": {\"modes\": [\"jit\"], \"level\": \"L1\"}"), m);
+        assertTrue(m.contains("\"coverage\": {\"modes\": [\"aot\", \"jit\"], \"level\": \"L1\"}"), m);
         assertTrue(m.contains("\"stmt\": {\"index\": \"partial\", \"coverage\": \"supported\", \"*\": \"unsupported\"}"), m);
         assertTrue(m.contains("\"error.catch\": \"unsupported\""), m);
         assertTrue(m.contains("\"actor.send\": \"unsupported\""), m);

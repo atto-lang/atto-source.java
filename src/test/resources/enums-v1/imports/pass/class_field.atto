@@ -1,0 +1,5 @@
+// exit: 15
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+define pub class Hold as pub let lib.Tree<int> tree = lib.Tree.Leaf; pub add(int k): void { let old = take! self.tree; set self.tree <- lib.Tree.Leaf; set self.tree <- lib.insert(take! old, k); } end
+pub fnc main(): int { val h = new Hold(); h.add(7); h.add(8); return lib.total(h.tree); }

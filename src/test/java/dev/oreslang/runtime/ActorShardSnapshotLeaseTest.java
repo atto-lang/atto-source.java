@@ -112,7 +112,7 @@ final class ActorShardSnapshotLeaseTest {
                 java.time.Duration.ofMinutes(1));
         IsolatePolicy actorPolicy = new IsolatePolicy(
                 ceiling.capabilities(),
-                16L * mib,
+                17L * mib,
                 8192,
                 java.time.Duration.ofMinutes(1));
         try (ActorRuntime runtime = new ActorRuntime(ceiling)) {
@@ -126,7 +126,9 @@ final class ActorShardSnapshotLeaseTest {
                         List<ActorShardColumns.ColumnSnapshot> snapshots = new ArrayList<>();
                         try {
                             // 524,288 doubles = 4 MiB. Shard + three snapshots
-                            // exactly consume this actor's 16 MiB shard budget.
+                            // take 16 MiB. The actor's own heap and mailbox share the
+                            // budget, so 1 MiB is left for them: too little for a
+                            // fourth snapshot.
                             shard = new ActorShardColumns(
                                     ActorShardColumns.Layout.SOA, 524_288, 1, 1);
                             for (int i = 0; i < 3; i++) {

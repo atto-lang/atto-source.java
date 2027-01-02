@@ -87,7 +87,7 @@ final class SourceActorGraphGuestRoutingTest {
                 () -> TypeChecker.check(Parser.parse(unsupported)));
         // Main now rejects source-level actor pipes in the parser until
         // role typing, bounded edges and lowering exist.
-        assertTrue(failure.getMessage().contains("actor pipe expressions require"),
+        assertTrue(failure.getMessage().contains("E_PIPE_BACKEND_UNSUPPORTED"),
                 failure::getMessage);
     }
 }

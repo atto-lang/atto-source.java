@@ -10,8 +10,9 @@ pub fnc arena_alignment_valid(int alignment) -> bool {
 pub fnc arena_padding(int cursor, int alignment) -> int {
   if cursor < 0 do return -1; fi
   if arena_alignment_valid(alignment) == false do return -1; fi
-  // floor(cursor / alignment) * alignment is <= cursor: no overflow.
-  val int remainder = cursor - (cursor / alignment) * alignment;
+  // With validated positive power-of-two alignment and nonnegative cursor,
+  // masking the low bits gives the exact remainder without division.
+  val int remainder = cursor & (alignment - 1);
   if remainder == 0 do return 0; fi
   return alignment - remainder;
 }

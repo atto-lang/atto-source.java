@@ -86,10 +86,9 @@ final class DistinctPipeSyntaxTest {
                     return;
                 }
                 """;
-        Ast.Program parsed = assertDoesNotThrow(() -> Parser.parse(code));
         IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class, () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("must explicitly implement StreamOperator"),
+                IllegalArgumentException.class, () -> Parser.parse(code));
+        assertTrue(failure.getMessage().contains("E_PIPE_BACKEND_UNSUPPORTED"),
                 failure::getMessage);
     }
 
@@ -127,7 +126,7 @@ final class DistinctPipeSyntaxTest {
                         return;
                     }
                     """));
-        assertTrue(failure.getMessage().contains("callable name"), failure::getMessage);
+        assertTrue(failure.getMessage().contains("pipeline stage must be a named callable"), failure::getMessage);
     }
 
     private static String run(String code) throws Exception {

@@ -186,8 +186,7 @@ final class PinnedNamespaceInventoryTest {
         assertThrows(UnsupportedOperationException.class,()->schema.fields().clear());
         assertThrows(UnsupportedOperationException.class,()->audit.state().schemas().clear());
         assertEquals(audit.state(),stateAudit(new TreeMap<>(INLINE_STATE)).state());
-        var error=assertThrows(IllegalArgumentException.class,()->dev.oreslang.compiler.OresCompiler.analyze(Parser.parse(INLINE_STATE.get("src/a.ores"))));
-        assertTrue(error.getMessage().contains("ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"),error.getMessage());
+        assertDoesNotThrow(()->dev.oreslang.compiler.OresCompiler.analyze(Parser.parse(INLINE_STATE.get("src/a.ores"))));
     }
     @Test void inlineStatePinAndNominalCollisionFailClosed()throws Exception{
         var edited=new HashMap<>(INLINE_STATE);

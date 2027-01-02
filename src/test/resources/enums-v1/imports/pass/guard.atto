@@ -1,0 +1,4 @@
+// exit: 3
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val lib.Shape s = lib.Shape.One { box: new lib.Box(3) }; match s over on lib.Shape.One { box } when box.n > 2 -> { return box.n; } on _ -> { return 0; } end }

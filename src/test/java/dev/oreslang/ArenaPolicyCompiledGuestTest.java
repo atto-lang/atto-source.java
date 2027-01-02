@@ -35,8 +35,8 @@ final class ArenaPolicyCompiledGuestTest {
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named="atto.arena.corpus.dir",matches=".+")
     void sharedDifferentialCorpus() throws Exception {
         String prefix=String.join("\n",
-            pinned("vendor/atto-stdlib/upstream/stdlib/core/policy/arena_limits.atto","3ae9beff5871758b77ed2dfd8ee6e28971dea4bf"),
-            pinned("vendor/atto-stdlib/upstream/stdlib/alloc/policy/arena_lifecycle.atto","1e95189c87762a4698f6da2a040dbacd2b14a7fa"));
+            pinned("stdlib/policy/core/arena_limits.atto","541e158913935647d9032a55f24e75a7a6ddde97"),
+            pinned("stdlib/policy/alloc/arena_lifecycle.atto","1e95189c87762a4698f6da2a040dbacd2b14a7fa"));
         Path corpus=Path.of(System.getProperty("atto.arena.corpus.dir"));
         int tested=0;
         for(int start=0;start<352;start+=16){
@@ -50,8 +50,8 @@ final class ArenaPolicyCompiledGuestTest {
     }
     @Test void exactSharedPolicyAndWrongOracle() throws Exception {
         String source=String.join("\n",
-            pinned("vendor/atto-stdlib/upstream/stdlib/core/policy/arena_limits.atto","3ae9beff5871758b77ed2dfd8ee6e28971dea4bf"),
-            pinned("vendor/atto-stdlib/upstream/stdlib/alloc/policy/arena_lifecycle.atto","1e95189c87762a4698f6da2a040dbacd2b14a7fa"),
+            pinned("stdlib/policy/core/arena_limits.atto","541e158913935647d9032a55f24e75a7a6ddde97"),
+            pinned("stdlib/policy/alloc/arena_lifecycle.atto","1e95189c87762a4698f6da2a040dbacd2b14a7fa"),
             pinned("tests/fixtures/arena-quota-lifecycle-guest.atto","2b1eb28f07b792f2727abe9a5691849f024e304a"));
         String marker="arena_end_offset(0, 0, 1, 0) != 0";
         assertEquals(2,source.split(java.util.regex.Pattern.quote(marker),-1).length);

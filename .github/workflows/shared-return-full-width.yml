@@ -7,6 +7,11 @@ on:
     paths: ['src/main/java/dev/atto/compiler/lifetime/**','verification/SharedReturnLifetimeV1Proof.java','verification/check-shared-return-full-width.sh','.github/workflows/shared-return-full-width.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: shared-return-full-width-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   host:
     runs-on: ubuntu-24.04

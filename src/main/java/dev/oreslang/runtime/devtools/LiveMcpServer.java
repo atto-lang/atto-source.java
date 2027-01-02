@@ -360,8 +360,27 @@ public final class LiveMcpServer implements AutoCloseable {
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        if (status >= 400 && mayLeaveBodyUnread(exchange)) {
+            exchange.getResponseHeaders().set("Connection", "close");
+        }
         exchange.sendResponseHeaders(status, bytes.length);
         try (var out = exchange.getResponseBody()) { out.write(bytes); }
+    }
+
+    /**
+     * A refusal can go out before the request body was read. The HTTP server then
+     * discards only a bounded part of the rest and closes the connection, so the
+     * client must be told, or its next request goes to a closed connection.
+     */
+    private static boolean mayLeaveBodyUnread(HttpExchange exchange) {
+        if (exchange.getRequestHeaders().containsKey("Transfer-Encoding")) return true;
+        String length = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (length == null) return false;
+        try {
+            return Long.parseLong(length.strip()) > MAX_REQUEST_BYTES;
+        } catch (NumberFormatException invalid) {
+            return true;
+        }
     }
 
     @Override public void close() {

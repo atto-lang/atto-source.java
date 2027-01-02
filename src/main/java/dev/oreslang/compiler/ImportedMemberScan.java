@@ -18,6 +18,10 @@ final class ImportedMemberScan {
                 && name.name().equals(alias) && names.contains(member.member())) {
             return member.member();
         }
+        if (node instanceof Ast.TypeRef type && type.name().startsWith(alias + ".")
+                && names.contains(type.name().substring(alias.length() + 1))) {
+            return type.name().substring(alias.length() + 1);
+        }
         if (node instanceof List<?> list) {
             for (Object element : list) {
                 String found = firstReference(element, alias, names);

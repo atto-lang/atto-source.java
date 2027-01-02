@@ -1,17 +1,30 @@
 name: Continuation locality contract v1
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - "contracts/v2/CONTINUATION_LOCALITY_V1.md"
-      - "contracts/v2/test_continuation_locality_v1.py"
-      - "src/**"
-      - "runtime/**"
-      - "tests/**"
-      - "verification/**"
-      - ".github/workflows/continuation-locality-v1.yml"
+      - contracts/v2/CONTINUATION_LOCALITY_V1.md
+      - contracts/v2/test_continuation_locality_v1.py
+      - runtime/**
+      - tests/**
+      - verification/**
+      - .github/workflows/continuation-locality-v1.yml
+      - src/test/java/dev/oreslang/SuspendsContractLanguageTest.java
+      - src/test/java/dev/oreslang/runtime/ActorAffinitySoftSpillTest.java
+      - src/test/java/dev/oreslang/runtime/ActorPendingContinuationIntegrationTest.java
+      - src/test/java/dev/oreslang/runtime/AsyncRuntimeTest.java
+      - src/test/java/dev/oreslang/runtime/OresSchedulerTest.java
+  schedule:
+    - cron: 50 6 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: continuation-locality-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference-model:
     runs-on: ubuntu-latest
@@ -42,5 +55,5 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
       - run: mvn -B -q -Dtest=ActorAffinitySoftSpillTest,AsyncRuntimeTest,OresSchedulerTest,SuspendsContractLanguageTest,ActorPendingContinuationIntegrationTest test

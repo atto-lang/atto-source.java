@@ -116,9 +116,13 @@ final class CallableReturnParserBoundaryTest {
     }
 
     @Test
-    void typedCallableSyntaxCannotUseExecutableSlimArrowInTypePosition() {
+    void typedCallableSyntaxAcceptsEitherArrowAndRejectsMalformedSignatures() {
+        for (String arrow : List.of("->", "=>")) {
+            Parser.parse("fnc main(): void { const good<(int, int) " + arrow
+                    + " int> = fnc(a: int, b: int) -> int { return a+b; }; return; }");
+        }
         for (String bad : List.of(
-                "const bad<(int, int) -> int> = fnc(a: int, b: int) -> int { return a+b; };",
+                "const bad<(int, int) ->> = fnc(a: int, b: int) -> int { return a+b; };",
                 "const bad<int> = fnc(a: int) -> int { return a; };",
                 "const bad<(int, int) =>> = fnc(a: int,b: int) -> int { return a+b; };")) {
             assertThrows(IllegalArgumentException.class,

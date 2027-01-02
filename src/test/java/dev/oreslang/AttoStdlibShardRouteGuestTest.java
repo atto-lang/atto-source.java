@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
  */
 class AttoStdlibShardRouteGuestTest {
     private static final String MODULE_SHA256 =
-            "a3c844321de3071292576f927db1c680f0e3287e9b2eed183e3490f3cc68e8f9";
+            "1d2ed40845a92754f23946cf031404d60084946f108042758368cc660a5eff73";
     private static final String VECTORS_SHA256 =
             "f67062a5c35f230aae42750acfcf5f264fec131d8fd160b05bab2a7ae9e926fd";
 
@@ -147,7 +147,7 @@ class AttoStdlibShardRouteGuestTest {
     @Test
     void aModuleThatDropsDigestBitsIsDetected() throws Exception {
         String module = module();
-        String broken = module.replace("(w / 256) & 255", "(w / 256) & 127");
+        String broken = module.replace("Integer.div_trunc(w, 256) & 255", "Integer.div_trunc(w, 256) & 127");
         assertNotEquals(module, broken);
         assertNotEquals(0, firstMismatch(broken, vectors()));
     }

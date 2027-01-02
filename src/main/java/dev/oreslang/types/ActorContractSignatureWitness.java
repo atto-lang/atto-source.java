@@ -33,7 +33,7 @@ public final class ActorContractSignatureWitness {
     }
     private record Located(String unit, Ast.Decl declaration) { }
     private static final Set<String> RESERVED = Set.of("init", "receive", "send", "end",
-            "endWithCleanup", "tear_down", "handle_state", "on_panic", "on_throw",
+            "end_with_cleanup", "tear_down", "handle_state", "on_panic", "on_throw",
             "on_throws", "on_raise", "on_recover", "on_start", "on_stop", "on_restart");
     private static IllegalArgumentException deny(String detail) {
         return new IllegalArgumentException("ACTOR_CONTRACT_SIGNATURE: " + detail);

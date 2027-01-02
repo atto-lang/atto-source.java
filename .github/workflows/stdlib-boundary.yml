@@ -15,6 +15,11 @@ on:
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'tools/stdlib-boundary-audit/**'
       - '.github/workflows/stdlib-boundary.yml'
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: stdlib-boundary-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   audit:
     runs-on: ubuntu-latest

@@ -1,14 +1,23 @@
 name: Fixed binary graph actual Java linked guest
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'fixtures/graph-cell/**'
-      - 'src/**'
-      - 'pom.xml'
-      - '.github/workflows/graph-cell-java.yml'
+      - fixtures/graph-cell/**
+      - pom.xml
+      - .github/workflows/graph-cell-java.yml
+      - src/test/java/dev/oreslang/GraphCellLinkedGuestTest.java
+  schedule:
+    - cron: 35 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: graph-cell-java-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   guest:
     runs-on: ubuntu-24.04
@@ -28,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object fixtures/graph-cell/graph-cell.atto)" = 90cd680609dc5f4551a54f3cca4dec4aa0b4837e
+          test "$(git hash-object fixtures/graph-cell/graph-cell.atto)" = 232744f920dc94f9704a6e73186231ef60ba31f5
           test "$(git hash-object fixtures/graph-cell/driver.atto)" = 81dc88d0e8c89a2316d50b7a4833f6a9a3e4b640
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           mvn -B -ntp -Dtest=GraphCellLinkedGuestTest -DfailIfNoTests=true test | tee "$RUNNER_TEMP/graph-java.log"

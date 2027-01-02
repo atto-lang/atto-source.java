@@ -20,7 +20,7 @@ printf '%s\n' 'FRAME_SETTLEMENT_LINEARIZABILITY_PASS {"schedules":1680,"historie
 diff -u "$tmp/expected" "$tmp/actual"
 echo FRAME_REFERENCE_STACK_PASS
 mvn -B -ntp -Pnative-thread-unix -Dores.runtime.carriers=native -DfailIfNoTests=true -Dsurefire.failIfNoSpecifiedTests=true -Dtest=SharedChannelMultislotCorpusTest,GenericChannelWidthDifferentialTest,IncrementalCleanBuildHistoryTest,IncrementalGuestDifferentialTest,IncrementalCacheResetTest,IncrementalCacheClearRaceTest,IncrementalPackageLayoutIsolationTest,StrictAttoLinkedGraphTest clean test | tee "$tmp/junit"
-for item in SharedChannelMultislotCorpusTest:5 GenericChannelWidthDifferentialTest:2 IncrementalCleanBuildHistoryTest:2 IncrementalGuestDifferentialTest:1 IncrementalCacheResetTest:2 IncrementalCacheClearRaceTest:1 IncrementalPackageLayoutIsolationTest:10 StrictAttoLinkedGraphTest:8; do
+for item in SharedChannelMultislotCorpusTest:5 GenericChannelWidthDifferentialTest:2 IncrementalCleanBuildHistoryTest:2 IncrementalGuestDifferentialTest:1 IncrementalCacheResetTest:2 IncrementalCacheClearRaceTest:1 IncrementalPackageLayoutIsolationTest:10 StrictAttoLinkedGraphTest:9; do
   report="target/surefire-reports/TEST-dev.oreslang.${item%:*}.xml"
   test -s "$report"
   root="$(grep -m1 '<testsuite ' "$report")"
@@ -32,4 +32,4 @@ test "$(grep -c '^CHANNEL_CORPUS_PASS ' "$tmp/junit")" = 10
 for profile in strict legacy; do
   grep -Fx "INCREMENTAL_CLEAN_HISTORY_PASS profile=$profile accepted=24 rejected=24 resets=8 guestExecutions=48" "$tmp/junit"
 done
-echo CHANNEL_INCREMENTAL_JUNIT_PASS tests=31
+echo CHANNEL_INCREMENTAL_JUNIT_PASS tests=32

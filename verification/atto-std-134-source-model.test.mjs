@@ -36,7 +36,7 @@ assert.equal(contract.vectors.length, 134);
 assert.deepEqual(Object.keys(contract.api).sort(), ["path","sync","telemetry"]);
 assert.equal(Object.values(contract.api).reduce((n, f) => n + Object.keys(f).length,0),28);
 const files = Object.fromEntries(Object.keys(contract.api).map(
-  key => [key,strictSource("stdlib/" + key + ".atto")]));
+  key => [key,strictSource("stdlib/" + (key === "path" ? "path_lexical" : key) + ".atto")]));
 const deps = {
   path: ["is_separator","is_ascii_letter"],
   sync: ["mutex_acquire_admissible","mutex_queue_admissible",
@@ -74,12 +74,15 @@ function compileSubset(module,source) {
     if (Object.hasOwn(contract.api[module],name))
       assert.deepEqual(signature,contract.api[module][name],
         module + "." + name + " public ABI");
+    const locals = [];
     const body = text.slice(start,end - 1).replace(
-      /if\s+([\s\S]*?)\s+then\s+return\s+([^;]+);\s*fi/g,
-      (_,condition,result) => "if (" + condition.trim() + ") return " + result.trim() + ";");
-    assert.doesNotMatch(body, /\b(?:fi|then|for|while|await|import|new|class|rt|asm|ffi)\b|[{}]/,
+      /if\s+([\s\S]*?)\s+(?:then|do)\s+return\s+([^;]+);\s*fi/g,
+      (_,condition,result) => "if (" + condition.trim() + ") return " + result.trim() + ";")
+      .replace(/\bInteger\.rem\(([a-z_][a-z0-9_]*), (\d+)\)/g,"($1 % $2)")
+      .replace(/\b(?:let|val) (?:bool|int) ([a-z_][a-z0-9_]*) =/g,(_,local) => { locals.push(local); return "const " + local + " ="; });
+    assert.doesNotMatch(body, /\b(?:fi|then|do|for|while|await|import|new|class|rt|asm|ffi)\b|[{}]/,
       module + "." + name + " out of source-only subset");
-    const whitelist = new Set(["if","return","true","false",...params.map(x => x.name),...names]);
+    const whitelist = new Set(["if","return","const",...locals,"true","false",...params.map(x => x.name),...names]);
     for(const token of body.matchAll(/[a-z_][a-z0-9_]*/g))
       assert.ok(whitelist.has(token[0]),"untrusted reference " + module + "." + name + ":" + token[0]);
     assert.equal(body.replace(/[a-z_][a-z0-9_]*/g,"")
@@ -127,11 +130,11 @@ test("five negative mutants cannot receive a source-model PASS",()=>{
     "return scalar == 47 || (windows && scalar == 92);",
     "return false;")),"path separator inversion");
   assert.throws(()=>verify(mutated("sync",
-    "return released <= capacity - available;",
+    "return released >= 1 && released <= capacity - available;",
     "return released >= 0;")),"permit over-release");
   assert.throws(()=>verify(mutated("telemetry",
-    "return flags % 2 == 1;",
-    "return flags % 2 == 0;")),"sampling bit inversion");
+    "return Integer.rem(flags, 2) == 1;",
+    "return Integer.rem(flags, 2) == 0;")),"sampling bit inversion");
   assert.throws(()=>verify(mutated("telemetry",
     "if count < 0 then return -1; fi",
     "if count < 0 then return java:host_call; fi")),"forbidden host injection");
@@ -142,9 +145,9 @@ test("guest fixture remains exact contract derivation, not guest evidence",()=>{
   const expected = [
     "// CANDIDATE ONLY. The 134 checks below require a real trusted std",
     "// compiler-linker and native guest execution before claiming parity.",
-    'import module path from "std/path";',
+    'import module path from "std/path_lexical";',
     'import module sync from "std/sync";',
-    'import module Telemetry from "std/telemetry";',
+    'import module telemetry as Telemetry from "std/telemetry";',
     "",
     "pub fnc main(): int {",
     ...contract.vectors.map((v,i) => {

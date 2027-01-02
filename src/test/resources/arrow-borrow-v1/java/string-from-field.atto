@@ -1,0 +1,8 @@
+define class Shelf as
+  pub let string label = "a";
+  pub let int count = 0;
+  pub fnc put(mut self)(int n): void { set self.count <- n; }
+end
+pub fnc main(): int {
+  let mut s = new Shelf(); let string t <- s.label; set s.label <- "z"; return t eq "a" ? 42 : 1;
+}

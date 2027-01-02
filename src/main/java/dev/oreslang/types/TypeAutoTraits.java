@@ -208,7 +208,7 @@ public final class TypeAutoTraits {
                 yield Optional.of(new Capabilities(entries.send(), false, false));
             }
             case "BoundedQueue", "QueueTicket", "QueuePush", "QueuePop", "ActorGroup", "Topic", "Subscription",
-                    "Future", "Iterator", "AsyncIterator",
+                    "Future", "TaskFuture", "Iterator", "AsyncIterator",
                     "MutexGuard", "SelectCase", "SelectSet", "SelectResult",
                     "TcpConnection", "HttpExchange", "HttpServer",
                     "HttpHandler", "HttpResponse", "HttpResponseDraft" ->

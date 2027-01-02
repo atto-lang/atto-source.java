@@ -36,7 +36,7 @@ define actor Worker as
   let int initial_count = 0;
 
   constructor(int initial_count) {
-    self.initial_count = initial_count;
+    self.handle_state(critical-write |s| -> { s.initial_count = initial_count; });
   }
 
   on_start(): void {
@@ -69,8 +69,8 @@ is fixed and never a setter parameter.
 
 ```ores
 define http actor HttpWorker as
-  receive_http(HttpMessage message): void {
-    val response = message.get_response();
+  receive_http(ActorMail<HttpMessage> message): void {
+    val response = message.value.get_response();
     // ...
   }
 end

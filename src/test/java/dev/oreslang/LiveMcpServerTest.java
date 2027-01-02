@@ -146,6 +146,54 @@ final class LiveMcpServerTest {
     }
 
     @Test
+    void refusalSaysWhetherTheConnectionStaysOpen() throws Exception {
+        try (LiveMcpServer server = LiveMcpServer.start(
+                () -> java.util.Map.of("ok", true), TOKEN, 0)) {
+            // The server drops the connection after a body it did not read in full.
+            for (String framing : new String[] {"Content-Length: 65537", "Transfer-Encoding: chunked"}) {
+                try (var socket = connect(server)) {
+                    String answer = refusedRequest(socket, server.port(), framing, "");
+                    assertTrue(answer.contains("\r\nconnection: close\r\n"), answer);
+                }
+            }
+            // A small refused body keeps it usable for the next request.
+            try (var socket = connect(server)) {
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    String answer = refusedRequest(socket, server.port(), "Content-Length: 400", "x".repeat(400));
+                    assertFalse(answer.contains("\r\nconnection: close\r\n"), answer);
+                }
+            }
+        }
+    }
+
+    private static java.net.Socket connect(LiveMcpServer server) throws Exception {
+        var socket = new java.net.Socket("127.0.0.1", server.port());
+        socket.setSoTimeout(10_000);
+        return socket;
+    }
+
+    /** Sends a request without a token and returns the lower-case header block of its 401 answer. */
+    private static String refusedRequest(java.net.Socket socket, int port, String framing, String body)
+            throws Exception {
+        socket.getOutputStream().write(("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n"
+                + framing + "\r\n\r\n" + body).getBytes(StandardCharsets.US_ASCII));
+        var input = socket.getInputStream();
+        var head = new StringBuilder();
+        while (head.indexOf("\r\n\r\n") < 0) {
+            int next = input.read();
+            assertTrue(next >= 0, "closed without an answer: " + head);
+            head.append((char) next);
+        }
+        String headers = head.toString().toLowerCase(java.util.Locale.ROOT);
+        assertTrue(headers.startsWith("http/1.1 401 "), headers);
+        var length = java.util.regex.Pattern.compile("\r\ncontent-length: (\\d+)\r\n").matcher(headers);
+        assertTrue(length.find(), headers);
+        int size = Integer.parseInt(length.group(1));
+        assertEquals(size, input.readNBytes(size).length);
+        return headers;
+    }
+
+    @Test
     void listenerRequiresExplicitStrongToken() {
         assertThrows(IllegalArgumentException.class,
                 () -> LiveMcpServer.start(() -> java.util.Map.of(), "short", 0));

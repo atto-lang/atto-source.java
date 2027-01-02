@@ -10,16 +10,22 @@ import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.ROLLBACK_UNAVAILABLE
 import static dev.oreslang.runtime.deploy.AttoDeployRouteV1.STALE_EPOCH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Java host conformance for atto-common-source contracts/v1/hot-deploy:
@@ -49,7 +55,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(2, checked);
+        assertEquals(7, checked);
     }
 
     @Test
@@ -64,6 +70,100 @@ final class AttoHotDeployContractV1Test {
             rows++;
         }
         assertEquals(32, rows);
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void imageSignaturesMatchNormativeVectors(@TempDir Path root) throws Exception {
+        int rows = 0, good = 0;
+        for (String line : text("image-signature-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] f = line.split(" ");
+            Path file = AttoDeployTestKey.trust(root.resolve("keys"), "p256 " + f[1] + " vector");
+            boolean accepted;
+            if (f[0].startsWith("key-")) {
+                assertThrows(IOException.class, () -> AttoDeployTrustV1.read(file), f[0]);
+                accepted = false;
+            } else {
+                String cohort = new String(HexFormat.of().parseHex(f[2]), StandardCharsets.UTF_8);
+                accepted = AttoDeployTrustV1.read(file).signed(cohort, f[3], f[4]);
+            }
+            assertEquals(f[5].equals("1"), accepted, f[0]);
+            rows++;
+            if (accepted) good++;
+        }
+        assertEquals(24, rows);
+        assertEquals(5, good);
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void onlyACompleteFileOfTrustedKeysIsUsed(@TempDir Path root) throws Exception {
+        String key = new AttoDeployTestKey("Worker").line("release 2027");
+        Path file = root.resolve("keys");
+        String[] sixteen = java.util.Collections.nCopies(16, key).toArray(String[]::new);
+        assertEquals(1, AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, "# who may deploy", "", key)).size());
+        assertEquals(16, AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, sixteen)).size());
+        for (String bad : new String[]{"", "# none", key + "\r", key + "\n" + "p256", " " + key, key.replace("p256 04", "p256 02"),
+                key.replace("p256", "p384"), key.substring(0, key.indexOf(" release")), key.substring(0, key.indexOf("release")),
+                key + "\t", key + "\0", key.replace("p256 04", "p256 04\uff11").replaceFirst(".(?= release)", ""),
+                key.substring(0, 7) + key.substring(7, 135).toUpperCase() + key.substring(135),
+                key.substring(0, 7) + "-" + key.substring(8), key + "\n" + String.join("\n", sixteen), "#".repeat(70_000) + "\n" + key})
+            assertThrows(IOException.class, () -> AttoDeployTrustV1.read(AttoDeployTestKey.trust(file, bad)), bad);
+        for (String access : new String[]{"rw--w----", "rw-----w-"})
+            assertThrows(IOException.class, () -> AttoDeployTrustV1.read(AttoDeployTestKey.write(file, access, key)), access);
+        assertThrows(IOException.class, () -> AttoDeployTrustV1.read(root));
+        Files.delete(file);
+        assertThrows(IOException.class, () -> AttoDeployTrustV1.read(file));
+    }
+
+    @Test
+    void canaryDecisionsMatchNormativeVectors() throws Exception {
+        int[] byAction = new int[3];
+        for (String line : text("canary-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            long[] f = java.util.Arrays.stream(line.trim().split("\\s+")).mapToLong(Long::parseLong).toArray();
+            assertEquals(f[7], AttoCanaryControlV1.decide(f[0], f[1], f[2], f[3], f[4], f[5], f[6]), line);
+            byAction[(int) f[7]]++;
+        }
+        assertEquals(4608, byAction[0] + byAction[1] + byAction[2]);
+        assertTrue(byAction[0] > 0 && byAction[1] > 0 && byAction[2] > 0, "every action occurs");
+    }
+
+    @Test
+    void receiptRulesMatchNormativeVectors() throws Exception {
+        java.util.Map<String, Integer> rows = new java.util.TreeMap<>();
+        for (String line : text("receipt-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] words = line.trim().split("\\s+");
+            long[] f = java.util.Arrays.stream(words).skip(1).mapToLong(Long::parseLong).toArray();
+            long got = switch (words[0]) {
+                case "admit" -> AttoDeployReceiptV1.admit(f[0] != 0, f[1], f[2], f[3], f[4] != 0, f[5] != 0);
+                case "issue" -> AttoDeployReceiptV1.issue(f[0]);
+                case "slot" -> AttoDeployReceiptV1.slot(f[0], f[1]);
+                default -> throw new AssertionError("unknown rule " + line);
+            };
+            assertEquals(f[f.length - 1], got, line);
+            rows.merge(words[0], 1, Integer::sum);
+        }
+        assertEquals(java.util.Set.of("admit", "issue", "slot"), rows.keySet());
+        assertEquals(610, rows.values().stream().mapToInt(Integer::intValue).sum());
+    }
+
+    @Test
+    void canaryStepsAndAdmissionMatchTheSharedModule() {
+        assertTrue(AttoCanaryControlV1.stepValid(0, 1));
+        assertTrue(AttoCanaryControlV1.stepValid(9999, 10_000));
+        assertFalse(AttoCanaryControlV1.stepValid(0, 0));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 500));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 499));
+        assertFalse(AttoCanaryControlV1.stepValid(500, 10_001));
+        assertFalse(AttoCanaryControlV1.stepValid(-1, 5));
+        for (int bits = 0; bits < 16; bits++) {
+            boolean on = (bits & 1) != 0, fenced = (bits & 2) != 0, stopped = (bits & 4) != 0, failed = (bits & 8) != 0;
+            boolean expected = stopped ? false : on ? !(fenced || failed) : true;
+            assertEquals(expected, AttoCanaryControlV1.admits(on, fenced, stopped, failed), "case " + bits);
+        }
     }
 
     private static final Pattern CASE = Pattern.compile(

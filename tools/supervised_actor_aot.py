@@ -7,7 +7,7 @@ from atto_static_actor_aot import Parser, CompileError, MAX_SOURCE, long_literal
 RESERVED = frozenset("""
 define serial actor receive main end return spawn val with under self await pub
 async routine supervisor int void workers stdio cpu gpu quantum true false
-if else mut const let task suspends raise throw panic ActorMail state stop handle_state
+if else mut const let task suspends raise throw panic ActorMail state handle_state
 """.split())
 
 
@@ -73,7 +73,7 @@ class Lifecycle(Parser):
             seen.add(reply)
             self.expect(f"= ( await {child} . outputs . next ( ) ) . value . unwrap ( ) ;")
             self.expect(f"stdio . stdout . write ( {reply} . value ) ;")
-        self.expect(f"stop {child} ; await {child} . get_done ( ) ; return ; }}")
+        self.expect(f"stop! {child} ; await {child} . get_done ( ) ; return ; }}")
         if not inputs or self.peek() is not None:
             raise CompileError("E_TURNS")
         return True, None, initial, 1, inputs

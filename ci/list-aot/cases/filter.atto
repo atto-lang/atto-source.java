@@ -1,0 +1,6 @@
+pub fnc main(): int {
+    val List<bool> flags = [true, false, true];
+    val List<bool> result = list! for flag in flags, when flag, -> flag;
+    val List<bool> expected = [true, true];
+    return if result eq expected then 42 else 1 fi;
+}

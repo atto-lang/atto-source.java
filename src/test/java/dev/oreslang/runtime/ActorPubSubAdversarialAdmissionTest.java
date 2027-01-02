@@ -448,6 +448,27 @@ final class ActorPubSubAdversarialAdmissionTest {
     }
 
     @Test
+    void topicLookupAfterAGroupCloseReportsTheClosedGroup() throws Exception {
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            ActorRuntime.ActorGroup group = runtime.createActorGroup();
+            ActorEventBus events = group.events();
+            events.topic("race", ActorEventBus.DeliveryPolicy.LATEST, 1);
+            java.lang.reflect.Method lookup =
+                    ActorEventBus.class.getDeclaredMethod("requireTopic", String.class);
+            lookup.setAccessible(true);
+            var unknown = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> lookup.invoke(events, "missing"));
+            assertTrue(unknown.getCause() instanceof IllegalArgumentException);
+            group.close();
+            // A publisher that passed its open check just before the close lands here.
+            var closed = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> lookup.invoke(events, "race"));
+            assertTrue(closed.getCause() instanceof IllegalStateException,
+                    String.valueOf(closed.getCause()));
+        }
+    }
+
+    @Test
     void actorTerminationRemovesOwnedSubscriptionsAndBufferedEvents()
             throws Exception {
         try (ActorRuntime runtime = new ActorRuntime()) {

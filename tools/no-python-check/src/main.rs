@@ -45,8 +45,18 @@ fn python_executable_name(word: &str) -> bool {
         .trim_end_matches(".exe");
     if matches!(
         base,
-        "python" | "python2" | "python3" | "pypy" | "pypy3"
-            | "pip" | "pip2" | "pip3" | "pipenv" | "pytest" | "poetry" | "pdm"
+        "python"
+            | "python2"
+            | "python3"
+            | "pypy"
+            | "pypy3"
+            | "pip"
+            | "pip2"
+            | "pip3"
+            | "pipenv"
+            | "pytest"
+            | "poetry"
+            | "pdm"
     ) {
         return true;
     }
@@ -71,27 +81,41 @@ fn python_command_boundary(line: &str) -> bool {
                 ch.is_whitespace()
                     || matches!(
                         ch,
-                        ':' | '"' | '\'' | '<' | '>' | '(' | ')' | '{' | '}' | '[' | ']'
-                            | '`'
+                        ':' | '"' | '\'' | '<' | '>' | '(' | ')' | '{' | '}' | '[' | ']' | '`'
                     )
             })
             .filter(|token| !token.is_empty())
             .collect();
-        let env_wrapper = tokens.first().is_some_and(|first| {
-            matches!(*first, "env" | "sudo" | "command" | "exec" | "time")
-        });
+        let env_wrapper = tokens
+            .first()
+            .is_some_and(|first| matches!(*first, "env" | "sudo" | "command" | "exec" | "time"));
         for (index, token) in tokens.iter().enumerate() {
             if !python_executable_name(token) {
                 continue;
             }
-            let predecessor = index.checked_sub(1).and_then(|previous| tokens.get(previous));
+            let predecessor = index
+                .checked_sub(1)
+                .and_then(|previous| tokens.get(previous));
             let command_position = index == 0
                 || predecessor.is_some_and(|previous| {
                     matches!(
                         *previous,
-                        "run" | "exec" | "command" | "env" | "sudo" | "time" | "xargs"
-                            | "shell" | "if" | "then" | "-c" | "-lc" | "-euc"
-                            | "-xec" | "-s" | "$"
+                        "run"
+                            | "exec"
+                            | "command"
+                            | "env"
+                            | "sudo"
+                            | "time"
+                            | "xargs"
+                            | "shell"
+                            | "if"
+                            | "then"
+                            | "-c"
+                            | "-lc"
+                            | "-euc"
+                            | "-xec"
+                            | "-s"
+                            | "$"
                     )
                 })
                 || env_wrapper;
@@ -257,7 +281,9 @@ mod tests {
     fn rejects_python_heredocs_and_tab_separated_commands() {
         assert!(forbidden_execution_line("python3 - <<'PY'"));
         assert!(forbidden_execution_line("- run: python3\t-c 'pass'"));
-        assert!(forbidden_execution_line("  - uses: actions/setup-python@v5"));
+        assert!(forbidden_execution_line(
+            "  - uses: actions/setup-python@v5"
+        ));
     }
 
     #[test]

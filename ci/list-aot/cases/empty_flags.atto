@@ -1,0 +1,5 @@
+pub fnc main(): int {
+    val List<bool> flags = [];
+    val List<bool> result = list! for flag in flags, when flag, -> flag;
+    return if result eq flags then 42 else 1 fi;
+}

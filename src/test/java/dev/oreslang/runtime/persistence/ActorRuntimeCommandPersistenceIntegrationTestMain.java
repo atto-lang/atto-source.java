@@ -124,9 +124,11 @@ public final class ActorRuntimeCommandPersistenceIntegrationTestMain {
                                     check(proof!=null && proof.lastVersion()==1 &&
                                         decode(proof.resultBytes())==block.readLong(0),
                                         "durable proof result does not match recovered state");
+                                    // The provider refuses a result recomputed from recovered
+                                    // state, so a retry must send the recorded one.
                                     ActorPersistenceBridge.onCommandCompletionInCurrentActor(
                                         activation,db,"deposit-001",1,1,
-                                        bytes("deposit:100"),List.of(bytes("+100")),encode(200L),
+                                        bytes("deposit:100"),List.of(bytes("+100")),proof.resultBytes(),
                                         (receipt,error)->{
                                             try{
                                                 if(error!=null)throw new AssertionError(error);

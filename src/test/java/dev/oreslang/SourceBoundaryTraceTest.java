@@ -13,25 +13,25 @@ final class SourceBoundaryTraceTest {
     void asyncFailureRetainsSourceNamesAcrossResumption() {
         try (var context = Context.newBuilder("ores").allowAllAccess(true).build()) {
             var error = assertThrows(PolyglotException.class, () -> context.eval("ores", """
-                    async fnc leaf(): int {
+                    susp fnc leaf(): int {
                       rt cooperate;
                       val int zero = 0; // Integer remainder by zero raises during resumed evaluation.
                       return Integer.rem(1, zero);
                     }
-                    async fnc middle(): int {
-                      val int result = await leaf();
+                    susp fnc middle(): int {
+                      val int result = leaf();
                       return result;
                     }
-                    pub routine main(): void {
-                      val int result = await middle();
+                    pub susp routine main(): void {
+                      val int result = middle();
                       stdio.println(result);
                       return;
                     }
                     """));
             var text = new StringWriter();
             error.printStackTrace(new PrintWriter(text));
-            assertTrue(text.toString().contains("resumed source task leaf"), text.toString());
-            assertTrue(text.toString().contains("source task middle"), text.toString());
+            assertTrue(text.toString().contains("suspending function leaf"), text.toString());
+            assertTrue(text.toString().contains("suspending function middle"), text.toString());
             assertTrue(text.toString().contains("source task main"), text.toString());
         }
     }
@@ -49,10 +49,11 @@ final class SourceBoundaryTraceTest {
                             return;
                           }
                         end
-                        pub routine main(): void {
+                        pub susp routine main(): void {
                           val worker = spawn Broken();
                           await worker.get_ready();
-                          worker.send("go");
+                          // The fourth failure uses up its restarts and ends it.
+                          for (let int i = 0; i < 4; i++) { worker.send("go"); }
                           await worker.get_done();
                           return;
                         }

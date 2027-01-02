@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -16,9 +17,9 @@ final class AsyncAwaitLanguageTest {
     void asyncMainAndNestedAsyncFunctionComposeThroughAwait() throws Exception {
         String program = """
                 define module app
-                  async fnc answer(): int {
+                  fnc answer(): Future<int> { return task {
                     return 42;
-                  }
+                  }; }
 
                   pub async fnc main(): void {
                     val result = await answer();
@@ -47,25 +48,25 @@ final class AsyncAwaitLanguageTest {
     void asyncCompositionRequiresAwaitRatherThanDirectTailTransfer() throws Exception {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                        async fnc inner(): int {
+                        fnc inner(): Future<int> { return task {
                           return 7;
-                        }
+                        }; }
 
-                        async fnc bad_outer(): int {
+                        fnc bad_outer(): Future<int> { return task {
                           return inner();
-                        }
+                        }; }
                         """));
 
         String program = """
-                async fnc inner(): int {
+                fnc inner(): Future<int> { return task {
                   return 7;
-                }
+                }; }
 
-                async fnc outer(): int {
+                fnc outer(): Future<int> { return task {
                   return await inner();
-                }
+                }; }
 
-                pub routine main(): void {
+                pub susp routine main(): void {
                   stdio.stdout.write(await outer());
                   return;
                 }
@@ -94,12 +95,12 @@ final class AsyncAwaitLanguageTest {
                     pub let int value = 1;
                   end
 
-                  async fnc change(Box mut box): Box {
+                  fnc change(Box mut box): Future<Box> { return task {
                     box.value = 99;
                     return box;
-                  }
+                  }; }
 
-                  pub fnc main(): void {
+                  pub susp fnc main(): void {
                     let original = new Box();
                     val changed = await change(original);
                     stdio.println(changed.value);
@@ -124,32 +125,33 @@ final class AsyncAwaitLanguageTest {
         assertTrue(text.contains("99"));
     }
     @Test
-    void awaitRejectsNonFutureExpressions() {
+    void awaitAcceptsReadyValues() {
         String program = """
                 define module app
-                  pub fnc main(): void {
-                    val value = await 42;
+                  pub susp fnc main(): void {
+                    val int value = await 42;
                     return;
                   }
                 end
                 """;
 
-        assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(program));
+        // ready-or-future-v1: an ordinary value is already ready.
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program));
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(
+                program.replace("val int value", "val string value")));
     }
 
     @Test
-    void asyncActorCallableIsRejectedUntilMailboxContinuationLoweringExists() {
-        String program = """
-                define module app
-                  pub async actor fnc burn(int n): int {
-                    return n;
-                  }
-                end
-                """;
-
-        assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(program));
+    void asyncActorCallableFollowsTheSameRulesAsSusp() {
+        for (String marker : new String[] {"susp", "async"}) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck("""
+                    define module app
+                      pub %s actor fnc burn(int n): int {
+                        return n;
+                      }
+                    end
+                    """.formatted(marker)), marker);
+        }
     }
 
     @Test
@@ -160,12 +162,12 @@ final class AsyncAwaitLanguageTest {
                     pub let int value = 1;
                   end
 
-                  async fnc change(Box mut box): int {
+                  fnc change(Box mut box): Future<int> { return task {
                     box.value = 99;
                     return box.value;
-                  }
+                  }; }
 
-                  pub fnc main(): void {
+                  pub susp fnc main(): void {
                     let original = new Box();
                     val changed = await change(original);
                     stdio.println(original.value);

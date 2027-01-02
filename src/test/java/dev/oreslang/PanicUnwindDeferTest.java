@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Unwind contract (spec ch. 25 "Unwinding"; atto-spec defer-recover-unwind-v1):
- * a panic bypasses catch and trap but still runs every registered defer
+ * outside an actor, a panic bypasses catch and trap but still runs every registered defer
  * exactly once, innermost frame first, on the panicking logical stack.
  * Compatibility checked unwrap now throws an ordinary error. Exercise both
  * explicit panic! and runtime-originated Option.expect panics independently;
@@ -47,32 +47,138 @@ final class PanicUnwindDeferTest {
         }
     }
 
+    // An actor panic skips defer and finally (project ruling, 2026-12-27),
+    // in receive and in the functions it calls. `%s` is the failing
+    // statement; the second one makes the frame suspend before it fails.
+    private static final String ACTOR_SOURCE = """
+            define actor Worker as
+              fnc helper(zero: int): int {
+                defer stdio.stdout.write("helper-defer|");
+                try { %1$s } finally { stdio.stdout.write("helper-finally|"); }
+                return 1;
+              }
+              receive(ActorMail<int> mail): void {
+                defer stdio.stdout.write("actor-defer|");
+                try { %2$s val n = self.helper(0); } finally { stdio.stdout.write("actor-finally|"); }
+                self.end();
+                return;
+              }
+            end
+            pub async routine main(): void {
+              defer stdio.stdout.write("main-defer|");
+              val a = spawn Worker();
+              await a.get_ready();
+              a.send(1);
+              stop! a; // a failed receive restarts the actor, so it does not end by itself
+              await a.get_done();
+              stdio.stdout.write("done|");
+              return;
+            }
+            """;
+    private static final String[] SUSPEND = {"", "rt cooperate;"};
+
     @Test
-    void panicInsideAnActorRunsTheActorsDefersOnItsOwnStack() throws Exception {
-        for (String panic : new String[] {"panic! new Error(\"actor-panic\");", "None.expect(\"actor-panic\");"}) {
-            ByteArrayOutputStream output = new ByteArrayOutputStream();
-            PolyglotException failure = assertThrows(PolyglotException.class, () -> run("""
-                    define actor Panicker as
-                      receive(ActorMail<int> mail): void {
-                        defer stdio.stdout.write("actor-cleanup|");
-                        %s
-                        self.end();
-                        return;
-                      }
-                    end
-                    pub async routine main(): void {
-                      val a = spawn Panicker();
-                      await a.get_ready();
-                      a.send(1);
-                      await a.get_done();
-                      stdio.stdout.write("unreachable");
-                      return;
-                    }
-                    """.formatted(panic), output), panic);
-            // The observer sees the cause-free #1223 snapshot: the panic type, not its text.
-            assertTrue(failure.getMessage().contains("OresPanic"), failure::getMessage);
-            assertEquals("actor-cleanup|", output.toString(StandardCharsets.UTF_8), panic);
+    void panicInsideAnActorSkipsDeferAndFinally() throws Exception {
+        for (String panic : new String[] {
+                "panic! new Error(\"actor-panic\");", "None.expect(\"actor-panic\");",
+                "return self.helper(zero) + 1;"}) {
+            for (String suspend : SUSPEND) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                String label = panic + suspend;
+                run(ACTOR_SOURCE.formatted(panic, suspend), output);
+                // main is outside the actor, so its own defer still runs.
+                assertEquals("done|main-defer|", output.toString(StandardCharsets.UTF_8), label);
+            }
         }
+    }
+
+    @Test
+    void otherExitsInsideAnActorStillRunCleanup() throws Exception {
+        String all = "helper-finally|helper-defer|actor-finally|actor-defer|";
+        for (String suspend : SUSPEND) {
+            ByteArrayOutputStream normal = new ByteArrayOutputStream();
+            run(ACTOR_SOURCE.formatted("return 2;", suspend), normal);
+            assertEquals(all + "done|main-defer|", normal.toString(StandardCharsets.UTF_8));
+            for (String exit : new String[] {
+                    "throw! new Error(\"thrown\");", "raise! new Error(\"raised\");",
+                    // Overflow is an ordinary error, not a panic.
+                    "val big = 9223372036854775807; return big + 1 - zero;"}) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                run(ACTOR_SOURCE.formatted(exit, suspend), output);
+                assertEquals(all + "done|main-defer|", output.toString(StandardCharsets.UTF_8), exit + suspend);
+            }
+        }
+    }
+
+    @Test
+    void panicInALifecycleHookOrAnActorOwnedTaskSkipsCleanup() throws Exception {
+        String hook = """
+                on_start(): void {
+                  defer stdio.stdout.write("defer|");
+                  try { %s } finally { stdio.stdout.write("finally|"); }
+                  return;
+                }
+                receive(ActorMail<int> mail): void { self.end(); return; }
+                """;
+        String task = """
+                susp receive(ActorMail<int> mail): void {
+                  let Future<int> child = task {
+                    defer stdio.stdout.write("defer|");
+                    try { rt cooperate; %s } finally { stdio.stdout.write("finally|"); }
+                    return 1;
+                  };
+                  val n = await child;
+                  self.end();
+                  return;
+                }
+                """;
+        for (String members : new String[] {hook, task}) {
+            for (String exit : new String[] {"None.expect(\"p\");", "throw! new Error(\"t\");"}) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                String program = """
+                        define actor Worker as
+                        %s
+                        end
+                        pub async routine main(): void {
+                          val a = spawn Worker();
+                          await a.get_ready();
+                          a.send(1);
+                          stop! a;
+                          await a.get_done();
+                          return;
+                        }
+                        """.formatted(members.formatted(exit));
+                // A failed start ends the actor; a failed receive restarts it.
+                if (members == hook) assertThrows(PolyglotException.class, () -> run(program, output), exit + members);
+                else run(program, output);
+                assertEquals(exit.startsWith("throw") ? "finally|defer|" : "",
+                        output.toString(StandardCharsets.UTF_8), exit + members);
+            }
+        }
+    }
+
+    @Test
+    void panickingDeferInsideAnActorStopsOlderDefers() throws Exception {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertThrows(PolyglotException.class, () -> run("""
+                define actor Worker as
+                  receive(ActorMail<int> mail): void {
+                    defer stdio.stdout.write("older|");
+                    defer None.expect("defer-panic");
+                    defer stdio.stdout.write("newer|");
+                    self.end();
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val a = spawn Worker();
+                  await a.get_ready();
+                  a.send(1);
+                  await a.get_done();
+                  return;
+                }
+                """, output));
+        assertEquals("newer|", output.toString(StandardCharsets.UTF_8));
     }
 
     @Test

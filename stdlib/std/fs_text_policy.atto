@@ -1,4 +1,3 @@
-define module fs_text_policy as
 // Atto hosted std FS text-size arithmetic: pure policy, not authorization.
 // The trusted host MUST validate handles, grants, roots, symlinks and quotas.
 // All sizes are UTF-8 BYTE counts, not String.length characters.
@@ -32,4 +31,3 @@ pub fnc fs_text_replacement_admissible(int old_bytes, int new_bytes, int used_by
   if new_bytes > total_limit do return false; fi
   return new_bytes <= total_limit - (used_bytes - old_bytes);
 }
-end

@@ -510,7 +510,8 @@ final class MixedSourceInteropTest {
                 }
                 """);
 
-        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () ->
+        org.graalvm.polyglot.PolyglotException failure = assertThrows(
+                org.graalvm.polyglot.PolyglotException.class, () ->
                 LinkedProgramRunner.run(
                         source,
                         trustedMixedPolicy(),

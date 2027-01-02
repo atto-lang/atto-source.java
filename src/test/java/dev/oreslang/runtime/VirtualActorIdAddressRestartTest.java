@@ -230,6 +230,29 @@ final class VirtualActorIdAddressRestartTest {
         }
     }
 
+    /** Nobody but the runtime knows the dispatch, so a garbage collection must not lose its failure. */
+    @Test
+    @Timeout(20)
+    void failedDispatchIsHeardAfterAGarbageCollection() throws Exception {
+        var callback = new java.util.concurrent.atomic.AtomicReference<OresFuture.Callback<Void>>();
+        ActorRuntime.ControlDispatcher later = turn -> OresFuture.fromCallback(callback::set);
+        try (var runtime = new ActorRuntime(IsolatePolicy.developer(),
+                ActorRuntime.DispatcherConfig.defaults(), ActorRuntime.TurnExecutor.direct(), later)) {
+            try (var directory = runtime.createSupervisor().virtualActorDirectory(TENANT, 8, 4)) {
+                var logical = directory.resolve("Cart", "collected-dispatch");
+                Object session = new Object();
+                var grant = directory.issueInspectionGrant(session, TimeUnit.SECONDS.toNanos(5));
+                var answer = directory.requestInspect(grant, session, logical.identity(),
+                        TimeUnit.SECONDS.toNanos(5)).toCompletableFuture();
+                var probe = new java.lang.ref.WeakReference<>(new Object());
+                while (probe.get() != null) System.gc();
+                callback.get().reject(new IllegalStateException("synthetic CONTROL rejection"));
+                assertTrue(answer.isCompletedExceptionally(), "the request hears of the failure at once");
+                assertEquals(0, directory.pendingInspectionCount());
+            }
+        }
+    }
+
     @Test
     void queuedDispatchFailureReleasesGrantBeforeDependentRecovery() throws Exception {
         CountDownLatch rejectFirst = new CountDownLatch(1);

@@ -145,7 +145,7 @@ pub fnc feed_resp2(borrow mut RespReader r, int b): int {
   fi
   if r.phase == 8; do
     if b != 10 then return -1; fi
-    r.args.add(r.body);
+    r.args.add(copy! r.body);
     r.arg_index = r.arg_index + 1;
     if r.arg_index == r.argc then return 1; fi
     r.phase = 3;
@@ -171,15 +171,18 @@ pub fnc reset_resp2(borrow mut RespReader r): void {
 // No String decoding for keys or values. A bounded actor-owned array of
 // immutable byte snapshots is the interim storage index until the real
 // owned Bytes hashing primitive replaces this O(256) scan.
-define actor BinaryKvActor as
+define serial actor BinaryKvActor as
   let mut List<List<int>> keys;
   let mut List<List<int>> values;
   let mut List<bool> live;
 
   on_start(): void {
-    self.keys = [];
-    self.values = [];
-    self.live = [];
+    val List<List<int>> no_keys = [];
+    self.handle_state(critical-write |s| -> { s.keys = no_keys; });
+    val List<List<int>> no_values = [];
+    self.handle_state(critical-write |s| -> { s.values = no_values; });
+    val List<bool> no_live = [];
+    self.handle_state(critical-write |s| -> { s.live = no_live; });
     return;
   }
 
@@ -222,9 +225,9 @@ define actor BinaryKvActor as
     let int free_index = -1;
     let int i = 0;
     loop {
-      if i == self.keys.size then break; fi
-      if !self.live.get(i) && free_index == -1 then free_index = i; fi
-      val stored_key = self.keys.get(i);
+      if i == self.handle_state(critical-read |s| -> s.keys.size) then break; fi
+      if !self.handle_state(critical-read |s| -> s.live.get(i)) && free_index == -1 then free_index = i; fi
+      val stored_key = self.handle_state(critical-read |s| -> s.keys.get(i));
       if self.bytes_equal(rt borrow stored_key, rt borrow key); do
         match_index = i;
         break;
@@ -234,8 +237,8 @@ define actor BinaryKvActor as
 
     if kind == 2; do
       if match_index == -1; do self.emit_reply(0, []); return; fi
-      if !self.live.get(match_index); do self.emit_reply(0, []); return; fi
-      val stored = self.values.get(match_index);
+      if !self.handle_state(critical-read |s| -> s.live.get(match_index)); do self.emit_reply(0, []); return; fi
+      val stored = self.handle_state(critical-read |s| -> s.values.get(match_index));
       self.emit_reply(2, self.clone_bytes(rt borrow stored));
       return;
     fi
@@ -244,13 +247,17 @@ define actor BinaryKvActor as
       let int slot = match_index;
       if slot == -1 then slot = free_index; fi
       if slot >= 0; do
-        self.keys.set(slot, self.clone_bytes(rt borrow key));
-        self.values.set(slot, self.clone_bytes(rt borrow value));
-        self.live.set(slot, true);
-      elseif self.keys.size < 256; do
-        self.keys.add(self.clone_bytes(rt borrow key));
-        self.values.add(self.clone_bytes(rt borrow value));
-        self.live.add(true);
+        val key_copy = self.clone_bytes(rt borrow key);
+        self.handle_state(critical-write |s| -> { s.keys.set(slot, key_copy); });
+        val value_copy = self.clone_bytes(rt borrow value);
+        self.handle_state(critical-write |s| -> { s.values.set(slot, value_copy); });
+        self.handle_state(critical-write |s| -> { s.live.set(slot, true); });
+      elseif self.handle_state(critical-read |s| -> s.keys.size) < 256; do
+        val key_copy = self.clone_bytes(rt borrow key);
+        self.handle_state(critical-write |s| -> { s.keys.add(key_copy); });
+        val value_copy = self.clone_bytes(rt borrow value);
+        self.handle_state(critical-write |s| -> { s.values.add(value_copy); });
+        self.handle_state(critical-write |s| -> { s.live.add(true); });
       else
         self.emit_reply(6, []);
         return;
@@ -261,9 +268,10 @@ define actor BinaryKvActor as
 
     if kind == 4; do
       if match_index == -1; do self.emit_reply(4, []); return; fi
-      if !self.live.get(match_index); do self.emit_reply(4, []); return; fi
-      self.live.set(match_index, false);
-      self.values.set(match_index, []);
+      if !self.handle_state(critical-read |s| -> s.live.get(match_index)); do self.emit_reply(4, []); return; fi
+      self.handle_state(critical-write |s| -> { s.live.set(match_index, false); });
+      val List<int> cleared = [];
+      self.handle_state(critical-write |s| -> { s.values.set(match_index, cleared); });
       self.emit_reply(3, []);
       return;
     fi
@@ -314,7 +322,7 @@ pub fnc encode_reply(Tuple[int, List[int]] reply): List<int> {
   if reply[0] == 0 then return [36, 45, 49, 13, 10]; fi
   if reply[0] == 1 then return [43, 79, 75, 13, 10]; fi
   if reply[0] == 2; do
-    const List<int> data = reply[1];
+    const data = borrow! reply[1];
     return encode_bulk(rt borrow data);
   fi
   if reply[0] == 3 then return [58, 49, 13, 10]; fi

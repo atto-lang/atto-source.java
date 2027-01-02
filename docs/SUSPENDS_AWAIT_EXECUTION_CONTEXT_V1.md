@@ -8,7 +8,7 @@ Status: **candidate acceptance, not cross-backend completion**.
 - `await x` is for an explicitly awaitable operation (Task or I/O Future), not an arbitrary T returned by a `suspends fnc`.
 - A plain `fnc` cannot call a `suspends fnc` without a specified effect-safe boundary. A `critical` block or actor state write must not suspend.
 - `task { ... }` creates a **separate execution** and yields an awaitable handle. Current Java guest spells it `Future<T>`; portable `Task<T>` remains separate API work. Tasks and `suspends` call frames are not the same thing.
-- `async fnc` remains a legacy compatibility spelling. New canonical `.atto` programs should use `suspends` without breaking existing programs until versioned migration.
+- `async fnc` is an alias of `susp fnc` since the atto-spec decision of 2026-12-31. Before that, Java started a task and returned its `Future`; use `task { ... }` for that now.
 
 ## Execution identity and real continuations
 

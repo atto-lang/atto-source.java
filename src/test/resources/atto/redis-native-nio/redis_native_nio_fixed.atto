@@ -2,26 +2,29 @@
 // Dependency: Java compiler PR #2894 on #2883/#2881; no host KV or pipe bridge.
 // Only exact RESP2 commands: PING, GET answer, SET answer 41, DEL answer, QUIT.
 // One client per run; finite 128-byte prefix framing; no WAL or production claim.
-define actor NativeNioKvActor as
+define serial actor NativeNioKvActor as
   let Map<string,string> values;
   on_start(): void {
-    self.values = ~map<string,string>();
+    val next_values = Map.of<string,string>();
+    self.handle_state(critical-write |s| -> { s.values = next_values; });
     return;
   }
   receive(ActorMail<string> mail): void {
     if mail.value == "PING"; do self.send("PONG"); return; fi
     if mail.value == "SET"; do
-      self.values.set("answer", "41");
+      self.handle_state(critical-write |s| -> { s.values.set("answer", "41"); });
       self.send("OK");
       return;
     fi
     if mail.value == "GET"; do
-      val found = self.values.get_optional("answer");
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional("answer"));
       if found.is_none(); do self.send("NIL"); else self.send("VALUE"); fi
       return;
     fi
     if mail.value == "DEL"; do
-      if self.values.delete("answer"); do self.send("ONE"); else self.send("ZERO"); fi
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional("answer"));
+      self.handle_state(critical-write |s| -> { s.values.delete("answer"); });
+      if !found.is_none(); do self.send("ONE"); else self.send("ZERO"); fi
       return;
     fi
     if mail.value == "STOP"; do self.end(); return; fi

@@ -1,0 +1,14 @@
+define class P as
+  pub let int v = 42;
+end
+define struct S as
+  P p;
+  int n;
+  List<int> l;
+end
+fnc keep(rebind P p): P { return take! p; }
+fnc eat(List<int> items): int { return items[0]; }
+pub fnc main(): int {
+  const S s = S{p: new P(), n: 42, l: [42]};
+  let a <- s; return eat(a.l) + eat(a.l);
+}

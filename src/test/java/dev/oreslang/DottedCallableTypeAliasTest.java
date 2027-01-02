@@ -27,10 +27,12 @@ final class DottedCallableTypeAliasTest {
         }) assertEquals(target(pair[1]), target(pair[0]), pair[0]);
     }
 
-    @Test void legacyUndottedAndExistingSignatureFormsRemainUnchanged() {
-        assertEquals(target("(int) => string"), target("Fnc<int, (string)>"));
-        assertNotEquals(target("Fnc<int, (string)>"), target("Fnc<int, (string).>"));
-        assertEquals(target("(int) => (string, bool)"), target("Fnc<int, (string, bool)>"));
+    // atto-spec unit-tuple-record-v3: the parenthesized second argument is the parameter list.
+    @Test void undottedReturnFirstFormIsTheSameTypeAndSignatureFormsAreUnchanged() {
+        assertEquals(target("(string) => int"), target("Fnc<int, (string)>"));
+        assertEquals(target("Fnc<int, (string)>"), target("Fnc<int, (string).>"));
+        assertEquals(target("(string, bool) => int"), target("Fnc<int, (string, bool)>"));
+        assertEquals(target("() => int"), target("Fnc<int, ()>"));
         assertEquals(target("(string) => int"), target("Fnc<int(string)>"));
         assertEquals(target("(int) => ((string) => bool)"), target("Fnc<int, (string). => bool>"));
     }
@@ -38,7 +40,7 @@ final class DottedCallableTypeAliasTest {
     @Test void malformedDottedFormsReject() {
         for (String type : new String[]{
                 "Fnc<int, (string,).>", "Fnc<int, (string)., bool>", "Fnc<int, (string)..>",
-                "Fnc<int, (string.>", "Fnc<int, ()>"
+                "Fnc<int, (string.>"
         }) assertThrows(IllegalArgumentException.class, () -> target(type), type);
     }
 

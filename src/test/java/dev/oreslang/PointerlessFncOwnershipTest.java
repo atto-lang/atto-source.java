@@ -4,6 +4,8 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -110,13 +112,13 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
-    void rtCopyAndRtShareAreSafeForCopyValues() throws Exception {
+    void explicitScalarCopiesAreIndependent() throws Exception {
         String output = run("""
                 pub routine main(): void {
                   val int source = 7;
                   val int copied = rt copy source;
-                  val int shared = rt share source;
-                  stdio.stdout.write(copied + shared);
+                  val int second = copy! source;
+                  stdio.stdout.write(copied + second);
                   return;
                 }
                 """);
@@ -150,12 +152,12 @@ final class PointerlessFncOwnershipTest {
 
                         fnc bad(): void {
                           let Box box = new Box();
-                          val alias = rt share box;
+                          val alias = share! box;
                           stdio.println(alias.value);
                           return;
                         }
                         """)));
-        assertTrue(shared.getMessage().contains("rt share"), shared.getMessage());
+        assertTrue(shared.getMessage().contains("E_SHARE_ALIAS"), shared.getMessage());
     }
 
     @Test
@@ -342,10 +344,10 @@ final class PointerlessFncOwnershipTest {
                         define class Box as
                           pub let String value = "start";
                         end
-                        fnc overlap(structural Box a, take! Box b): void { return; }
+                        fnc overlap(structural Box a, rebind Box b): void { return; }
                         fnc bad(): void {
                           let mut Box box = new Box();
-                          overlap(box, box);
+                          overlap(box, take! box);
                           return;
                         }
                         """)));
@@ -371,17 +373,25 @@ final class PointerlessFncOwnershipTest {
 
     @Test
     void ownedParameterCannotConsumeBorrowedView() {
-        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+        // A formal is owned when it says take!, or when its body gives it away.
+        // One that is only read is an inferred loan and accepts rt borrow.
+        String source = """
                 define class Box as
                   pub let String value = "start";
                 end
-                fnc consume(Box b): void { return; }
+                fnc consume(%s): Box { return b; }
                 fnc bad(): void {
                   let mut Box box = new Box();
-                  consume(rt borrow box);
+                  val Box kept = consume(rt borrow box);
                   return;
                 }
-                """)));
+                """;
+        for (String formal : List.of("Box b", "rebind Box b")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source.formatted(formal))), formal);
+            assertTrue(error.getMessage().contains("E_BORROW") || error.getMessage().contains("E_OWNERSHIP"),
+                    error.getMessage());
+        }
     }
 
     @Test
@@ -409,10 +419,10 @@ final class PointerlessFncOwnershipTest {
                         define class Container as
                           pub let Inner inner = new Inner();
                         end
-                        fnc overlap(structural Inner view, take! Container moved): void { return; }
+                        fnc overlap(structural Inner view, rebind Container moved): void { return; }
                         fnc bad(): void {
                           let mut Container container = new Container();
-                          overlap(container.inner, container);
+                          overlap(container.inner, take! container);
                           return;
                         }
                         """)));
@@ -472,11 +482,11 @@ final class PointerlessFncOwnershipTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
                           pub let int value = 1;
-                          pub combine(take! Box other): int { return self.value; }
+                          pub combine(rebind Box other): int { return self.value; }
                         end
                         fnc bad(): void {
                           let mut Box box = new Box();
-                          box.combine(box);
+                          box.combine(take! box);
                           return;
                         }
                         """)));

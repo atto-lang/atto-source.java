@@ -1,0 +1,15 @@
+; Abstract context agreement over normalized shift counts (-1 means veto).
+(set-logic QF_LIA)
+(declare-const a Int)
+(declare-const b Int)
+(declare-const c Int)
+(define-fun valid ((v Int)) Bool (or (= v (- 1)) (and (<= 1 v) (<= v 30))))
+(define-fun merge ((x Int) (y Int)) Int (ite (= x y) x (- 1)))
+(assert (and (valid a) (valid b) (valid c)))
+(push)(assert (not (= (merge (- 1) a) (- 1))))(check-sat)(pop)
+(push)(assert (distinct (merge (merge a b) c) (merge a (merge b c))))(check-sat)(pop)
+(push)(assert (> (merge (merge a b) c) 0))(assert (not (= a b c)))(check-sat)(pop)
+(push)(assert (not (valid (merge a b))))(check-sat)(pop)
+; Last-context-wins and first-context-wins ignore disagreement.
+(push)(assert (= a (- 1)))(assert (> b 0))(assert (distinct b (merge a b)))(check-sat)(pop)
+(push)(assert (> a 0))(assert (= b (- 1)))(assert (distinct a (merge a b)))(check-sat)(pop)

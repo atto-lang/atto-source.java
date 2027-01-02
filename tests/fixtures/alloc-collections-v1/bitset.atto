@@ -4,49 +4,49 @@ import module bitset from "./bitset.atto";
 
 pub fnc main(): int {
   let mut bits = bitset.new_bitset(128);
-  if bits.len() != 128 || bits.count_ones() != 0; do return 1; fi
-  bits.try_set(0, true);
-  bits.try_set(62, true);
-  bits.try_set(63, true);
-  bits.try_set(127, true);
-  if bits.count_ones() != 4; do return 2; fi
-  bits.try_set(63, false);
-  if bits.count_ones() != 3; do return 3; fi
-  bits.try_set(-1, true);
-  bits.try_set(128, true);
-  if bits.count_ones() != 3; do return 4; fi
+  if bits.len() neq 128 || bits.count_ones() neq 0 do return 1; fi
+  if bits.try_set(0, true).is_err() do return 100; fi
+  if bits.try_set(62, true).is_err() do return 101; fi
+  if bits.try_set(63, true).is_err() do return 102; fi
+  if bits.try_set(127, true).is_err() do return 103; fi
+  if bits.count_ones() neq 4 do return 2; fi
+  if bits.try_set(63, false).is_err() do return 104; fi
+  if bits.count_ones() neq 3 do return 3; fi
+  if bits.try_set(-1, true).is_ok() do return 105; fi
+  if bits.try_set(128, true).is_ok() do return 106; fi
+  if bits.count_ones() neq 3 do return 4; fi
   let mut other = bitset.new_bitset(128);
-  other.try_set(62, true);
-  other.try_set(64, true);
-  bits.try_intersect_with(rt borrow other);
-  if bits.count_ones() != 1; do return 5; fi
-  bits.try_union_with(rt borrow other);
-  if bits.count_ones() != 2; do return 6; fi
+  if other.try_set(62, true).is_err() do return 107; fi
+  if other.try_set(64, true).is_err() do return 108; fi
+  if bits.try_intersect_with(borrow! other).is_err() do return 109; fi
+  if bits.count_ones() neq 1 do return 5; fi
+  if bits.try_union_with(borrow! other).is_err() do return 110; fi
+  if bits.count_ones() neq 2 do return 6; fi
   match bits.first_set() over
-    on Some(v) -> { if v != 62; do return 8; fi }
+    on Some(v) -> { if v neq 62 do return 8; fi }
     on None -> { return 9; }
   end
   bits.clear_all();
-  if bits.count_ones() != 0; do return 7; fi
+  if bits.count_ones() neq 0 do return 7; fi
   match bits.first_set() over
     on Some(v) -> { return 10; }
     on None -> {}
   end
   // Sparse input crosses many empty packed words and ends in a partial word.
   let mut sparse = bitset.new_bitset(4097);
-  sparse.try_set(4096, true);
+  if sparse.try_set(4096, true).is_err() do return 111; fi
   match sparse.first_set() over
-    on Some(v) -> { if v != 4096; do return 11; fi }
+    on Some(v) -> { if v neq 4096 do return 11; fi }
     on None -> { return 12; }
   end
-  sparse.try_set(63, true);
+  if sparse.try_set(63, true).is_err() do return 112; fi
   match sparse.first_set() over
-    on Some(v) -> { if v != 63; do return 13; fi }
+    on Some(v) -> { if v neq 63 do return 13; fi }
     on None -> { return 14; }
   end
-  sparse.try_set(0, true);
+  if sparse.try_set(0, true).is_err() do return 113; fi
   match sparse.first_set() over
-    on Some(v) -> { if v != 0; do return 15; fi }
+    on Some(v) -> { if v neq 0 do return 15; fi }
     on None -> { return 16; }
   end
   return 42;

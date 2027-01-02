@@ -6,7 +6,7 @@ import fnc window from '../stdlib/replay_stream.atto';
 
 fnc check(bool condition, String name): void {
   if !condition; do
-    rt fail("REPLAY-FAIL|" + name);
+    throw! new Error("REPLAY-FAIL|" + name);
   fi
   stdio.stdout.println("REPLAY-PASS|" + name);
 }

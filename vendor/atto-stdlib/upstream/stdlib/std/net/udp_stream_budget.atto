@@ -6,11 +6,11 @@
 // must still apply actor memory and NETWORK capabilities to real I/O.
 define module UdpStream as
   define pub class Budget as
-    mut int max_packets = 0;
-    mut int max_bytes = 0;
-    mut int packets = 0;
-    mut int bytes = 0;
-    mut int dropped = 0;
+    let int max_packets = 0;
+    let int max_bytes = 0;
+    let int packets = 0;
+    let int bytes = 0;
+    let int dropped = 0;
 
     constructor(int packet_limit, int byte_limit) {
       self.max_packets = packet_limit;

@@ -204,7 +204,7 @@ final class CanonicalSelectJoinCurrentMainTest {
                     stdio.stdout.write("J");
                     return 9;
                 }
-                pub async fnc main(): void {
+                pub susp fnc main(): void {
                     stdio.stdout.write(compute());
                     return;
                 }

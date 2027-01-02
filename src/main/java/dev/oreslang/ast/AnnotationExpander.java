@@ -2,9 +2,11 @@ package dev.oreslang.ast;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Compile-time expansion for language-defined annotations/attributes.
@@ -144,6 +146,9 @@ public final class AnnotationExpander {
         }
         List<Ast.MethodDecl> methods = new ArrayList<>(klass.methods());
         Map<String, Ast.MethodDecl> signatures = new HashMap<>();
+        // Instance and static slots are separate namespaces, as in TypeChecker.
+        Set<Ast.MethodArity> instanceSlots = new HashSet<>();
+        Set<Ast.MethodArity> staticSlots = new HashSet<>();
         for (Ast.MethodDecl method : methods) {
             ScalarJsonDeriver.rejectOutsideField(method.annotations());
             if (hasCopyPolicy(method.annotations())) {
@@ -152,8 +157,9 @@ public final class AnnotationExpander {
             if (hasAnnotation(method.annotations(), FROM_JSON)) {
                 throw new IllegalArgumentException("@FromJson is only valid on class fields, not method '" + klass.name() + "." + method.name() + "'");
             }
-            String methodSignature = signature(method.name(), method.arity());
-            if (signatures.putIfAbsent(methodSignature, method) != null) {
+            // Synthesized accessors must avoid every written method, static or not.
+            signatures.putIfAbsent(signature(method.name(), method.arity()), method);
+            if (!(method.isStatic() ? staticSlots : instanceSlots).add(method.overloadIdentity())) {
                 // This index is built for every class, even when no JSON
                 // accessor is requested. Preserve the general method-slot
                 // diagnostic and fail closed before synthesizing accessors.
@@ -215,7 +221,8 @@ public final class AnnotationExpander {
                 klass.actorConcurrency(),
                 klass.sealedStateFields(),
                 klass.annotations(),
-                klass.actorMessageContract());
+                klass.actorMessageContract(),
+                klass.migrations());
     }
 
     private static void addGeneratedAccessor(

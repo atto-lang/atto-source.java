@@ -7,6 +7,11 @@ on:
       - '.github/workflows/primitive-reservation-ticket-identity.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: primitive-reservation-ticket-identity-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   exact:
     runs-on: ubuntu-24.04

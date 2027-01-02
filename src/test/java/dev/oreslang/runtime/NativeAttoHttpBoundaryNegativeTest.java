@@ -68,7 +68,7 @@ final class NativeAttoHttpBoundaryNegativeTest {
     void missingReservedBuiltinMustNotResolveViaFilesystem() throws Exception {
         String diagnostic = expectNoOutputAndNoLinkedGuest("http-unregistered-negative.atto");
         assertTrue(diagnostic.contains("std.unregistered"), diagnostic);
-        assertTrue(diagnostic.contains("reserved") || diagnostic.contains("unregistered"),
+        assertTrue(diagnostic.contains("reserved") || diagnostic.contains("not registered"),
                 "expected reserved-library rejection, not an unrelated exception: " + diagnostic);
     }
 }

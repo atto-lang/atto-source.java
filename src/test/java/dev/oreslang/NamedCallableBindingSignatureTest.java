@@ -164,7 +164,7 @@ final class NamedCallableBindingSignatureTest {
         for (String signature : new String[] {
                 "int",
                 "(int, int)",
-                "(int, int) -> int",
+                "(int, int) ->",
                 "(int, int) =>"
         }) {
             String guest = "fnc main(): void { const bad<" + signature

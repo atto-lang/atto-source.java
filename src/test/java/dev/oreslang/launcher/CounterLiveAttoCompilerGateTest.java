@@ -1,13 +1,18 @@
 package dev.oreslang.launcher;
 
+import dev.oreslang.OresLanguage;
 import dev.oreslang.compiler.IncrementalCompiler;
 import dev.oreslang.runtime.LinkedProgramRunner;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -15,11 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runs the *real* Java compiler validation path on the immutable Phoenix
- * CounterLive actor source. It is NOT a WebSocket or guest-execution proof.
+ * CounterLive actor source, and runs the actor once. It is NOT a WebSocket proof.
  * The test must fail if the current compiler cannot admit this .atto syntax.
  */
+@Timeout(120)
 final class CounterLiveAttoCompilerGateTest {
-    private static final String EXPECTED_GIT_BLOB = "242168d28b84d7380eec5a4fcf9aa98695de3b74";
+    private static final String EXPECTED_GIT_BLOB = "13637f96c26feeea5398a883820b9c43c44248d7";
     private static final String SOURCE_RESOURCE = "/atto/liveview/counter_live.atto";
 
     private static Path sourcePath() throws Exception {
@@ -36,7 +42,7 @@ final class CounterLiveAttoCompilerGateTest {
         sha.update(prefix);
         sha.update(source);
         assertEquals(EXPECTED_GIT_BLOB, HexFormat.of().formatHex(sha.digest()),
-                "AttoLang guest source drifted from Phoenix PR #17");
+                "AttoLang guest source drifted from the Phoenix repository");
     }
 
     @Test
@@ -119,7 +125,7 @@ final class CounterLiveAttoCompilerGateTest {
     void realCliRejectsWriteThroughSelfInsteadOfSealedLoan() throws Exception {
         String original = Files.readString(sourcePath());
         String invalid = mutateOnce(original,
-                "s.count = s.count + message.amount", "self.count = self.count + message.amount");
+                "s.count = s.count + amount", "self.count = self.count + amount");
         Path source = Files.createTempFile("counter-live-cli-write-", ".atto");
         try {
             admitUnmodifiedCliControl(source, original);
@@ -145,5 +151,44 @@ final class CounterLiveAttoCompilerGateTest {
         } finally {
             Files.deleteIfExists(source);
         }
+    }
+
+    /** The fixture has no output of its own, so this run reports the count after each message. */
+    @Test
+    void fixtureActorAddsEachIncrementToItsOwnState() throws Exception {
+        String program = mutateOnce(Files.readString(sourcePath()),
+                "s.count = s.count + amount\n        });", "s.count = s.count + amount\n        });\n        self.send(self.read_count());")
+                + """
+
+                pub async routine main(): void {
+                  val live = spawn CounterLive();
+                  val other = spawn CounterLive();
+                  await live.get_ready();
+                  await other.get_ready();
+                  live.send(Increment.By(2));
+                  live.send(Increment.By(40));
+                  other.send(Increment.By(5));
+                  val first = (await live.outputs.next()).value.unwrap();
+                  val second = (await live.outputs.next()).value.unwrap();
+                  val separate = (await other.outputs.next()).value.unwrap();
+                  stdio.stdout.write(first.value);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(second.value);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(separate.value);
+                  return;
+                }
+                """;
+        var output = new ByteArrayOutputStream();
+        Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).out(output).build();
+        try {
+            context.eval(Source.newBuilder(OresLanguage.ID, program, "counter-live-run.atto")
+                    .mimeType(OresLanguage.MIME_TYPE).buildLiteral());
+        } finally {
+            // The two actors outlive main and may still be on a carrier thread,
+            // where a plain close() is refused.
+            context.close(true);
+        }
+        assertEquals("2|42|5", output.toString(StandardCharsets.UTF_8));
     }
 }

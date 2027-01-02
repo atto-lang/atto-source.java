@@ -1,0 +1,47 @@
+// flags: --threads 8
+// order: the notes came first | sums 2 failures 1
+// An actor hands long work to threads, and goes on with other messages.
+// The message 1 is work that fails, 2 is a note, and a larger one is a sum.
+import fnc sum from "../lib/work.atto";
+import fnc broken from "../lib/work.atto";
+import class Order from "../lib/work.atto";
+import class Total from "../lib/work.atto";
+define actor Worker as
+  state { let int notes = 0; let int sums = 0; let int failures = 0; }
+  susp receive(ActorMail<int> mail): void using state.read, state.write {
+    if mail.value > 2 do
+      let handle = thread.create(sum, new Order(mail.value, "sum")) with { name = "sum"; }.run();
+      val total = await handle.join();
+      if total.text == "sum" do self.handle_state(critical-write |s| -> { set s.sums <- s.sums + 1; }); fi
+      val notes = self.handle_state(critical-read |s| -> s.notes);
+      if notes == 2 && mail.value > 1000 do stdio.println("the notes came first"); fi
+    fi
+    if mail.value == 1 do
+      match trap! await thread.create(broken, 1).run().join() over
+        on Ok(value) -> { stdio.println("wrong"); }
+        on Err(failure) -> {
+          if failure.message == "the thread's function threw" do
+            self.handle_state(critical-write |s| -> { set s.failures <- s.failures + 1; });
+          fi
+        }
+      end
+    fi
+    if mail.value != 2 do
+      val sums = self.handle_state(critical-read |s| -> s.sums);
+      val failures = self.handle_state(critical-read |s| -> s.failures);
+      if sums + failures == 3 do stdio.println("sums " + to_string(sums) + " failures " + to_string(failures)); fi
+    fi
+    if mail.value == 2 do self.handle_state(critical-write |s| -> { set s.notes <- s.notes + 1; }); fi
+  }
+end
+pub susp fnc main(): int {
+  val worker = await spawn Worker();
+  worker.send(3000000);
+  worker.send(1);
+  worker.send(2);
+  worker.send(1000);
+  worker.send(2);
+  stop! worker;
+  await worker.get_done();
+  return 42;
+}

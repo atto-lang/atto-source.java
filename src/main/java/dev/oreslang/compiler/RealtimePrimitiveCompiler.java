@@ -39,6 +39,10 @@ public final class RealtimePrimitiveCompiler {
     private int visitedStatements;
     private final Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops;
     private final Set<Ast.AssignExpr> writes;
+    private final Set<Ast.BinaryExpr> checkedRewrites;
+    private final boolean checkedLiteralFolding;
+    private final Map<Ast.BinaryExpr,Integer> checkedScales;
+    private final boolean checkedScaleProfile;
     private int currentNesting;
     private int matchExpressionSlots;
     private static final int MAX_MATCH_EXPRESSION_SLOTS = 64;
@@ -69,13 +73,18 @@ public final class RealtimePrimitiveCompiler {
     private final LinkedHashSet<String> reachable = new LinkedHashSet<>();
 
     private RealtimePrimitiveCompiler(Ast.Program program) {
-        this(program,Map.of(),Set.of());
+        this(program,Map.of(),Set.of(),Set.of(),false,Map.of(),false);
     }
 
     private RealtimePrimitiveCompiler(Ast.Program program,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
-            Set<Ast.AssignExpr> writes) {
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites,boolean checkedLiteralFolding,
+            Map<Ast.BinaryExpr,Integer> checkedScales,boolean checkedScaleProfile) {
+        this.checkedScales=checkedScales;
+        this.checkedScaleProfile=checkedScaleProfile;
+        this.checkedLiteralFolding=checkedLiteralFolding;
         this.loops=loops;
         this.writes=writes;
+        this.checkedRewrites=checkedRewrites;
         if (!program.imports().isEmpty() || program.modules().size() != 1) {
             throw invalid("primitive real-time subset requires one closed module without imports");
         }
@@ -112,8 +121,34 @@ public final class RealtimePrimitiveCompiler {
     static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
             Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
             Set<Ast.AssignExpr> writes) throws IOException {
-        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes);
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,Set.of(),false,Map.of(),false);
+    }
+
+    static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites) throws IOException {
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,checkedRewrites,true,Map.of(),false);
+    }
+
+    static Artifact compileScale(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites,
+            Map<Ast.BinaryExpr,Integer> checkedScales) throws IOException {
+        return compile(checkedProgram,entry,arity,budget,outputDirectory,loops,writes,
+                checkedRewrites,true,checkedScales,true);
+    }
+
+    private static Artifact compile(Ast.Program checkedProgram,String entry,int arity,
+            Budget budget,Path outputDirectory,Map<Ast.ForStmt,CheckedI32UnitLoop.Plan> loops,
+            Set<Ast.AssignExpr> writes,Set<Ast.BinaryExpr> checkedRewrites,
+            boolean checkedLiteralFolding,Map<Ast.BinaryExpr,Integer> checkedScales,
+            boolean checkedScaleProfile) throws IOException {
+        RealtimePrimitiveCompiler compiler = new RealtimePrimitiveCompiler(checkedProgram,loops,writes,
+                checkedRewrites,checkedLiteralFolding,checkedScales,checkedScaleProfile);
         SourceReport report = compiler.report(entry, arity, budget);
+        if (checkedScaleProfile)
+            report=new SourceReport(report.entry(),report.maxSourceSteps(),report.maxCallDepth(),
+                    report.reachableFunctions(),report.assurance()+";EXPERIMENTAL_CHECKED_SCALE;NOT_CACHE_QUALIFIED");
         if (outputDirectory == null) throw invalid("output directory is required");
         Files.createDirectories(outputDirectory);
         Path directory = outputDirectory.toRealPath();
@@ -127,7 +162,9 @@ public final class RealtimePrimitiveCompiler {
         if (exit != 0) throw invalid("generated Java failed verification by javac");
         Path result = directory.resolve(CLASS_NAME + ".class");
         if (!Files.isRegularFile(result)) throw invalid("javac produced no classfile");
-        RealtimeClassfileAudit.Report classfileReport = RealtimeClassfileAudit.audit(result);
+        RealtimeClassfileAudit.Report classfileReport = checkedScaleProfile
+                ? RealtimeClassfileAudit.auditCheckedStrengthReduction(result)
+                : RealtimeClassfileAudit.audit(result);
         if (classfileReport.verifiedMethods() != report.reachableFunctions()) {
             throw invalid("post-lowering method set does not match the source call graph");
         }
@@ -474,6 +511,9 @@ public final class RealtimePrimitiveCompiler {
         }
     }
     private static void validateFunction(Ast.FunctionDecl fn) {
+        if (dev.oreslang.ast.ExtensionMethods.isExtension(fn.name())) {
+            throw invalid("E_UNSUPPORTED: extension methods have no primitive lowering");
+        }
         validateIdentifier(fn.name());
         if (fn.async() || fn.suspends() || fn.generator() || fn.structural()
                 || fn.nonLexical() || fn.trapped() || fn.actorKind() != Ast.ActorKind.NONE
@@ -609,10 +649,49 @@ public final class RealtimePrimitiveCompiler {
         return expr.toString();
     }
 
+    private static Long numericLiteral(Ast.Expr expr) {
+        if (expr instanceof Ast.LiteralExpr literal) {
+            Object value=literal.value();
+            if (value instanceof Byte || value instanceof Short
+                    || value instanceof Integer || value instanceof Long)
+                return ((Number)value).longValue();
+        }
+        return null;
+    }
+
     private String emitExpr(Ast.Expr expr) {
         if (expr instanceof Ast.LiteralExpr lit) return String.valueOf(lit.value());
         if (expr instanceof Ast.NameExpr name) return name.name();
         if (expr instanceof Ast.BinaryExpr b) {
+            Integer shift=checkedScaleProfile?checkedScales.get(b):null;
+            if (shift!=null && shift>=1 && shift<=30 && b.operator().equals("*")) {
+                Ast.Expr leaf=b.left(),factor=b.right();
+                if (factor instanceof Ast.NameExpr && leaf instanceof Ast.LiteralExpr) {
+                    leaf=b.right();factor=b.left();
+                }
+                Long literal=numericLiteral(factor);
+                if (leaf instanceof Ast.NameExpr && literal!=null && literal==(1L<<shift))
+                    return "("+emitExpr(leaf)+" << "+shift+")";
+            }
+            // Original strict admission and source-budget checks precede emission.
+            // Only pure literal operands are folded, and only in the checked profile.
+            if (checkedLiteralFolding) {
+                Long left=numericLiteral(b.left()), right=numericLiteral(b.right());
+                if (left!=null && right!=null) {
+                    Integer folded=CheckedI32ScalarRewrite.fold(b.operator(),left,right);
+                    if (folded!=null) return "("+folded+")";
+                }
+            }
+            // Proof decisions are bound to the exact AST node, never structural equality.
+            // The default modular primitive compiler receives an empty proof set.
+            if (checkedRewrites.contains(b)
+                    && (b.operator().equals("+") || b.operator().equals("*"))
+                    && b.left() instanceof Ast.BinaryExpr inner
+                    && inner.operator().equals(b.operator())) {
+                String op=b.operator();
+                return "(" + emitExpr(inner.left()) + " " + op + " ("
+                        + emitExpr(inner.right()) + " " + op + " " + emitExpr(b.right()) + "))";
+            }
             // Checked source equality is normalized by Parser to eq/neq.
             // Java source is only an intermediate build artifact; translate
             // at emission, never accept an interpreter or dynamic dispatch.

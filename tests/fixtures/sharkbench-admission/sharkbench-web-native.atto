@@ -4,7 +4,7 @@ import class Json from "alloc/json";
 import class JsonValue from "alloc/json";
 
 define actor SharkBenchWorker as
-  receive(ActorMail<String> mail): void {
+  susp receive(ActorMail<String> mail): void {
     val exchange = http.claim(mail.value);
     if exchange.method != "GET"; then
       await exchange.respond(405, "text/plain", "GET required");

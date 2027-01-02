@@ -1,13 +1,21 @@
 name: Checked quotient profile forward-port exact-head JVM
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/java/dev/oreslang/**'
-      - 'src/test/java/dev/oreslang/**'
-      - '.github/workflows/checked-quotient-forward-port.yml'
+      - .github/workflows/checked-quotient-forward-port.yml
+      - src/test/java/dev/oreslang/CheckedQuotientProfileForwardPortTest.java
+  schedule:
+    - cron: 30 6 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: checked-quotient-forward-port-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   exact-head-jvm:
     runs-on: macos-15

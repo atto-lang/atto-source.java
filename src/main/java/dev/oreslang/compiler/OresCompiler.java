@@ -191,6 +191,15 @@ public final class OresCompiler {
      * must still use an AOT backend and verify a program-specific executable.
      */
     public static Ast.Program parseAndTypeCheckStrictAtto(String source) {
+        return parseAndTypeCheckStrictAtto(source, false);
+    }
+
+    /** Reserved for the concrete checked-i32 primitive native admission path. */
+    static Ast.Program parseAndTypeCheckCheckedI32PrimitiveAtto(String source) {
+        return parseAndTypeCheckStrictAtto(source, true);
+    }
+
+    private static Ast.Program parseAndTypeCheckStrictAtto(String source, boolean checkedI32Primitive) {
         Ast.Program program = Parser.parseStrictAtto(source);
         // Profile evidence must cover the complete compilation closure.
         // The single-unit API cannot validate imported source transitively,
@@ -199,8 +208,9 @@ public final class OresCompiler {
             throw new IllegalArgumentException(
                     "ATTO_STRICT_IMPORT_GRAPH_UNVERIFIED: every imported unit must use the same source profile");
         }
-        TypeChecker.TypeCheckResult checked =
-                TypeChecker.checkTypesWithDiagnostics(program, true);
+        TypeChecker.TypeCheckResult checked = checkedI32Primitive
+                ? TypeChecker.checkCheckedI32PrimitiveTypes(program)
+                : TypeChecker.checkTypesWithDiagnostics(program, true);
         OwnershipChecker.check(checked.program(), checked.shortInferredAliases());
         return checked.program();
     }
@@ -556,6 +566,57 @@ public final class OresCompiler {
     // generation fences and unwind/restart/cancel/FFI pin quiescence proofs.
     public static TreeShaker.Result compileForBuild(String source, BuildOptions options) {
         return TreeShaker.shake(parseAndTypeCheck(source), options);
+    }
+
+    /**
+     * Trusted compile-only GPU boundary, wired through the normal compiler
+     * entry point. This artifact is not an executable GPU capability and the
+     * guest parser intentionally continues to reject GPU declarations.
+     *
+     * The restricted source grammar is independently type/effect checked by
+     * AcceleratorSourceLowering (only pure finite f32 operations permitted).
+     */
+    /** Compile strict checked three-stage source to a typed host graph plan. */
+    public static dev.oreslang.runtime.accel.PipelineSourceLowering.Plan
+    compilePipelineSource(String source,
+            dev.oreslang.runtime.DataOrientedLayout.Plan layout,
+            dev.oreslang.runtime.accel.DopKernelIR.GpuTarget target) {
+        return Parser.parseTrustedPipelineSource(source, layout, target);
+    }
+
+    public static dev.oreslang.runtime.accel.DopKernelIR.OpenClArtifact compileGpuSource(
+            String source,
+            dev.oreslang.runtime.DataOrientedLayout.Plan layout,
+            dev.oreslang.runtime.accel.DopKernelIR.GpuTarget deviceProfile) {
+        java.util.Objects.requireNonNull(source, "source");
+        java.util.Objects.requireNonNull(layout, "layout");
+        java.util.Objects.requireNonNull(deviceProfile, "deviceProfile");
+        Ast.GpuF32Decl typed = Parser.parseTrustedGpuDeclaration(source, layout);
+        var op = dev.oreslang.runtime.accel.DopKernelIR.Op.valueOf(typed.operation().name());
+        var kernel = new dev.oreslang.runtime.accel.DopKernelIR.Kernel(
+                layout, dev.oreslang.runtime.accel.DopKernelIR.Element.F32,
+                op, typed.scale(), typed.bias());
+        return dev.oreslang.runtime.accel.DopKernelIR.lowerOpenCl(kernel, deviceProfile);
+    }
+
+    /**
+     * Trusted compile-only quantum source to typed OpenQASM3 circuit.
+     * Explicit simulator or hardware selection is deferred to the caller;
+     * this method never submits an execution job or silently simulates one.
+     */
+    public static dev.oreslang.runtime.accel.QuantumCircuitIR.Circuit compileQuantumSource(
+            String source) {
+        java.util.Objects.requireNonNull(source, "source");
+        Ast.QuantumCircuitDecl typed = Parser.parseTrustedQuantumDeclaration(source);
+        java.util.List<dev.oreslang.runtime.accel.QuantumCircuitIR.Gate> gates
+                = new java.util.ArrayList<>(typed.gates().size());
+        for (Ast.QuantumGate g : typed.gates()) {
+            gates.add(new dev.oreslang.runtime.accel.QuantumCircuitIR.Gate(
+                    dev.oreslang.runtime.accel.QuantumCircuitIR.Op.valueOf(g.operation().name()),
+                    g.target(), g.control(), g.classicalBit()));
+        }
+        return new dev.oreslang.runtime.accel.QuantumCircuitIR.Circuit(
+                typed.qubits(), typed.classicalBits(), gates);
     }
 
     /**

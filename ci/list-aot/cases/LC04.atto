@@ -1,0 +1,7 @@
+// Candidate only; not compiler executed.
+pub fnc main(): int {
+  val List<int> xs = [1, 3];
+  val List<int> result = std.comprehension! for x in xs, when x > 3, -> x;
+  val List<int> expected = [];
+  return if result eq expected then 42 else 1 fi;
+}

@@ -16,6 +16,11 @@ permissions:
   contents: read
 # This job must never receive write credentials or private-source export secrets.
 # CI execution is not authorization for source transfer.
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: source-free-private-ci-gates-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   policy-negative-tests:
     runs-on: ubuntu-latest

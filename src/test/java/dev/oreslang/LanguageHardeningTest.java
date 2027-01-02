@@ -90,7 +90,7 @@ final class LanguageHardeningTest {
                   }
                 end
 
-                fnc callDirectly(): int {
+                fnc call_directly(): int {
                   return service.ping(41);
                 }
                 """)));
@@ -684,11 +684,11 @@ final class LanguageHardeningTest {
     @Test
     void strictFaasRejectsSharedActorDeclarationsAtAdmission() {
         Ast.Program sharedActor = TypeChecker.check(Parser.parse("""
-                shared actor Account {
+                define shared serial actor Account {
                   let balance = 100;
 
                   pub fnc current(): int {
-                    return self.balance;
+                    return self.handle_state(critical-read |s| -> s.balance);
                   }
                 }
                 """));

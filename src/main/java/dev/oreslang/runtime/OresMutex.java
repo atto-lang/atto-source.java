@@ -3,6 +3,7 @@ package dev.oreslang.runtime;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -38,6 +39,14 @@ public final class OresMutex {
         }
     }
 
+    /** Stable across scheduler suspension and carrier migration. */
+    private static Object semanticExecutionDomain() {
+        Object actorDomain = ActorRuntime.currentActorExecutionDomain();
+        if (actorDomain != null) return actorDomain;
+        Object taskDomain = OresScheduler.currentTaskDomain();
+        return taskDomain != null ? taskDomain : ActorRuntime.currentExecutionDomain();
+    }
+
     public static <T> Local<T> local(T value) {
         return new Local<>(value);
     }
@@ -64,7 +73,64 @@ public final class OresMutex {
      * timeout-complete it, or obtrude a value. Otherwise a queued lock request
      * could be detached from the mutex's domain/permit accounting.</p>
      */
-    public static final class GuardFuture<T> extends CompletableFuture<Guard<T>> {
+    /**
+     * A runtime CompletionStage boundary that cannot park a scheduler carrier,
+     * including dependent stages returned by thenApply/thenCompose/etc.
+     * Never expose an ordinary pending CompletableFuture derived from an
+     * actor-owned lock operation as a blocking guest-accessible bridge.
+     */
+    public static class CarrierSafeFuture<T> extends CompletableFuture<T> {
+        protected CarrierSafeFuture() { }
+
+        @Override
+        public <U> CompletableFuture<U> newIncompleteFuture() {
+            return new CarrierSafeFuture<>();
+        }
+
+        @Override
+        public java.util.concurrent.CompletionStage<T> minimalCompletionStage() {
+            // The JDK minimal stage's toCompletableFuture() can create a
+            // separate unguarded CompletableFuture. Never allow an actor lock
+            // result to be converted into a blocking host Future via this
+            // otherwise innocuous-looking CompletionStage escape hatch.
+            throw new UnsupportedOperationException(
+                    "SharedMutex completion cannot be downgraded to an unguarded minimal CompletionStage");
+        }
+
+        private void rejectBlockingCarrierRead() {
+            if (!isDone() && (ActorRuntime.inActorExecution()
+                    || ActorRuntime.isActorCarrierThread()
+                    || OresScheduler.current() != null
+                    || OresScheduler.isSchedulerCarrierThread())) {
+                throw new WrongMutexDomainException(
+                        "unresolved SharedMutex completion cannot block an actor/scheduler carrier; use await instead");
+            }
+        }
+
+        @Override
+        public T join() {
+            rejectBlockingCarrierRead();
+            return super.join();
+        }
+
+        @Override
+        public T get()
+                throws InterruptedException, java.util.concurrent.ExecutionException {
+            rejectBlockingCarrierRead();
+            return super.get();
+        }
+
+        @Override
+        public T get(long timeout, TimeUnit unit)
+                throws InterruptedException, java.util.concurrent.ExecutionException,
+                java.util.concurrent.TimeoutException {
+            Objects.requireNonNull(unit, "unit");
+            if (timeout > 0L) rejectBlockingCarrierRead();
+            return super.get(timeout, unit);
+        }
+    }
+
+    public static final class GuardFuture<T> extends CarrierSafeFuture<Guard<T>> {
         private GuardFuture() { }
 
         private boolean completeFromRuntime(Guard<T> guard) {
@@ -164,6 +230,64 @@ public final class OresMutex {
         return LIVE_GUARDS.get();
     }
 
+    /** A guard the runtime can release once nothing can use it any more. */
+    private interface Abandonable {
+        void releaseAbandoned();
+    }
+
+    /** Only an async grant can meet this: its actor stopped while the request was queued. */
+    private static final class GuardOwnerStoppedException extends IllegalStateException {
+        private GuardOwnerStoppedException() {
+            super("the actor that requested this guard has stopped");
+        }
+    }
+
+    /**
+     * An actor's execution domain, compared by identity. It records the guards the actor
+     * holds outside tracked Tasks, whose own leases already cover them, so that the runtime
+     * can release whatever is left, newest first, once the actor has physically stopped.
+     */
+    static final class ActorGuardDomain {
+        private LinkedHashSet<Abandonable> held;
+        private boolean retired;
+
+        private synchronized boolean add(Abandonable guard) {
+            if (retired) return false;
+            if (held == null) held = new LinkedHashSet<>();
+            held.add(guard);
+            return true;
+        }
+
+        private synchronized void remove(Abandonable guard) {
+            if (held != null) held.remove(guard);
+        }
+
+        /**
+         * Call once no turn or Task of the actor can run again, without holding runtime
+         * locks: a release may complete another waiter's Future.
+         */
+        void releaseAbandoned() {
+            LinkedHashSet<Abandonable> abandoned;
+            synchronized (this) {
+                retired = true;
+                abandoned = held;
+                held = null;
+            }
+            if (abandoned == null) return;
+            Throwable primary = null;
+            for (Abandonable guard : abandoned.reversed()) {
+                try {
+                    guard.releaseAbandoned();
+                } catch (RuntimeException | Error failure) {
+                    if (primary == null) primary = failure;
+                    else if (failure != primary) primary.addSuppressed(failure);
+                }
+            }
+            if (primary instanceof RuntimeException runtime) throw runtime;
+            if (primary instanceof Error error) throw error;
+        }
+    }
+
     public interface Guard<T> extends AutoCloseable {
         T value();
         boolean released();
@@ -236,11 +360,11 @@ public final class OresMutex {
 
         private Local(T value) {
             this.value = value;
-            this.ownerDomain = ActorRuntime.currentExecutionDomain();
+            this.ownerDomain = semanticExecutionDomain();
         }
 
         private void requireOwnerDomain() {
-            if (!Objects.equals(ActorRuntime.currentExecutionDomain(), ownerDomain)) {
+            if (!Objects.equals(semanticExecutionDomain(), ownerDomain)) {
                 throw new WrongMutexDomainException(
                         "Mutex<T> is actor/private-domain state and cannot be accessed from another actor/execution domain; use SharedMutex<T>");
             }
@@ -311,7 +435,7 @@ public final class OresMutex {
             return false;
         }
 
-        private final class LocalGuard implements Guard<T> {
+        private final class LocalGuard implements Guard<T>, Abandonable {
             private final Object owningSegment;
             private final AtomicBoolean released = new AtomicBoolean();
             private final TaskOwnedLeases.Lease taskLease;
@@ -325,6 +449,10 @@ public final class OresMutex {
                 try {
                     taskLease = TaskOwnedLeases.registerIfTracked(
                             this::releaseFromRuntime, this::releaseFromRuntime);
+                    if (taskLease == null && ownerDomain instanceof ActorGuardDomain actor
+                            && !actor.add(this)) {
+                        throw new GuardOwnerStoppedException();
+                    }
                 } catch (RuntimeException | Error admissionFailure) {
                     releaseFromRuntime();
                     throw admissionFailure;
@@ -360,10 +488,16 @@ public final class OresMutex {
                 else taskLease.close();
             }
 
-            /** Only invoked by the owner or after physical Task quiescence. */
+            @Override
+            public void releaseAbandoned() {
+                releaseFromRuntime();
+            }
+
+            /** Only invoked by the owner or after physical Task or actor quiescence. */
             private void releaseFromRuntime() {
                 if (!released.compareAndSet(false, true)) return;
                 LIVE_GUARDS.decrementAndGet();
+                if (ownerDomain instanceof ActorGuardDomain actor) actor.remove(this);
                 if (!holderSegment.compareAndSet(owningSegment, null)) {
                     throw new IllegalStateException("MutexGuard owner segment changed before release");
                 }
@@ -518,7 +652,8 @@ public final class OresMutex {
 
         private void rejectBlockingActorAcquisition() {
             requireActorAccess();
-            if (ActorRuntime.inActorExecution()) {
+            // The worker that ran a turn is still an actor carrier after it.
+            if (ActorRuntime.inActorExecution() || ActorRuntime.isActorCarrierThread()) {
                 throw new WrongMutexDomainException(
                         "blocking SharedMutex.lock()/lock_for()/with_lock() is forbidden during actor execution; use try_lock() or await lock_async()");
             }
@@ -975,12 +1110,21 @@ public final class OresMutex {
 
                     endWait(waiter.ownerDomain);
                     markOwner(waiter.ownerDomain);
-                    SharedGuard guard = new SharedGuard(
-                            waiter.ownerDomain,
-                            waiter.enforceOwnerDomain,
-                            waiter.requestingActorDomain,
-                            waiter.taskRequest == null ? null : waiter.taskRequest.lease,
-                            false);
+                    SharedGuard guard;
+                    try {
+                        guard = new SharedGuard(
+                                waiter.ownerDomain,
+                                waiter.enforceOwnerDomain,
+                                waiter.requestingActorDomain,
+                                waiter.taskRequest == null ? null : waiter.taskRequest.lease,
+                                false);
+                    } catch (GuardOwnerStoppedException ownerStopped) {
+                        // Nothing was granted, so the next waiter gets the permit.
+                        clearOwner(waiter.ownerDomain);
+                        releaseDomain(waiter.ownerDomain);
+                        waiter.future.failFromRuntime(ownerStopped);
+                        continue;
+                    }
                     if (waiter.taskRequest != null && !waiter.taskRequest.bindGuard(guard)) {
                         boolean reclaimed = guard.takePermitForHandoff();
                         waiter.taskRequest.finishUndeliveredGrant(guard);
@@ -1077,8 +1221,15 @@ public final class OresMutex {
         public Optional<Guard<T>> lockFor(Duration timeout) {
             Objects.requireNonNull(timeout, "timeout");
             if (timeout.isNegative()) throw new IllegalArgumentException("timeout must not be negative");
+            // Language-level actor code explicitly forbids lock_for(),
+            // including a zero timeout; actors must use try_lock(). A plain
+            // scheduler task can safely use a zero-timeout poll because it
+            // cannot park a carrier.
+            if (timeout.isZero()) {
+                if (ActorRuntime.inActorExecution()) rejectBlockingActorAcquisition();
+                return tryLock();
+            }
             rejectBlockingActorAcquisition();
-            if (timeout.isZero()) return tryLock();
             Object ownerDomain = reserveDomain(true);
             if (ownerDomain == null) return Optional.empty();
             try {
@@ -1132,7 +1283,10 @@ public final class OresMutex {
                 throw registrationFailure;
             }
 
-            boolean enforceOwnerDomain = ActorRuntime.inActorExecution();
+            // A plain Task owns its guard too: another Task on the same carrier
+            // must not use it.
+            boolean enforceOwnerDomain = ActorRuntime.inActorExecution()
+                    || OresScheduler.currentTaskDomain() != null;
             GuardFuture<T> future = new GuardFuture<>();
             if (taskRequest != null) taskRequest.bindFuture(future);
             AsyncWaiter waiter = new AsyncWaiter(
@@ -1282,14 +1436,17 @@ public final class OresMutex {
             boolean acquired = false;
             boolean waiting = false;
             try {
-                if (ActorRuntime.inActorExecution()) {
+                if (ActorRuntime.inActorExecution()
+                        || ActorRuntime.isActorCarrierThread()
+                        || OresScheduler.current() != null
+                        || OresScheduler.isSchedulerCarrierThread()) {
                     // Recovery is expected to happen after the poisoning guard
                     // released its permit. Never block an actor if another
                     // recovery attempt is already in progress.
                     acquired = permit.tryAcquire();
                     if (!acquired) {
                         throw new WrongMutexDomainException(
-                                "SharedMutex recovery is busy; actor recovery never blocks, retry from a later mailbox turn");
+                                "SharedMutex recovery is busy; actor/scheduler recovery never blocks, retry from a later turn");
                     }
                 } else {
                     try {
@@ -1340,7 +1497,7 @@ public final class OresMutex {
             return value;
         }
 
-        private final class SharedGuard implements Guard<T> {
+        private final class SharedGuard implements Guard<T>, Abandonable {
             private final Object ownerDomain;
             private final boolean enforceOwnerDomain;
             private final Object requestingActorDomain;
@@ -1370,6 +1527,11 @@ public final class OresMutex {
                 } catch (RuntimeException | Error admissionFailure) {
                     LIVE_GUARDS.decrementAndGet();
                     throw admissionFailure;
+                }
+                if (taskLease == null && requestingActorDomain instanceof ActorGuardDomain actor
+                        && !actor.add(this)) {
+                    LIVE_GUARDS.decrementAndGet();
+                    throw new GuardOwnerStoppedException();
                 }
             }
 
@@ -1408,10 +1570,21 @@ public final class OresMutex {
                 else taskLease.close();
             }
 
-            /** Called only by the owner or the trusted quiescent Task cleanup. */
+            /** The stopped actor may have been partway through an update, so this poisons. */
+            @Override
+            public void releaseAbandoned() {
+                releaseFromRuntime(true);
+            }
+
+            private void forgetActorOwner() {
+                if (requestingActorDomain instanceof ActorGuardDomain actor) actor.remove(this);
+            }
+
+            /** Called only by the owner or trusted cleanup of a quiescent Task or actor. */
             private void releaseFromRuntime(boolean abandoned) {
                 if (!released.compareAndSet(false, true)) return;
                 LIVE_GUARDS.decrementAndGet();
+                forgetActorOwner();
                 if (abandoned) poisoned.set(true);
                 clearOwner(ownerDomain);
                 releaseDomain(ownerDomain);
@@ -1422,6 +1595,7 @@ public final class OresMutex {
             private boolean takePermitForHandoff() {
                 if (!released.compareAndSet(false, true)) return false;
                 LIVE_GUARDS.decrementAndGet();
+                forgetActorOwner();
                 clearOwner(ownerDomain);
                 releaseDomain(ownerDomain);
                 return true;

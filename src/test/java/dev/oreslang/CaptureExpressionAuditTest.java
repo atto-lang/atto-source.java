@@ -16,7 +16,7 @@ final class CaptureExpressionAuditTest {
                 fnc produce(): int { stdio.stdout.write("p"); return 42; }
                 fnc is_ready(int value): bool { return value > 0; }
                 pub fnc main(): void {
-                  if is_ready(produce() as let value) { stdio.stdout.write(value); fi
+                  if is_ready(produce() as let value) { stdio.stdout.write(value); }
                   return;
                 }
                 """));
@@ -27,8 +27,8 @@ final class CaptureExpressionAuditTest {
         assertEquals("5falseok", run("""
                 pub fnc main(): void {
                   if (5 as let value) > 0 then stdio.stdout.write(value); fi
-                  if (false as let flag) eq false { stdio.stdout.write(flag); fi
-                  if ("ok" as let text).starts_with("o") { stdio.stdout.write(text); fi
+                  if (false as let flag) eq false { stdio.stdout.write(flag); }
+                  if ("ok" as let text).starts_with("o") { stdio.stdout.write(text); }
                   return;
                 }
                 """));
@@ -40,15 +40,15 @@ final class CaptureExpressionAuditTest {
                 pub fnc main():void {
                   const value=7;
                   if (0 as let value) > 0 { stdio.stdout.write(value);
-                  } else { stdio.stdout.write(value); fi
+                  } else { stdio.stdout.write(value); }
                   if false { stdio.stdout.write(0);
-                  } elif (9 as let value) > 0 { stdio.stdout.write(value); fi
+                  } elif (9 as let value) > 0 { stdio.stdout.write(value); }
                   return;
                 }
                 """));
-        reject("fnc f():int{if (1 as let value)>0 {return value; fi return value;}");
-        reject("fnc f():int{if (1 as let value)>0 {return value;} else {return value; fi}");
-        reject("fnc f():int{if (0 as let value)>0 {return value;} elif value>0 {return value;} else {return 0; fi}");
+        reject("fnc f():int{if (1 as let value)>0 {return value; } return value;}");
+        reject("fnc f():int{if (1 as let value)>0 {return value;} else {return value; }}");
+        reject("fnc f():int{if (0 as let value)>0 {return value;} elif value>0 {return value;} else {return 0; }}");
     }
 
     @Test
@@ -61,7 +61,7 @@ final class CaptureExpressionAuditTest {
                 pub fnc main():void {
                   if ready(first() as let a, second() as let b, third()) {
                     stdio.stdout.write(a); stdio.stdout.write(b);
-                  fi
+                  }
                   return;
                 }
                 """));
@@ -75,9 +75,9 @@ final class CaptureExpressionAuditTest {
                   let n=3;
                   while ready(n as let value) {
                     n=n-1;
-                    if value eq 2 {continue;fi
+                    if value eq 2 {continue;}
                     stdio.stdout.write(value);
-                    if value eq 1 {break;fi
+                    if value eq 1 {break;}
                   }
                   return;
                 }
@@ -92,7 +92,7 @@ final class CaptureExpressionAuditTest {
                 pub async fnc main():void {
                   if await ready((await produce()) as let value) {
                     stdio.stdout.write(value);
-                  fi
+                  }
                   return;
                 }
                 """));
@@ -100,21 +100,22 @@ final class CaptureExpressionAuditTest {
 
     @Test
     void nonbooleanPredicatesAndSkippedOrEscapingCapturesAreRejected() {
-        reject("fnc f():void{if (1 as let value) {return;fi}");
+        reject("fnc f():void{if (1 as let value) {return;}}");
         reject("fnc f():void{const x=(1 as let value);return;}");
-        reject("fnc f():void{if true || (1 as let value)>0 {stdio.stdout.write(value);fi}");
-        reject("fnc f():void{if true && (1 as let value)>0 {stdio.stdout.write(value);fi}");
-        reject("fnc f():void{if (true ? (1 as let value) : 0)>0 {return;fi}");
-        reject("fnc f():void{if ((1 as let value)+(2 as let value))>0 {return;fi}");
+        reject("fnc f():void{if true || (1 as let value)>0 {stdio.stdout.write(value);}}");
+        reject("fnc f():void{if true && (1 as let value)>0 {stdio.stdout.write(value);}}");
+        reject("fnc f():void{if (true ? (1 as let value) : 0)>0 {return;}}");
+        reject("fnc f():void{if ((1 as let value)+(2 as let value))>0 {return;}}");
     }
 
     @Test
     void consumingTheCapturedOwnerCannotLeaveAReusableAlias() {
         rejectOwnership("""
                 define class Box as end
-                fnc ready(take! Box value):bool{return true;}
+                define class Keeper as val Box box; constructor(rebind Box box) { self.box = take! box; } end
+                fnc ready(rebind Box value):bool{val kept = new Keeper(take! value); return true;}
                 pub fnc main():void {
-                  if ready(new Box() as let value) { ready(value); fi
+                  if ready(new Box() as let value) { ready(take! value); }
                   return;
                 }
                 """);
@@ -124,11 +125,11 @@ final class CaptureExpressionAuditTest {
     void capturesCanBeReboundWithoutGrantingReferentMutability() {
         assertEquals("6", run("""
                 pub fnc main():void {
-                  if (5 as let value)>0 {value=6;stdio.stdout.write(value);fi
+                  if (5 as let value)>0 {value=6;stdio.stdout.write(value);}
                   return;
                 }
                 """));
-        reject("fnc f():void{if (infer struct{x:1} as let v).x>0 {v.x=2;fi return;}");
+        reject("fnc f():void{if (infer struct{x:1} as let v).x>0 {v.x=2;} return;}");
     }
 
     @Test
@@ -138,7 +139,7 @@ final class CaptureExpressionAuditTest {
                 fnc ready(borrow Box value):bool{return true;}
                 fnc consume(Box value):void{stdio.stdout.write("ok");return;}
                 pub fnc main():void {
-                  if ready(rt borrow (new Box() as let value)) {consume(value);fi
+                  if ready(rt borrow (new Box() as let value)) {consume(value);}
                   return;
                 }
                 """));
@@ -152,7 +153,7 @@ final class CaptureExpressionAuditTest {
                 fnc consume(Box value):void{stdio.stdout.write("ok");return;}
                 pub fnc main():void {
                   val Box owner=new Box();
-                  if ready((rt borrow owner) as let view) {ready(view);fi
+                  if ready((rt borrow owner) as let view) {ready(view);}
                   consume(owner);
                   return;
                 }
@@ -160,10 +161,10 @@ final class CaptureExpressionAuditTest {
         rejectOwnership("""
                 define class Box as end
                 fnc ready(borrow Box value):bool{return true;}
-                fnc consume(take! Box value):void{return;}
+                fnc consume(rebind Box value):void{return;}
                 fnc f():void {
                   val Box owner=new Box();
-                  if ready((rt borrow owner) as let view) {consume(owner);fi
+                  if ready((rt borrow owner) as let view) {consume(take! owner);}
                   return;
                 }
                 """);
@@ -173,7 +174,7 @@ final class CaptureExpressionAuditTest {
                 async fnc pause():int{return 1;}
                 async fnc f():void {
                   val Box owner=new Box();
-                  if ready((rt borrow owner) as let view) {await pause();fi
+                  if ready((rt borrow owner) as let view) {await pause();}
                   return;
                 }
                 """);
@@ -185,7 +186,7 @@ final class CaptureExpressionAuditTest {
                 define class Box as end
                 fnc ready(borrow mut Box a):bool{return true;}
                 fnc f():void {
-                  if ready(rt mut borrow (new Box() as let value)) {return;fi
+                  if ready(rt mut borrow (new Box() as let value)) {return;}
                 }
                 """);
         rejectOwnership("""
@@ -193,7 +194,7 @@ final class CaptureExpressionAuditTest {
                 fnc ready(borrow Box a,borrow mut Box b):bool{return true;}
                 fnc f():void {
                   val Box owner=new Box();
-                  if ready((rt borrow owner) as let view, rt mut borrow owner) {return;fi
+                  if ready((rt borrow owner) as let view, rt mut borrow owner) {return;}
                 }
                 """);
         rejectOwnership("""
@@ -201,7 +202,7 @@ final class CaptureExpressionAuditTest {
                 fnc ready(borrow Box a):bool{return true;}
                 fnc f(borrow Box fallback):borrow Box {
                   if ready((rt borrow (new Box() as let owner)) as let view) {return view;
-                  } else {return fallback;fi
+                  } else {return fallback;}
                 }
                 """);
     }
@@ -212,9 +213,9 @@ final class CaptureExpressionAuditTest {
                 fnc maybe():Option<int>{return None;}
                 pub fnc main():void {
                   if let Some(flag)=Some(false) then stdio.stdout.write(flag);fi
-                  if let Some(n)=Some(0) {stdio.stdout.write(n);fi
+                  if let Some(n)=Some(0) {stdio.stdout.write(n);}
                   if let Some(n)=maybe() {stdio.stdout.write(9);
-                  } else {stdio.stdout.write(2);fi
+                  } else {stdio.stdout.write(2);}
                   return;
                 }
                 """));
@@ -228,7 +229,7 @@ final class CaptureExpressionAuditTest {
         assertEquals("123", run("""
                 async fnc ready(int n):bool{return n>0;}
                 pub async fnc main():void {
-                  if let Some(n)=Some(1) && await ready(n) {stdio.stdout.write(n);fi
+                  if let Some(n)=Some(1) && await ready(n) {stdio.stdout.write(n);}
                   let n=2;
                   while let Some(value)=(n<4 ? Some(n) : None) {
                     stdio.stdout.write(value);n=n+1;
@@ -241,10 +242,13 @@ final class CaptureExpressionAuditTest {
     @Test
     void falseConditionsDoNotRestoreMovedOwnersInLaterBranches() {
         String prefix="define class Box as end fnc ready(Box v):bool{return false;} ";
-        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;} else {ready(owner);fi}");
-        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;} elif ready(owner) {return;fi}");
-        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;fi ready(owner);}");
-        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); while ready(owner as let v) {return;} return;}");
+        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;} else {ready(owner);}}");
+        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;} elif ready(owner) {return;}}");
+        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); if ready(owner as let v) {return;} ready(owner);}");
+        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); while ready(owner as let v) {ready(new Box());} return;}");
+        // This condition runs once, but it has moved the owner by the time the loop ends.
+        rejectOwnership(prefix+"fnc f():void{val Box owner=new Box(); while ready(owner as let v) {return;} ready(owner);}");
+        check(prefix+"fnc f():void{val Box owner=new Box(); while ready(owner as let v) {return;} return;}");
     }
 
     @Test
@@ -256,8 +260,8 @@ final class CaptureExpressionAuditTest {
                 fnc consume(int n):void{stdio.stdout.write(n);return;}
                 pub fnc main():void {
                   if ready(produce() as let value) {
-                    if value>0 {consume(value);fi
-                  fi
+                    if value>0 {consume(value);}
+                  }
                   return;
                 }
                 """, dev.oreslang.compiler.BuildOptions.executable(java.util.Map.of()));

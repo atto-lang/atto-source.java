@@ -72,7 +72,7 @@ final class TrapThreeBackendParityGateTest {
         String source = """
                 pub fnc main(): int {
                   val Option<int> missing = None;
-                  val Result<int, Error> value = trap missing.unwrap();
+                  val Result<int, Error> value = trap missing.expect("missing panic");
                   return 7;
                 }
                 """;
@@ -83,7 +83,7 @@ final class TrapThreeBackendParityGateTest {
                 .allowAllAccess(false).build()) {
             PolyglotException error = assertThrows(PolyglotException.class,
                     () -> context.eval(guest));
-            assertTrue(error.getMessage().contains("Option::unwrap"),
+            assertTrue(error.getMessage().contains("missing panic"),
                     "panic must never become None from trap");
         }
     }

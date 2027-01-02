@@ -33,8 +33,8 @@ final class LogicalStackHostSafetyTest {
                 "define class R as\n  pub fnc dive(n: int): int { return self.dive(n + 1) + 1; }\nend\n"
                         + "pub fnc main(): void { val r = new R(); r.dive(0); return; }",
                 // mutual recursion through nested blocks
-                "fnc ping(n: int): int { if (n >= 0) { return pong(n + 1) + 1; } fi return 0; }\n"
-                        + "fnc pong(n: int): int { if (n < 0) { return 0; } fi return ping(n + 1) + 1; }\n"
+                "fnc ping(n: int): int { if (n >= 0) { return pong(n + 1) + 1; } return 0; }\n"
+                        + "fnc pong(n: int): int { if (n < 0) { return 0; } return ping(n + 1) + 1; }\n"
                         + "pub fnc main(): void { ping(0); return; }");
     }
 

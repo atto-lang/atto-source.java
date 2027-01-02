@@ -17,10 +17,10 @@ final class SuspendsContractLanguageTest {
 
     @Test void asyncInvokesSuspendsAndSuspendsAwaitsAsync() throws Exception {
         String source = """
-                async fnc origin(): int { return 40; }
+                fnc origin(): Future<int> { return task { return 40; }; }
                 suspends fnc bridge(): int { return (await origin()) + 2; }
-                async fnc outer(): int { return bridge(); }
-                pub fnc main(): void {
+                fnc outer(): Future<int> { return task { return bridge(); }; }
+                pub susp fnc main(): void {
                     stdio.stdout.write(await outer());
                     return;
                 }
@@ -43,7 +43,7 @@ final class SuspendsContractLanguageTest {
         rejects("""
                 suspends fnc inner(): int { return 7; }
                 fnc middle(): int { return inner(); }
-                async fnc outer(): int { return middle(); }
+                fnc outer(): Future<int> { return task { return middle(); }; }
                 """);
     }
 
@@ -51,7 +51,7 @@ final class SuspendsContractLanguageTest {
         rejects("async suspends fnc invalid(): int { return 1; }");
         rejects("suspends async fnc invalid(): int { return 1; }");
         rejects("fnc read_blocking(): int { return 1; }");
-        rejects("async fnc read_blocking(): int { return 1; }");
+        accepts("async fnc read_blocking(): int { return 1; }");
         accepts("suspends fnc read_blocking(): int { return 1; }");
     }
 
@@ -59,7 +59,7 @@ final class SuspendsContractLanguageTest {
         accepts("""
                 define class Example as
                   pub static suspends fnc get_blocking(): int { return 7; }
-                  pub static async fnc obtain(): int { return Example.get_blocking(); }
+                  pub static fnc obtain(): Future<int> { return task { return Example.get_blocking(); }; }
                 end
                 """);
         rejects("""

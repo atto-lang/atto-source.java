@@ -1,12 +1,25 @@
 name: Immutable guest JSON lookup admission
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - '.github/workflows/immutable-json-lookup.yml'
+      - .github/workflows/immutable-json-lookup.yml
+      - src/test/java/dev/oreslang/runtime/AllocJsonTextTest.java
+      - src/test/java/dev/oreslang/runtime/CanonicalJsonGuestTest.java
+      - src/test/java/dev/oreslang/runtime/OresJsonValueTest.java
+      - src/test/java/dev/oreslang/runtime/OresKeyedMapTest.java
+      - tests/fixtures/sharkbench-admission/maven-retry.sh
+  schedule:
+    - cron: 40 7 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: immutable-json-lookup-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   json:
     runs-on: ubuntu-24.04

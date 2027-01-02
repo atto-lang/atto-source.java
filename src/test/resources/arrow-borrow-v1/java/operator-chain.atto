@@ -1,0 +1,6 @@
+define class P as
+  pub let int v = 42;
+end
+pub fnc main(): int {
+  let a <- 21 + 21; let b <- a; let c <- b; return c;
+}

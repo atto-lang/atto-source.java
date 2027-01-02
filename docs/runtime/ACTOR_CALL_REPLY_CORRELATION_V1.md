@@ -103,7 +103,7 @@ Use a bounded segmented vector/slab plus freelist, not an unbounded hash map or 
 ## Deadlocks, quotas and failure semantics
 
 - Reject self-call that requires the calling serial actor to re-enter itself. Also detect/report wait-for cycles where `A -> supervisor -> A` cannot make progress under message concurrency 1, rather than silently promise success. A suspended guest continuation releases the **native carrier**, not necessarily logical request admission.
-- Distinguish `requestConcurrency` and `messageConcurrency`; do not quietly increase concurrency or execute actor code in parallel to “solve” RPC deadlocks.
+- Distinguish `request_concurrency` and `message_concurrency`; do not quietly increase concurrency or execute actor code in parallel to “solve” RPC deadlocks.
 - Account independently for caller pending futures, destination mailbox bytes/items, accepted responder work, reply payload bytes, continuation headroom, and reserved CONTROL signals. A caller timeout cannot free an accepted responder's quota early.
 - Enforce deadlines via monotonic time; cancellation racing with successful completion has exactly one winner. Preserve original failure cause and expose timeout, admission, cancellation and actor-stop distinctly.
 - Response authority is linear and one-shot; it is not ordinary sendable guest data and may not be copied, serialized or replayed. Access control, source-actor/parent binding and immutable request/response ABI metadata are verified before execution.

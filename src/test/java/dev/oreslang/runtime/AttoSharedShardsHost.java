@@ -1,0 +1,42 @@
+package dev.oreslang.runtime;
+
+import org.graalvm.polyglot.Context;
+
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * One of several processes that share the shards of a saved actor. It tells messages and runs those of
+ * its shards until it is killed. It says which it tries ("?key text") and which were accepted ("!key text").
+ *
+ * <p>Arguments: NAME FILE. The test of atto-source.net, {@code --shared-with}, starts it beside its own
+ * processes on the same file, kills and freezes them, and checks that every message ran once and in order.</p>
+ */
+final class AttoSharedShardsHost {
+    public static void main(String[] args) throws Exception {
+        List<Context> contexts = new ArrayList<>();
+        String source = Files.readString(Path.of(AttoSharedShardsHost.class.getResource("/durable-general-actors/ledger.atto").toURI()));
+        PrintStream says = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true);
+        var table = new AttoDurableKeyedActorsV1(SqliteDurableActorStore.open(Path.of(args[1])), Executors.newFixedThreadPool(2),
+                "tenant", "test", "Ledger", ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(), 8,
+                List.of(AttoDurableKeyedActorsGuestTest.link(contexts, "a", source)), (key, id, value) -> { }, null)
+                .share(args[0], Duration.ofMillis(500));
+        for (long n = 0; ; n++) {
+            String key = "k" + n % 5, text = args[0] + "." + n;
+            says.print("?" + key + " " + text + "\n");
+            says.flush();
+            var status = table.tell(key, text, text).get(60, TimeUnit.SECONDS);
+            if (status != AttoDurableKeyedActorsV1.Status.OK) throw new IllegalStateException(text + ": " + status);
+            says.print("!" + key + " " + text + "\n");
+            says.flush();
+            table.shareShards().get(60, TimeUnit.SECONDS);
+            for (int shard : table.shards()) if (table.hasStoppedKeys(shard)) throw new IllegalStateException("a key stopped");
+        }
+    }
+}

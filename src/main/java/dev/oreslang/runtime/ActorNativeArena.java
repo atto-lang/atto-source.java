@@ -935,6 +935,12 @@ public final class ActorNativeArena implements AutoCloseable {
         void assertWritable() {
             synchronized (ActorNativeArena.this) { requireWritable(); }
         }
+        void readBytes(int offset, byte[] target) {
+            synchronized (ActorNativeArena.this) { checked().get(offset, target); }
+        }
+        void writeBytes(int offset, byte[] source) {
+            synchronized (ActorNativeArena.this) { requireWritable().put(offset, source); }
+        }
         public long readLong(int offset) {
             synchronized (ActorNativeArena.this) { return checked().getLong(offset); }
         }

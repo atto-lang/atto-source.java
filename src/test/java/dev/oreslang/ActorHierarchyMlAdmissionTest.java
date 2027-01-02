@@ -95,6 +95,17 @@ final class ActorHierarchyMlAdmissionTest {
                 define model Neural as
                   Dense(2,1)
                 end
+                """,
+                // Acceptance snippet from the define-model rollout
+                // (atto-common-source model-graph fixtures/accept_classifier.ores):
+                // must fail closed the same way — model syntax is admitted at
+                // the grammar level but not yet assumed executable.
+                """
+                define model Classifier as
+                  Dense(784, 512)
+                  ReLU()
+                  Dense(512, 10)
+                end
                 """
         }) {
             assertThrows(IllegalArgumentException.class,

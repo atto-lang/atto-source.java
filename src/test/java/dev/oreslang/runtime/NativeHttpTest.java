@@ -64,6 +64,157 @@ class NativeHttpTest {
         }
     }
 
+    @Test void invalidResponseHeaderIsAUsableOrdinaryErrorAndNextRequestSucceeds() throws Exception {
+        run("""
+            fnc header_result(mut HttpExchange request, String name): String {
+              try { request.set_header(name, "checked"); }
+              catch (error) { return "rejected"; }
+              return "ok";
+            }
+            pub susp fnc main(): void {
+              val server = http.listen("127.0.0.1", 0, 4, 1024, 5000);
+              stdio.println(server.port);
+              val syntax = await server.accept();
+              val syntax_error = header_result(borrow! syntax, "Bad Header");
+              await syntax.respond(500, "text/plain", syntax_error);
+              val framing = await server.accept();
+              val framing_error = header_result(borrow! framing, "Content-Length");
+              await framing.respond(500, "text/plain", framing_error);
+              val healthy = await server.accept();
+              val result = header_result(borrow! healthy, "X-Checked");
+              await healthy.respond(200, "text/plain", result);
+              await server.shutdown(0);
+              return;
+            }
+            """, port -> {
+                var syntax = request(port, "GET", "/syntax", "");
+                assertEquals(500, syntax.statusCode());
+                assertEquals("rejected", syntax.body());
+                var framing = request(port, "GET", "/framing", "");
+                assertEquals(500, framing.statusCode());
+                assertEquals("rejected", framing.body());
+                var healthy = request(port, "GET", "/healthy", "");
+                assertEquals(200, healthy.statusCode());
+                assertEquals("ok", healthy.body());
+                assertEquals("checked", healthy.headers().firstValue("X-Checked").orElseThrow());
+            });
+    }
+
+    @Test void httpDispatchPreflightSealsBothRuntimeAndListenerAdmissions() {
+        for (boolean runtimeClosed : new boolean[]{false, true}) {
+            for (boolean listenerStopped : new boolean[]{false, true}) {
+                assertEquals(!runtimeClosed && !listenerStopped,
+                        NativeHttp.mayBeginDispatch(runtimeClosed, listenerStopped),
+                        "runtimeClosed=" + runtimeClosed + ", listenerStopped=" + listenerStopped);
+            }
+        }
+        assertFalse(NativeHttp.mayBeginDispatch(true, false));
+        assertFalse(NativeHttp.mayBeginDispatch(false, true));
+    }
+
+    @Test void requestPermitRetirementWaitsForDispatchLeaseAndPhysicalActorExit() {
+        // Production State.release() invokes this predicate under its State
+        // monitor. All eight combinations are part of the shutdown contract.
+        for (boolean transportClosed : new boolean[]{false, true}) {
+            for (boolean dispatchInProgress : new boolean[]{false, true}) {
+                for (boolean actorPhysicallyDone : new boolean[]{false, true}) {
+                    boolean expected = transportClosed && !dispatchInProgress && actorPhysicallyDone;
+                    assertEquals(expected, NativeHttp.canRetireRequest(
+                                    transportClosed, dispatchInProgress, actorPhysicallyDone),
+                            "transportClosed=" + transportClosed
+                                    + ", dispatchInProgress=" + dispatchInProgress
+                                    + ", actorPhysicallyDone=" + actorPhysicallyDone);
+                }
+            }
+        }
+        assertFalse(NativeHttp.canRetireRequest(true, true, true),
+                "response close during handoff cannot release request admission");
+        assertFalse(NativeHttp.canRetireRequest(true, false, false),
+                "handoff alone cannot retire an actor with active physical carrier");
+        assertTrue(NativeHttp.canRetireRequest(true, false, true));
+    }
+
+    @Test void physicalCarrierBarrierRequiresTransportStopCallbackExitAndNoActiveRequest() {
+        for (boolean transportStopped : new boolean[]{false,true}) {
+            for (boolean empty : new boolean[]{false,true}) {
+                for (int publishing : new int[]{0,1,2}) {
+                    assertEquals(transportStopped && empty && publishing == 0,
+                            NativeHttp.readyForCarrierBarrier(transportStopped, empty, publishing));
+                }
+            }
+        }
+    }
+
+    @Test void typedUnaryReceiveReturnsOneResponseAndSurvivesMalformedPeer() throws Exception {
+        run("""
+            define unary http actor Echo receives HttpRequest sends HttpResponse as
+              susp receive(ActorMail<HttpRequest> mail): HttpResponse {
+                val body = await mail.value.body_text();
+                return http.response(200, "text/plain; charset=utf-8", body);
+              }
+            end
+            pub susp fnc main(): void {
+              val server = http.listen("127.0.0.1", 0, 16, 4096, 5000);
+              val handler = http.handler("Echo").pooled(1);
+              stdio.println(server.port);
+              loop {
+                val request = await server.accept();
+                if request.target eq "/stop" do
+                  await request.respond(200, "text/plain", "stop");
+                  break;
+                fi
+                handler.dispatch(borrow! request);
+              }
+              await server.shutdown(1000);
+              return;
+            }
+            """, port -> {
+                try (HttpClient client = HttpClient.newHttpClient()) {
+                    var uri = URI.create("http://127.0.0.1:" + port + "/echo");
+                    var replies = new java.util.ArrayList<CompletableFuture<HttpResponse<String>>>();
+                    for (int i = 0; i < 8; i++) {
+                        replies.add(client.sendAsync(HttpRequest.newBuilder(uri)
+                                .POST(HttpRequest.BodyPublishers.ofString("echo café 😀 " + i)).build(),
+                                HttpResponse.BodyHandlers.ofString()));
+                    }
+                    for (int i = 0; i < replies.size(); ++i) {
+                        var reply = replies.get(i).get(8, TimeUnit.SECONDS);
+                        assertEquals(200, reply.statusCode());
+                        assertEquals("echo café 😀 " + i, reply.body());
+                    }
+                    assertEquals(400, client.send(HttpRequest.newBuilder(uri)
+                            .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[]{(byte) 0xff})).build(),
+                            HttpResponse.BodyHandlers.ofString()).statusCode());
+                    assertEquals("again", request(port, "POST", "/echo", "again").body());
+                }
+                assertEquals("stop", request(port, "GET", "/stop", "").body());
+            });
+    }
+
+    @Test void suspendingDispatcherDoesNotAuthorizeWritingItsReceiver() {
+        String program = """
+                define class Dispatcher as
+                  let int seen = 0;
+                  pub susp dispatch(rebind HttpExchange request): void {
+                    %s
+                    await request.respond(200, "text/plain", "ok");
+                    return;
+                  }
+                end
+                pub susp fnc main(): void {
+                  val server = http.listen("127.0.0.1", 0, 1, 1024, 1000);
+                  val request = await server.accept();
+                  val dispatcher = new Dispatcher();
+                  dispatcher.dispatch(take! request);
+                  return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(program.formatted("")));
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheck(program.formatted("self.seen = self.seen + 1;")));
+        assertTrue(failure.getMessage().contains("E_LOAN_SUSPEND"), failure::getMessage);
+    }
+
     @Test void guestDispatchSharesAReadonlyConfigurationSnapshot() throws Exception {
         run("""
             pub define class Dispatcher as
@@ -73,13 +224,13 @@ class NativeHttpTest {
                 self.server = server;
                 self.responses = arr["original"];
               }
-              pub dispatch(self, take! HttpExchange mut request) -> void {
+              pub susp dispatch(rebind HttpExchange request) -> void {
                 if request.target == "/stop" do
-                  request.respond(200, "text/plain", "stop");
-                  self.server.shutdown(1000);
+                  await request.respond(200, "text/plain", "stop");
+                  await self.server.shutdown(1000);
                   return;
                 fi
-                request.respond(200, "text/plain", self.responses.get(0));
+                await request.respond(200, "text/plain", self.responses.get(0));
                 return;
               }
               pub update(mut self) -> void { self.responses.set(0, "changed"); return; }
@@ -103,6 +254,58 @@ class NativeHttpTest {
             });
     }
 
+    @Test void guestDispatchRetainsFrozenSharedGenerationWitness() throws Exception {
+        run("""
+            define class Witness as
+              pub final int value = 42;
+            end
+            pub define class Dispatcher as
+              val HttpServer server;
+              val Shared<Witness> original;
+              val Shared<Witness> retained;
+              val Shared<Witness> distinct;
+              pub dispatch(self, rebind HttpExchange request) -> void {
+                if request.target eq "/stop" do
+                  request.respond(200, "text/plain", "stop");
+                  self.server.shutdown(1000);
+                  return;
+                fi
+                if self.original is self.retained && !(self.original is self.distinct)
+                    && self.original.value eq 42 do
+                  request.respond(200, "text/plain", "same-generation");
+                else
+                  request.respond(500, "text/plain", "wrong-generation");
+                fi
+                return;
+              }
+              pub start(self) -> Future<void> { return self.server.serve(self, "dispatch", 2); }
+              pub port(self) -> int { return self.server.port; }
+              pub drain(self) -> Future<void> { return self.server.shutdown(1000); }
+            end
+            pub susp fnc main() -> void {
+              val server = http.listen("127.0.0.1", 0, 16, 1024, 5000);
+              val Shared<Witness> original = share! new Witness();
+              val Shared<Witness> distinct = share! new Witness();
+              val dispatcher = new Dispatcher(server, share! original, share! original, share! distinct);
+              val serving = dispatcher.start();
+              stdio.println(dispatcher.port());
+              await serving;
+              await dispatcher.drain();
+              return;
+            }
+            """, port -> {
+                try (var client = HttpClient.newHttpClient()) {
+                    var uri = java.net.URI.create("http://127.0.0.1:" + port + "/");
+                    var req = HttpRequest.newBuilder(uri).GET().build();
+                    var first = client.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+                    var second = client.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+                    assertEquals("same-generation", first.get(5, TimeUnit.SECONDS).body());
+                    assertEquals("same-generation", second.get(5, TimeUnit.SECONDS).body());
+                }
+                assertEquals("stop", request(port, "GET", "/stop", "").body());
+            });
+    }
+
     @Test void guestServeRejectsUncheckedDispatcherMethods() {
         String template = """
             pub define class Dispatcher as
@@ -116,15 +319,17 @@ class NativeHttpTest {
             }
             """;
         for (String signature : List.of(
-                "mut self, take! HttpExchange request",
+                "mut self, rebind HttpExchange request",
                 "self, HttpExchange request",
                 "self, borrow HttpExchange request")) {
             Exception failure = assertThrows(Exception.class,
                     () -> OresCompiler.parseAndTypeCheck(template.formatted(signature)));
-            assertTrue(failure.getMessage().contains("readonly self and take! HttpExchange"), failure.toString());
+            assertTrue(failure.getMessage().contains("readonly self and rebind HttpExchange"), failure.toString());
         }
-        assertDoesNotThrow(() ->
-                OresCompiler.parseAndTypeCheck(template.formatted("self, take! HttpExchange request")));
+        for (String signature : List.of("self, rebind HttpExchange request", "self, mut HttpExchange request",
+                "self, rebind mut HttpExchange request")) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(template.formatted(signature)), signature);
+        }
     }
 
     @Test void acceptTimingSeparatesWaitingConsumerFromQueuedRequest() throws Exception {
@@ -159,23 +364,162 @@ class NativeHttpTest {
         assertTrue(output.contains("true\ntrue\ntrue\ntrue\n"), output);
     }
 
+    @org.junit.jupiter.api.Timeout(25)
+    @Test void drainingListenerStillServesAnAcceptedRequest() throws Exception {
+        String output = run("""
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val request = http.claim(mail.value);
+                    await request.respond(200, "text/plain", "ok");
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
+                  val handler = http.handler("Worker").pooled(1);
+                  stdio.println(server.port);
+                  val request = await server.accept();
+                  val drained = server.shutdown(3000);
+                  handler.dispatch(borrow! request);
+                  await drained;
+                  stdio.println("drained");
+                  return;
+                }
+                """, port -> assertEquals(200, request(port, "GET", "/", "").statusCode()));
+        assertTrue(output.endsWith("drained\n"), output);
+    }
+
+    @org.junit.jupiter.api.RepeatedTest(8)
+    @org.junit.jupiter.api.Timeout(25)
+    void pooledListenerDrainWaitsForPostResponseGuestCarrierExit() throws Exception {
+        String output = run("""
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val request = http.claim(mail.value);
+                    await request.respond(200, "text/plain", "ok");
+                    stdio.println("worker-finished");
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
+                  val handler = http.handler("Worker").pooled(1);
+                  stdio.println(server.port);
+                  val request = await server.accept();
+                  val completion = request.completion;
+                  handler.dispatch(borrow! request);
+                  await completion;
+                  await server.shutdown(0);
+                  stdio.println("drain-finished");
+                  return;
+                }
+                """, port -> assertEquals(200, request(port, "GET", "/", "").statusCode()));
+        assertTrue(output.contains("worker-finished"), output);
+        assertTrue(output.contains("drain-finished"), output);
+        assertTrue(output.indexOf("worker-finished") < output.indexOf("drain-finished"),
+                "listener reported drained while its accepted receive was still running: " + output);
+    }
+
+    @org.junit.jupiter.api.RepeatedTest(8)
+    @org.junit.jupiter.api.Timeout(25)
+    void unpooledShutdownRequiresReceiveTerminationAndPhysicalExit() throws Exception {
+        // A fresh actor cannot retire its HTTP permit solely because DONE
+        // notified its subscribers. The host physical exit observation must
+        // follow the actor's last response and completed receive turn.
+        String output = run("""
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val request = http.claim(mail.value);
+                    await request.respond(200, "text/plain", "ok");
+                    stdio.println("unpooled-last-receive");
+                    self.end();
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
+                  stdio.println(server.port);
+                  val handler = http.handler("Worker");
+                  val request = await server.accept();
+                  val completed = request.completion;
+                  handler.dispatch(borrow! request);
+                  await completed;
+                  await server.shutdown(0);
+                  stdio.println("unpooled-drain-complete");
+                  stdio.println(server.active);
+                  return;
+                }
+                """, port -> assertEquals(200,
+                        request(port, "GET", "/", "").statusCode()));
+        assertTrue(output.contains("unpooled-last-receive"), output);
+        assertTrue(output.contains("unpooled-drain-complete"), output);
+        assertTrue(output.indexOf("unpooled-last-receive")
+                        < output.indexOf("unpooled-drain-complete"),
+                "listener drained before last unpooled receive: " + output);
+        assertTrue(output.endsWith("0\n"), output);
+    }
+
+    @org.junit.jupiter.api.RepeatedTest(16)
+    @org.junit.jupiter.api.Timeout(12)
+    void repeatedConcurrentForcedCloseClaimsExactlyOneOwner() throws Exception {
+        var claimed = new java.util.concurrent.atomic.AtomicBoolean();
+        var winner = new java.util.concurrent.atomic.AtomicInteger();
+        var go = new CountDownLatch(1);
+        var ready = new CountDownLatch(16);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var tasks = new java.util.ArrayList<Future<?>>();
+            for (int i=0;i<16;i++) {
+                tasks.add(executor.submit(() -> {
+                    ready.countDown();
+                    if (!go.await(5,TimeUnit.SECONDS)) throw new AssertionError("missing start");
+                    if (NativeHttp.claimForcedClose(claimed)) winner.incrementAndGet();
+                    return null;
+                }));
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            go.countDown();
+            for(var task:tasks) task.get(5,TimeUnit.SECONDS);
+        }
+        assertEquals(1,winner.get());
+        assertFalse(NativeHttp.claimForcedClose(claimed));
+    }
+
+    @Test void pendingAcceptCallbacksCannotExecuteUnderListenerMonitor() throws Exception {
+        Object listenerMonitor=new Object();
+        OresFuture<Object> accepted = new OresFuture<>(() -> false, () -> { });
+        CountDownLatch called = new CountDownLatch(1);
+        var nestedLock = new java.util.concurrent.atomic.AtomicBoolean();
+        accepted.whenCompleteRuntime((value,error) -> {
+            nestedLock.set(Thread.holdsLock(listenerMonitor));
+            called.countDown();
+        });
+        synchronized (listenerMonitor) {
+            assertThrows(IllegalStateException.class,
+                    () -> NativeHttp.publishOutsideMonitor(listenerMonitor,accepted,"ok"));
+            assertFalse(accepted.isDone());
+        }
+        NativeHttp.publishOutsideMonitor(listenerMonitor,accepted,"ok");
+        assertTrue(called.await(5,TimeUnit.SECONDS));
+        assertFalse(nestedLock.get());
+    }
+
     @org.junit.jupiter.api.RepeatedTest(5)
     @org.junit.jupiter.api.Timeout(30)
     void pooledActorsReuseMailboxWithoutRetainingExchangeAdmission() throws Exception {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
-                define %s Worker as
+                define serial %s Worker as
                   let int uses = 0;
                   let String previous = "";
-                  receive(ActorMail<String> mail): void {
-                    if self.previous != ""; then
-                      try { http.claim(self.previous); stdio.println("STALE TOKEN ACCEPTED"); }
+                  susp receive(ActorMail<String> mail): void {
+                    if self.handle_state(critical-read |s| -> s.previous) != ""; then
+                      try { http.claim(self.handle_state(critical-read |s| -> s.previous)); stdio.println("STALE TOKEN ACCEPTED"); }
                       catch (err) { stdio.println("stale-rejected"); }
                     fi
-                    self.previous = mail.value;
-                    self.uses = self.uses + 1;
+                    self.handle_state(critical-write |s| -> { s.previous = mail.value; });
+                    self.handle_state(critical-write |s| -> { s.uses = s.uses + 1; });
                     val request = http.claim(mail.value);
-                    request.set_header("X-Reused", self.uses > 1 ? "yes" : "no");
+                    request.set_header("X-Reused", self.handle_state(critical-read |s| -> s.uses) > 1 ? "yes" : "no");
                     await request.respond(200, "text/plain", "ok");
                     try { request.respond(200, "text/plain", "wrong"); stdio.println("CLOSED ACCEPTED"); }
                     catch (err) { stdio.println("closed-rejected"); }
@@ -189,7 +533,7 @@ class NativeHttpTest {
                   for (let int i = 0; i < 8; i = i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
-                    handler.dispatch(rt mut borrow request);
+                    handler.dispatch(borrow! request);
                     await completion;
                   }
                   await server.shutdown(0);
@@ -223,18 +567,18 @@ class NativeHttpTest {
     @org.junit.jupiter.api.Timeout(30)
     void scopedDispatchReceiptBindsHandlerPurposeAndActorIncarnationAcrossPoolReuse() throws Exception {
         String output = run("""
-            define isoactor Worker as
+            define serial isoactor Worker as
               let String previous = "";
-              receive(ActorMail<String> mail): void {
-                if self.previous != ""; then
+              susp receive(ActorMail<String> mail): void {
+                if self.handle_state(critical-read |s| -> s.previous) != ""; then
                   try {
-                    http.claim(self.previous);
+                    http.claim(self.handle_state(critical-read |s| -> s.previous));
                     stdio.println("RECEIPT REPLAY ACCEPTED");
                   } catch (err) {
                     stdio.println("receipt-replay-rejected");
                   }
                 fi
-                self.previous = mail.value;
+                self.handle_state(critical-write |s| -> { s.previous = mail.value; });
                 val request = http.claim(mail.value);
                 if !request.dispatch_receipt_valid(
                     "Worker", "proxy:greeting", "local-no-net", 7); then
@@ -275,7 +619,7 @@ class NativeHttpTest {
               for (let int i = 0; i < 2; i = i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
-                handler.dispatch(rt mut borrow request);
+                handler.dispatch(borrow! request);
                 await completion;
               }
               await server.shutdown(0);
@@ -303,7 +647,7 @@ class NativeHttpTest {
     void manualExchangeMoveDoesNotFabricateAnAttestedHandlerReceipt() throws Exception {
         String output = run("""
             define isoactor Owner as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 try {
                   request.dispatch_receipt_valid(
@@ -337,7 +681,7 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define %s Worker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     if request.target == "/fail"; then self.end(); return; fi
                     await request.respond(200, "text/plain", "ok");
@@ -351,7 +695,7 @@ class NativeHttpTest {
                   for (let int i = 0; i < 3; i = i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
-                    handler.dispatch(rt mut borrow request);
+                    handler.dispatch(borrow! request);
                     await completion;
                   }
                   await server.shutdown(0);
@@ -372,18 +716,18 @@ class NativeHttpTest {
     @Test void pooledReceiveRemainsExclusiveAcrossAwaitUnderConcurrentRequests() throws Exception {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
-                define %s Worker as
+                define serial %s Worker as
                   let bool receiving = false;
                   val String identity = process.unique_id();
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
-                    if self.receiving; then
+                    if self.handle_state(critical-read |s| -> s.receiving); then
                       await request.respond(409, "text/plain", "overlap"); return;
                     fi
-                    self.receiving = true;
-                    request.set_header("X-Worker", self.identity);
+                    self.handle_state(critical-write |s| -> { s.receiving = true; });
+                    request.set_header("X-Worker", self.handle_state(critical-read |s| -> s.identity));
                     await request.respond(200, "text/plain", "ok");
-                    self.receiving = false;
+                    self.handle_state(critical-write |s| -> { s.receiving = false; });
                     return;
                   }
                 end
@@ -393,7 +737,7 @@ class NativeHttpTest {
                   stdio.println(server.port);
                   for (let int i = 0; i < 32; i = i + 1) {
                     val request = await server.accept();
-                    handler.dispatch(rt mut borrow request);
+                    handler.dispatch(borrow! request);
                   }
                   await server.shutdown(3000);
                   stdio.println(handler.created);
@@ -423,7 +767,7 @@ class NativeHttpTest {
     @Test void oneLongLivedActorStreamsDistinctResponsesAndReleasesEachAdmission() throws Exception {
         String output = run("""
             define actor Reused as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 if mail.value == "stop"; do
                   self.end();
                   return;
@@ -479,7 +823,7 @@ class NativeHttpTest {
     @Test void abortingOneRequestNeverCancelsReusableActorOrAnotherRequest() throws Exception {
         String output = run("""
             define actor Reused as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 if mail.value == "stop"; do
                   self.end();
                   return;
@@ -537,7 +881,7 @@ class NativeHttpTest {
                 .collect(java.util.stream.Collectors.joining());
         String output = run("""
             define actor Persistent as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 if mail.value == "stop"; do
                   self.end();
                   return;
@@ -577,6 +921,214 @@ class NativeHttpTest {
         assertFalse(output.isBlank(), "the listener must have published its port");
     }
 
+    /** A guest shuts its listener down on a scheduler thread, which may never wait, not even for 0 ns. */
+    @Test
+    void aSchedulerThreadCanAskWhetherAWorkerIsGone() throws Exception {
+        try (var vm = OresVM.create(Runnable::run);
+             var actors = new ActorRuntime(IsolatePolicy.developer());
+             var http = new NativeHttp(actors)) {
+            ActorRuntime.ActorRef<Integer> worker = actors.spawnShared(() -> (message, context) -> { });
+            worker.ready().get(5, TimeUnit.SECONDS);
+            assertFalse(vm.rootScheduler().startSync(() -> http.physicallyRetired(worker)).get(5, TimeUnit.SECONDS));
+            worker.stop();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!actors.httpCarrierQuiescent(worker) && System.nanoTime() - end < 0) Thread.onSpinWait();
+            assertTrue(vm.rootScheduler().startSync(() -> http.physicallyRetired(worker)).get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @org.junit.jupiter.api.RepeatedTest(4)
+    @org.junit.jupiter.api.Timeout(45)
+    void twoListenersSharingHandlerUseDistinctPooledWorkersAfterFirstShutdown() throws Exception {
+        // Real Atto guest + loopback HTTP. Listener A's shutdown seals the
+        // shared worker incarnation. Listener B must allocate a distinct
+        // generation instead of sending to A's retired worker.
+        var firstPort = new CompletableFuture<Integer>();
+        var secondPort = new CompletableFuture<Integer>();
+        var firstDrain = new CompletableFuture<Void>();
+        ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] bytes, int off, int len) {
+                super.write(bytes, off, len);
+                String text = toString(StandardCharsets.UTF_8);
+                // Only consume complete lines: stdout may deliver a single
+                // decimal port split across multiple write calls.
+                int newline = text.lastIndexOf('\n');
+                if (newline < 0) return;
+                String completeLines = text.substring(0, newline + 1);
+                var numeric = completeLines.lines().filter(s -> s.matches("[0-9]+"))
+                        .map(Integer::parseInt).toList();
+                if (!numeric.isEmpty() && !firstPort.isDone()) firstPort.complete(numeric.get(0));
+                if (numeric.size() >= 2 && !secondPort.isDone()) secondPort.complete(numeric.get(1));
+                if (completeLines.contains("first-shutdown-completed\n")) firstDrain.complete(null);
+            }
+        };
+        String source = """
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val request = http.claim(mail.value);
+                    await request.respond(200, "text/plain", "ok");
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val first = http.listen("127.0.0.1", 0, 1, 1024, 5000);
+                  val second = http.listen("127.0.0.1", 0, 48, 1024, 5000);
+                  val handler = http.handler("Worker").pooled(1);
+                  stdio.println(first.port);
+                  stdio.println(second.port);
+                  val firstRequest = await first.accept();
+                  val firstCompleted = firstRequest.completion;
+                  handler.dispatch(borrow! firstRequest);
+                  await firstCompleted;
+                  await first.shutdown(0);
+                  stdio.println("first-shutdown-completed");
+                  for (let int i = 0; i < 32; i = i + 1) {
+                    val secondRequest = await second.accept();
+                    handler.dispatch(borrow! secondRequest);
+                  }
+                  await second.shutdown(3000);
+                  stdio.println(handler.created);
+                  stdio.println(handler.reused);
+                  return;
+                }
+                """;
+        try (Context context = IsolatePolicy.developer()
+                .withCapabilities(IsolatePolicy.Capability.NETWORK)
+                .restrictedContextBuilder(ExecutionProfile.serverJit(), Set.of())
+                .out(output).build();
+             ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> client = clients.submit(() -> {
+                try {
+                    int a = firstPort.get(10, TimeUnit.SECONDS);
+                    int b = secondPort.get(10, TimeUnit.SECONDS);
+                    assertNotEquals(a, b, "listeners must be separately bound");
+                    assertEquals(200, request(a, "GET", "/", "").statusCode());
+                    firstDrain.get(15, TimeUnit.SECONDS);
+                    try (HttpClient httpClient = HttpClient.newHttpClient()) {
+                        var pending = new java.util.ArrayList<CompletableFuture<HttpResponse<String>>>();
+                        for (int i = 0; i < 32; ++i) {
+                            pending.add(httpClient.sendAsync(
+                                    HttpRequest.newBuilder(URI.create(
+                                            "http://127.0.0.1:" + b + "/"))
+                                            .timeout(Duration.ofSeconds(12)).build(),
+                                    HttpResponse.BodyHandlers.ofString()));
+                        }
+                        for (var response : pending) {
+                            assertEquals(200, response.get(15, TimeUnit.SECONDS).statusCode());
+                        }
+                    }
+                } catch (Exception failure) {
+                    throw new CompletionException(failure);
+                }
+            });
+            try {
+                context.eval(Source.newBuilder(OresLanguage.ID, source,
+                        "native-http-shared-pool-shutdown.atto").build());
+                client.get(30, TimeUnit.SECONDS);
+            } finally {
+                client.cancel(true);
+            }
+        }
+        assertTrue(firstDrain.isDone(), "first listener never completed carrier drain");
+        assertTrue(output.toString(StandardCharsets.UTF_8).endsWith("2\n31\n"),
+                "sealed worker must be replaced before the next listener's 32-request burst: "
+                        + output.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(45)
+    void twoListenersSharingHandlerDrainIndependentlyWithoutStoppingEachOther()
+            throws Exception {
+        // The Handler is shared, but each listener owns a distinct pooled
+        // ActorRef. Listener A must complete its own *successful* physical
+        // shutdown while listener B remains alive and can reuse its actor.
+        var firstPort = new CompletableFuture<Integer>();
+        var secondPort = new CompletableFuture<Integer>();
+        var firstDrain = new CompletableFuture<Void>();
+        ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] bytes, int off, int len) {
+                super.write(bytes, off, len);
+                String text = toString(StandardCharsets.UTF_8);
+                int newline = text.lastIndexOf('\n');
+                if (newline < 0) return;
+                String complete = text.substring(0, newline + 1);
+                var ports = complete.lines().filter(line -> line.matches("[0-9]+"))
+                        .map(Integer::parseInt).toList();
+                if (!ports.isEmpty() && !firstPort.isDone()) firstPort.complete(ports.get(0));
+                if (ports.size() >= 2 && !secondPort.isDone()) secondPort.complete(ports.get(1));
+                if (complete.contains("first-shutdown-completed\n")) firstDrain.complete(null);
+            }
+        };
+        String source = """
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val request = http.claim(mail.value);
+                    await request.respond(200, "text/plain", "ok");
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val first = http.listen("127.0.0.1", 0, 4, 1024, 5000);
+                  val second = http.listen("127.0.0.1", 0, 4, 1024, 5000);
+                  val handler = http.handler("Worker").pooled(1);
+                  stdio.println(first.port);
+                  stdio.println(second.port);
+                  val firstRequest = await first.accept();
+                  val firstCompleted = firstRequest.completion;
+                  handler.dispatch(borrow! firstRequest);
+                  await firstCompleted;
+                  val secondRequest = await second.accept();
+                  val secondCompleted = secondRequest.completion;
+                  handler.dispatch(borrow! secondRequest);
+                  await secondCompleted;
+                  await first.shutdown(0);
+                  stdio.println("first-shutdown-completed");
+                  val nextRequest = await second.accept();
+                  val nextCompleted = nextRequest.completion;
+                  handler.dispatch(borrow! nextRequest);
+                  await nextCompleted;
+                  await second.shutdown(0);
+                  stdio.println("other-listener-still-served");
+                  stdio.println(handler.created);
+                  stdio.println(handler.reused);
+                  return;
+                }
+                """;
+        try (Context context = IsolatePolicy.developer()
+                .withCapabilities(IsolatePolicy.Capability.NETWORK)
+                .restrictedContextBuilder(ExecutionProfile.serverJit(), Set.of())
+                .out(output).build();
+             ExecutorService clients = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> client = clients.submit(() -> {
+                try {
+                    int a = firstPort.get(10, TimeUnit.SECONDS);
+                    int b = secondPort.get(10, TimeUnit.SECONDS);
+                    assertNotEquals(a, b);
+                    assertEquals(200, request(a, "GET", "/", "").statusCode());
+                    assertEquals(200, request(b, "GET", "/", "").statusCode());
+                    firstDrain.get(15, TimeUnit.SECONDS);
+                    assertEquals(200, request(b, "GET", "/", "").statusCode(),
+                            "B must remain usable after A successfully drains");
+                } catch (Exception failure) {
+                    throw new CompletionException(failure);
+                }
+            });
+            try {
+                context.eval(Source.newBuilder(OresLanguage.ID, source,
+                        "native-http-listener-isolation.atto").build());
+                client.get(30, TimeUnit.SECONDS);
+            } finally {
+                client.cancel(true);
+            }
+        }
+        String text = output.toString(StandardCharsets.UTF_8);
+        assertTrue(firstDrain.isDone(), "A never completed successful physical drain: " + text);
+        assertTrue(text.contains("other-listener-still-served"), text);
+        assertTrue(text.endsWith("2\n1\n"),
+                "each listener must own a distinct actor; B must reuse only B's worker: " + text);
+    }
+
     @Test void pathDecodingPreservesSegmentBoundariesAndRejectsAmbiguousBytes() {
         assertEquals(List.of(), NativeHttp.segments("/"));
         assertEquals(List.of("😀"), NativeHttp.segments("/😀"));
@@ -589,7 +1141,7 @@ class NativeHttpTest {
     @Test void isolatedMoveRevokesSenderRejectsWrongActorAndAllowsOneClaim() throws Exception {
         String program = """
             define isoactor Owner as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 try { http.claim(mail.value); } catch (err) { stdio.println("duplicate-rejected"); }
                 await request.respond(200, "text/plain", "owned");
@@ -635,7 +1187,7 @@ class NativeHttpTest {
     @Test void completionSurvivesMoveAndIncludesActorFinalization() throws Exception {
         String output = run("""
             define isoactor Owner as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 stdio.println(request.admitted_ns <= process.monotonic_ns());
                 await request.respond(201, "text/plain", "observed");
@@ -649,7 +1201,7 @@ class NativeHttpTest {
               stdio.println(server.port);
               val request = await server.accept();
               val completion = request.completion;
-              http.handler("Owner").dispatch(rt mut borrow request);
+              http.handler("Owner").dispatch(borrow! request);
               try { request.completion; } catch (err) { stdio.println("moved-observer-rejected"); }
               val int status = await completion;
               stdio.println(status);
@@ -683,7 +1235,7 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String program = """
                 define %s Hello as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     val response = http.response(201, "text/plain", "first");
                     await request.respond_response(response);
@@ -704,7 +1256,7 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define %s Hello as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     val response = http.response(201, "text/plain; charset=utf-8", "hello from Oreslang");
                     await request.respond_response(response);
@@ -726,7 +1278,7 @@ class NativeHttpTest {
                   stdio.println(server.port);
                   val request = await server.accept();
                   val completion = request.completion;
-                  http.handler("Hello").dispatch(rt mut borrow request);
+                  http.handler("Hello").dispatch(borrow! request);
                   stdio.println(await completion);
                   await server.shutdown(0);
                   return;
@@ -747,7 +1299,7 @@ class NativeHttpTest {
     @Test void guestNominalHttpResponseConstructorHandlesTextAndEmptyBody() throws Exception {
         String output = run("""
             define actor Hello as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 if request.target == "/empty"; then
                   val response = new HttpResponse();
@@ -769,7 +1321,7 @@ class NativeHttpTest {
               for (let int i = 0; i < 3; i = i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
-                http.handler("Hello").dispatch(rt mut borrow request);
+                http.handler("Hello").dispatch(borrow! request);
                 await completion;
               }
               await server.shutdown(0);
@@ -839,7 +1391,7 @@ class NativeHttpTest {
     @Test void sharedHandlerStreamsWithoutBlockingTheActorCarrier() throws Exception {
         run("""
             define actor Stream as
-              receive(ActorMail<String> mail): void {
+              susp receive(ActorMail<String> mail): void {
                 val request = http.claim(mail.value);
                 await request.start(200, "text/plain");
                 await request.write("one");
@@ -870,7 +1422,7 @@ class NativeHttpTest {
                 "val (borrowed) = tuple (rt borrow values);"}) {
             String source = """
                 define actor Bad as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val Array<int> values = new Array<int>();
                     %s
                     val request = http.claim(mail.value);

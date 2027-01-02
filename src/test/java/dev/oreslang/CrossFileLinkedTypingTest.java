@@ -41,13 +41,13 @@ final class CrossFileLinkedTypingTest {
                 return Some(values.get(0));
               }
 
-              pub async fnc later(int value): int {
+              pub fnc later(int value): Future<int> { return task {
                 return value + 1;
-              }
+              }; }
 
-              pub async fnc settle(): void {
+              pub fnc settle(): Future<void> { return task {
                 return;
-              }
+              }; }
 
               pub fnc empty_bytes(): Bytes {
                 return Bytes.empty();

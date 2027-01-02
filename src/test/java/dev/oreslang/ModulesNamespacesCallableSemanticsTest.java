@@ -31,7 +31,7 @@ final class ModulesNamespacesCallableSemanticsTest {
                 end
 
                 define module closures
-                  pub fnc makeAdder(int base): IntFn {
+                  pub fnc make_adder(int base): IntFn {
                     return |value| -> {
                       return base + value;
                     };
@@ -39,7 +39,7 @@ final class ModulesNamespacesCallableSemanticsTest {
                 end
 
                 pub routine main(): void {
-                  val IntFn addTen = closures.makeAdder(10);
+                  val IntFn addTen = closures.make_adder(10);
                   stdio.stdout.write(math.factorial(5));
                   stdio.stdout.write("|");
                   stdio.stdout.write(addTen(7));
@@ -51,8 +51,9 @@ final class ModulesNamespacesCallableSemanticsTest {
     }
 
     @Test
-    void routineAndFncMayBothRecurse() {
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+    void fncMayRecurseButRoutineMayNot() {
+        IllegalArgumentException routine = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
                 routine boot(bool finished): void {
                   if finished; do
                     return;
@@ -62,6 +63,7 @@ final class ModulesNamespacesCallableSemanticsTest {
                   fi
                 }
                 """)));
+        assertTrue(routine.getMessage().contains("cannot be recursive"), routine::getMessage);
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc countdown(int n): int {
@@ -79,15 +81,15 @@ final class ModulesNamespacesCallableSemanticsTest {
         String output = run("""
                 type IntFn = typeof fnc(int value) => int;
 
-                fnc makeAdder(int base): IntFn {
+                fnc make_adder(int base): IntFn {
                   return |value| -> {
                     return base + value;
                   };
                 }
 
                 pub routine main(): void {
-                  val IntFn addTwo = makeAdder(2);
-                  val IntFn addForty = makeAdder(40);
+                  val IntFn addTwo = make_adder(2);
+                  val IntFn addForty = make_adder(40);
                   stdio.stdout.write(addTwo(5));
                   stdio.stdout.write("|");
                   stdio.stdout.write(addForty(2));

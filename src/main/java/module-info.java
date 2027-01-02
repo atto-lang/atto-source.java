@@ -3,12 +3,15 @@ module dev.oreslang {
     requires java.net.http;
     requires java.sql;
     requires jdk.httpserver;
+    requires jdk.net;
     requires java.base;
     requires java.compiler;
     requires java.logging;
     requires jdk.management;
     requires org.graalvm.polyglot;
+    requires org.graalvm.jniutils;
     requires org.graalvm.nativeimage;
+    requires org.graalvm.word;
     requires org.graalvm.truffle;
     requires org.tomlj;
     requires org.xerial.sqlitejdbc;

@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -28,9 +29,16 @@ import java.util.function.LongSupplier;
  * <p>Each replacement is a <b>new incarnation</b> (spec chapter 27, section 4):
  * a new ActorId, a new heap and new stacks. Refs to the old incarnation stay
  * fenced. Siblings being replaced are cancelled (non-blocking, structured)
- * in reverse declaration order, then all replacements start in declaration
- * order. Notices from incarnations the supervisor already replaced are stale
+ * in reverse declaration order. Only after every selected child physically
+ * retires are replacements started in declaration order. Notices from
+ * incarnations the supervisor already selected for retirement are stale
  * and ignored, so cancelling a sibling never triggers a second restart.</p>
+ *
+ * <p>Mail that was queued but never started carries over to the replacement in
+ * order (spec chapter 18). {@link Children#instance} is the address that stays
+ * valid across restarts. When no replacement follows, that mail is dropped and
+ * counted in {@link Children#abandonedMail}. The runtime ends every instance
+ * when its supervisor stops, so a dying supervisor strands none.</p>
  *
  * <p>Whether a terminated child is replaced at all depends on its
  * {@link Restart} type. A {@link ActorRuntime.ActorFailureKind#HOST_FATAL}
@@ -81,11 +89,21 @@ public final class SupervisorStrategy {
         public static ChildSpec<Object> source(
                 String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
                 Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType) {
-            return new ChildSpec<>(name, kind, policy, restart, new SourceChild(executor, actorType));
+            return source(name, kind, policy, restart, executor, actorType, Map.of());
+        }
+
+        /** Snapshot once when the host builds the restart recipe, never from a failed child. */
+        public static ChildSpec<Object> source(
+                String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
+                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType,
+                Map<String, Long> startup) {
+            return new ChildSpec<>(name, kind, policy, restart,
+                    new SourceChild(executor, actorType, ActorRuntime.startupSnapshot(kind, startup)));
         }
     }
 
-    private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType)
+    private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType,
+                               Map<String, Long> startup)
             implements ActorRuntime.BehaviorFactory<Object> {
         private SourceChild {
             Objects.requireNonNull(executor, "executor");
@@ -132,6 +150,22 @@ public final class SupervisorStrategy {
         public int maxRestarts() { return maxRestarts; }
     }
 
+    /** Supervisor failure when an old child does not release its resources in time. Cause-free by design. */
+    public static final class RetirementTimeoutException extends RuntimeException {
+        private final List<String> children;
+
+        RetirementTimeoutException(List<String> children, Duration limit) {
+            super("children " + children + " did not retire within " + limit
+                    + "; replacements were not started", null, false, false);
+            this.children = List.copyOf(children);
+        }
+
+        public List<String> children() { return children; }
+    }
+
+    /** How long an old child may take to retire unless told otherwise. */
+    static final Duration DEFAULT_RETIREMENT_LIMIT = Duration.ofSeconds(5);
+
     /** Supervisor failure when a child dies HOST_FATAL. Cause-free by design. */
     public static final class FatalChildFailureException extends RuntimeException {
         FatalChildFailureException(String child) {
@@ -149,6 +183,9 @@ public final class SupervisorStrategy {
         private final Map<String, AtomicLong> starts = new ConcurrentHashMap<>();
         private final AtomicLong restartEvents = new AtomicLong();
         private final AtomicLong staleNotices = new AtomicLong();
+        private final AtomicLong incompleteCleanups = new AtomicLong();
+        private final Map<String, ActorRuntime.ActorInstance<?>> instances = new ConcurrentHashMap<>();
+        private final AtomicLong abandonedMail = new AtomicLong();
 
         /** The live incarnation's ref, if the child is currently running. */
         public Optional<ActorRuntime.ActorRef<?>> current(String name) {
@@ -160,6 +197,19 @@ public final class SupervisorStrategy {
             return Optional.ofNullable((ActorRuntime.ActorRef<C>) current.get(name));
         }
 
+        /**
+         * The address of this child across restarts. Prefer it to
+         * {@link #current}: that ref names one incarnation and dies with it.
+         * An instance that has ended stays here until the slot starts a new one.
+         */
+        @SuppressWarnings("unchecked")
+        public <C> Optional<ActorRuntime.ActorInstance<C>> instance(String name, Class<C> ignoredMessageType) {
+            return Optional.ofNullable((ActorRuntime.ActorInstance<C>) instances.get(name));
+        }
+
+        /** Accepted messages that never started and were dropped because their child's instance ended. */
+        public long abandonedMail() { return abandonedMail.get(); }
+
         /** How many incarnations of this child have been started, including the first. */
         public long starts(String name) {
             AtomicLong count = starts.get(name);
@@ -168,6 +218,9 @@ public final class SupervisorStrategy {
 
         /** Restart events admitted by the intensity window. */
         public long restartEvents() { return restartEvents.get(); }
+
+        /** Failures reported while the child still held resources. */
+        public long incompleteCleanups() { return incompleteCleanups.get(); }
 
         /** Notices ignored because their incarnation was already replaced. */
         public long staleNotices() { return staleNotices.get(); }
@@ -197,6 +250,27 @@ public final class SupervisorStrategy {
         return supervisor(mode, maxRestarts, window, specs, System::nanoTime, children);
     }
 
+    /**
+     * As above, with an explicit limit on how long an old child may hold its
+     * resources. They stay quarantined and charged until it lets go.
+     *
+     * <p>A child that failed by itself is reported at the limit, marked
+     * {@code cleanupIncomplete}, and may be replaced in a fresh heap beside the
+     * old one. A sibling this supervisor stopped for a group restart must let
+     * go in time: otherwise the supervisor fails with
+     * {@link RetirementTimeoutException} and starts no replacement.</p>
+     */
+    public static <M> SupervisorFactory<M> supervisor(
+            Mode mode,
+            int maxRestarts,
+            Duration window,
+            List<ChildSpec<?>> specs,
+            Children children,
+            Duration retirementLimit) {
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, System::nanoTime, children,
+                retirementLimit);
+    }
+
     /** Test seam: an explicit monotonic clock. */
     static <M> SupervisorFactory<M> supervisor(
             Mode mode,
@@ -205,7 +279,8 @@ public final class SupervisorStrategy {
             List<ChildSpec<?>> specs,
             LongSupplier clock,
             Children children) {
-        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children);
+        return new SupervisorFactory<>(mode, maxRestarts, window, specs, clock, children,
+                DEFAULT_RETIREMENT_LIMIT);
     }
 
     /**
@@ -220,9 +295,15 @@ public final class SupervisorStrategy {
         private final List<ChildSpec<?>> specs;
         private final LongSupplier clock;
         private final Children children;
+        private final Duration retirementLimit;
 
         private SupervisorFactory(Mode mode, int maxRestarts, Duration window,
-                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children) {
+                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children,
+                                  Duration retirementLimit) {
+            this.retirementLimit = Objects.requireNonNull(retirementLimit, "retirementLimit");
+            if (retirementLimit.isNegative() || retirementLimit.isZero()) {
+                throw new IllegalArgumentException("retirement limit must be positive");
+            }
             this.mode = Objects.requireNonNull(mode, "mode");
             this.window = Objects.requireNonNull(window, "window");
             this.clock = Objects.requireNonNull(clock, "clock");
@@ -240,6 +321,15 @@ public final class SupervisorStrategy {
             requireStatelessChildren();
         }
 
+        long retainedStartupBytes() {
+            long bytes = 0;
+            for (ChildSpec<?> spec : specs) {
+                if (spec.factory() instanceof SourceChild source)
+                    bytes = Math.addExact(bytes, Long.BYTES * (long) source.startup().size());
+            }
+            return bytes;
+        }
+
         /** Every child factory obeys the ordinary stateless-factory rule. */
         void requireStatelessChildren() {
             for (ChildSpec<?> spec : specs) {
@@ -251,10 +341,13 @@ public final class SupervisorStrategy {
             }
         }
 
+        Duration retirementLimit() { return retirementLimit; }
+
         @Override
         public ActorRuntime.Behavior<M> create(ActorRuntime.ActorContext<M> context) {
             Supervisor<M> supervisor = new Supervisor<>(mode, specs,
-                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children);
+                    new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children,
+                    retirementLimit);
             supervisor.startAll(context);
             return supervisor;
         }
@@ -273,13 +366,29 @@ public final class SupervisorStrategy {
         private final Children children;
         /** Live handle per declaration index; null when not running. */
         private final ActorRuntime.ActorHandle<?>[] live;
+        // At most one old incarnation per declaration. Overlapping REST_FOR_ONE
+        // failures extend the pending suffix instead of losing its old pins.
+        private final ActorRuntime.ActorRef<?>[] retiring;
+        /** When each retiring child must have released its resources, by System.nanoTime. */
+        private final long[] retireBy;
+        private final Duration retirementLimit;
+        /** The runtime reported this child's failure before it had let go of its resources. */
+        private final boolean[] quarantined;
+        /** Handle on the runtime clock, or 0 when no deadline is armed. */
+        private long retirementTimer;
+        private int pendingRestarts;
         private final SourceSlot[] sourceSlots;
+        /** Per declaration: the address senders keep while its incarnations change. */
+        private final ActorRuntime.ActorInstance<?>[] instances;
         private long inventoryEpoch;
         private volatile Inventory inventory;
 
         Supervisor(Mode mode, List<ChildSpec<?>> specs,
                    SupervisorRestartWindow intensity, Duration window, LongSupplier clock,
-                   Children children) {
+                   Children children, Duration retirementLimit) {
+            this.retirementLimit = retirementLimit;
+            this.retireBy = new long[specs.size()];
+            this.quarantined = new boolean[specs.size()];
             this.mode = mode;
             this.specs = specs;
             this.intensity = intensity;
@@ -287,7 +396,9 @@ public final class SupervisorStrategy {
             this.clock = clock;
             this.children = children;
             this.live = new ActorRuntime.ActorHandle<?>[specs.size()];
+            this.retiring = new ActorRuntime.ActorRef<?>[specs.size()];
             this.sourceSlots = new SourceSlot[specs.size()];
+            this.instances = new ActorRuntime.ActorInstance<?>[specs.size()];
         }
 
         void startAll(ActorRuntime.ActorContext<M> context) {
@@ -298,6 +409,9 @@ public final class SupervisorStrategy {
         Inventory inventory() { return inventory; }
 
         private void publishInventory() {
+            if (pendingRestarts != 0) {
+                return;
+            }
             if (live.length > DirectorInventory.MAX_CHILDREN || inventoryEpoch >= Long.MAX_VALUE - 1) {
                 return;
             }
@@ -321,11 +435,12 @@ public final class SupervisorStrategy {
                     sourceSlots[index] = slot;
                 }
                 handle = context.runtime().spawnDirectorSourceChild(
-                        spec.kind(), spec.policy(), slot, source.actorType());
+                        spec.kind(), spec.policy(), slot, source.actorType(), source.startup());
             } else {
                 handle = context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
             }
             live[index] = handle;
+            bindInstance(index, spec, handle.ref(), context); // carried mail goes in before the ref is known
             children.current.put(spec.name(), handle.ref());
             children.starts.computeIfAbsent(spec.name(), ignored -> new AtomicLong()).incrementAndGet();
             // Construct the child now (a nested supervisor starts its own children),
@@ -333,11 +448,31 @@ public final class SupervisorStrategy {
             handle.ref().ready();
         }
 
-        private void retire(int index) {
+        private <C> void bindInstance(int index, ChildSpec<?> spec, ActorRuntime.ActorRef<C> ref,
+                                      ActorRuntime.ActorContext<M> context) {
+            @SuppressWarnings("unchecked")
+            var instance = (ActorRuntime.ActorInstance<C>) instances[index];
+            if (instance == null || instance.ended()) {
+                instance = context.runtime().openInstance(
+                        spec.kind(), spec.policy(), children.abandonedMail::addAndGet);
+                instances[index] = instance;
+            }
+            instance.bind(ref);
+            children.instances.put(spec.name(), instance);
+        }
+
+        private void retireSibling(int index) {
             ActorRuntime.ActorHandle<?> handle = live[index];
-            if (handle == null) return;
+            if (handle == null) {
+                return;
+            }
             live[index] = null; // its notices are stale from here on
             children.current.remove(specs.get(index).name(), handle.ref());
+            retiring[index] = handle.ref();
+            quarantined[index] = false;
+            retireBy[index] = System.nanoTime() + retirementLimit.toNanos();
+            pendingRestarts++;
+            if (specs.get(index).restart() == Restart.TEMPORARY) instances[index].end(); // no successor
             handle.cancel();
         }
 
@@ -362,14 +497,24 @@ public final class SupervisorStrategy {
                                    ActorRuntime.ActorContext<M> context) {
             int failed = indexOf(notice);
             if (failed < 0) {
+                if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
+                    for (int i = 0; i < retiring.length; i++) {
+                        var previous = retiring[i];
+                        if (previous != null && previous.id().equals(notice.actor())
+                                && previous.generation() == notice.generation()) {
+                            throw new FatalChildFailureException(specs.get(i).name());
+                        }
+                    }
+                }
                 children.staleNotices.incrementAndGet();
                 return;
             }
+            if (notice.cleanupIncomplete()) children.incompleteCleanups.incrementAndGet();
             ChildSpec<?> spec = specs.get(failed);
             inventory = null; // no snapshot while Director replaces part of its tree
-            // The failed incarnation is gone; drop it before deciding anything.
+            var previous = live[failed].ref();
             live[failed] = null;
-            children.current.remove(spec.name());
+            children.current.remove(spec.name(), previous);
             if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
                 throw new FatalChildFailureException(spec.name());
             }
@@ -380,6 +525,7 @@ public final class SupervisorStrategy {
                 case TEMPORARY -> false;
             };
             if (!replace) {
+                instances[failed].end();
                 publishInventory();
                 return;
             }
@@ -387,38 +533,109 @@ public final class SupervisorStrategy {
                 throw new RestartIntensityExceededException(spec.name(), intensity.maxRestarts(), window);
             }
             children.restartEvents.incrementAndGet();
-            List<Integer> affected = affected(failed);
-            // Stop the siblings being replaced in reverse declaration order...
-            for (int k = affected.size() - 1; k >= 0; k--) {
-                int index = affected.get(k);
-                if (index != failed) retire(index);
+            retiring[failed] = previous;
+            quarantined[failed] = notice.cleanupIncomplete();
+            retireBy[failed] = System.nanoTime() + retirementLimit.toNanos();
+            pendingRestarts++;
+            int first = mode == Mode.ONE_FOR_ALL ? 0 : failed;
+            int last = mode == Mode.ONE_FOR_ONE ? failed : live.length - 1;
+            for (int index = last; index >= first; index--) {
+                retireSibling(index);
             }
-            // ...then start every replacement in declaration order. A TEMPORARY
-            // sibling that was running is stopped but not started again.
-            for (int index : affected) {
-                if (index == failed || specs.get(index).restart() != Restart.TEMPORARY) {
+            armRetirementTimer(context);
+        }
+
+        /** One timer for the earliest deadline still outstanding, or none. */
+        private void armRetirementTimer(ActorRuntime.ActorContext<M> context) {
+            MonotonicTimerDriver clock = MonotonicTimerDriver.shared();
+            if (retirementTimer != 0) clock.cancel(retirementTimer);
+            retirementTimer = 0;
+            long now = System.nanoTime();
+            long wait = Long.MAX_VALUE;
+            for (int i = 0; i < retiring.length; i++) {
+                if (retiring[i] == null) continue;
+                // A reported child's limit has already passed: only look again later.
+                wait = Math.min(wait, quarantined[i] ? retirementLimit.toNanos()
+                        : Math.max(0, retireBy[i] - now));
+            }
+            if (wait == Long.MAX_VALUE) return;
+            ActorRuntime runtime = context.runtime();
+            ActorRuntime.ActorRef<M> self = context.self();
+            // The clock thread only queues a turn; the decision is made on that turn.
+            retirementTimer = clock.armAfter(wait,
+                    () -> runtime.enqueueOnTurn(self, () -> checkRetirementDeadlines(context)));
+        }
+
+        private void checkRetirementDeadlines(ActorRuntime.ActorContext<M> context) {
+            long now = System.nanoTime();
+            List<String> overdue = new ArrayList<>();
+            for (int i = 0; i < retiring.length; i++) {
+                if (retiring[i] != null && !quarantined[i]
+                        && !retiring[i].releasedForRestart() && now - retireBy[i] >= 0) {
+                    overdue.add(specs.get(i).name());
+                }
+            }
+            if (!overdue.isEmpty()) throw new RetirementTimeoutException(overdue, retirementLimit);
+            for (int i = 0; i < retiring.length; i++) {
+                if (retiring[i] != null && quarantined[i]) {
+                    context.runtime().recheckRestarts(context.self()); // a slot may be free by now
+                    break;
+                }
+            }
+            // A child released in time is waiting for its restart turn, not for this timer.
+            boolean waiting = false;
+            for (var previous : retiring) waiting |= previous != null && !previous.releasedForRestart();
+            if (waiting) armRetirementTimer(context);
+        }
+
+        /**
+         * A quarantined child's successor gets a fresh heap beside the old one,
+         * which stays charged. The old code must have stopped running. A nested
+         * supervisor is replaced only after its whole old subtree has retired.
+         */
+        private boolean replaceable(int index, ActorRuntime runtime) {
+            if (retiring[index].releasedForRestart()) return true;
+            return quarantined[index]
+                    && !(specs.get(index).factory() instanceof SupervisorFactory<?>)
+                    && !runtime.stillExecuting(retiring[index])
+                    && runtime.freeActorSlots() > 0;
+        }
+
+        /** Only called on a runtime wakeup, never from DATA or a child's finalizer. */
+        void resumeRestarts(ActorRuntime.ActorContext<M> context, BooleanSupplier controlPending) {
+            if (pendingRestarts == 0) {
+                return;
+            }
+            if (mode != Mode.ONE_FOR_ONE) {
+                int starts = 0;
+                boolean beside = false;
+                for (int i = 0; i < retiring.length; i++) {
+                    if (retiring[i] == null) continue;
+                    if (!replaceable(i, context.runtime())) return;
+                    beside |= !retiring[i].releasedForRestart();
+                    if (specs.get(i).restart() != Restart.TEMPORARY) starts++;
+                }
+                if (beside && context.runtime().freeActorSlots() < starts) return;
+                // A sibling may have published CONTROL during the scan. Settle
+                // its slot and check for HOST_FATAL before starting the group.
+                if (controlPending.getAsBoolean()) {
+                    return;
+                }
+            }
+            for (int index = 0; index < retiring.length; index++) {
+                var previous = retiring[index];
+                if (previous == null || !replaceable(index, context.runtime())) {
+                    continue;
+                }
+                retiring[index] = null;
+                quarantined[index] = false;
+                pendingRestarts--;
+                if (specs.get(index).restart() != Restart.TEMPORARY) {
                     start(index, context);
                 }
             }
+            armRetirementTimer(context);
             publishInventory();
-        }
-
-        private List<Integer> affected(int failed) {
-            List<Integer> affected = new ArrayList<>();
-            switch (mode) {
-                case ONE_FOR_ONE -> affected.add(failed);
-                case ONE_FOR_ALL -> {
-                    for (int i = 0; i < specs.size(); i++) {
-                        if (i == failed || live[i] != null) affected.add(i);
-                    }
-                }
-                case REST_FOR_ONE -> {
-                    for (int i = failed; i < specs.size(); i++) {
-                        if (i == failed || live[i] != null) affected.add(i);
-                    }
-                }
-            }
-            return affected;
         }
     }
 }

@@ -145,6 +145,9 @@ exhaustMap is intentionally lossy and not a substitute for TaskQueue.
 
 ## Concrete Java host-runtime milestone in PR #1887
 
+TaskMapParallel was removed on 2027-01-01. Bounded orchestration is now the shared
+Atto module std/future in atto-common-source. This section describes the old host code.
+
 TaskMapParallel.mapLimit(scheduler, inputs, limit, taskFactory) adds
 a source-agnostic host-only coordinator Task and an owning TaskScope.
 It uses lazy Task factories and admits at most limit children,

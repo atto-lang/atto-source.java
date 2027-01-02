@@ -75,7 +75,8 @@ public class Build {
             throw new AssertionError("different lowered code at depth four");
         for (String variant : new String[]{s.replace("byval Point", "Point"),
                 s.replace("byval Point", "byval borrow! Point"),
-                s.replace("): u64", ") -> u64"), s.replace("read_y(p)", "read_y(borrow! p)")}) {
+                s.replace("): u64", ") -> u64"), s.replace("read_y(p)", "read_y(borrow! p)"),
+                s.replace("read_y(p)", "read_y(copy! p)").replace("pick(1, p, p)", "pick(1, copy! p, copy! p)")}) {
             if (variant.equals(s) || !code.equals(ByvalPairSource.compile(variant)))
                 throw new AssertionError("loan equivalence");
         }
@@ -118,6 +119,11 @@ public class Build {
                 s.replace("Cell y;", "Cell x;"), s.replace("p.x.n", "p.x"),
                 s.replace("p.y.n", "p.y.z"), s.replace("byval Point", "mut byval Point"),
                 s.replace("byval Point", "byval mut Point"),
+                s.replace("read_y(p)", "read_y(copy ! p)"),
+                s.replace("read_y(p)", "read_y(copy!! p)"),
+                s.replace("read_y(p)", "read_y(copy! missing)"),
+                s.replace("read_y(p)", "read_y(copy! mut p)"),
+                s.replace("byval Point", "copy! Point"),
                 s.replace("read_y(p)", "read_y(take! p)"),
                 s.replace("read_y(p)", "read_y(share! p)"),
                 s.replace("read_y(p)", "read_y(borrow ! p)"),

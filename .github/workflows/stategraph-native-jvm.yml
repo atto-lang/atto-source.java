@@ -1,9 +1,25 @@
 name: StateGraph Java native guest admission
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
-  pull_request:
   push:
+    paths:
+      - .github/workflows/stategraph-native-jvm.yml
+      - scripts/test-stategraph-native-jvm.sh
+  pull_request:
+    paths:
+      - .github/workflows/stategraph-native-jvm.yml
+      - scripts/test-stategraph-native-jvm.sh
+  schedule:
+    - cron: 55 9 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: stategraph-native-jvm-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   stategraph-graal-jvm:
     runs-on: ubuntu-24.04

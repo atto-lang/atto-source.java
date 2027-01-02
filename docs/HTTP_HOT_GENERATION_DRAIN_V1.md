@@ -77,4 +77,4 @@ Normative contract: [common-source HOT_UPGRADE_ERLANG_PITFALLS_V1](https://githu
 
 This quota ledger intentionally **does not** introduce a second active route pointer or an automatic purge API. Before promoting the new generation, the supervisor must reserve budget; if exhausted, reject/defer the deployment while keeping all serving generations valid. To reclaim budget, complete real image/HTTP retirement then acknowledge physical cleanup. The fact that this bookkeeping admits a new image does not mean its code or state schema passed ABI/effect checks.
 
-Focused host-only JDK25 CI is specified in `.github/workflows/hot-code-generations-exact-head.yml`. It must show actual executed steps and JUnit reports before promotion.
+`.github/workflows/fast-ci.yml` runs the host-only JDK25 tests as part of the full test suite. It must show actual executed steps and JUnit reports before promotion.

@@ -1,0 +1,9 @@
+define class Parcel as
+  pub let int value = 42;
+  pub fnc change(mut self)(): void { self.value = 1; }
+end
+fnc poke(mut Parcel p): void { p.value = 1; }
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let mut a = new Parcel(); let mut b = new Parcel(); let n = 0; for x in [1, 2] { set n <- n + a.value; b.value = x; if x == 1 do set a <- b; continue; fi } return n;
+}

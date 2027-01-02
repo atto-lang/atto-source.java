@@ -82,7 +82,7 @@ final class SharkBenchTransportGuestTest {
             Path source = root.resolve("sharkbench-transport.atto");
             Files.writeString(source, """
                 define actor TransportWorker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     val response = await http.request(
                       "GET", "http://127.0.0.1:%d/element.json",

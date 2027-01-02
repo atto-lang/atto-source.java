@@ -1,4 +1,3 @@
-define module arena_lifecycle as
 // Shared AttoLang alloc source: stdlib/alloc/policy/arena_lifecycle.atto (atto-common-source).
 // Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
 // AOT arena-retirement policy. No allocation, locks or OS calls.
@@ -25,4 +24,3 @@ pub fnc arena_next_generation(int generation, int maximum) -> int {
   if generation >= maximum do return -1; fi
   return generation + 1;
 }
-end

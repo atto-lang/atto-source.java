@@ -90,14 +90,14 @@ The intended surface grammar is:
 ```atto
 define contract ActorModule as
   actor A;
-  mtd receive(A a)(Message msg): void;
+  mtd receive(A a)(ActorMail<Message> mail): void;
   pub mtd get_count(A a)(): int;
 end
 
 define module actor_mod conforms ActorModule as
   pub define actor A as a;
 
-  define mtd receive(A a)(Message msg): void {
+  define mtd receive(A a)(ActorMail<Message> mail): void {
     // Dispatched on actor A, with compiler-issued execution authority.
   }
 
@@ -143,7 +143,7 @@ as an unrestricted alias for host memory.
    required visibility, parameter types, return types, checked effects, and
    message dispatch without runtime reflection.
 8. Existing method overload identity is name + arity. Multiple
-   `receive(A)(DifferentMessage)` declarations with equal arity MUST NOT
+   `receive(A)(ActorMail<DifferentMessage>)` declarations with equal arity MUST NOT
    silently collide or silently resolve by static argument type. Reject
    ambiguous overloads until a distinct, proven typed-message dispatch
    identity and runtime mapping are available.
@@ -272,7 +272,7 @@ have not been executed. External `define mtd` bodies remain unsupported.
 ## Stage 6 (draft): external actor receiver method is distinct from a free function
 
 ```atto
-define pub mtd receive(Worker worker)(int value): void {
+define pub mtd receive(Worker worker)(ActorMail<int> mail): void {
   // This is an actor receiver body, not a free function.
 }
 define pub fnc bar(Worker worker): void {
@@ -338,9 +338,8 @@ borrowed and closed-structural `ActorMail<T>` payload shapes at the static
 hook layer; full sendability checks remain required in executable lowering.
 New negative `.atto` fixtures cover each case.
 
-A targeted source-local exact-head workflow,
-`.github/workflows/atto-actor-receiver-binder-exact-head.yml`, requests
-real JUnit suites and verifies nonempty Surefire reports. A `runner_id=0`
+`.github/workflows/fast-ci.yml` runs these JUnit suites as part of the full
+test suite. A `runner_id=0`
 or zero-step failure is an admission failure, **not** a Java test outcome.
 
 Cross-organization testing must not sidestep source protection or approved

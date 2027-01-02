@@ -78,7 +78,7 @@ final class ExplicitFieldUpdateGuestTest {
             // postfix and prefix increments on a field
             "let mut Box b = new Box(40); b.bump(); return b.value;",
             // non-scalar (String) field: plain checked reassignment, no copy!! lane
-            "let mut Box b = new Box(0); b.rename(\"answer\"); if b.name eq \"answer\" { return 42; } fi return 1;",
+            "let mut Box b = new Box(0); b.rename(\"answer\"); if b.name eq \"answer\" { return 42; } return 1;",
             // non-literal right-hand side that reads the same field
             "let mut Box b = new Box(20); b.double_plus_two(); return b.value;",
             // nested receiver from a local

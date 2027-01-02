@@ -20,20 +20,14 @@ final class AttoCoreSliceIterCmpGuestTest {
         for (String stem : new String[]{"slice", "iter"}) {
             String canonical = "atto.core/" + stem;
             String legacy = "ores.core/" + stem;
-            assertTrue(CoreLibrarySources.isOresCoreImport(canonical));
+            assertTrue(CoreLibrarySources.isLayeredLibraryImport(canonical));
             assertTrue(CoreLibrarySources.isReservedOresLibraryImport(canonical));
-            assertEquals(CoreLibrarySources.oresCoreUnitId(canonical),
-                    CoreLibrarySources.oresCoreUnitId(legacy));
-            assertEquals(CoreLibrarySources.oresCoreSource(canonical),
-                    CoreLibrarySources.oresCoreSource(legacy));
-            assertEquals(CoreLibrarySources.oresCoreSource(canonical),
-                    CoreLibrarySources.oresCoreSource(canonical + ".atto"));
-            byte[] expected = Files.readAllBytes(
-                    Path.of("src", "main", "resources", "dev", "oreslang", "core", stem + ".atto"));
-            assertArrayEquals(expected, CoreLibrarySources.oresCoreSource(canonical)
-                    .getBytes(StandardCharsets.UTF_8));
+            var unit = CoreLibrarySources.libraryUnit(canonical);
+            assertEquals(unit, CoreLibrarySources.libraryUnit(legacy));
+            assertEquals(unit, CoreLibrarySources.libraryUnit(canonical + ".atto"));
+            assertArrayEquals(Files.readAllBytes(Path.of("library", "core", stem + ".atto")),
+                    CoreLibrarySources.librarySource(unit).getBytes(StandardCharsets.UTF_8));
         }
-        // cmp is the v1 layered unit; ores.* never selects a v1 unit.
         var cmp = CoreLibrarySources.libraryUnit("atto.core/cmp");
         assertTrue(CoreLibrarySources.librarySource(cmp).contains("pub fnc compare_int("));
     }
@@ -70,5 +64,18 @@ final class AttoCoreSliceIterCmpGuestTest {
         assertEquals("1\n-1\n4", output.toString(StandardCharsets.UTF_8)
                 .trim().replace("\r", ""), () -> errors.toString(StandardCharsets.UTF_8));
         assertEquals(2, result.units().size());
+    }
+
+    @Test
+    void checkProgramsRunAgainstThePackagedModules() throws Exception {
+        for (String program : new String[]{
+                "slice_iter_cmp_smoke", "slice_iter_cmp_edge_cases", "iter_callbacks_smoke"}) {
+            ByteArrayOutputStream errors = new ByteArrayOutputStream();
+            var outcome = LinkedProgramRunner.runWithExitStatus(
+                    Path.of("library", "policy", "core", "tests", program + ".atto"),
+                    IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                    new ByteArrayOutputStream(), errors);
+            assertEquals(0, outcome.exitStatus(), () -> program + ": " + errors.toString(StandardCharsets.UTF_8));
+        }
     }
 }

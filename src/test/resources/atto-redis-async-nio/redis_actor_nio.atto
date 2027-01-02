@@ -3,41 +3,42 @@
 // Bytes are transported as hex-encoded strings until Atto Bytes owns zero-copy.
 // Transitional one-client listener; durable WAL and multi-client actor fan-out
 // are separate certification gates.
-define actor RedisKvNioActor as
+define serial actor RedisKvNioActor as
   let Map<string,string> values;
   let string operation = "";
   let string key = "";
   let int phase = 0;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val next_values = Map.of<string,string>();
+    self.handle_state(critical-write |s| -> { s.values = next_values; });
     return;
   }
 
   receive(ActorMail<string> mail): void {
-    if self.phase == 0; do
+    if self.handle_state(critical-read |s| -> s.phase) == 0; do
       if mail.value == "STOP"; do
         self.end();
         return;
       fi
       if mail.value == "GET" || mail.value == "SET" || mail.value == "DEL"; do
-        self.operation = mail.value;
-        self.phase = 1;
+        self.handle_state(critical-write |s| -> { s.operation = mail.value; });
+        self.handle_state(critical-write |s| -> { s.phase = 1; });
         return;
       fi
       self.send("ERR");
       return;
     fi
 
-    if self.phase == 1; do
-      self.key = mail.value;
-      if self.operation == "SET"; do
-        self.phase = 2;
+    if self.handle_state(critical-read |s| -> s.phase) == 1; do
+      self.handle_state(critical-write |s| -> { s.key = mail.value; });
+      if self.handle_state(critical-read |s| -> s.operation) == "SET"; do
+        self.handle_state(critical-write |s| -> { s.phase = 2; });
         return;
       fi
-      self.phase = 0;
-      if self.operation == "GET"; do
-        val found = self.values.get_optional(self.key);
+      self.handle_state(critical-write |s| -> { s.phase = 0; });
+      if self.handle_state(critical-read |s| -> s.operation) == "GET"; do
+        val found = self.handle_state(critical-read |s| -> s.values.get_optional(s.key));
         if found.is_none(); do
           self.send("NIL");
         else
@@ -46,8 +47,10 @@ define actor RedisKvNioActor as
         fi
         return;
       fi
-      if self.operation == "DEL"; do
-        if self.values.delete(self.key); do
+      if self.handle_state(critical-read |s| -> s.operation) == "DEL"; do
+        val found = self.handle_state(critical-read |s| -> s.values.get_optional(s.key));
+        self.handle_state(critical-write |s| -> { s.values.delete(s.key); });
+        if !found.is_none(); do
           self.send("ONE");
         else
           self.send("ZERO");
@@ -58,9 +61,9 @@ define actor RedisKvNioActor as
       return;
     fi
 
-    if self.phase == 2; do
-      self.values.set(self.key, mail.value);
-      self.phase = 0;
+    if self.handle_state(critical-read |s| -> s.phase) == 2; do
+      self.handle_state(critical-write |s| -> { s.values.set(s.key, mail.value); });
+      self.handle_state(critical-write |s| -> { s.phase = 0; });
       self.send("OK");
       return;
     fi

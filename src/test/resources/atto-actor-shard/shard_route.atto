@@ -19,7 +19,7 @@
 // k = 7..0 (verification/formal/shard-route-ladder-v1.smt2). Every
 // intermediate is below 2^39, so checked signed i64 arithmetic never
 // overflows. Only the subset every backend compiles is used: literal
-// divisors, `if ... then ... fi` guards, no statements after a guarded
+// divisors, `if ... do ... fi` guards, no statements after a guarded
 // return, no `|` and no variable shift counts.
 //
 // Shard routing and deployment cohorts are independent projections of the
@@ -36,7 +36,7 @@ pub fnc shard_count_valid(int count) -> bool {
 
 // x - d when x >= d, otherwise x.
 fnc sub_if_ge(int x, int d) -> int {
-  if x >= d then
+  if x >= d do
     return x - d;
   fi
   return x;
@@ -57,16 +57,16 @@ fnc shard_step(int r, int octet, int count) -> int {
 
 // Extends the remainder by one big-endian 32-bit word.
 fnc shard_fold_word(int r, int w, int count) -> int {
-  val r3 = shard_step(r, w / 16777216, count);
-  val r2 = shard_step(r3, (w / 65536) & 255, count);
-  val r1 = shard_step(r2, (w / 256) & 255, count);
+  val r3 = shard_step(r, Integer.div_trunc(w, 16777216), count);
+  val r2 = shard_step(r3, Integer.div_trunc(w, 65536) & 255, count);
+  val r1 = shard_step(r2, Integer.div_trunc(w, 256) & 255, count);
   return shard_step(r1, w & 255, count);
 }
 
 // One checked streaming step: the remainder after appending word w to a
 // prefix whose remainder is r. Returns -1 on any out-of-range input.
 pub fnc shard_index_fold_word_v1(int r, int w, int count) -> int {
-  if shard_count_valid(count) == false || r < 0 || r >= count || word_valid(w) == false then
+  if shard_count_valid(count) == false || r < 0 || r >= count || word_valid(w) == false do
     return -1;
   fi
   return shard_fold_word(r, w, count);
@@ -79,7 +79,7 @@ pub fnc shard_index_v1(int count, int w0, int w1, int w2, int w3, int w4, int w5
      || word_valid(w0) == false || word_valid(w1) == false
      || word_valid(w2) == false || word_valid(w3) == false
      || word_valid(w4) == false || word_valid(w5) == false
-     || word_valid(w6) == false || word_valid(w7) == false then
+     || word_valid(w6) == false || word_valid(w7) == false do
     return -1;
   fi
   val r0 = shard_fold_word(0, w0, count);

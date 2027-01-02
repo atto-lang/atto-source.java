@@ -1,5 +1,5 @@
 // expect-exit: 42
-import module stream_watermarks from "atto.std/stream_watermarks";
+import module stream_watermarks from "atto.core/stream_watermarks";
 
 pub fnc main(): int {
   val int maximum = 9223372036854775807;

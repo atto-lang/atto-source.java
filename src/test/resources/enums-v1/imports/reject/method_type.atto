@@ -1,0 +1,4 @@
+// expect: return value has type STRING but expected INT
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val m = lib.Mode.Busy; return m.label(); }

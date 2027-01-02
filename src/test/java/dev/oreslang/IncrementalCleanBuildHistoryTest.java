@@ -113,7 +113,7 @@ final class IncrementalCleanBuildHistoryTest {
                     case 0 -> "pub fnc unrelated(: int {";
                     case 1 -> "pub fnc unrelated(): int { return \"bad\"; }";
                     default -> "pub fnc unrelated(): bool { return 7 "
-                            + (strict ? "==" : "+") + " 8; }";
+                            + (strict ? "eq 8.0" : "+ 8") + "; }";
                 });
                 rejection(compiler, bad, source, incremental, strict);
                 rejected++;

@@ -2,7 +2,7 @@ name: Atto std metrics/json/zorde exact-head guest (JDK25)
 on:
   pull_request:
     paths:
-      - 'src/main/resources/dev/oreslang/core/borrow_admission.atto'
+      - 'library/core/borrow_admission.atto'
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'stdlib/metrics.atto'
       - 'stdlib/json.atto'
@@ -18,6 +18,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-metrics-json-zorde-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   source-and-guest:
     runs-on: ubuntu-24.04

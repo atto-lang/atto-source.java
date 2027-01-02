@@ -30,17 +30,17 @@ end
 
 @concurrency(connections = 128, messages_per_connection = 8)
 define http actor HttpWorker as
-  receive_http(HttpMessage m): void { }
+  receive_http(ActorMail<HttpMessage> message): void { }
 end
 
 @concurrency(connections = 128, messages_per_connection = 4)
 define tcp actor TcpWorker as
-  receive_tcp(TcpMessage m): void { }
+  receive_tcp(ActorMail<TcpMessage> message): void { }
 end
 
 @concurrency(connections = 128, messages_per_connection = 4)
 define ws actor WebSocketWorker as
-  receive_ws(WsMessage m): void { }
+  receive_ws(ActorMail<WsMessage> message): void { }
 end
 ```
 
@@ -143,11 +143,11 @@ types to one ambiguous `Message` with optional request/connection fields.
 
 ```ores
 define http actor WebHandler as
-  receive_http(HttpMessage m): void {
+  receive_http(ActorMail<HttpMessage> message): void {
     // Each envelope belongs to one request, even if this actor serves 1000.
-    val req = m.get_request();
-    val res = m.get_response();
-    val request_id = m.request_id;
+    val req = message.value.get_request();
+    val res = message.value.get_response();
+    val request_id = message.value.request_id;
 
     await res.start(200, "text/plain");
     await res.write("chunk A");
@@ -157,7 +157,7 @@ define http actor WebHandler as
 end
 ```
 
-`HttpMessage` is a typed envelope with `request_id`,
+The `HttpMessage` in the mail's `value` has `request_id`,
 `exchange_generation`, `event_sequence`, a safe request view, and
 a revocable response sink. A later body-chunk or disconnect event for the
 same request must use the same identity pair and must not overwrite other
@@ -167,23 +167,23 @@ must preserve sink ownership/identity and release it deterministically.
 
 ```ores
 define tcp actor TcpHandler as
-  receive_tcp(TcpMessage m): void {
-    val conn = m.get_tcp_conn();
-    // m.kind distinguishes connected, data, half-close, closed, error.
+  receive_tcp(ActorMail<TcpMessage> message): void {
+    val conn = message.value.get_tcp_conn();
+    // message.value.kind distinguishes connected, data, half-close, closed, error.
     // Data is delivered to receive_tcp again, never as a free-floating
     // conn.on("message", callback) invoked outside actor scheduling.
-    if m.kind == TcpEvent.data; do
-      await conn.write(m.bytes);
+    if message.value.kind == TcpEvent.data; do
+      await conn.write(message.value.bytes);
     fi
   }
 end
 
 define ws actor WsHandler as
-  receive_ws(WsMessage m): void {
-    val conn = m.get_ws_conn();
-    // m.kind distinguishes open, text, binary, ping, pong, close, error.
-    if m.kind == WsEvent.text; do
-      await conn.send_text(m.text);
+  receive_ws(ActorMail<WsMessage> message): void {
+    val conn = message.value.get_ws_conn();
+    // message.value.kind distinguishes open, text, binary, ping, pong, close, error.
+    if message.value.kind == WsEvent.text; do
+      await conn.send_text(message.value.text);
     fi
   }
 end

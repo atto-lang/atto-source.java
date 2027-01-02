@@ -297,9 +297,12 @@ public final class TypedScalarSmtTest {
         assertThrows(IllegalArgumentException.class, () -> evaluateWithCommand("x".repeat(65_536),
                 List.of("sh", "-c", "sleep 5"), 250));
         // A child may exit successfully while its descendant holds the output
-        // pipe open: the proof must not be accepted after the deadline.
+        // pipe open: the proof must not be accepted after the deadline. The
+        // child lingers after its answer so that the reader is blocked on the
+        // pipe again when it exits. Otherwise the JDK may drain and close the
+        // pipe between two reads, and the reader sees an ordinary end of file.
         assertThrows(IllegalArgumentException.class, () -> evaluateWithCommand("x\n",
-                List.of("sh", "-c", "cat >/dev/null; sleep 5 & printf 'unsat\\n'"), 350));
+                List.of("sh", "-c", "cat >/dev/null; sleep 5 & printf 'unsat\\n'; sleep 0.5"), 2_000));
     }
 
     @Test

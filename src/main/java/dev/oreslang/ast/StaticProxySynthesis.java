@@ -483,7 +483,7 @@ public final class StaticProxySynthesis {
 
     private static boolean exposesTargetType(Ast.TypeRef type, String targetName) {
         return anyNestedSignatureType(type, current ->
-                current.name().equals(targetName) || current.name().equals("self"));
+                current.name().equals(targetName) || current.name().equals("self") || current.isReceiver());
     }
 
     /**

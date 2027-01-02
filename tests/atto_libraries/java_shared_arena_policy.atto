@@ -1,6 +1,6 @@
 // expect-exit: 42
-import module arena_limits from "atto.core/arena_limits";
-import module arena_lifecycle from "atto.alloc/arena_lifecycle";
+import module arena_limits from "atto.core/policy/arena_limits";
+import module arena_lifecycle from "atto.alloc/policy/arena_lifecycle";
 
 pub fnc main(): int {
   val int maximum = 9223372036854775807;

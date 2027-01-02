@@ -1,0 +1,56 @@
+[
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    [
+      30,
+      40
+    ]
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(9223372036854775807); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    [
+      "error 65537",
+      "error 65537"
+    ]
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "immutable receiver"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "incompatible interface slot"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; read(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "duplicate-slot"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; extra(mut self)():void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "incompatible interface slot"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(int n):int;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "incompatible interface slot"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)():void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "missing interface slot"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.bump(3)+y.read()+x.read(7);\n}\n",
+    "unsupported method result context"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.read(); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "unsupported method result context"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut self)(int n):int;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "unexpected token"
+  ],
+  [
+    "define interface Reader as\n  read(int n):int; read():int; bump(mut other)(int n):void;\nend\ndefine class Base as\n  let int padding=81; let int seed=3;\n  pub read():int{return self.seed;}\n  pub read(int n):int{return self.seed+n;}\n  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}\nend\ndefine class Mid extends Base implements Reader as\n  pub read(int n):int{return n+10;}\n  pub extra():int{return 99;}\nend\ndefine class Peer extends Base as\n  pub extra():int{return 99;}\nend\ndefine class Leaf extends Mid as end\ndefine class Tip extends Leaf as\n  pub read(int n):int{return n+20;}\nend\npub fnc main(int tag):int{\n  let mut Reader x=tag eq 0 ? new Leaf() : new Tip();\n  let mut Reader y=new Leaf();\n  x.bump(2); y.bump(5);\n  return x.read()+y.read()+x.read(7);\n}\n",
+    "unexpected token"
+  ]
+]

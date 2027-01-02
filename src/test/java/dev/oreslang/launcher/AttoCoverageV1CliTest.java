@@ -105,7 +105,7 @@ class AttoCoverageV1CliTest {
     @Test
     void aTrappedRunIsRecordedAsFailed() throws Exception {
         assertEquals(1, covered("""
-            fnc quotient(int n): int { return 10 / n; }
+            fnc quotient(int n): int { return Integer.div_trunc(10, n); }
             pub fnc main(): int { return quotient(0); }
             """));
         assertTrue(text("run.json").contains("\"passed\":false"));

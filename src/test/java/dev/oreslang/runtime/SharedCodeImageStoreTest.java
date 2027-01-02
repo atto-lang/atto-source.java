@@ -99,6 +99,27 @@ final class SharedCodeImageStoreTest {
     }
 
     @Test
+    void compiledImagesCarryGenerationWithoutExecutableSourceOrReplacement() {
+        String digest = "a".repeat(64);
+        Ast.Program source = Parser.parse("pub routine main(): void { return; }");
+        SharedCodeImageStore store = new SharedCodeImageStore();
+        var compiled = store.publishCompiled("compiled", digest);
+        var identity = compiled.identity();
+        assertTrue(compiled.compiled());
+        assertTrue(identity.isActive());
+        assertSame(compiled, store.publishCompiled("compiled", digest));
+        assertThrows(IllegalStateException.class, compiled::program);
+        assertThrows(IllegalStateException.class, () -> store.publish("compiled", source));
+        assertThrows(IllegalStateException.class, () -> store.publishCompiled("compiled", "b".repeat(64)));
+        assertThrows(IllegalArgumentException.class, () -> store.publishCompiled("bad", "invalid"));
+        store.publish("source", source);
+        assertThrows(IllegalStateException.class, () -> store.publishCompiled("source", digest));
+        store.close();
+        assertFalse(identity.isActive());
+        assertThrows(IllegalStateException.class, () -> store.publishCompiled("compiled", digest));
+    }
+
+    @Test
     void codeImagesCannotBeMintedOutsideTheStore() {
         assertEquals(
                 0,
@@ -110,11 +131,11 @@ final class SharedCodeImageStoreTest {
     @Test
     void parsedCodeImageAstContainersAreTransitivelyReadOnly() {
         Ast.Program program = Parser.parse("""
-                define actor Worker as
+                define serial actor Worker as
                   let int count = 0;
 
                   receive(ActorMail<String> mail): void {
-                    self.count = self.count + 1;
+                    self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
                     self.end();
                     return;
                   }

@@ -98,9 +98,16 @@ final class ReturnFirstBeginCallableTest {
 
     @Test
     void rejectAmbiguousBodiesOrReturnTypesRatherThanGuessing() {
-        for (String invalid : new String[] {
+        for (String sameLine : new String[] {
                 "int <- f() begin return 1; end",
-                "int <- f() return 1; end",
+                "int <- f() return 1; end"
+        }) {
+            Ast.FunctionDecl fn = assertInstanceOf(Ast.FunctionDecl.class,
+                    Parser.parse(sameLine).modules().getFirst().declarations().getFirst(), sameLine);
+            assertEquals("int", fn.returnType().name());
+            assertEquals(1, fn.body().size());
+        }
+        for (String invalid : new String[] {
                 "int <- f()\nbegin\n return 1;",
                 "fnc int <- f() -> int\nbegin\n return 1;\nend",
                 "fnc int• f(): int\nbegin\n return 1;\nend",
@@ -127,14 +134,14 @@ final class ReturnFirstBeginCallableTest {
         assertEquals(1, fn.body().size());
     }
     @Test
-    void genericsAndDefaultedParametersKeepTheirExistingCallableSemantics() {
+    void genericParametersKeepTheirExistingCallableSemantics() {
         Ast.Program program = Parser.parse("""
                 fnc Result<int, string> <- wrap<T>(T value)
                 begin
                   return Ok(42);
                 end
                 define class Generic as
-                  fnc int <- choose<T>(T value, int fallback = 2)
+                  fnc int <- choose<T>(T value, int fallback)
                   begin
                     return fallback;
                   end.
@@ -206,7 +213,7 @@ final class ReturnFirstBeginCallableTest {
     }
 
     @Test
-    void standaloneBeginAllowsCommentButRejectsSameLineStatements() {
+    void standaloneBeginAllowsCommentAndSameLineBodyButNotSemicolon() {
         Ast.FunctionDecl fn = assertInstanceOf(Ast.FunctionDecl.class,
                 Parser.parse("""
                     int <- good()
@@ -215,13 +222,15 @@ final class ReturnFirstBeginCallableTest {
                     end; // closer comment is allowed
                     """).modules().getFirst().declarations().getFirst());
         assertEquals(1, fn.body().size());
-        for (String invalid : new String[] {
-                "int <- bad()\nbegin return 42;\nend",
-                "int <- bad()\nbegin end",
-                "int <- bad()\nbegin;\nreturn 42;\nend"
-        }) {
-            assertThrows(IllegalArgumentException.class, () -> Parser.parse(invalid), invalid);
-        }
+        Ast.FunctionDecl sameLine = assertInstanceOf(Ast.FunctionDecl.class,
+                Parser.parse("int <- good()\nbegin return 42;\nend")
+                        .modules().getFirst().declarations().getFirst());
+        assertEquals(1, sameLine.body().size());
+        String semicolon = "int <- bad()\nbegin;\nreturn 42;\nend";
+        assertThrows(IllegalArgumentException.class, () -> Parser.parse(semicolon), semicolon);
+        String empty = "int <- bad()\nbegin end";
+        assertThrows(IllegalArgumentException.class,
+                () -> dev.oreslang.types.TypeChecker.check(Parser.parse(empty)), empty);
     }
 
     @Test

@@ -90,7 +90,7 @@ final class TypeDeclarationsAreNotValuesTest {
     @Test
     void lexicalValueShadowingStillWorksForClassTypedInstances() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(BOX + """
-                fnc echo(Box Box): Box { return Box; }
+                fnc echo(rebind Box Box): Box { return Box; }
                 fnc send_instance(): Box { return echo(new Box()); }
                 """)));
     }

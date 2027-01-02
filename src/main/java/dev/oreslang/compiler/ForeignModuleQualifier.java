@@ -32,7 +32,7 @@ final class ForeignModuleQualifier {
         this.nominals = nominals;
     }
 
-    /** Names of the nominal declarations a module owns. */
+    /** Names of the classes and interfaces a module owns. A file cannot re-export an enum yet. */
     static Set<String> nominalNames(Ast.ModuleDecl module) {
         LinkedHashSet<String> names = new LinkedHashSet<>();
         for (Ast.Decl declaration : module.declarations()) {
@@ -45,8 +45,25 @@ final class ForeignModuleQualifier {
         return Set.copyOf(names);
     }
 
+    private static Set<String> qualifiedNames(Ast.ModuleDecl module) {
+        LinkedHashSet<String> names = new LinkedHashSet<>(nominalNames(module));
+        for (Ast.Decl declaration : module.declarations()) {
+            if (declaration instanceof Ast.EnumDecl enumeration) names.add(enumeration.name());
+        }
+        return names;
+    }
+
+    /** True when a signature of {@code module} names one of {@code nominals}. */
+    static boolean mentions(Ast.ModuleDecl module, Set<String> nominals) {
+        ForeignModuleQualifier probe = new ForeignModuleQualifier("$", nominals);
+        for (Ast.Decl declaration : module.declarations()) {
+            if (!probe.rewriteDecl(declaration, Set.of()).equals(declaration)) return true;
+        }
+        return false;
+    }
+
     static Ast.ModuleDecl qualify(String alias, Ast.ModuleDecl module) {
-        ForeignModuleQualifier qualifier = new ForeignModuleQualifier(alias, nominalNames(module));
+        ForeignModuleQualifier qualifier = new ForeignModuleQualifier(alias, qualifiedNames(module));
         List<Ast.Decl> declarations = new ArrayList<>(module.declarations().size());
         for (Ast.Decl declaration : module.declarations()) {
             declarations.add(qualifier.rewriteDecl(declaration, Set.of()));
@@ -56,7 +73,7 @@ final class ForeignModuleQualifier {
     }
 
     static Ast.ClassDecl qualify(String alias, Ast.ModuleDecl owner, Ast.ClassDecl klass) {
-        return new ForeignModuleQualifier(alias, nominalNames(owner))
+        return new ForeignModuleQualifier(alias, qualifiedNames(owner))
                 .rewriteClassDecl(klass, Set.of());
     }
 
@@ -136,10 +153,7 @@ final class ForeignModuleQualifier {
         if (node == null) return null;
         Ast.TypeRef type = qualifyType(node.type(), scope);
         if (type == node.type()) return node;
-        return new Ast.Param(type,
-                node.name(),
-                node.structural(),
-                node.mutable());
+        return node.withType(type);
     }
 
     private Ast.GenericParameter rewriteGenericParameter(Ast.GenericParameter node, Set<String> scope) {
@@ -147,7 +161,7 @@ final class ForeignModuleQualifier {
         Ast.TypeRef defaultType = qualifyType(node.defaultType(), scope);
         if (defaultType == node.defaultType()) return node;
         return new Ast.GenericParameter(node.name(),
-                defaultType);
+                defaultType, node.bound());
     }
 
     private Ast.EffectSpec rewriteEffectSpec(Ast.EffectSpec node, Set<String> scope) {
@@ -190,7 +204,7 @@ final class ForeignModuleQualifier {
                 node.annotations(),
                 node.body(),
                 genericSpecs,
-                effects);
+                effects, node.namedLifetimes());
     }
 
     private Ast.FieldDecl rewriteFieldDecl(Ast.FieldDecl node, Set<String> scope) {
@@ -203,7 +217,9 @@ final class ForeignModuleQualifier {
                 type,
                 node.annotations(),
                 node.initializer(),
-                node.mutableReferent());
+                node.mutableReferent(),
+                node.finalDeclaration(),
+                node.compileTimeRequired());
     }
 
     private Ast.ConstructorDecl rewriteConstructorDecl(Ast.ConstructorDecl node, Set<String> scope) {
@@ -260,11 +276,11 @@ final class ForeignModuleQualifier {
     private Ast.ActorMessageContract rewriteActorMessageContract(Ast.ActorMessageContract node, Set<String> scope) {
         if (node == null) return null;
         Ast.TypeRef receives = qualifyType(node.receives(), scope);
+        Ast.TypeRef emits = qualifyType(node.emits(), scope);
         Ast.TypeRef sends = qualifyType(node.sends(), scope);
-        if (receives == node.receives()
+        if (receives == node.receives() && emits == node.emits()
                 && sends == node.sends()) return node;
-        return new Ast.ActorMessageContract(receives,
-                sends);
+        return new Ast.ActorMessageContract(receives, emits, sends, node.initInts());
     }
 
     private Ast.ClassDecl rewriteClassDecl(Ast.ClassDecl node, Set<String> outer) {
@@ -299,7 +315,8 @@ final class ForeignModuleQualifier {
                 actorConcurrency,
                 sealedStateFields,
                 node.annotations(),
-                actorMessageContract);
+                actorMessageContract,
+                node.migrations());
     }
 
     private Ast.InterfaceDecl rewriteInterfaceDecl(Ast.InterfaceDecl node, Set<String> outer) {
@@ -321,6 +338,10 @@ final class ForeignModuleQualifier {
     /** Enum case payload types are qualified like any other declared type. */
     private Ast.EnumDecl rewriteEnumDecl(Ast.EnumDecl node, Set<String> scope) {
         List<Ast.EnumCase> cases = new ArrayList<>(node.cases().size());
+        if (!node.genericParameters().isEmpty()) {
+            scope = new java.util.HashSet<>(scope);
+            for (Ast.EnumParameter parameter : node.genericParameters()) scope.add(parameter.name());
+        }
         boolean changed = false;
         for (Ast.EnumCase enumCase : node.cases()) {
             Ast.TypeRef payload = enumCase.payload() == null ? null : qualifyType(enumCase.payload(), scope);
@@ -328,7 +349,7 @@ final class ForeignModuleQualifier {
             cases.add(payload == enumCase.payload() ? enumCase
                     : new Ast.EnumCase(enumCase.name(), payload, enumCase.tag()));
         }
-        return changed ? new Ast.EnumDecl(node.name(), cases) : node;
+        return changed ? new Ast.EnumDecl(node.name(), node.visibility(), node.genericParameters(), cases, node.origin()) : node;
     }
 
     private Ast.TypeAliasDecl rewriteTypeAliasDecl(Ast.TypeAliasDecl node, Set<String> outer) {
@@ -451,7 +472,8 @@ final class ForeignModuleQualifier {
                 node.genericParameters(),
                 parameters,
                 returnType,
-                effects);
+                effects,
+                node.mutableReceiver());
     }
 
     private Ast.InterfaceFieldDecl rewriteInterfaceFieldDecl(Ast.InterfaceFieldDecl node, Set<String> scope) {

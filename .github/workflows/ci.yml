@@ -16,10 +16,11 @@ concurrency:
 
 jobs:
   shared-source:
-    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@34d0d9dc2963f3ca367e47c0fa0efcdaee210464
+    uses: atto-lang/atto-common-source/.github/workflows/shared-stdlib-admission.yml@08944878aae73494c9464f62ad14d3efd80bd914
     with:
-      tool_revision: '34d0d9dc2963f3ca367e47c0fa0efcdaee210464'
+      tool_revision: '08944878aae73494c9464f62ad14d3efd80bd914'
       require_lock: true
+      compare_base: true
       profile_backend: 'java'
   test:
     runs-on: ubuntu-latest
@@ -81,8 +82,23 @@ jobs:
           expect_guest_failure alloc_foundations_negative_closed_read 'alloc/secure: closed or out-of-bounds read'
           expect_guest_failure alloc_foundations_negative_secure_wipe 'alloc/secure: guaranteed zeroization requires backend support'
           expect_guest_failure alloc_foundations_negative_stats_budget 'alloc/stats: live byte budget outside'
+      - name: Prepare corpora and the solver that the full suite needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
+          mkdir -p target
+          node contracts/queue-delivery-v1/materialize-boundaries.mjs target/queue-lease-portable
+          # Same pinned corpus as nested-closure-full-i64-jvm.yml.
+          curl --fail --silent --show-error --location https://raw.githubusercontent.com/atto-lang/atto-platform-conformance/d61f481a5351fd4411cedb7458aaaf19cf1c2499/fixtures/nested-closure-checked-v1/corpus.mjs -o "$RUNNER_TEMP/nested-corpus.mjs"
+          test "$(git hash-object "$RUNNER_TEMP/nested-corpus.mjs")" = "9a3552939b6311287f1754079b0c69117603afa7"
+          node --input-type=module - "$RUNNER_TEMP/nested-corpus.mjs" <<'JS' > "$RUNNER_TEMP/nested.tsv"
+          import {pathToFileURL} from 'node:url';
+          const {nestedCases,sourceFor}=await import(pathToFileURL(process.argv[2]));
+          for(const row of nestedCases())for(const profile of ['direct-angle','direct-bullet'])console.log([row.id+'-'+profile,row.expected.outcome==='trap'?'trap':row.expected.value,sourceFor(row,profile)].join('\t'));
+          JS
       - name: Verify JIT/JVM profile
-        run: mvn -B -ntp -Dores.runtime.carriers=native verify
+        run: mvn -B -ntp -Dores.runtime.carriers=native -Datto.nested.closure.corpus="$RUNNER_TEMP/nested.tsv" verify
       - name: Execute linked core ownership guest tests on exact Java head
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -248,6 +264,8 @@ jobs:
       - name: Run full-width AOT image
         run: ./target/ores-aot --mode=aot --platform=linux examples/together.ores
       - name: Compile-check and execute replay guest under full-width Native AOT
+        env:
+          ORES_AOT_REFERENCE_MODE: native64
         run: bash scripts/run-replay-video-aot-smoke.sh
       - name: Load packaged native stdlib under full-width AOT
         run: ./target/ores-aot --mode=aot --platform=linux examples/native-core-library.ores
@@ -361,6 +379,11 @@ jobs:
         run: |
           timeout 180s mvn -B -ntp -Dpolyglot.engine.IsolateLibrary="${{ steps.isolate.outputs.path }}" -DskipTests exec:java -Dexec.args="--strict-isolate --mode=hybrid --platform=linux examples/strict-root-await.ores" | tee /tmp/ores-strict-root-await.out
           grep -x "42" /tmp/ores-strict-root-await.out
+      - name: End the threads of a strict isolate after a timer
+        run: |
+          set -euo pipefail
+          timeout 180s mvn -B -ntp -Dpolyglot.engine.IsolateLibrary="${{ steps.isolate.outputs.path }}" -DskipTests exec:java -Dexec.args="--strict-isolate --mode=hybrid --platform=linux examples/strict-timer.atto" | tee /tmp/ores-strict-timer.out
+          grep -x "5" /tmp/ores-strict-timer.out
       - name: Reject JVM JIT mode inside the native polyglot isolate
         shell: bash
         run: |

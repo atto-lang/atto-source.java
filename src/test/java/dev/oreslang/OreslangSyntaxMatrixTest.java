@@ -104,7 +104,7 @@ final class OreslangSyntaxMatrixTest {
         new Sample("ternary", "fnc f(bool cond):int{return cond?1:2;}"),
         new Sample("let reassignment", "fnc f():int{let n=1;n=n+1;return n;}"),
         new Sample("underscore destructure", "fnc f():int{[_,const v]=(1,2);return v;}"),
-        new Sample("shared actor", "shared actor Counter {let balance=1; pub fnc value():int{return self.balance;}}")
+        new Sample("shared actor", "define shared serial actor Counter {let balance=1; pub fnc value():int{return self.handle_state(critical-read |s| -> s.balance);}}")
     );
     private static final List<Sample> TYPE_BAD = List.of(
         new Sample("readonly", "fnc bad():void{const T row=infer<T> struct{id:\"x\"};row.id=\"bad\";return;}"),

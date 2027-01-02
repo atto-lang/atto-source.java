@@ -7,6 +7,11 @@ on:
       - '.github/workflows/handle-history-refinement.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: handle-history-refinement-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   history:
     runs-on: ubuntu-24.04
@@ -23,7 +28,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSlabHeap.java)" = ae57bda281e7d11234d7d2b547d53964b491ee63
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorSlabHeap.java)" = 6cfb27ca8f1c4c5e67a3d0bd9ac9ae31f458a214
           test "$(git hash-object tools/formal-standalone/HandleHistoryHarness.java)" = c1625dbafcd896954fe1d83682c34837be5c8405
           : "${JAVA_HOME_21_X64:?Java 21 runner installation required}"
           export JAVA_HOME="$JAVA_HOME_21_X64"
