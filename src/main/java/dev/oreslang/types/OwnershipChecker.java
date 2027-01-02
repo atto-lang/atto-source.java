@@ -4449,8 +4449,8 @@ public final class OwnershipChecker {
             return node instanceof Record record && parts(record).stream().anyMatch(this::namesPart);
         }
 
-        /** The try value that is the whole value of a statement, so that nothing is evaluated before it. */
-        private static Ast.TryExpr wholeTryValue(Ast.Stmt stmt) {
+        /** The value of a statement with a try value in it that always runs, or null. */
+        private static Ast.Expr valueWithTry(Ast.Stmt stmt) {
             Ast.Expr value = switch (stmt) {
                 case Ast.BindingStmt bound -> bound.initializer();
                 case Ast.ReturnStmt returned -> returned.value();
@@ -4458,20 +4458,68 @@ public final class OwnershipChecker {
                 case Ast.ExprStmt only -> only.expression();
                 default -> null;
             };
-            return (arrowOperand(value) instanceof Ast.Expr source ? source : value) instanceof Ast.TryExpr tried
-                    ? tried : null;
+            if (arrowOperand(value) instanceof Ast.Expr source) value = source;
+            return runsTry(value) ? value : null;
+        }
+
+        private static boolean runsTry(Ast.Expr value) {
+            return value instanceof Ast.TryExpr || evaluated(value).stream().anyMatch(ArrowFlow::runsTry);
+        }
+
+        /** The operands that are always evaluated, in order, or none if this is not known. */
+        private static List<Ast.Expr> evaluated(Ast.Expr value) {
+            return switch (value) {
+                case Ast.BinaryExpr binary when !Set.of("&&", "||", "??").contains(binary.operator()) ->
+                        List.of(binary.left(), binary.right());
+                case Ast.UnaryExpr unary -> List.of(unary.operand());
+                case Ast.CastExpr cast -> List.of(cast.value());
+                case Ast.NamedArgExpr argument -> List.of(argument.value());
+                case Ast.MemberExpr member -> List.of(member.receiver());
+                case Ast.IndexExpr index -> List.of(index.receiver(), index.index());
+                case Ast.NewExpr made -> made.arguments();
+                case Ast.ListExpr list -> list.elements();
+                case Ast.TupleExpr tuple -> tuple.elements();
+                case Ast.CallExpr call -> {
+                    List<Ast.Expr> operands = new ArrayList<>(List.of(call.callee()));
+                    operands.addAll(call.arguments());
+                    yield operands;
+                }
+                case null, default -> List.of();
+            };
+        }
+
+        /**
+         * The same as {@code before}, for an expression. If an operand before a
+         * try names the binding, the expression may still hold its value, so the
+         * value counts as used in all of the try.
+         */
+        private boolean beforeValue(Ast.Expr value, boolean after, Exits exits, boolean held) {
+            if (value instanceof Ast.TryExpr tried) {
+                boolean replace = setsReplace;
+                setsReplace = replace && !held;
+                boolean live = before(tried.attempt(), after || held, exits);
+                setsReplace = replace;
+                return live;
+            }
+            if (!runsTry(value)) return after || names(value);
+            List<Ast.Expr> operands = evaluated(value);
+            boolean live = after;
+            for (int i = operands.size() - 1; i >= 0; i--) {
+                live = beforeValue(operands.get(i), live, exits, held || names(operands.subList(0, i)));
+            }
+            return live;
         }
 
         private boolean before(Ast.Stmt stmt, boolean after, Exits exits) {
             if (usedWhileRunning(stmt)) return true;
-            if (wholeTryValue(stmt) instanceof Ast.TryExpr tried) {
+            if (valueWithTry(stmt) instanceof Ast.Expr value) {
                 boolean next = after;
                 if (stmt instanceof Ast.ExprStmt only && only.expression() instanceof Ast.AssignExpr assignment) {
                     boolean replaced = setsReplace && assignment.target() instanceof Ast.NameExpr target
                             && target.name().equals(name);
                     next = !replaced && (after || names(assignment.target()));
                 }
-                return before(tried.attempt(), next, exits);
+                return beforeValue(value, next, exits, false);
             }
             return switch (stmt) {
                 case Ast.BreakStmt ignored -> after;
@@ -9080,8 +9128,10 @@ public final class OwnershipChecker {
                             && named.kind != ValueKind.IMM_BORROW
                             && named.kind != ValueKind.MUT_BORROW
                             && named.type != null && !named.type.isBorrow();
+                    // A later argument may set a `<-` variable again, which ends its loan.
+                    boolean arrow = param.type().isBorrow() && named != null && named.arrowOwnedType != null;
                     boolean projected = isImplicitProjectedLoan(argument, param, scope);
-                    if (structuralRead || explicit || forwarded || implicitOwner || projected) {
+                    if (structuralRead || explicit || forwarded || implicitOwner || arrow || projected) {
                         beginPersistentBorrow(loanOwner, mutable);
                         if (crossesWait) ownershipRoot(loanOwner).waitingBorrows++;
                         activeLoans.add(new CallArgumentLoan(ownershipRoot(loanOwner), mutable, crossesWait));
