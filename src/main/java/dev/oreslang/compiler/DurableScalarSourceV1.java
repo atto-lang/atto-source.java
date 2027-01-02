@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 /** Restricted schema-only lowering; does not admit live actors or grant disk access. */
 public final class DurableScalarSourceV1 {
     private DurableScalarSourceV1() {}
-    private static final Pattern TOKEN=Pattern.compile("[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[:;=\\-]");
+    private static final Pattern TOKEN=Pattern.compile("[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[{}:;=\\-]");
     private static final Set<String> RESERVED=Set.of("define","pub","private","durable","persistent","actor","as","state","end","int","bool","true","false","self","receive","init","fnc","mtd","let","val","mut","const","return","await","suspends","susp","async","critical","using","with","import","namespace","module","class","struct","contract","enum","new","spawn","stop","if","else","match","on","default","void");
     private static IllegalArgumentException deny(){return new IllegalArgumentException("E_DURABLE_SCALAR_SCHEMA_V1");}
     private static final class Cursor {
@@ -41,8 +41,17 @@ public final class DurableScalarSourceV1 {
         Cursor c=new Cursor(source);c.expect("define","durable","actor");String actor=c.name();c.expect("as");
         ByteArrayOutputStream sig=new ByteArrayOutputStream();sig.writeBytes("atto.actor.state.schema.v1".getBytes(StandardCharsets.US_ASCII));sig.write(0);sized(sig,actor);
         var names=new HashSet<String>();var tags=new ArrayList<String>();var values=new ArrayList<String>();int size=27;
-        while(c.peek().equals("state")){
-            if(tags.size()>=256)throw deny();c.expect("state");String name=c.name();if(!names.add(name))throw deny();c.expect(":");String type=c.next();c.expect("=");
+        boolean block=c.peek().equals("state") && c.i+1<c.tokens.size() && c.tokens.get(c.i+1).equals("{");
+        if(block)c.expect("state","{");
+        while(block?!c.peek().equals("}"):c.peek().equals("state")){
+            if(tags.size()>=256)throw deny();
+            String type,name;
+            if(block){
+                c.expect("let");type=c.next();name=c.name();c.expect(":");
+            }else{
+                c.expect("state");name=c.name();c.expect(":");type=c.next();c.expect("=");
+            }
+            if(!names.add(name))throw deny();
             sized(sig,name);
             if(type.equals("int")){
                 boolean neg=c.peek().equals("-");if(neg)c.next();String literal=c.next();if(!literal.matches("0|[1-9][0-9]{0,18}"))throw deny();
@@ -52,6 +61,7 @@ public final class DurableScalarSourceV1 {
                 String b=c.next();if(!b.equals("true")&&!b.equals("false"))throw deny();tags.add("2");values.add("Boolean.valueOf("+b+")");sig.write(2);size+=2;
             }else throw deny();c.expect(";");
         }
+        if(block)c.expect("}");
         c.expect("end");if(!c.peek().isEmpty())throw deny();
         return """
             import java.nio.ByteBuffer;

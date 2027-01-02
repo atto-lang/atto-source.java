@@ -832,9 +832,22 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
         return version != null ? version.sha256() : image == null ? none : "unknown";
     }
 
+    private volatile String mainCode;
+
+    /** What the compiler says that the program's code outside its actors is, a SHA-256. {@code inspect} shows it. */
+    public void mainCode(String sha256) {
+        if (!sha256.matches("[0-9a-f]{64}")) throw new IllegalArgumentException("not a SHA-256: " + oneLine(sha256));
+        mainCode = sha256;
+    }
+
+    private static void code(StringBuilder text, String key, String sha256) {
+        if (sha256 != null) put(text, key, sha256);
+    }
+
     private String inspect() {
         StringBuilder text = new StringBuilder(head(AttoDeployRouteV1.OK));
         put(text, "pid", ProcessHandle.current().pid());
+        code(text, "main_code", mainCode);
         put(text, "held_canary", 1);
         put(text, "rollout_key", 1);
         put(text, "drain_policy", 1);
@@ -858,6 +871,8 @@ public final class AttoDeployEndpointV1 implements AutoCloseable {
             if (!state.arguments().isEmpty()) put(text, "arguments", state.arguments());
             put(text, "stable", image(entry, state.stable(), "host"));
             put(text, "candidate", image(entry, state.candidate(), "none"));
+            code(text, "stable_code", entry.target.code(false));
+            if (state.candidate() != null) code(text, "candidate_code", entry.target.code(true));
             if (state.candidate() != null && state.keyArgument() != 0) put(text, "key", "argument:" + state.keyArgument());
             if (state.candidate() != null && state.drain() != AttoDeployTargetV1.Drain.DEFAULT)
                 put(text, "drain", state.drain() == AttoDeployTargetV1.Drain.CANCEL ? "cancel" : "roll-back");

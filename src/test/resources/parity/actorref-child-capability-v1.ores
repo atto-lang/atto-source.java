@@ -7,7 +7,7 @@ define actor Consumer as
 end
 
 define serial actor Producer as
-  val ActorRef<Consumer> child = spawn Consumer();
+  state { val ActorRef<Consumer> child = spawn Consumer(); }
 
   susp receive(ActorMail<int> mail): void {
     val child = self.handle_state(critical-read |s| -> s.child);

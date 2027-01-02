@@ -1,0 +1,12 @@
+// exit: 42
+// Such a call still takes the object, also inside a function that could borrow it.
+define class Job as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+end
+susp fnc size_of(Job job): int { await sleep(1); return job.size; }
+susp fnc later(Job job): int { val pending = size_of(job); return await pending; }
+pub susp fnc main(): int {
+  val pending = size_of(new Job(21));
+  return await later(new Job(21)) + await pending;
+}

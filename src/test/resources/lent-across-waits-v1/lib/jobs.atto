@@ -1,0 +1,17 @@
+define pub module jobs as
+  define pub class Job as
+    pub val int size;
+    pub constructor(int size) { self.size = size; }
+    pub susp fnc wait(): int { await sleep(1); return self.size; }
+  end
+  define pub interface Feed<T> as
+    susp next(): Option<T>;
+  end
+  define pub class Ready implements Feed<int> as
+    val int item;
+    pub constructor(int item) { self.item = item; }
+    pub susp fnc next(): Option<int> { await sleep(1); return Some(self.item); }
+  end
+  pub susp fnc size_of(Job job): int { await sleep(1); return job.size; }
+  pub susp fnc first<T: Sendable>(Feed<T> feed): Option<T> { return await feed.next(); }
+end

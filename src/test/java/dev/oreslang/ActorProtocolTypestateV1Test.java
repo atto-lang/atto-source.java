@@ -288,20 +288,10 @@ final class ActorProtocolTypestateV1Test {
                 ActorProtocolTypestateV1.unaryGraph(synthetic, "FileSession"))
                 .getMessage().contains("E_PROTOCOL_UNKNOWN_STATE"));
     }
-    @Test void unaryClientNeverEmitsAndTracksEveryObligation() throws java.io.IOException {
+    /** Programs that run, and every way to break a conversation, are in ProtocolActorGuestTest. */
+    @Test void aServerWithoutAReceiveIsRefused() throws java.io.IOException {
         String source = canonicalFixture("file-session-static-valid");
-        for (var mutation : List.of(
-                List.of("return 0;", "return 0;", "RUNTIME_UNSUPPORTED"),
-                List.of("opened_result: OpenResult", "opened_result: ReadResult", "REPLY_MISMATCH"),
-                List.of("await opening?", "await opening", "REPLY_REQUIRED"),
-                List.of("closed.complete_protocol();", "", "TERMINAL_INCOMPLETE"),
-                List.of("return 0;", "closed.complete_protocol(); return 0;", "AFFINE_HANDLE"),
-                List.of("return 0;", "spawn FileServer(); return 0;", "CFG_UNSUPPORTED"),
-                List.of("return 0;", "val extra = await spawn FileServer(); return 0;", "TERMINAL_INCOMPLETE"))) {
-            assertTrue(source.contains(mutation.get(0)));
-            var failure = assertThrows(IllegalArgumentException.class,
-                    () -> Parser.parse(source.replace(mutation.get(0), mutation.get(1))));
-            assertTrue(failure.getMessage().startsWith("E_PROTOCOL_" + mutation.get(2)), failure.getMessage());
-        }
+        var failure = assertThrows(IllegalArgumentException.class, () -> Parser.parse(source));
+        assertTrue(failure.getMessage().startsWith("E_PROTOCOL_STATE: actor FileServer needs receive"), failure.getMessage());
     }
 }

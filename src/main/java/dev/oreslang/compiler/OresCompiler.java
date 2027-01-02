@@ -67,8 +67,12 @@ public final class OresCompiler {
     /** Numeric profile is selected by the trusted source boundary, independently
      * of the stricter source syntax/effect admission lane. */
     public static Ast.Program parseAndTypeCheckNumericProfile(String source, boolean checkedI64) {
+        return parseAndTypeCheckNumericProfile(source, checkedI64, "");
+    }
+
+    public static Ast.Program parseAndTypeCheckNumericProfile(String source, boolean checkedI64, String unitId) {
         TypeChecker.TypeCheckResult checked = TypeChecker.checkTypesWithDiagnostics(
-                Parser.parse(source), false, dev.oreslang.types.AutomaticPrelude.Profile.HOSTED, checkedI64);
+                Parser.parseSourceUnit(source, unitId), false, dev.oreslang.types.AutomaticPrelude.Profile.HOSTED, checkedI64);
         OwnershipChecker.check(checked.program(), checked.shortInferredAliases());
         return checked.program();
     }

@@ -189,6 +189,14 @@ public interface DurableActorStore {
         throw new UnsupportedOperationException("durable actor summaries are not supported");
     }
 
+    /** What waits for all actors with one address prefix: messages to run, and outputs to deliver. */
+    record Backlog(long messages, long outputs) { }
+
+    /** Only reads. */
+    default Backlog backlog(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
     /** Up to {@code limit} node IDs after {@code after}, in order, that another code generation saved. Only reads. */
     default List<String> savedByOthers(String tenantId, String workflowId, String runId, String codeGeneration,
                                        String after, int limit) {

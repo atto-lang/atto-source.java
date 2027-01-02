@@ -1,0 +1,6 @@
+// expect: cannot use Channel across an actor boundary
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Cell<Channel<int>>> mail): void { stdio.println("x"); }
+end
+pub susp fnc main(): int { return 0; }

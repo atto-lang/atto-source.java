@@ -1,0 +1,26 @@
+define pub module feed as
+  define pub interface Feed<T> as
+    susp next(): Result<Option<T>, int>;
+  end
+  define pub class One<T> implements Feed<T> as
+    val T item;
+    pub constructor(rebind T item) { self.item = take! item; }
+    pub susp fnc next(): Result<Option<T>, int> {
+      await sleep(1);
+      return Err(-43);
+    }
+  end
+  pub susp fnc sum(Feed<int> source): int {
+    let mut int total = 0;
+    let mut bool more = true;
+    while more do
+      match await source.next() over
+        on Ok(item) -> {
+          if item.is_none() do set more <- false; else set total <- total + item.unwrap(); fi
+        }
+        on Err(code) -> { return -code; }
+      end
+    done
+    return total;
+  }
+end

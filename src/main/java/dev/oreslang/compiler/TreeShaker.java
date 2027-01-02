@@ -1697,7 +1697,7 @@ public final class TreeShaker {
                     if (raw.equalsIgnoreCase("false")) return Boolean.FALSE;
                     throw new IllegalArgumentException("expected true or false");
                 }
-                if ("int".equals(type) || "uint".equals(type) || original instanceof Long) {
+                if ("int".equals(type) || "u64".equals(type) || original instanceof Long) {
                     return Long.parseLong(raw.replace("_", ""));
                 }
                 if ("float".equals(type) || "decimal".equals(type) || original instanceof Double) {

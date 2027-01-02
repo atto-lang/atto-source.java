@@ -1,0 +1,6 @@
+// say: 3
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Option<Cell<int>>> mail): void { stdio.println(match mail.value over on Some(c) -> to_string(c.item), on None -> "none" end); }
+end
+pub susp fnc main(): int { val a = await spawn A(); a.send(Some(new Cell<int>(3))); return 0; }

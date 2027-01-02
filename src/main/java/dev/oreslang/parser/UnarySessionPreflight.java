@@ -20,10 +20,14 @@ final class UnarySessionPreflight {
         } catch (IllegalArgumentException ex) {
             // Keep the declaration API's finer categories for tooling.
             String message = ex.getMessage();
-            if (message != null && (message.startsWith("E_PROTOCOL_TERMINAL:")
-                    || message.startsWith("E_PROTOCOL_UNKNOWN_STATE:"))
-                    && tokens.stream().anyMatch(t -> t.type() == SPAWN))
-                throw new IllegalArgumentException("E_PROTOCOL_STATE:" + message.substring(message.indexOf(':') + 1));
+            if (message != null && tokens.stream().anyMatch(t -> t.type() == SPAWN)) {
+                String code = message.substring(0, Math.max(0, message.indexOf(':')));
+                if (java.util.Set.of("E_PROTOCOL_TERMINAL", "E_PROTOCOL_UNKNOWN_STATE", "E_PROTOCOL_UNREACHABLE", "E_PROTOCOL_INCOMPLETE",
+                        "E_PROTOCOL_UNTERMINATED", "E_PROTOCOL_INITIAL", "E_PROTOCOL_DUPLICATE").contains(code))
+                    throw new IllegalArgumentException("E_PROTOCOL_STATE" + message.substring(code.length()));
+                if (code.equals("E_PROTOCOL_LIMIT"))
+                    throw new IllegalArgumentException("E_PROTOCOL_BUDGET" + message.substring(code.length()));
+            }
             throw ex;
         }
     }

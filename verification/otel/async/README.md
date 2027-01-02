@@ -15,10 +15,13 @@ equality immediately after creation:
 | --- | --- |
 | `src/otel.ores` | `0f53db094ed9794b271b341aa889cb51656b4812` |
 | `tests/smoke.ores` | `6480413e7a6f8b6bef1a8a279f777f8293dc9937` |
-| `tests/span-finish-admission-retry.ores` | `8fa7b890b73dca26e499a8a94e909605d66a333b` |
+| `tests/span-finish-admission-retry.ores` | `176a2b21f4f747aee47860c8bc292e9aadef22d5` |
 | `tools/telemetry-check/src/main.rs` | `baee942bd7860cd327d34b6c4ab78c03f21cd0ba` |
 | `tools/telemetry-check/Cargo.toml` | `55fbd9508b735d0248c80339234cd82eb533275a` |
 | `tools/telemetry-check/Cargo.lock` | `cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45` |
+
+`tests/span-finish-admission-retry.ores` differs from PR #5 in three lines since 2 January 2027:
+`panic` needs an `Error` value now, so the text is wrapped in `new Error(...)`.
 
 `verification/otel/async/execute-async-otel-guest.sh` rechecks all
 six source blobs, the exact checkout SHA, clean non-build sources, guest

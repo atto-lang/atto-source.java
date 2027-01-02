@@ -30,6 +30,18 @@ final class ArraySliceTest {
         return out.toString(StandardCharsets.UTF_8);
     }
 
+    @Test void indexingTextCountsScalarsAndPreservesCharType() throws Exception {
+        assertEquals("42\n", run("""
+                val string s = "🌲x🌲";
+                val char first = s[0];
+                if first == s[2] && first != s[1] { stdio.println(42); }
+                """));
+        var bounds = assertThrows(Exception.class, () -> run("val string s = \"🌲\"; val char c = s[1];"));
+        assertTrue(bounds.toString().contains("outside length"), bounds.toString());
+        assertThrows(Exception.class, () -> run("val string s = \"x\"; val int n = s[0];"));
+        assertThrows(Exception.class, () -> run("val string s = \"x\"; val char n = s[true];"));
+    }
+
     @Test void halfOpenWindowsAndMethods() throws Exception {
         assertEquals("20\n30\n2\n4\n0\n0\n40\n1\n1\n2\n", run("""
                 val Vector<int> v = [10,20,30,40];

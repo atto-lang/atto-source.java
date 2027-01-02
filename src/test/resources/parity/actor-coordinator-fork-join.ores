@@ -41,9 +41,11 @@ define actor AuthorizeWorkflowPayment as
 end
 
 define serial actor WorkflowCoordinator as
-  let String compatibility_phase = "created";
-  let bool inventory_done = false;
-  let bool payment_done = false;
+  state {
+    let String compatibility_phase = "created";
+    let bool inventory_done = false;
+    let bool payment_done = false;
+  }
 
   receive(ActorMail<String> mail): void {
     // Explicit fixed-run admission only. Real multi-tenant authority MUST use

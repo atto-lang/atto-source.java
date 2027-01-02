@@ -2,8 +2,12 @@ package dev.oreslang.types;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.ast.CheckedDispatchPlansV1;
+import dev.oreslang.compiler.SourceUnitDiagnosticException;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.runtime.LinkedProgramRunner;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -154,6 +158,45 @@ public final class BorrowReportV1 {
         }
         if (order.isEmpty() && checked.failure() != null) {
             out.append(moduleLine(checked.failure(), sourcePath, compilerGitSha));
+        }
+        return out.toString();
+    }
+
+    /** False for a source that does not parse: the standalone report says why. */
+    static boolean hasImports(String source) {
+        try {
+            return !Parser.parse(source).imports().isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Reports a file that imports others. The linked compiler checks all of them;
+     * the report has a line for each callable of this file, without a graph.
+     */
+    static String reportLinked(Path file, String sourcePath, String compilerGitSha) throws IOException {
+        var seen = new OwnershipChecker.LinkedReport();
+        String unit = LinkedProgramRunner.unitId(file.toAbsolutePath().normalize());
+        List<String> order;
+        String failure = null;
+        OwnershipChecker.LINKED_REPORT.set(seen);
+        try {
+            order = seen.order.getOrDefault(LinkedProgramRunner.validate(file).units().get(unit).program(), List.of());
+        } catch (IllegalArgumentException e) {
+            boolean here = e instanceof SourceUnitDiagnosticException located && located.unitId().equals(unit);
+            failure = e instanceof SourceUnitDiagnosticException located ? located.detail() : String.valueOf(e.getMessage());
+            // An error in an imported file, or outside the ownership check, belongs to no callable of this file.
+            if (!here || seen.finished || seen.last.isEmpty()) return moduleLine(failure, sourcePath, compilerGitSha);
+            order = seen.last;
+        } finally {
+            OwnershipChecker.LINKED_REPORT.remove();
+        }
+        StringBuilder out = new StringBuilder();
+        String failing = failure == null ? null : order.getLast();
+        for (String name : new java.util.LinkedHashSet<>(order)) {
+            out.append(line(name, name.equals(failing) ? localReject(failure) : "{\"verdict\":\"accept\",\"code\":null}",
+                    "\"mirUnavailable\":\"a linked program has no graph yet\"", sourcePath, compilerGitSha));
         }
         return out.toString();
     }

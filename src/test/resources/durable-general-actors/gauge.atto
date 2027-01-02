@@ -4,8 +4,10 @@ define enum Unit { Meter, Foot }
 define enum Level { Low, High { by: int, unit: Unit }, Named { text: String, loud: bool } }
 
 define actor Gauge as
-  let Unit unit = Unit.Meter;
-  let Level level = Level.Low;
+  state {
+    let Unit unit = Unit.Meter;
+    let Level level = Level.Low;
+  }
 
   receive(ActorMail<String> mail): void using state.read, state.write {
     val word = mail.value;

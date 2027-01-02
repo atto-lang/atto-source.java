@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.OS;
 
 import java.io.BufferedReader;
@@ -22,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -159,11 +161,11 @@ final class CompiledActorDeployTest {
     }
 
     @Test void aCanaryReplacesActorsThatGoOnCounting() throws Exception {
+        Image next = image(PROGRAM.replace(" v1 ", " v2 "), "Cart");
         Running running = start(PROGRAM.replace("ROUNDS", "400"));
         var operator = running.operator("Cart");
         assertEquals("customer:String,number:int", operator.own("arguments"));
         assertEquals("8", operator.own("members"));
-        Image next = image(PROGRAM.replace(" v1 ", " v2 "), "Cart");
         operator.operate(0, "stage", stage(next));
         operator.operate(0, "canary", "--steps", "50,100", "--samples", "20", "--step-timeout", "30");
         assertEquals(next.sha256(), operator.own("stable"));
@@ -211,6 +213,111 @@ final class CompiledActorDeployTest {
         await(() -> running.lines().size() > then + 80);
         assertTrue(running.lines().stream().skip(then).allMatch(line -> line.contains(" v1 ")));
         running.countWithoutGaps();
+    }
+
+    /** Fails on each message before it has done anything. */
+    private static final String BROKEN = PROGRAM.replace("    val int total = self", "    if mail.value > -1 do throw! new Error(\"broken\"); fi\n    val int total = self").replace(" v1 ", " v2 ");
+
+    /** The program, whose carts have many messages waiting from the start. */
+    private static String busy(String program) {
+        return program.replace("  for (let int i = 0;", "  for (let int k = 0; k < 200; set k <- k + 1) { a1.send(k); b1.send(k); c1.send(k); d1.send(k); }\n  for (let int i = 0;");
+    }
+
+    @Test void aVersionThatFailsAtOnceEndsNoActor() throws Exception {
+        Running running = start(busy(PROGRAM).replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        Image broken = image(busy(BROKEN), "Cart");
+        operator.operate(0, "stage", stage(broken));
+        operator.operate(1, "canary", "--steps", "100", "--samples", "1000000", "--step-timeout", "30");
+        assertEquals("rolled-back", operator.own("canary"));
+        assertEquals("8", operator.own("members"));
+        int then = running.lines().size();
+        await(() -> running.lines().stream().skip(then).map(line -> line.split(" ")[0]).distinct().count() == 8);
+        running.countWithoutGaps();
+        assertFalse(Files.readString(root.resolve("err0")).contains(" ended "), Files.readString(root.resolve("err0")));
+    }
+
+    @Test void withoutACanaryEachActorGoesBackByItself() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        Image broken = image(BROKEN, "Cart");
+        operator.operate(0, "stage", stage(broken));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("candidate_unhealthy").equals("8"));
+        int then = running.lines().size();
+        await(() -> running.lines().size() > then + 800); // some seconds, in which nobody tries it again
+        running.countWithoutGaps();
+        String errors = Files.readString(root.resolve("err0"));
+        assertEquals(8, errors.lines().filter("actor Cart went back to its earlier code"::equals).count(), errors);
+        assertFalse(errors.contains(" ended "), errors);
+        operator.operate(0, "rollback");
+        operator.operate(0, "abort");
+        assertEquals("0", operator.own("stable_unhealthy"));
+    }
+
+    @Test void aTrialCanBeTurnedOff() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"), "--actor-trial-receives=0", "--actor-trial-ms=0");
+        var operator = running.operator("Cart");
+        operator.operate(0, "stage", stage(image(BROKEN, "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        Path errors = root.resolve("err0");
+        await(() -> {
+            try { return Files.readString(errors).contains("actor Cart ended after a failure: broken"); }
+            catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        });
+        assertFalse(Files.readString(errors).contains("went back"));
+    }
+
+    /** atto-deploy with the compiler of this repository: it finds out what changed, builds it and brings it there. */
+    @Test @EnabledIfEnvironmentVariable(named = "ATTO_DEPLOY", matches = ".+") void aReleaseBuildsFromSource() throws Exception {
+        String program = PROGRAM.replace("ROUNDS", "20000");
+        Path first = source(program), second = source(program.replace(" v1 ", " v2 "));
+        Path other = source(program.replace("ActorMail<int>", "ActorMail<String>").replaceAll("\\.send\\(i\\)", ".send(\"x\")"));
+        Running running = start(program);
+        assertTrue(tool(0, "changed", running, second).contains("\nchanged\tCart\nmain\tunchanged\n"));
+        tool(0, "release", running, second, "--from", first.toString());
+        await(() -> Set.copyOf(running.versions().values()).equals(Set.of("v2")));
+        assertTrue(tool(1, "release", running, other, "--from", second.toString()).contains("NO_ORDER"));
+        tool(0, "release", running, first, "--from", second.toString());
+        await(() -> Set.copyOf(running.versions().values()).equals(Set.of("v1")));
+        running.countWithoutGaps();
+    }
+
+    private static String tool(int code, String verb, Running running, Path source, String... options) throws Exception {
+        List<String> line = new ArrayList<>(List.of(System.getenv("ATTO_DEPLOY"), verb, "--socket", running.socket.toString(),
+                "--source", source.toString(), "--compiler", "atto-java"));
+        line.addAll(List.of(options));
+        var builder = new ProcessBuilder(line).redirectErrorStream(true);
+        builder.environment().putAll(Map.of("JAVA_HOME", System.getProperty("java.home"), "ATTO_JAVA_CLASSPATH", System.getProperty("java.class.path"),
+                "ATTO_JAVA", Path.of("scripts", "atto-java").toAbsolutePath().toString()));
+        Process run = builder.start();
+        String text = new String(run.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(code, run.waitFor(), text);
+        return text;
+    }
+
+    /** The digest in the compiler's line that starts with this. */
+    private String compilerSays(String program, String start) throws Exception {
+        return ActorProgramAotCompiler.describe(source(program), Map.of()).lines().filter(line -> line.startsWith(start + "\t"))
+                .findFirst().orElseThrow().substring(start.length() + 1);
+    }
+
+    @Test void inspectSaysWhatCodeRuns() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        String before = operator.own("stable_code");
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "actor\tCart"), before);
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "main"), operator.field("main_code"));
+        assertEquals("", operator.own("candidate_code"));
+        operator.operate(0, "stage", stage(image(PROGRAM.replace(" v1 ", " v2 "), "Cart")));
+        String after = operator.own("candidate_code");
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "1").replace(" v1 ", " v2 "), "actor\tCart"), after);
+        assertNotEquals(before, after);
+        assertEquals(before, operator.own("stable_code"));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("draining").equals("0"));
+        operator.operate(0, "promote");
+        assertEquals(after, operator.own("stable_code"));
     }
 
     /** One actor whose first message takes a minute. */
@@ -340,9 +447,9 @@ final class CompiledActorDeployTest {
                   return 0;
                 }
                 """;
+        Image next = image(program.replace(" v1 ", " v2 "), "Short");
         Running running = start(program);
         var operator = running.operator("Short");
-        Image next = image(program.replace(" v1 ", " v2 "), "Short");
         operator.operate(0, "stage", stage(next, "--key-argument", "first"));
         operator.operate(0, "canary", "--steps", "30,100", "--samples", "60", "--step-timeout", "30");
         assertEquals(next.sha256(), operator.own("stable"));
@@ -356,7 +463,11 @@ final class CompiledActorDeployTest {
         assertEquals(3000, running.lines().stream().map(line -> line.replaceAll(" v[12] ", " ")).distinct().count());
     }
 
-    /** One is nearly always being started, so each command meets one. */
+    /**
+     * Keep starting actors through all five promotions. Stop seals the mailbox but returns before
+     * initialization and delivery finish. Wait for retirement so slow initializers cannot build
+     * a backlog at each deployment. The 1 ms sleeps keep the producer alive for the 120 s test deadline.
+     */
     @Test void actorsThatAreJustStartingHoldNothingUp() throws Exception {
         String program = """
                 define actor Heavy as
@@ -370,10 +481,11 @@ final class CompiledActorDeployTest {
                   receive(ActorMail<int> mail): void { stdio.println("v1 " + to_string(mail.value)); return; }
                 end
                 pub susp fnc main(): int {
-                  for (let int i = 0; i < 20000; set i <- i + 1) {
+                  for (let int i = 0; i < 120000; set i <- i + 1) {
                     val heavy = spawn Heavy(i);
                     heavy.send(i);
                     stop! heavy;
+                    await heavy.get_done();
                     await sleep(1ms);
                   }
                   return 0;
@@ -383,10 +495,19 @@ final class CompiledActorDeployTest {
         var operator = running.operator("Heavy");
         await(() -> running.lines().size() > 3);
         for (int round = 0; round < 5; round++) {
-            operator.operate(0, "stage", stage(image(program.replace("v1 ", "v" + (round + 2) + " "), "Heavy")));
+            String version = "v" + (round + 2) + " ";
+            Image next = image(program.replace("v1 ", version), "Heavy");
+            operator.operate(0, "stage", stage(next));
             operator.operate(0, "canary", "--steps", "100", "--samples", "1", "--step-timeout", "20");
+            assertEquals(next.sha256(), operator.own("stable"));
+            await(() -> running.lines().getLast().startsWith(version));
         }
-        await(() -> running.lines().getLast().startsWith("v6 "));
+        // One admitted message per actor, in order, through the last promoted version.
+        var messages = running.lines();
+        for (int i = 0; i < messages.size(); i++) {
+            assertEquals(Integer.toString(i), messages.get(i).split(" ")[1], messages.get(i));
+        }
+        assertTrue(messages.getLast().startsWith("v6 "));
     }
 
     /** About twenty are always finishing their last messages, so each change of the traffic meets some. */

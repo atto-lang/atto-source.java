@@ -1,0 +1,5 @@
+// say: 3
+define actor A as
+  receive(ActorMail<Option<int>> mail): void { stdio.println(match mail.value over on Some(c) -> to_string(c), on None -> "none" end); }
+end
+pub susp fnc main(): int { val a = await spawn A(); a.send(Some(3)); return 0; }
