@@ -150,6 +150,19 @@ Not supported yet: namespaces that span several files, `import pkg '...' as x`,
 renaming a re-exported class, and re-exporting other declaration kinds.
 Aliases may not be names this compiler reserves, such as `http` or `net`.
 
+## Toolchain
+
+```toml
+[toolchain]
+attoc = "^0.2"
+atto = ">=0.2, <0.4"
+```
+
+The versions of `attoc` and `atto` that the project works with. The rules are
+`language/toolchain-requirements-v1.md` in atto-spec. This compiler refuses a
+table that is not valid, in every manifest that it reads. It does not compare the
+versions with its own, because `attoc` is another compiler.
+
 ## Library profile
 
 Oreslang has exactly two public library layers:

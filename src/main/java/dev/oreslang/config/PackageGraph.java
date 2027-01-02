@@ -450,7 +450,7 @@ public final class PackageGraph {
         throw manifest(file, String.join(".", key) + " must be a string");
     }
 
-    private static IllegalArgumentException manifest(Path file, String why) {
+    static IllegalArgumentException manifest(Path file, String why) {
         return new IllegalArgumentException("E_PACKAGE_MANIFEST: " + file.getParent().getFileName() + "/"
                 + file.getFileName() + ": " + why);
     }
