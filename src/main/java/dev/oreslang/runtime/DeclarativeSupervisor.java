@@ -26,7 +26,12 @@ public final class DeclarativeSupervisor {
         java.util.Optional<Tree> supervision();
     }
 
-    public record Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children) { }
+    public record Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children) {
+        /** Host only. Timeout leaves the tree sealed and never reports physical retirement. */
+        public void shutdown(Duration limit) throws InterruptedException, java.util.concurrent.TimeoutException {
+            root.shutdownTree(limit);
+        }
+    }
 
     /** Immutable source plan. Compilation needs no actor handles or runtime. */
     public static final class Program {

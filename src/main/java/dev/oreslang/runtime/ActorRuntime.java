@@ -5814,6 +5814,34 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public final class ActorRef<M> {
+        // Set before READY by a declarative director. The slot is stable across replacements.
+        private volatile int supervisorSlot = -1;
+        private volatile boolean treeDraining;
+        private final AtomicBoolean shutdownInProgress = new AtomicBoolean();
+        void supervisorSlot(int index) { supervisorSlot = index; }
+        boolean treeDraining() { return treeDraining; }
+
+        void shutdownTree(java.time.Duration limit) throws InterruptedException, TimeoutException {
+            requireSupervisorContext("drain supervisor tree");
+            requireBlockingHostContext("drain supervisor tree");
+            if (limit.isNegative() || limit.isZero() || limit.compareTo(java.time.Duration.ofDays(1)) > 0)
+                throw new IllegalArgumentException("expected positive shutdown deadline of at most one day");
+            long deadline = System.nanoTime() + limit.toNanos();
+            var root = actors.get(id);
+            if (root == null) {
+                if (!awaitTermination(limit.toNanos(), TimeUnit.NANOSECONDS)) throw new TimeoutException("tree retirement");
+                if (terminationCause.get() != null) throw new IllegalStateException("tree failed", terminationCause.get());
+                return;
+            }
+            if (root.ref != this || root.parent != null
+                    || !(root.behavior instanceof SupervisorStrategy.Supervisor<?> director) || !director.declarative())
+                throw new IllegalArgumentException("expected live supervisor root");
+            if (!shutdownInProgress.compareAndSet(false, true))
+                throw new IllegalStateException("tree shutdown already in progress");
+            try { drainTree(root, deadline); }
+            finally { shutdownInProgress.set(false); }
+        }
+
         private final ActorId id;
         private final ActorKind kind;
         private final long generation;
@@ -10032,7 +10060,7 @@ public final class ActorRuntime implements AutoCloseable {
                     synchronized (parent.lifecycleLock) {
                         if (parent.stopped.get()
                                 // A linked-exit drain retires the children of draining actors too.
-                                || (parent.sealing && !linkedExitSealed)
+                                || parent.ref.treeDraining || (parent.sealing && !linkedExitSealed)
                                 || parent.finalized
                                 || parent.forceKillFenced) {
                             throw new CancellationException(
@@ -13235,6 +13263,54 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * Host only. Snapshot and seal the complete subtree before waiting on any
+     * drain. Parent admission takes the same lifecycle lock when adding edges.
+     * Reverse preorder gives reverse sibling order and descendants before owners.
+     */
+    private void drainTree(ActorCell<?> root, long deadline) throws InterruptedException, TimeoutException {
+        var order = new ArrayList<ActorCell<?>>();
+        var pending = new ArrayDeque<ActorCell<?>>();
+        var rejected = new ArrayList<Runnable>();
+        var drains = new ArrayList<OresFuture<Void>>();
+        pending.push(root);
+        while (!pending.isEmpty()) {
+            var cell = pending.pop();
+            synchronized (cell.lifecycleLock) {
+                cell.ref.treeDraining = true;
+                cell.sealing = true;
+                order.add(cell);
+                var children = new ArrayList<>(cell.children);
+                children.sort((a, b) -> Integer.compare(b.ref.supervisorSlot, a.ref.supervisorSlot));
+                for (var child : children) pending.push(child);
+                if (!cell.stopped.get() && !cell.finalized) {
+                    rejected.add(cell.sealAsyncSendAdmission(new ActorSealedException(cell.ref.id())));
+                    if (cell.treeDrain == null) cell.treeDrain = cell.drainAcceptedMessages(true);
+                    drains.add(cell.treeDrain);
+                }
+            }
+        }
+        for (var reject : rejected) reject.run();
+        for (var cell : order) cell.schedule();
+        Throwable first = null;
+        for (var drain : drains) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) throw new TimeoutException("supervisor mailbox drain");
+            try { drain.get(remaining, TimeUnit.NANOSECONDS); }
+            catch (ExecutionException | CancellationException failure) {
+                if (first == null) first = failure;
+            }
+        }
+        for (var cell : order.reversed()) {
+            if (deadline - System.nanoTime() <= 0) throw new TimeoutException("supervisor retirement");
+            cell.stop();
+            cell.awaitFinalized(deadline - System.nanoTime());
+            if (!cell.retirementFinished()) throw new TimeoutException("incomplete retirement " + cell.ref.id());
+            if (first == null) first = cell.ref.terminationCause.get();
+        }
+        if (first != null) throw new IllegalStateException("supervisor shutdown failed", first);
+    }
+
+    /**
      * Finite linked-process mailbox drain, not the embedder's general close.
      * All callbacks/waits run outside admission locks. One deadline bounds
      * the cohort. A failed drain must not become a successful process exit.
@@ -13275,6 +13351,8 @@ public final class ActorRuntime implements AutoCloseable {
                     round.add(cell);
                     synchronized (cell.lifecycleLock) {
                         if (cell.finalized || cell.stopped.get()) continue;
+                        if (cell.ref.supervisorSlot >= 0 || cell.behavior instanceof SupervisorStrategy.Supervisor<?> director
+                                && director.declarative()) cell.ref.treeDraining = true;
                         cell.sealing = true;
                         rejected.add(cell.sealAsyncSendAdmission(
                                 new ActorSealedException(cell.ref.id())));
@@ -13304,6 +13382,14 @@ public final class ActorRuntime implements AutoCloseable {
         }
         // Stop only after EVERY watermark has processed, so structured
         // parent retirement cannot discard an accepted child message.
+        // Retire source trees before the generic flat stop pass can cancel siblings together.
+        for (var cell : snapshot) {
+            if (cell.parent == null && cell.behavior instanceof SupervisorStrategy.Supervisor<?> director
+                    && director.declarative()) {
+                try { drainTree(cell, deadline); }
+                catch (TimeoutException timeout) { throw new IllegalStateException("supervisor shutdown deadline", timeout); }
+            }
+        }
         for (ActorCell<?> cell : snapshot) cell.stop();
         for (ActorCell<?> cell : snapshot) {
             cell.awaitFinalized(Math.max(0L, deadline - System.nanoTime()));
@@ -13766,6 +13852,8 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile int dispatchLane;
         private final IsolatePolicy policy;
         private final BehaviorFactory<M> behaviorFactory;
+        // One shutdown observer per sealed cell, even if a host retries after a timeout.
+        private OresFuture<Void> treeDrain;
         private final boolean trustedFactory;
         /**
          * Exact immutable source image whitelisted for this actor, if any.
