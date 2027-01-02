@@ -67,7 +67,7 @@ final class RowSort {
                 new Ast.BindingStmt(Ast.BindingKind.VAL, null, KEYS, new Ast.RuntimeCallExpr(KEYS, List.of())),
                 new Ast.ForOfStmt(Ast.BindingKind.VAL, row, rows, false, body, false),
                 new Ast.ExprStmt(new Ast.CallExpr(new Ast.MemberExpr(rows, "$sort_rows"), List.of(keys)))),
-                false, true);
+                false, Ast.Hold.TURN);
     }
 
     /** A variable or a field of one, which can be named twice. */

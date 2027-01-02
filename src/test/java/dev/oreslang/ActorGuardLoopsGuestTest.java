@@ -191,7 +191,7 @@ final class ActorGuardLoopsGuestTest {
         refused("self.handle_state(critical-read |s| -> { while s.n < 3 do s.n = s.n + 1; done });", "critical-read cannot assign");
         refused("loop { self.handle_state(critical-write |s| -> { s.n = 1; break; }); }", "BreakStmt is not allowed");
         refused("loop { self.handle_state(critical-write |s| -> { s.n = 1; continue; }); }", "ContinueStmt is not allowed");
-        refused("self.handle_state(critical-write |s| -> { while s.n < 3 do self.send(s.n); done });", "a guard cannot call");
+        refused("self.handle_state(critical-write |s| -> { while s.n < 3 do self.send(s.n); done });", "not 'self'");
         refused("self.handle_state(critical-write |s| -> { loop { return; } });", "ReturnStmt is not allowed");
         refused("self.handle_state(critical-write |s| -> { for val s of s.a do done });", "cannot reuse the guard name");
         refused("let Array<int> b = Array.of(1); self.handle_state(critical-write |s| -> { b[0] = s.n; });",

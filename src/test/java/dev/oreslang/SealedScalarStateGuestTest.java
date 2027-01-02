@@ -84,7 +84,7 @@ final class SealedScalarStateGuestTest {
                 {"using state.read", "self.handle_state(critical-read |s| -> { set s.count <- 1; });", "read-only"},
                 {"using state.write", "self.handle_state(critical-write |s| -> { rt cooperate; });", "unverified guarded statement"},
                 {"using state.write", "val escaped = self.handle_state(critical-write |s| -> s);", "state view cannot escape"},
-                {"using state.write", "self.handle_state(critical-write |s| -> { self.send(1); });", "unverified guarded statement"},
+                {"using state.write", "self.handle_state(critical-write |s| -> { self.send(1); });", "not 'self'"},
                 {"using state.write", "self.handle_state(critical-write |s| -> { set s.count <- 1; }); val x = self.count;", "unknown"}
         };
         for (String[] control : controls) {

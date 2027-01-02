@@ -315,8 +315,8 @@ final class ExtensionMethodsTest {
                 """;
         assertEquals(42, result(worker.formatted("self.send(mail.value.add_twice(11)); self.end();"), "ints.atto", INTS));
         rejects("E_SEALED", worker.formatted("self.send(self.n.add_twice(11));"), "ints.atto", INTS);
-        rejects("ACTOR_STATE_GUARD", worker.formatted(
-                "self.send(self.handle_state(critical-read |s| -> s.n.add_twice(11)));"), "ints.atto", INTS);
+        assertEquals(23, result(worker.formatted(
+                "self.send(self.handle_state(critical-read |s| -> s.n.add_twice(11))); self.end();"), "ints.atto", INTS));
     }
 
     // Other compilation paths

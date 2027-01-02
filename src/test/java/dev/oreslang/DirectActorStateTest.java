@@ -111,12 +111,12 @@ final class DirectActorStateTest {
                 """;
         assertEquals("31|72", run(actor));
         for (String[] refused : new String[][] {
-                {"s.seen.add(mail.value);", "self.seen.add(mail.value);", "not allowed inside handle_state"},
-                {"s.seen.add(mail.value);", "s.seen.missing(mail.value);", "is not a built-in Map or List method"},
-                {"s.seen.add(mail.value);", "s.count.set(1, 2);", "is not declared as a built-in Map or List"},
-                {"s.seen.add(mail.value);", "s.seen.add(self.end());", "not allowed inside handle_state"},
-                {"s.seen.add(mail.value);", "s.seen.add(helper());", "not allowed inside handle_state"},
-                {"critical-read |s| -> s.seen.size", "critical-read |s| -> s.seen.pop().unwrap()", "not allowed inside handle_state"},
+                {"s.seen.add(mail.value);", "self.seen.add(mail.value);", "not 'self'"},
+                {"s.seen.add(mail.value);", "s.seen.missing(mail.value);", "unknown collection member 'missing'"},
+                {"s.seen.add(mail.value);", "s.count.set(1, 2);", "set"},
+                {"s.seen.add(mail.value);", "s.seen.add(self.end());", "not 'self'"},
+                {"s.seen.add(mail.value);", "s.seen.add(helper());", "helper"},
+                {"critical-read |s| -> s.seen.size", "critical-read |s| -> s.seen.pop().unwrap()", "critical-read cannot change"},
                 {"critical-read |s| -> s.totals.get_optional(\"sum\")", "critical-read |s| -> s.totals.put(\"sum\", 1)",
                         "critical-read cannot change"},
         }) {
@@ -127,14 +127,14 @@ final class DirectActorStateTest {
         }
     }
 
-    /** A user class may be called Map; its methods are guest code and may do anything. */
-    @Test void aGuardCallsNoMethodOfAUserClass() {
+    /** A user class may be called Map; what its methods do decides if a guard may call them. */
+    @Test void aGuardCallsAMethodOfAUserClassThatFinishesAtOnce() {
         String program = """
                 define class Map as
-                  pub set(int a, int b): void { return; }
+                  pub set(int a, int b): void { BODY }
                 end
                 define class Box as
-                  pub set(int a, int b): void { return; }
+                  pub set(int a, int b): void { BODY }
                 end
                 define actor Relay as
                   state {
@@ -148,13 +148,16 @@ final class DirectActorStateTest {
                 end
                 """ + counter("define actor", receive(""));
         for (String type : new String[] {"Map", "Box"}) {
+            String calls = program.replace("TYPE", type).replace("CALL", "s.box.set(1, 2);");
+            OresCompiler.parseAndTypeCheck(calls.replace("BODY", "return;"));
             IllegalArgumentException refusal = assertThrows(IllegalArgumentException.class, () ->
-                    OresCompiler.parseAndTypeCheck(program.replace("TYPE", type).replace("CALL", "s.box.set(1, 2);")));
-            assertTrue(refusal.getMessage().contains("is not declared as a built-in Map or List"), refusal::getMessage);
+                    OresCompiler.parseAndTypeCheck(calls.replace("BODY", "val c = spawn Counter(); return;")));
+            assertTrue(refusal.getMessage().contains("unproved runtime effect spawn"), refusal::getMessage);
         }
         IllegalArgumentException send = assertThrows(IllegalArgumentException.class, () ->
-                OresCompiler.parseAndTypeCheck(program.replace("TYPE", "Box").replace("CALL", "s.child.send(1);")));
-        assertTrue(send.getMessage().contains("a guard cannot call, send, spawn or suspend"), send::getMessage);
+                OresCompiler.parseAndTypeCheck(program.replace("TYPE", "Box").replace("BODY", "return;")
+                        .replace("CALL", "s.child.send(1);")));
+        assertTrue(send.getMessage().contains("not proven to finish at once"), send::getMessage);
     }
 
     @Test void anUnusedFieldAndAnOrdinaryClassAreUnaffected() {

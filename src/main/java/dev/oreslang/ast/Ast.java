@@ -1474,9 +1474,24 @@ public final class Ast {
     }
 
     /** {@code stateGuard}: part of a {@code handle_state} body or the steps of one sort, where nothing else can run. */
-    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal, boolean stateGuard) implements Stmt {
+    /** Whether other work may run in the middle of a block. */
+    public enum Hold {
+        NONE,
+        /** It runs without a pause, such as a sort. */
+        TURN,
+        /** The body of a critical-read guard: also, the state may not change. */
+        STATE_READ,
+        /** The body of a critical-write guard. */
+        STATE_WRITE
+    }
+
+    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal, Hold hold) implements Stmt {
         public BlockStmt(List<Stmt> body) { this(body, false); }
-        public BlockStmt(List<Stmt> body, boolean localStreamTerminal) { this(body, localStreamTerminal, false); }
+        public BlockStmt(List<Stmt> body, boolean localStreamTerminal) { this(body, localStreamTerminal, Hold.NONE); }
+        /** The same block with other statements. */
+        public BlockStmt with(List<Stmt> replaced) { return new BlockStmt(replaced, localStreamTerminal, hold); }
+        public boolean holdsTurn() { return hold != Hold.NONE; }
+        public boolean stateGuard() { return hold == Hold.STATE_READ || hold == Hold.STATE_WRITE; }
         public BlockStmt { body = List.copyOf(body); }
     }
 
