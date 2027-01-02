@@ -2,6 +2,7 @@ package dev.oreslang.runtime;
 
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A final flush can wake a client before its request actor has exited.
@@ -11,6 +12,18 @@ import java.util.List;
  */
 final class HttpRequestAdmission<T> {
     enum Decision { ADMIT, WAIT, REJECT }
+
+    // A waiter has two different deadlines. Only the queue competes with
+    // physical retirement. Once a permit has changed hands, the control
+    // carrier may dispatch until the original request deadline, never later.
+    record Window(long start, int requestMillis) {
+        int waitMillis() { return Math.min(1_000, requestMillis / 4); }
+
+        boolean canDispatch(long acquired, long now) {
+            return acquired - start < TimeUnit.MILLISECONDS.toNanos(waitMillis())
+                    && now - start < TimeUnit.MILLISECONDS.toNanos(requestMillis);
+        }
+    }
 
     private static final int MAX_WAITING = 64;
     private final ArrayDeque<T> waiting = new ArrayDeque<>();

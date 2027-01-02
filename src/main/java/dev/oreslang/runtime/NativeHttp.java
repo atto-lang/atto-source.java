@@ -1416,34 +1416,35 @@ public final class NativeHttp implements AutoCloseable {
 
         private final class WaitingExchange {
             final CarrierHttpServer.Exchange exchange;
-            final long queuedAt = System.nanoTime();
-            final long expires;
+            final HttpRequestAdmission.Window window;
             final OresFuture<Void> timer;
 
-            WaitingExchange(CarrierHttpServer.Exchange exchange, int millis) {
+            WaitingExchange(CarrierHttpServer.Exchange exchange) {
                 this.exchange = exchange;
-                this.expires = queuedAt + TimeUnit.MILLISECONDS.toNanos(millis);
-                this.timer = afterMillis(millis);
+                this.window = new HttpRequestAdmission.Window(System.nanoTime(), deadlineMillis);
+                this.timer = afterMillis(window.waitMillis());
             }
 
             void expire() {
                 if (admission.expire(this)) rejectBusy(exchange);
             }
 
-            void admitIfLive() {
-                if (stopped || System.nanoTime() - expires >= 0 || !exchange.canAdmit()) {
+            void admitIfLive(long acquired) {
+                long now = System.nanoTime();
+                if (stopped || !window.canDispatch(acquired, now) || !exchange.canAdmit()) {
                     releasePermit(false);
                     rejectBusy(exchange);
-                } else admit(exchange, System.nanoTime() - queuedAt);
+                } else admit(exchange, now - window.start());
             }
 
             void resume() {
+                long acquired = System.nanoTime();
                 timer.cancel(false);
                 // This exchange now owns a real permit. Never run new request
                 // handling inline on an actor or a timer callback.
                 exchange.submit(() -> {
                     long perf = CorePerf.start();
-                    try { admitIfLive(); }
+                    try { admitIfLive(acquired); }
                     finally { CorePerf.end(CorePerf.HTTP_RECEIVE, perf); }
                 }, () -> {
                     releasePermit(false);
@@ -1469,12 +1470,14 @@ public final class NativeHttp implements AutoCloseable {
                     rejectBusy(raw);
                     return;
                 }
-                // Reserve at least 7/8 of the original deadline for processing.
-                var queued = new WaitingExchange(exchange, Math.min(100, deadlineMillis / 8));
+                // Bound the wait to a quarter of the request budget, at most
+                // one second. The request clock keeps running during handoff.
+                var queued = new WaitingExchange(exchange);
                 switch (admission.request(queued)) {
                     case ADMIT -> {
+                        long acquired = System.nanoTime();
                         queued.timer.cancel(false);
-                        queued.admitIfLive();
+                        queued.admitIfLive(acquired);
                     }
                     case REJECT -> {
                         queued.timer.cancel(false);
