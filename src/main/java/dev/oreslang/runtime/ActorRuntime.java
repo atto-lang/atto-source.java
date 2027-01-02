@@ -10939,6 +10939,31 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** States kept for a trial, oldest first. Guarded by memoryBudgetLock, and charged for as long as they are in here. */
+    private final java.util.LinkedHashSet<UpgradeTrial> keptStates = new java.util.LinkedHashSet<>();
+
+    /**
+     * Takes back kept states, the oldest first, until {@code missing} bytes are free (atto-spec chapter 27 rule 26).
+     * Takes none if all of them would not be enough. Their actors hear of it on another thread, because the
+     * caller may hold the locks of an actor.
+     */
+    private boolean makeRoomLocked(long missing) {
+        if (missing <= 0) return true;
+        long kept = 0;
+        for (UpgradeTrial trial : keptStates) kept += trial.state.bytes().length;
+        if (kept < missing) return false;
+        for (var oldest = keptStates.iterator(); missing > 0; ) {
+            UpgradeTrial trial = oldest.next();
+            oldest.remove();
+            long bytes = trial.state.bytes().length;
+            sharedMemoryBytes.addAndGet(-bytes);
+            missing -= bytes;
+            trial.taken = true;
+            ActorUpgrade.TIMERS.execute(trial.owner::presentTrial);
+        }
+        return true;
+    }
+
     private void reservePrivateRuntimeBytes(long bytes, ActorId owner, String purpose) {
         synchronized (memoryBudgetLock) {
             long privateBytes = privateMemoryBytes.get();
@@ -10949,7 +10974,7 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (ArithmeticException overflow) {
                 throw new IllegalStateException(purpose + " aggregate accounting overflow");
             }
-            if (total > policyCeiling.maxHeapBytes()) {
+            if (!makeRoomLocked(total - policyCeiling.maxHeapBytes())) {
                 throw new IllegalStateException(purpose + " aggregate runtime limit exceeded for " + owner
                         + ": requested=" + bytes + " privateUsed=" + privateBytes
                         + " sharedUsed=" + sharedBytes + " runtimeLimit=" + policyCeiling.maxHeapBytes());
@@ -10984,7 +11009,7 @@ public final class ActorRuntime implements AutoCloseable {
             } catch (ArithmeticException overflow) {
                 throw new IllegalStateException(purpose + " aggregate accounting overflow");
             }
-            if (total > policyCeiling.maxHeapBytes()) {
+            if (!makeRoomLocked(total - policyCeiling.maxHeapBytes())) {
                 throw new IllegalStateException(purpose + " aggregate runtime limit exceeded"
                         + ": requested=" + bytes + " privateUsed=" + privateBytes
                         + " sharedUsed=" + sharedBytes + " runtimeLimit=" + policyCeiling.maxHeapBytes());
@@ -11441,7 +11466,7 @@ public final class ActorRuntime implements AutoCloseable {
         ActorCell<?> cell = actors.get(ref.id());
         if (cell == null || cell.ref != ref && cell.ref.generation() != ref.generation()) return -1;
         var onTrial = cell.trial;
-        return onTrial == null ? -1 : onTrial.changes;
+        return onTrial == null || onTrial.taken ? -1 : onTrial.changes;
     }
 
     /**
@@ -14000,7 +14025,10 @@ public final class ActorRuntime implements AutoCloseable {
             }
         }
         sharedValues.clear();
-        sharedMemoryBytes.set(0L);
+        synchronized (memoryBudgetLock) {
+            keptStates.clear();
+            sharedMemoryBytes.set(0L);
+        }
         actors.clear();
         actorCount.set(0);
         if (cleanupFailure != null) {
@@ -14284,6 +14312,7 @@ public final class ActorRuntime implements AutoCloseable {
 
     /** Atto-spec chapter 27 section 3.5: new code is on trial until it has proven itself. */
     private static final class UpgradeTrial {
+        private final ActorCell<?> owner;
         /** The last code that had proven itself, its last state, and what it read. */
         private final ActorCodeExecutor code;
         private final CarriedState state;
@@ -14295,8 +14324,11 @@ public final class ActorRuntime implements AutoCloseable {
         private long since = System.nanoTime();
         private long timer;
         private boolean timed;
+        /** The runtime needed the memory. Its owner settles that in {@link ActorCell#presentTrial}. */
+        private volatile boolean taken;
 
-        private UpgradeTrial(ActorCodeExecutor code, CarriedState state, Predicate<Object> reads) {
+        private UpgradeTrial(ActorCell<?> owner, ActorCodeExecutor code, CarriedState state, Predicate<Object> reads) {
+            this.owner = owner;
             this.code = code;
             this.state = state;
             this.reads = reads;
@@ -14784,10 +14816,10 @@ public final class ActorRuntime implements AutoCloseable {
                         try { chargeHeap(bytes); }
                         catch (RuntimeException full) {
                             // The state kept for a trial goes before an allocation has to fail for it.
-                            if (!endTrial(trial)) throw full;
-                            codeExecutor.keepsNoState(codeActorType);
+                            if (!giveUp(trial)) throw full;
                             chargeHeap(bytes);
                         }
+                        presentTrial();
                         return () -> actorChargeLedger.release(ActorChargeLedger.Kind.HEAP,
                                 bytes, ActorRuntime.this::releaseSharedRuntimeBytes);
                     });
@@ -14985,15 +15017,44 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** The actor has just left {@code code} with the state {@code before}. Without memory for that, it goes on without a trial. */
         private void beginTrial(ActorCodeExecutor code, CarriedState before, Predicate<Object> reads) {
+            UpgradeTrial begun = new UpgradeTrial(this, code, before, reads);
             try {
-                actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, before.bytes().length,
-                        n -> reserveSharedRuntimeBytes(n, "state kept for an upgrade's trial"));
+                actorChargeLedger.reserve(ActorChargeLedger.Kind.HEAP, before.bytes().length, n -> {
+                    synchronized (memoryBudgetLock) {
+                        reserveSharedRuntimeBytes(n, "state kept for an upgrade's trial");
+                        keptStates.add(begun);
+                    }
+                });
             } catch (RuntimeException full) {
                 codeExecutor.keepsNoState(codeActorType);
                 return;
             }
-            trial = new UpgradeTrial(code, before, reads);
-            codeExecutor.trialKeeps(codeActorType, code);
+            codeExecutor.trialKeeps(codeActorType, code); // first, as another thread may end the trial at once
+            trial = begun;
+            presentTrial();
+        }
+
+        /** The trial, or null if there is none or the runtime has taken back the kept state. Not under a lock. */
+        private UpgradeTrial presentTrial() {
+            UpgradeTrial onTrial = trial;
+            if (onTrial == null || !onTrial.taken) return onTrial;
+            giveUp(onTrial);
+            return null;
+        }
+
+        /** Ends the trial because memory is short. False if it has ended already. */
+        private boolean giveUp(UpgradeTrial onTrial) {
+            if (!endTrial(onTrial)) return false;
+            if (codeExecutor != null) codeExecutor.keepsNoState(codeActorType);
+            return true;
+        }
+
+        /** The trial goes on with {@code present}, unless another thread has ended it. */
+        private void continueTrial(ActorCodeExecutor present, UpgradeTrial onTrial) {
+            if (trial != onTrial) return;
+            restartTrial(onTrial);
+            present.trialKeeps(codeActorType, onTrial.code);
+            if (trial != onTrial) present.trialKeeps(codeActorType, null);
         }
 
         /** Forgets the earlier state. False if that has happened already. */
@@ -15006,8 +15067,11 @@ public final class ActorRuntime implements AutoCloseable {
                 timer = ended.timer;
             }
             if (timer != 0) MonotonicTimerDriver.shared().cancel(timer);
-            actorChargeLedger.release(ActorChargeLedger.Kind.HEAP, ended.state.bytes().length,
-                    ActorRuntime.this::releaseSharedRuntimeBytes);
+            actorChargeLedger.release(ActorChargeLedger.Kind.HEAP, ended.state.bytes().length, n -> {
+                synchronized (memoryBudgetLock) {
+                    if (keptStates.remove(ended)) releaseSharedRuntimeBytes(n); // otherwise it was taken back
+                }
+            });
             if (codeExecutor != null) codeExecutor.trialKeeps(codeActorType, null);
             return true;
         }
@@ -15072,10 +15136,7 @@ public final class ActorRuntime implements AutoCloseable {
             }
             if (!sameCode) installEarlier(failed, onTrial);
             if (exact) endTrial(onTrial);
-            else {
-                restartTrial(onTrial);
-                code.trialKeeps(codeActorType, code);
-            }
+            else continueTrial(code, onTrial);
             long lost = exact ? onTrial.changes : 0;
             underCodeOf(failed, context, on -> { failed.wentBack(codeActorType, code, pending.cause, lost); return null; });
             Object start = committed;
@@ -15118,10 +15179,7 @@ public final class ActorRuntime implements AutoCloseable {
             // Mail for the failed code only has nobody left to read it. It is counted, as after a cancel.
             install(failed, code, next.plan.admits_queued, next);
             pending.back = false;
-            if (trial == onTrial) {
-                restartTrial(onTrial);
-                code.trialKeeps(codeActorType, onTrial.code);
-            }
+            continueTrial(code, onTrial);
             return start;
         }
 
@@ -15213,7 +15271,7 @@ public final class ActorRuntime implements AutoCloseable {
             ActorOwnedGuestState previousState = codeActorState;
             ActorOwnedGuestState restored = null;
             boolean undoable = false;
-            UpgradeTrial onTrial = trial;
+            UpgradeTrial onTrial = presentTrial();
             boolean exact = false;
             CarriedState before = null;
             @SuppressWarnings("unchecked")
@@ -15295,10 +15353,7 @@ public final class ActorRuntime implements AutoCloseable {
             closeSourceStateQuietly(previousState);
             if (begins) beginTrial(previous, before, readBefore);
             else if (exact) endTrial(onTrial);
-            else if (onTrial != null && trial == onTrial) {
-                restartTrial(onTrial);
-                candidate.trialKeeps(codeActorType, onTrial.code);
-            }
+            else if (onTrial != null) continueTrial(candidate, onTrial);
             if (settleNow) pending.settleCommitted();
             schedule();
         }
@@ -15389,7 +15444,7 @@ public final class ActorRuntime implements AutoCloseable {
             }
             long now = System.nanoTime();
             while (!failures.isEmpty() && now - failures.peekFirst() > RESTART_WINDOW_NANOS) failures.removeFirst();
-            UpgradeTrial onTrial = trial;
+            UpgradeTrial onTrial = presentTrial();
             // A failed start is not repeated, but on trial the earlier code gets the
             // actor back. Nor is a pipe stage: its message is lost, and the pipe has
             // to report that.
@@ -15635,7 +15690,7 @@ public final class ActorRuntime implements AutoCloseable {
             }
             if (oldScheduler != null && oldScheduler.hasIncompleteCleanup()) throw rethrowable(pending.cause);
             synchronized (lifecycleLock) { pending.starting = true; }
-            UpgradeTrial onTrial = pending.trial != null ? pending.trial : trial;
+            UpgradeTrial onTrial = pending.trial != null ? pending.trial : presentTrial();
             Object committed = null;
             // What a cleanup wrote and sent counts. A cleanup that failed has undone its own step.
             commitStep();
