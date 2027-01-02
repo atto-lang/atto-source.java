@@ -468,6 +468,15 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
             V value, Throwable failure, boolean cancelled) { }
 
     public static <T> OresFuture<T> observe(OresFuture<T> source) {
+        return observe(source, false);
+    }
+
+    // A watch reports failure via reason(). A direct join still rethrows it.
+    static OresFuture<Void> observeTermination(OresFuture<Void> source) {
+        return observe(source, true);
+    }
+
+    private static <T> OresFuture<T> observe(OresFuture<T> source, boolean terminationOnly) {
         Objects.requireNonNull(source, "source");
         AtomicReference<RuntimeWaiterRegistration<T>> subscription =
                 new AtomicReference<>();
@@ -486,7 +495,9 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
             ObservationCompletion<T> terminal = staged.getAndSet(null);
             if (terminal == null) return;
             try {
-                if (terminal.cancelled()) {
+                if (terminationOnly) {
+                    observer.completeFromRuntime(null);
+                } else if (terminal.cancelled()) {
                     observer.cancel(false); // authenticated source cancellation
                 } else if (terminal.failure() != null) {
                     observer.failFromRuntime(unwrap(terminal.failure()));
