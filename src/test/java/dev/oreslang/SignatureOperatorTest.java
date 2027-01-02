@@ -43,6 +43,20 @@ final class SignatureOperatorTest {
         assertTrue(refusal(source).contains("E_SIGNATURE"), source);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"borrow!", "borrow! mut", "take!", "move!", "share!", "copy!", "copy!!"})
+    void lambdaAndCallableTypesRejectCallOperators(String operator) {
+        for (String declaration : List.of(
+                "fnc f(): int { val read = |%s Item x| -> x.x; return 1; }",
+                "fnc f(): int { val read = |x: %s Item| -> x.x; return 1; }",
+                "fnc f(fnc(int, %s Item) => int callback): int { return 1; }",
+                "fnc f(Fnc<int, (%s Item)> callback): int { return 1; }",
+                "fnc f(Fnc<int, (|%s Item|)> callback): int { return 1; }")) {
+            String message = refusal(declaration.formatted(operator));
+            assertTrue(message.contains("E_SIGNATURE"), message);
+        }
+    }
+
     @Test void theReplacementsAndTheCallSiteOperatorsAreAccepted() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(ITEM + """
                 fnc read(Item item): int { return item.x; }
