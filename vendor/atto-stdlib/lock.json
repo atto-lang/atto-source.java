@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "01b497d647eaa5c6c869c473cb050bdc7866fa70",
-    "tree": "1de0f13961f83aeebd3c017f50df366f21463fea"
+    "commit": "29f37d8492d51cab56ed15770f95ee5562f26e64",
+    "tree": "d963ec8dccb215bfad9629a6d20a419a9bf2de46"
   },
   "units": [
     {
@@ -100,8 +100,8 @@
     {
       "source": "stdlib/alloc/byte_region.atto",
       "output": "library/alloc/byte_region.atto",
-      "source_sha256": "b6d8f6dc4c082ab853d377f9e552aaf853661b3637e8d6ac83fa42061e528da7",
-      "output_sha256": "b6d8f6dc4c082ab853d377f9e552aaf853661b3637e8d6ac83fa42061e528da7"
+      "source_sha256": "d24ad4e1ac102194962d9410100be4074c87bd3de07d57703ef7d1afe7c2d0b3",
+      "output_sha256": "d24ad4e1ac102194962d9410100be4074c87bd3de07d57703ef7d1afe7c2d0b3"
     },
     {
       "source": "stdlib/alloc/callable.atto",
@@ -310,8 +310,8 @@
     {
       "source": "stdlib/alloc/string_builder.atto",
       "output": "library/alloc/string_builder.atto",
-      "source_sha256": "0fc9d6f4ffcda865db84e7da0f448773918a4e064fede211ad8e880dc7e20dba",
-      "output_sha256": "0fc9d6f4ffcda865db84e7da0f448773918a4e064fede211ad8e880dc7e20dba"
+      "source_sha256": "c4836773a6b610045f4de93ff37587917d87a88cd3f0c98d4baba6dcc7e2a488",
+      "output_sha256": "c4836773a6b610045f4de93ff37587917d87a88cd3f0c98d4baba6dcc7e2a488"
     },
     {
       "source": "stdlib/alloc/string_methods.atto",
@@ -947,6 +947,12 @@
       "output_sha256": "fca896c88c1f55d45d6f4e07ed00f62ecbfdfd18d00b23e19af00e9f1a7aa1dd"
     },
     {
+      "source": "stdlib/std/async_io.atto",
+      "output": "library/std/async_io.atto",
+      "source_sha256": "a2733e66bc386ac483b68c168e6e9edf40db8e951e8c004b0c04ce3f50c73ad5",
+      "output_sha256": "a2733e66bc386ac483b68c168e6e9edf40db8e951e8c004b0c04ce3f50c73ad5"
+    },
+    {
       "source": "stdlib/std/buffer.atto",
       "output": "library/std/buffer.atto",
       "source_sha256": "ebcfb72178fd742bba4838c03117527821035abdfea01af64ddc2d3445b0c23a",
@@ -1135,6 +1141,12 @@
       "output": "library/std/stream.atto",
       "source_sha256": "b145930d68c1cc0a21cc298c98234add6b8307e244718e86d5de64274b301f64",
       "output_sha256": "b145930d68c1cc0a21cc298c98234add6b8307e244718e86d5de64274b301f64"
+    },
+    {
+      "source": "stdlib/std/stream_io.atto",
+      "output": "library/std/stream_io.atto",
+      "source_sha256": "34d6e7c1f9bacb733afd2d86ec9ee051a7644d8c34b7f672cea3cc8f7ca067b1",
+      "output_sha256": "34d6e7c1f9bacb733afd2d86ec9ee051a7644d8c34b7f672cea3cc8f7ca067b1"
     },
     {
       "source": "stdlib/std/string_builder.atto",
