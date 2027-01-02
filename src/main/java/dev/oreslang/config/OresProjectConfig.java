@@ -209,6 +209,11 @@ public final class OresProjectConfig {
                     manifestName + " requires schema_version = \"" + SCHEMA_VERSION + "\"");
         }
 
+        if (isPackageManifest(absoluteManifest)) {
+            String problem = ToolchainTable.problem(toml.get("toolchain"));
+            if (problem != null) throw PackageGraph.manifest(absoluteManifest, problem);
+        }
+
         Object rawBuild = toml.get("build");
         if (rawBuild != null && !(rawBuild instanceof TomlTable)) {
             throw new IllegalArgumentException("[build] must be a table");
