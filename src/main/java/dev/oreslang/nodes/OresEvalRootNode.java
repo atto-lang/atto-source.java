@@ -2464,7 +2464,7 @@ public final class OresEvalRootNode extends RootNode {
             var root = context.actors().spawnShared(policy, factory);
             try {
                 context.runRootMain(root::ready);
-                tree = new DeclarativeSupervisor.Tree(root, children);
+                tree = new DeclarativeSupervisor.Tree(root, children, plan.shutdownPolicy());
             } catch (RuntimeException | Error failure) {
                 root.stop();
                 throw failure;

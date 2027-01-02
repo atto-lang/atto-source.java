@@ -41,7 +41,11 @@ public final class OresCompiler {
             }
             offset += token.column() - 1;
             if (!source.startsWith("define", offset)) throw new IllegalArgumentException("invalid source position");
-            var plan = DeclarativeSupervisor.compile(source.substring(offset));
+            // Keep the closed suffix grammar, but validate child arguments
+            // against declarations in the same source unit.
+            var suffix = new dev.oreslang.parser.SupervisorParser(tokens, i);
+            while (!suffix.atEnd()) suffix.declaration();
+            var plan = DeclarativeSupervisor.checkedTree(Parser.parse(source)).orElseThrow();
             String ordinary = source.substring(0, offset);
             Ast.Program checked = parseAndTypeCheck(ordinary);
             if (!checked.imports().isEmpty()) throw new IllegalArgumentException("supervised unit requires local actors");
@@ -58,7 +62,7 @@ public final class OresCompiler {
                             || !type.genericParameters().isEmpty() || type.constructor() != null
                             || !type.actorMessageContract().initInts().isEmpty()
                             || type.methods().stream().noneMatch(m -> m.name().equals("receive"))) {
-                        throw new IllegalArgumentException("expected a concrete zero-argument shared actor " + type.name());
+                        throw new IllegalArgumentException("expected a concrete shared actor " + type.name());
                     }
                 }
             }

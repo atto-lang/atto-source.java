@@ -36,6 +36,8 @@ public final class SupervisorParser {
         Ast.RestartStrategy mode = null;
         int limit = -1;
         long millis = 0;
+        Ast.RetryPolicy backoff = null;
+        Ast.ShutdownPolicy shutdown = null;
         var fields = new HashSet<String>();
         while (!eat(RBRACE)) {
             String key = take(IDENT).lexeme();
@@ -49,6 +51,8 @@ public final class SupervisorParser {
                     default -> throw error("unknown strategy");
                 };
                 case "max_restarts" -> limit = (int) number(0, 4096);
+                case "backoff" -> backoff = backoff();
+                case "shutdown" -> shutdown = shutdown();
                 case "within_ms" -> millis = number(1, Long.MAX_VALUE / 1_000_000L);
                 default -> throw error("unknown policy field " + key);
             }
@@ -79,11 +83,19 @@ public final class SupervisorParser {
             String name = take(IDENT).lexeme();
             if (!names.add(name)) throw error("duplicate child " + name);
             take(LPAREN);
-            var arguments = new ArrayList<Long>();
+            var arguments = new ArrayList<Object>();
             if (!eat(RPAREN)) {
                 if (nested) throw error("nested supervisors take no arguments");
                 do {
                     if (arguments.size() == 64) throw error("too many startup arguments");
+                    if (eat(TRUE)) { arguments.add(true); continue; }
+                    if (eat(FALSE)) { arguments.add(false); continue; }
+                    if (tokens.get(cursor).type() == STRING) {
+                        String text = take(STRING).lexeme();
+                        if (text.length() > 65536) throw error("startup string too long");
+                        arguments.add(text);
+                        continue;
+                    }
                     boolean negative = eat(MINUS);
                     String literal = take(INT).lexeme();
                     try { arguments.add(Long.parseLong(negative ? "-" + literal : literal)); }
@@ -140,7 +152,54 @@ public final class SupervisorParser {
             quota = "quota_exceeded".equals(condition) ? selected : fallback;
         }
         take(END);
-        return new Ast.SupervisorDecl(supervisor, mode, limit, millis, List.copyOf(specs), failure, quota);
+        return new Ast.SupervisorDecl(supervisor, mode, limit, millis, List.copyOf(specs), failure, quota, backoff, shutdown);
+    }
+
+    private Ast.RetryPolicy backoff() {
+        take(LBRACE);
+        var fields = new HashSet<String>();
+        long initial = 0, max = 0;
+        int jitter = 0;
+        do {
+            String key = take(IDENT).lexeme();
+            if (!fields.add(key)) throw error("duplicate backoff field " + key);
+            take(COLON);
+            switch (key) {
+                case "initial_ms" -> initial = number(1, 86_400_000);
+                case "max_ms" -> max = number(1, 86_400_000);
+                case "jitter_pct" -> jitter = (int) number(0, 100);
+                default -> throw error("unknown backoff field " + key);
+            }
+        } while (eat(COMMA) && tokens.get(cursor).type() != RBRACE);
+        take(RBRACE);
+        return new Ast.RetryPolicy(initial, max, jitter);
+    }
+
+    private Ast.ShutdownPolicy shutdown() {
+        take(LBRACE);
+        var fields = new HashSet<String>();
+        boolean reverse = true, drain = true;
+        long timeout = 0;
+        do {
+            String key = take(IDENT).lexeme();
+            if (!fields.add(key)) throw error("duplicate shutdown field " + key);
+            take(COLON);
+            switch (key) {
+                case "order" -> reverse = switch (symbol()) {
+                    case "reverse" -> true;
+                    case "forward" -> false;
+                    default -> throw error("expected reverse or forward");
+                };
+                case "drain" -> {
+                    drain = eat(TRUE);
+                    if (!drain) take(FALSE);
+                }
+                case "timeout_ms" -> timeout = number(1, 86_400_000);
+                default -> throw error("unknown shutdown field " + key);
+            }
+        } while (eat(COMMA) && tokens.get(cursor).type() != RBRACE);
+        take(RBRACE);
+        return new Ast.ShutdownPolicy(reverse, drain, timeout);
     }
 
     private Token.Type body() {

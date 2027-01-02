@@ -29,3 +29,28 @@ Worker stopped and Sink unchanged, consuming no restart budget.
 
 Both cases use the same linked actor types. Reject cyclic ownership and
 unsupported decision symbols before admitting any child.
+
+## Checked local declarations
+
+The checked Java frontend accepts positional int, bool and String literals
+when the actor declaration is available. Standalone plans still require
+zero arguments. Each new child receives a fresh bounded startup packet.
+
+```atto
+policy{
+    strategy: #one_for_one,
+    max_restarts: 3,
+    within_ms: 10000,
+    backoff: {initial_ms: 10, max_ms: 500, jitter_pct: 20},
+    shutdown: {order: #reverse, drain: true, timeout_ms: 5000}
+}
+```
+
+Backoff doubles up to the cap. Subtractive jitter reduces each delay by
+up to the specified percentage. Explicit host backoff settings take
+precedence. Without either setting recovery remains immediate.
+
+The root selects forward or reverse sibling retirement. Children retire
+before their parent. The default drains accepted messages and retires
+siblings in reverse order. The shorter of the host and source timeouts
+bounds shutdown. Disabling drain permits unprocessed mail to be discarded.

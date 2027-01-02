@@ -102,14 +102,14 @@ public final class SupervisorStrategy {
         }
 
         static ChildSpec<Object> positional(String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
-                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType, List<Long> arguments) {
+                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType, List<Object> arguments) {
             return new ChildSpec<>(name, kind, policy, restart,
                     new SourceChild(executor, actorType, Map.of(), List.copyOf(arguments)));
         }
     }
 
     private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType,
-                               Map<String, Long> startup, List<Long> arguments)
+                               Map<String, Long> startup, List<Object> arguments)
             implements ActorRuntime.BehaviorFactory<Object> {
         private SourceChild {
             Objects.requireNonNull(executor, "executor");
@@ -257,7 +257,20 @@ public final class SupervisorStrategy {
         public void cancel(long ticket) { MonotonicTimerDriver.shared().cancel(ticket); }
     };
 
-    record Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos, RetryClock retries) {
+    record Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos, RetryClock retries, int jitterPct) {
+        Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos, RetryClock retries) {
+            this(failure, quota, baseNanos, maxNanos, retries, 0);
+        }
+        Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos, int jitterPct) {
+            this(failure, quota, baseNanos, maxNanos, SYSTEM_RETRIES, jitterPct);
+        }
+        long delay(int ordinal) {
+            long ceiling = SupervisorRestartWindow.exponentialBackoffNanos(ordinal, baseNanos, maxNanos);
+            long spread = ceiling / 100 * jitterPct + ceiling % 100 * jitterPct / 100;
+            if (spread == 0) return ceiling;
+            // Subtractive jitter keeps the configured cap absolute.
+            return Math.max(1, ceiling - java.util.concurrent.ThreadLocalRandom.current().nextLong(spread + 1));
+        }
         Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos) {
             this(failure, quota, baseNanos, maxNanos, SYSTEM_RETRIES);
         }
@@ -266,7 +279,7 @@ public final class SupervisorStrategy {
             Objects.requireNonNull(failure);
             Objects.requireNonNull(quota);
             Objects.requireNonNull(retries);
-            if (baseNanos < 0 || maxNanos < baseNanos) throw new IllegalArgumentException("backoff bounds");
+            if (jitterPct < 0 || jitterPct > 100 || maxNanos > Duration.ofDays(1).toNanos() || baseNanos < 0 || maxNanos < baseNanos) throw new IllegalArgumentException("backoff bounds");
         }
 
         Decision decide(ActorRuntime.ActorFailureKind kind) {
@@ -393,6 +406,8 @@ public final class SupervisorStrategy {
                     bytes = Math.addExact(bytes, Long.BYTES * (long) source.startup().size());
                     if (!source.arguments().isEmpty())
                         bytes = Math.addExact(bytes, 32L + 24L * source.arguments().size());
+                    for (Object arg : source.arguments())
+                        if (arg instanceof String text) bytes = Math.addExact(bytes, 40L + 2L * text.length());
                 }
             }
             return bytes;
@@ -666,8 +681,7 @@ public final class SupervisorStrategy {
             if (recovery != null && recovery.baseNanos() > 0) {
                 if (now - lastFailure >= intensity.windowNanos()) failureOrdinal = 0;
                 lastFailure = now;
-                long delay = SupervisorRestartWindow.exponentialBackoffNanos(
-                        failureOrdinal, recovery.baseNanos(), recovery.maxNanos());
+                long delay = recovery.delay(failureOrdinal);
                 failureOrdinal = Math.min(63, failureOrdinal + 1);
                 // Overlapping failures coalesce into one pending recovery batch.
                 // Old callbacks can only request a recheck of the new deadline.

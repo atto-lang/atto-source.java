@@ -5928,11 +5928,17 @@ public final class ActorRuntime implements AutoCloseable {
         // Set before READY by a declarative director. The slot is stable across replacements.
         private volatile int supervisorSlot = -1;
         private volatile boolean treeDraining;
+        private volatile dev.oreslang.ast.Ast.ShutdownPolicy shutdownPolicy;
+        void shutdownPolicy(dev.oreslang.ast.Ast.ShutdownPolicy policy) { shutdownPolicy = policy; }
         private final AtomicBoolean shutdownInProgress = new AtomicBoolean();
         void supervisorSlot(int index) { supervisorSlot = index; }
         boolean treeDraining() { return treeDraining; }
 
         void shutdownTree(java.time.Duration limit) throws InterruptedException, TimeoutException {
+            shutdownTree(limit, true, true);
+        }
+
+        void shutdownTree(java.time.Duration limit, boolean reverse, boolean drain) throws InterruptedException, TimeoutException {
             requireSupervisorContext("drain supervisor tree");
             requireBlockingHostContext("drain supervisor tree");
             if (limit.isNegative() || limit.isZero() || limit.compareTo(java.time.Duration.ofDays(1)) > 0)
@@ -5949,7 +5955,7 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalArgumentException("expected live supervisor root");
             if (!shutdownInProgress.compareAndSet(false, true))
                 throw new IllegalStateException("tree shutdown already in progress");
-            try { drainTree(root, deadline); }
+            try { drainTree(root, deadline, reverse, drain); }
             finally { shutdownInProgress.set(false); }
         }
 
@@ -9300,7 +9306,7 @@ public final class ActorRuntime implements AutoCloseable {
 
     ActorHandle<Object> spawnDirectorSourceChild(ActorKind kind, IsolatePolicy policy,
                                                 SupervisorStrategy.SourceSlot slot, String actorType,
-                                                Map<String, Long> startup, List<Long> arguments) {
+                                                Map<String, Long> startup, List<Object> arguments) {
         ActorCell<?> parent = currentActor.get();
         if (parent == null) throw new IllegalStateException("Director source child requires a parent turn");
         if (!startup.isEmpty() && !arguments.isEmpty()) throw new IllegalArgumentException("mixed startup schemas");
@@ -13472,7 +13478,7 @@ public final class ActorRuntime implements AutoCloseable {
      * drain. Parent admission takes the same lifecycle lock when adding edges.
      * Reverse preorder gives reverse sibling order and descendants before owners.
      */
-    private void drainTree(ActorCell<?> root, long deadline) throws InterruptedException, TimeoutException {
+    private void drainTree(ActorCell<?> root, long deadline, boolean reverse, boolean drainMail) throws InterruptedException, TimeoutException {
         var order = new ArrayList<ActorCell<?>>();
         var pending = new ArrayDeque<ActorCell<?>>();
         var rejected = new ArrayList<Runnable>();
@@ -13485,17 +13491,22 @@ public final class ActorRuntime implements AutoCloseable {
                 cell.sealing = true;
                 order.add(cell);
                 var children = new ArrayList<>(cell.children);
-                children.sort((a, b) -> Integer.compare(b.ref.supervisorSlot, a.ref.supervisorSlot));
+                // The stack reverses sibling order and the final post-order
+                // pass reverses it again. Children always retire before parents.
+                children.sort((a, b) -> reverse ? Integer.compare(b.ref.supervisorSlot, a.ref.supervisorSlot)
+                        : Integer.compare(a.ref.supervisorSlot, b.ref.supervisorSlot));
                 for (var child : children) pending.push(child);
                 if (!cell.stopped.get() && !cell.finalized) {
                     rejected.add(cell.sealAsyncSendAdmission(new ActorSealedException(cell.ref.id())));
-                    if (cell.treeDrain == null) cell.treeDrain = cell.drainAcceptedMessages(true);
-                    drains.add(cell.treeDrain);
+                    if (drainMail) {
+                        if (cell.treeDrain == null) cell.treeDrain = cell.drainAcceptedMessages(true);
+                        drains.add(cell.treeDrain);
+                    }
                 }
             }
         }
         for (var reject : rejected) reject.run();
-        for (var cell : order) cell.schedule();
+        if (drainMail) for (var cell : order) cell.schedule();
         Throwable first = null;
         for (var drain : drains) {
             long remaining = deadline - System.nanoTime();
@@ -13523,7 +13534,8 @@ public final class ActorRuntime implements AutoCloseable {
     void drainLinkedExit() throws InterruptedException {
         requireSupervisorContext("drain linked process actors");
         requireBlockingHostContext("drain linked process actors");
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long start = System.nanoTime();
+        long deadline = start + TimeUnit.SECONDS.toNanos(5);
         final List<ActorCell<?>> snapshot = new ArrayList<>();
         final Set<ActorCell<?>> handled = Collections.newSetFromMap(new IdentityHashMap<>());
         boolean firstRound = true;
@@ -13561,6 +13573,13 @@ public final class ActorRuntime implements AutoCloseable {
                         cell.sealing = true;
                         rejected.add(cell.sealAsyncSendAdmission(
                                 new ActorSealedException(cell.ref.id())));
+                        ActorCell<?> root = cell;
+                        while (root.parent != null) root = root.parent;
+                        var shutdown = root.ref.shutdownPolicy;
+                        if (shutdown != null) {
+                            deadline = start + Math.min(deadline - start, TimeUnit.MILLISECONDS.toNanos(shutdown.timeoutMs()));
+                            if (!shutdown.drain()) continue;
+                        }
                         drains.add(cell.drainAcceptedMessages(true));
                         draining.add(cell);
                     }
@@ -13591,7 +13610,8 @@ public final class ActorRuntime implements AutoCloseable {
         for (var cell : snapshot) {
             if (cell.parent == null && cell.behavior instanceof SupervisorStrategy.Supervisor<?> director
                     && director.declarative()) {
-                try { drainTree(cell, deadline); }
+                var shutdown = cell.ref.shutdownPolicy;
+                try { drainTree(cell, deadline, shutdown == null || shutdown.reverse(), shutdown == null || shutdown.drain()); }
                 catch (TimeoutException timeout) { throw new IllegalStateException("supervisor shutdown deadline", timeout); }
             }
         }

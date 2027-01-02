@@ -26,10 +26,19 @@ public final class DeclarativeSupervisor {
         java.util.Optional<Tree> supervision();
     }
 
-    public record Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children) {
+    public record Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children,
+                       Ast.ShutdownPolicy policy) {
+        public Tree {
+            if (policy != null) root.shutdownPolicy(policy);
+        }
+        public Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children) {
+            this(root, children, null);
+        }
         /** Host only. Timeout leaves the tree sealed and never reports physical retirement. */
         public void shutdown(Duration limit) throws InterruptedException, java.util.concurrent.TimeoutException {
-            root.shutdownTree(limit);
+            if (policy != null && limit.compareTo(Duration.ofMillis(policy.timeoutMs())) > 0)
+                limit = Duration.ofMillis(policy.timeoutMs());
+            root.shutdownTree(limit, policy == null || policy.reverse(), policy == null || policy.drain());
         }
     }
 
@@ -53,6 +62,9 @@ public final class DeclarativeSupervisor {
             }
             if (roots.size() != 1) throw new IllegalArgumentException("expected one supervisor root");
             root = roots.iterator().next();
+            for (var declaration : declarations.values())
+                if (declaration.shutdown() != null && !declaration.name().equals(root))
+                    throw new IllegalArgumentException("shutdown policy belongs to the supervisor root");
             if (count(root, 1) != declarations.size()) throw new IllegalArgumentException("disconnected cycle");
         }
 
@@ -66,6 +78,7 @@ public final class DeclarativeSupervisor {
         }
 
         public String rootName() { return root; }
+        public Ast.ShutdownPolicy shutdownPolicy() { return declarations.get(root).shutdown(); }
 
         public Set<String> requiredActors() {
             var names = new HashSet<String>();
@@ -79,7 +92,8 @@ public final class DeclarativeSupervisor {
 
         public Set<String> supervisorNames() { return declarations.keySet(); }
 
-        /** Backoff belongs to the embedding host. Zero durations preserve immediate recovery. */
+        /** Host bounds override source policy. With zero host bounds each
+         * director chooses its own source policy or immediate recovery. */
         public SupervisorStrategy.SupervisorFactory<Object> link(
                 Map<String, ActorRuntime.ActorCodeExecutor> allowed, IsolatePolicy isolation,
                 SupervisorStrategy.Children children, Duration base, Duration cap) {
@@ -107,9 +121,15 @@ public final class DeclarativeSupervisor {
                             isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), executor, c.name(), c.arguments()));
                 }
             }
+            int jitter = 0;
+            if (d.backoff() != null && base == 0 && cap == 0) {
+                base = Duration.ofMillis(d.backoff().initialMs()).toNanos();
+                cap = Duration.ofMillis(d.backoff().maxMs()).toNanos();
+                jitter = d.backoff().jitterPct();
+            }
             return SupervisorStrategy.declarative(SupervisorStrategy.Mode.valueOf(d.mode().name()), d.limit(), Duration.ofMillis(d.millis()),
                     specs, clock, children, new SupervisorStrategy.Recovery(SupervisorStrategy.Decision.valueOf(d.failure().name()),
-                            SupervisorStrategy.Decision.valueOf(d.quota().name()), base, cap));
+                            SupervisorStrategy.Decision.valueOf(d.quota().name()), base, cap, jitter));
         }
     }
 
@@ -147,8 +167,12 @@ public final class DeclarativeSupervisor {
                         || type.methods().stream().noneMatch(m -> m.name().equals("receive")))
                     throw new IllegalArgumentException("expected a concrete local shared actor " + child.name());
                 var params = ActorStartupProfile.requireArity(type, child.arguments().size(), ignored -> false);
-                if (params.stream().anyMatch(param -> !param.type().name().equals("int")))
-                    throw new IllegalArgumentException("supervisor startup requires int parameters");
+                for (int index = 0; index < params.size(); index++) {
+                    var param = params.get(index);
+                    if (!SealedOwnedState.scalar(param.type())
+                            || !SealedOwnedState.scalarValue(param.type(), child.arguments().get(index)))
+                        throw new IllegalArgumentException("wrong supervisor startup argument " + (index + 1) + " for " + child.name());
+                }
             }
         }
         return java.util.Optional.of(program);

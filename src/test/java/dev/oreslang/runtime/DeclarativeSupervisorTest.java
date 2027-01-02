@@ -49,6 +49,77 @@ final class DeclarativeSupervisorTest {
         return Map.of("Store", executor, "Worker", executor, "Sink", executor);
     }
 
+    @Test
+    void sourcePolicyAndMixedStartupValuesSurviveRestart() throws Exception {
+        String actors = """
+            define serial actor Worker as
+                state { let int n = 0; let String text = ""; let bool active = false; }
+                init(int base, String label, bool enabled): void using state.write {
+                    self.handle_state(critical-write |s| -> {
+                        set s.n <- base;
+                        set s.text <- label;
+                        set s.active <- enabled;
+                    });
+                }
+                receive(ActorMail<int> m): void using state.read {
+                    val value = self.handle_state(critical-read |s| -> s.n);
+                    val label = self.handle_state(critical-read |s| -> s.text);
+                    val active = self.handle_state(critical-read |s| -> s.active);
+                    if active do self.send(Integer.div_trunc(value + label.length, m.value)); fi
+                }
+            end
+            """;
+        String plan = """
+            define supervisor Service as
+                policy{
+                    strategy: #one_for_one, max_restarts: 2, within_ms: 10000,
+                    backoff: {initial_ms: 2, max_ms: 10, jitter_pct: 20},
+                    shutdown: {order: #forward, drain: true, timeout_ms: 10000}
+                }
+                async on_start() -> void {
+                    await self.spawn_actor(Worker(40, "xy", true), restart: #permanent);
+                }
+            end
+            """;
+        var unit = OresCompiler.compileSupervised(actors + plan);
+        var program = unit.supervision();
+        assertFalse(program.shutdownPolicy().reverse());
+        assertTrue(program.shutdownPolicy().drain());
+        for (String invalid : List.of(plan.replace("jitter_pct: 20", "jitter_pct: 101"),
+                plan.replace("initial_ms: 2", "initial_ms: 12"),
+                plan.replace("drain: true", "drain: true, drain: false"),
+                plan.replace("timeout_ms: 10000", "timeout_ms: 0"),
+                plan.replace("#forward", "#unknown"),
+                plan.replace("40,", "false,")))
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.compileSupervised(actors + invalid));
+        var defaults = SupervisorStrategy.Decision.DEFAULT;
+        var retry = new SupervisorStrategy.Recovery(defaults, defaults, 2000, 10000, 20);
+        for (int i = 0; i < 100; i++) {
+            long delay = retry.delay(63);
+            assertTrue(delay >= 8000 && delay <= 10000);
+        }
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context, unit.actorSource());
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var root = language.actors().spawnShared(policy, program.link(bindings(language), policy,
+                    children, Duration.ZERO, Duration.ZERO));
+            root.ready().get(10, TimeUnit.SECONDS);
+            var old = current(children, "Worker");
+            var observer = old.watch();
+            old.send(0L);
+            await(() -> children.current("Worker").filter(ref -> ref != old).isPresent(), "replacement");
+            assertTrue(old.awaitTermination(10, TimeUnit.SECONDS));
+            assertEquals(2L, observer.reason());
+            var fresh = current(children, "Worker");
+            fresh.ready().get(10, TimeUnit.SECONDS);
+            fresh.send(1L);
+            assertEquals(42L, fresh.outputs().next().get(10, TimeUnit.SECONDS).value().value());
+            new DeclarativeSupervisor.Tree(root, children, program.shutdownPolicy()).shutdown(Duration.ofSeconds(12));
+            assertTrue(fresh.getDone().isDone());
+        }
+    }
+
     static Stream<String> vectors() throws IOException {
         return fixture("traces.tsv").lines().skip(1);
     }
