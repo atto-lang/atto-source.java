@@ -1,0 +1,17 @@
+define serial actor ClockProbe as
+    receive(ActorMail<int> mail) -> void {
+        if mail.value == 1 do
+            val cancelled = self.pipe_to_self(process.sleep_async(5000), 99, 99);
+            self.cancel_timer(cancelled);
+            self.pipe_to_self(123, 42, 99);
+        fi
+        if mail.value == 42 do self.end(); fi
+    }
+end
+
+pub susp fnc main() -> int {
+    val probe = await spawn ClockProbe();
+    probe.send(1);
+    await probe.get_done();
+    return 42;
+}

@@ -18,6 +18,24 @@ final class ActorMailTimersTest {
         void tick() { pending.pollFirstEntry().getValue().run(); }
     }
 
+    @Test void pipeRoutesFailedFuturesAndFencesCancellationAndRetirement() {
+        var queue = new java.util.concurrent.LinkedBlockingQueue<ActorMailTimers.Alarm>();
+        var timers = new ActorMailTimers(new Clock(), Runnable::run, queue::add);
+        timers.pipe(OresFuture.failed(new IllegalStateException()), 7L, 42L);
+        var failed = queue.remove();
+        assertEquals(42L, failed.payload);
+        assertTrue(timers.begin(failed));
+        assertFalse(timers.begin(failed));
+        long id = timers.pipe(OresFuture.completed(1L), 7L, 42L);
+        assertTrue(timers.cancel(id));
+        assertFalse(timers.begin(queue.remove()));
+        var late = new OresFuture<Long>();
+        timers.pipe(late, 7L, 42L);
+        timers.close();
+        late.completeFromRuntime(1L);
+        assertTrue(queue.isEmpty());
+    }
+
     @Test void replacementAndCancellationFenceAlreadyQueuedEvents() {
         var clock = new Clock();
         var queue = new ArrayDeque<ActorMailTimers.Alarm>();

@@ -11283,6 +11283,8 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new IllegalStateException("actor timer owner is retiring");
             if (cell.timers == null) cell.timers = new ActorMailTimers(ActorMailTimers.MONOTONIC,
                     cell.dispatcher(), alarm -> postAlarm(cell, alarm), cell.lastTimerId);
+            if (operation.equals("pipe_to_self"))
+                return cell.lastTimerId = cell.timers.pipe((OresFuture<?>) args.getFirst(), (Long) args.get(1), (Long) args.get(2));
             if (operation.equals("cancel_timer")) return cell.timers.cancel(args.getFirst());
             String name = operation.equals("set_timer") ? (String) args.getFirst() : null;
             long delay = ((Number) args.get(name == null ? 0 : 1)).longValue();
