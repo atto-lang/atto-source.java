@@ -1288,6 +1288,14 @@ public final class OwnershipChecker {
         readForwards.clear();
         waitingFormals.clear();
         Map<Ast.Param, Ast.ClassDecl> waitingClasses = new IdentityHashMap<>();
+        Map<Ast.Param, Ast.ClassDecl> plainClasses = new IdentityHashMap<>();
+        Set<String> extended = new HashSet<>();
+        for (Ast.ModuleDecl module : checkedProgram.modules()) {
+            for (Ast.Decl declaration : module.declarations()) {
+                if (!(declaration instanceof Ast.ClassDecl derived)) continue;
+                for (Ast.TypeRef parent : derived.parents()) extended.add(parent.name());
+            }
+        }
         List<Map.Entry<Ast.Param, List<Ast.Stmt>>> candidates = new ArrayList<>();
         Map<Ast.Param, Set<String>> functionFormals = new IdentityHashMap<>();
         Map<Ast.Param, List<String>> functionGenerics = new IdentityHashMap<>();
@@ -1316,6 +1324,8 @@ public final class OwnershipChecker {
                             if (method.suspends()) {
                                 waitingClasses.put(param, klass);
                                 functionFormals.put(param, functionFormals(method.parameters()));
+                            } else if (!extended.contains(klass.name())) {
+                                plainClasses.put(param, klass);
                             }
                             candidates.add(Map.entry(param, method.body()));
                         }
@@ -1327,9 +1337,11 @@ public final class OwnershipChecker {
             lendingFunctions = functionFormals.getOrDefault(candidate.getKey(), Set.of());
             lendingGenerics = functionGenerics.getOrDefault(candidate.getKey(), List.of());
             waitingClass = waitingClasses.get(candidate.getKey());
+            plainClass = plainClasses.get(candidate.getKey());
             implicitBorrow(candidate.getKey(), candidate.getValue());
         }
         waitingClass = null;
+        plainClass = null;
         lendingFunctions = Set.of();
         lendingGenerics = List.of();
         // Install only exact formal identities mapped by the linker. Do not
@@ -1624,6 +1636,8 @@ public final class OwnershipChecker {
 
     /** The class of the suspending method being looked at, or null. */
     private Ast.ClassDecl waitingClass;
+    /** The class of the other method being looked at, or null. No class extends it, so its calls of self reach its own methods. */
+    private Ast.ClassDecl plainClass;
     /** The read loans that such a callable holds while it waits. */
     private final Set<Ast.Param> lentAcrossWaits = new HashSet<>();
 
@@ -2103,10 +2117,12 @@ public final class OwnershipChecker {
                 callee = null;
                 arguments = DirectNamedCallV1.sourceArguments(call);
             }
-            // self.method(name) in a suspending method, whose class is known.
-            Ast.MethodDecl own = callee == null && awaited && waitingClass != null && !DirectNamedCallV1.hasNamed(call.arguments())
+            // self.method(name) in a method whose class is known.
+            Ast.ClassDecl owner = awaited ? waitingClass : plainClass;
+            Ast.MethodDecl own = callee == null && owner != null && !DirectNamedCallV1.hasNamed(call.arguments())
                     && call.callee() instanceof Ast.MemberExpr method && isName(method.receiver(), "self")
-                    ? findInstanceMethod(waitingClass, method.member(), arguments.size(), new LinkedHashSet<>()) : null;
+                    ? findInstanceMethod(owner, method.member(), arguments.size(), new LinkedHashSet<>()) : null;
+            if (own != null && !awaited && (own.suspends() || own.async())) own = null;
             for (int i = 0; i < arguments.size(); i++) {
                 Ast.Expr argument = arguments.get(i);
                 if (isName(argument, name) && (lendsTo(callee, i, forwards) || callsFunctionFormal(call)

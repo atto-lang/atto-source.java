@@ -1287,8 +1287,10 @@ public final class Parser {
             if (check(IMPL) && checkNext(IDENT)) {
                 Token head = advance();
                 String owner = consumeTypeDeclarationName("expected impl class name");
+                List<String> implParameters = parseGenericParameters();
                 implHeads.add(java.util.Map.entry(head, new Ast.TypeRef(owner,
-                        parseGenericParameters().stream().map(Ast.TypeRef::simple).toList(), false)));
+                        implParameters.stream().map(Ast.TypeRef::simple).toList(), false)));
+                elementParameters = new ElementParameters(implParameters);
                 if (check(IMPLEMENTS) || check(FOR)) {
                     throw error(peek(), "E_IMPL: 'implements' is written on the class or struct, not on its impl block");
                 }
@@ -1307,6 +1309,8 @@ public final class Parser {
                             .add(new OutsideMethod(owner, null, method, null));
                     outOfLineHeads.putIfAbsent(owner, head);
                 } while (!match(END));
+                implElements.merge(owner, elementParameters, ElementParameters::and);
+                elementParameters = new ElementParameters(List.of());
                 continue;
             }
             List<Ast.Annotation> annotations = parseAnnotations();
@@ -3486,8 +3490,25 @@ public final class Parser {
             boolean isAbstract,
             boolean filePrivateScope,
             List<Ast.Annotation> classAnnotations) {
-        String name = consumeTypeDeclarationName("expected class name");
-        List<String> generics = parseGenericParameters();
+        ElementParameters outer = elementParameters;
+        try {
+            String name = consumeTypeDeclarationName("expected class name");
+            List<String> generics = parseGenericParameters();
+            elementParameters = new ElementParameters(generics);
+            Ast.ClassDecl klass = parseClassAfter(name, generics, visibility, isAbstract, filePrivateScope, classAnnotations);
+            return withElementParameters(klass, elementParameters);
+        } finally {
+            elementParameters = outer;
+        }
+    }
+
+    private Ast.ClassDecl parseClassAfter(
+            String name,
+            List<String> generics,
+            Ast.Visibility visibility,
+            boolean isAbstract,
+            boolean filePrivateScope,
+            List<Ast.Annotation> classAnnotations) {
         List<Ast.TypeRef> parents = match(EXTENDS) ? parseTypeRefList() : List.of();
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
         consume(AS, "expected 'as' after class header");
@@ -3738,6 +3759,33 @@ public final class Parser {
     private final java.util.LinkedHashMap<Ast.TypeRef, Token> invertedElements = new java.util.LinkedHashMap<>();
     private final java.util.LinkedHashMap<Ast.TypeRef, Token> plainElements = new java.util.LinkedHashMap<>();
 
+    /** The type parameters of the class or impl block that is read now, and those that are used in InvertedArray<T>. */
+    private record ElementParameters(List<String> names, java.util.Set<String> used) {
+        ElementParameters(List<String> names) { this(names, new java.util.LinkedHashSet<>()); }
+
+        boolean use(Ast.TypeRef element) {
+            if (!names.contains(element.name()) || !element.arguments().isEmpty()) return false;
+            used.add(element.name());
+            return true;
+        }
+
+        ElementParameters and(ElementParameters other) {
+            used.addAll(other.used);
+            return this;
+        }
+    }
+
+    private ElementParameters elementParameters = new ElementParameters(List.of());
+    private final java.util.Map<String, ElementParameters> implElements = new java.util.HashMap<>();
+
+    /** TypeChecker checks the type arguments of this class: its rows need a class that fits in columns. */
+    private static Ast.ClassDecl withElementParameters(Ast.ClassDecl klass, ElementParameters parameters) {
+        for (String name : parameters.used()) {
+            klass = withMarker(klass, dev.oreslang.types.TypeChecker.INVERTED_PARAMETER, Ast.TypeRef.simple(name));
+        }
+        return klass;
+    }
+
     /**
      * The storage follows the class of the elements, so a class in this file that
      * is used with InvertedArray becomes inverted too. Each class then has one
@@ -3747,6 +3795,11 @@ public final class Parser {
     private List<Ast.Annotation> resolveInvertedElements(
             List<Ast.Decl> declarations, List<Ast.ModuleDecl> modules, List<Ast.ImportDecl> imports) {
         List<Ast.Annotation> imported = new ArrayList<>();
+        for (int i = 0; i < declarations.size(); i++) {
+            if (declarations.get(i) instanceof Ast.ClassDecl klass && implElements.get(klass.name()) != null) {
+                declarations.set(i, withElementParameters(klass, implElements.get(klass.name())));
+            }
+        }
         for (var use : invertedElements.entrySet()) {
             String name = use.getKey().name();
             boolean here = false;
@@ -3792,9 +3845,9 @@ public final class Parser {
         return imported;
     }
 
-    private static Ast.ClassDecl withMarker(Ast.ClassDecl klass, String marker) {
+    private static Ast.ClassDecl withMarker(Ast.ClassDecl klass, String marker, Ast.TypeRef... about) {
         List<Ast.Annotation> marked = new ArrayList<>(klass.annotations());
-        marked.add(new Ast.Annotation(marker, List.of()));
+        marked.add(new Ast.Annotation(marker, List.of(about)));
         return new Ast.ClassDecl(klass.name(), klass.visibility(), klass.isAbstract(),
                 klass.actorKind(), klass.genericParameters(), klass.parents(), klass.interfaces(),
                 klass.fields(), klass.constructor(), klass.methods(), klass.actorConcurrency(),
@@ -7502,7 +7555,7 @@ public final class Parser {
         if (name.equals("InvertedArray")) {
             // The element's class decides the storage, so every rule for arrays of objects applies as it is.
             if (infer || args.size() != 1) throw error(previous(), "InvertedArray<T> needs one element class");
-            invertedElements.putIfAbsent(args.getFirst(), previous());
+            if (!elementParameters.use(args.getFirst())) invertedElements.putIfAbsent(args.getFirst(), previous());
             return new Ast.TypeRef("Array", args, false);
         }
         if (name.equals("Pair") && !infer && !args.isEmpty() && !shadowedOfTypes.contains(name)) {
