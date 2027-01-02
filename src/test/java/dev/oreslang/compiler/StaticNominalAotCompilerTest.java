@@ -36,6 +36,34 @@ final class StaticNominalAotCompilerTest {
             """;
 
     @Test
+    void transferSurvivesSuspensionAndParentReturn() throws Exception {
+        String source = """
+                define class Item as pub let int x; end
+                susp fnc later(mut Item item): int {
+                  await process.sleep_async(5);
+                  set item.x <- item.x + 1;
+                  return item.x;
+                }
+                fnc start(): Future<int> {
+                  let mut Item a = new Item(41);
+                  return task<int> { return later(take! a); };
+                }
+                pub susp fnc main(): int {
+                  val int n = await start();
+                  return n;
+                }
+                """;
+        assertEquals(42L, run("ownedTask", source));
+        assertEquals(42L, run("ownedAwait", source.replace("val int n = await start();",
+                "let mut Item a = new Item(41); val int n = await later(take! a);")));
+        var stale = assertThrows(RuntimeException.class, () -> run("stale", source.replace(
+                "return task<int> { return later(take! a); };",
+                "val Future<int> f = task<int> { return later(take! a); }; val stale = a.x; return f;")));
+        assertTrue(stale.getMessage().contains("E_MOVED"), stale::getMessage);
+        assertThrows(RuntimeException.class, () -> run("loan", source.replace("take! a", "borrow! a")));
+    }
+
+    @Test
     void checkedInterfaceResultKeepsItsWidthAndTransferContract() throws Exception {
         String source = """
                 define class Cell as pub let int value; end
