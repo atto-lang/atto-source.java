@@ -663,7 +663,7 @@ public final class Parser {
         for (int i = 0; i < this.tokens.size(); i++) {
             Token token = this.tokens.get(i);
             if (token.type() != IDENT || (!COLLECTION_OF_TYPES.contains(token.lexeme())
-                    && !WIDTH_NAMES.containsKey(token.lexeme()))) continue;
+                    && !WIDTH_NAMES.containsKey(token.lexeme()) && !token.lexeme().equals("Slice"))) continue;
             Token.Type prior = i == 0 ? EOF : this.tokens.get(i - 1).type();
             Token.Type next = i + 1 == this.tokens.size()
                     ? EOF : this.tokens.get(i + 1).type();
@@ -6752,7 +6752,7 @@ public final class Parser {
                 }
                 Ast.TypeRef type = parseEnclosedTypeRef();
                 boolean mutable = match(MUT);
-                params.add(defaultOf(new Ast.Param(type, name, false, mutable), optional));
+                params.add(defaultOf(new Ast.Param(sliceFormal(type, mutable), name, false, mutable), optional));
                 continue;
             }
 
@@ -6763,7 +6763,7 @@ public final class Parser {
                 throw error(previous(), "structural parameters are read-only borrowed views and cannot be 'mut'");
             }
             Ast.Param param = receives != null ? rebindParameter(type, name)
-                    : new Ast.Param(type, name, structural, mutable);
+                    : new Ast.Param(sliceFormal(type, mutable || structural), name, structural, mutable);
             params.add(defaultOf(param, matchOptionalMark()));
         } while (match(COMMA));
         requireDistinctParameterNames(params);
@@ -6850,6 +6850,16 @@ public final class Parser {
             }
         }
         return params;
+    }
+
+    // Slice<T> parameters read the caller's storage. Preserve explicit
+    // access modes and user declarations that shadow the prelude name.
+    private Ast.TypeRef sliceFormal(Ast.TypeRef type, boolean explicitAccess) {
+        if (!explicitAccess && type.name().equals("Slice") && type.arguments().size() == 1
+                && !shadowedOfTypes.contains("Slice")) {
+            return Ast.TypeRef.borrowed(type, false);
+        }
+        return type;
     }
 
     /** A `mut` or `rebind mut` parameter; see settleMutParameters. */

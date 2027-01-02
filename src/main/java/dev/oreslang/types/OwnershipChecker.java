@@ -8679,6 +8679,21 @@ public final class OwnershipChecker {
                                 ? readonlyInvocationRoot(argument, scope)
                         : param.type().isBorrow() ? invocationLoanRoot(argument, scope) : null;
                 boolean mutable = param.type().isBorrow() && param.type().mutableBorrow();
+                // Evaluate an inline slice exactly once. Keep its backing owner
+                // read-borrowed while evaluating the remaining arguments.
+                boolean inlineSlice = param.type().isBorrow() && !mutable
+                        && param.type().borrowedTarget().name().equals("Slice")
+                        && argument instanceof Ast.CallExpr slice
+                        && slice.callee() instanceof Ast.MemberExpr member
+                        && Set.of("#slice", "#sliceFrom", "slice").contains(member.member());
+                if (inlineSlice) {
+                    ValueInfo view = checkExpr(argument, scope, false);
+                    if (view.kind != ValueKind.IMM_BORROW || view.borrowSource == null)
+                        throw error(E_BORROW, "slice argument needs a stable shared owner");
+                    loanOwner = ownershipRoot(view.borrowSource);
+                    if (isActorConfinedBorrow(loanOwner))
+                        throw error(E_ACTOR_LOAN_ESCAPE, "actor self borrow cannot cross a callable boundary");
+                }
                 if (loanOwner != null) {
                     Boolean previous = invocationLoans.get(loanOwner);
                     if (previous != null && (previous || mutable)) {
@@ -8686,7 +8701,7 @@ public final class OwnershipChecker {
                                 + (parameterIndex + 1));
                     }
                 }
-                checkArgument(argument, param, scope, callable, parameterIndex + 1);
+                if (!inlineSlice) checkArgument(argument, param, scope, callable, parameterIndex + 1);
                 if (loanOwner == null && isFreshReadTemporary(argument, param)) {
                     // There is no lexical owner to reserve. The temporary
                     // still holds a read-only loan until invocation completes.
@@ -8718,7 +8733,7 @@ public final class OwnershipChecker {
                             && named.kind != ValueKind.MUT_BORROW
                             && named.type != null && !named.type.isBorrow();
                     boolean projected = isImplicitProjectedLoan(argument, param, scope);
-                    if (structuralRead || explicit || forwarded || implicitOwner || projected) {
+                    if (inlineSlice || structuralRead || explicit || forwarded || implicitOwner || projected) {
                         beginPersistentBorrow(loanOwner, mutable);
                         activeLoans.add(new CallArgumentLoan(ownershipRoot(loanOwner), mutable));
                     }

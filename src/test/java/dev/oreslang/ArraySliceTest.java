@@ -19,7 +19,7 @@ final class ArraySliceTest {
     private String run(String body) throws Exception {
         Path source = temp.resolve("ranges.atto");
         Files.writeString(source, """
-                fnc width(borrow Slice<int> values, int lo, int hi): int { return values[lo:hi].len(); }
+                fnc width(Slice<int> values, int lo, int hi): int { return values[lo:hi].len(); }
                 pub fnc main(): void {
                   val Array<int> a = [10,20,30,40];
                 """ + body + " return; }");
@@ -31,7 +31,7 @@ final class ArraySliceTest {
     }
 
     @Test void halfOpenWindowsAndMethods() throws Exception {
-        assertEquals("20\n30\n2\n4\n0\n0\n40\n1\n1\n", run("""
+        assertEquals("20\n30\n2\n4\n0\n0\n40\n1\n1\n2\n", run("""
                 val Vector<int> v = [10,20,30,40];
                 val t = (10,20,30,40);
                 val int lo = 1;
@@ -45,6 +45,7 @@ final class ArraySliceTest {
                 stdio.println(width(a,1,2));
                 val tail = a[1:];
                 stdio.println(width(tail,0,1));
+                stdio.println(width(a[1:],0,2));
                 """));
     }
 
