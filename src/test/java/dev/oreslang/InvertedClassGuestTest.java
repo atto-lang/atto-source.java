@@ -222,13 +222,10 @@ final class InvertedClassGuestTest {
         refused("immutable", particles("", "ps[0].id = 4; return 0;"));
     }
 
-    @Test void aRemovedRowFailsInsteadOfShowingAnother() {
-        for (String main : new String[] {
-                "for (borrow! mut p of ps) { ps.erase_swap(0); p.step(1); } return 0;",
-                "for (borrow! mut p of ps) { ps[0] = new Particle(5, 5, 5); p.step(1); } return 0;"}) {
-            Throwable failure = assertThrows(Throwable.class, () -> run(particles("", main)));
-            assertTrue(failure.getMessage().contains("E_INVERTED_ROW"), failure.getMessage());
-        }
+    @Test void aRowIsNeverShownInPlaceOfAnother() {
+        // The loop lends the rows, so they may not be erased or replaced in its body.
+        refused("E_BORROW", particles("", "for (borrow! mut p of ps) { ps.erase_swap(0); p.step(1); } return 0;"));
+        refused("E_BORROW", particles("", "for (borrow! mut p of ps) { ps[0] = new Particle(5, 5, 5); p.step(1); } return 0;"));
         for (String main : new String[] {"return ps[2].x;", "return ps[0 - 1].x;", "ps[2].x = 4; return 0;",
                 "ps.erase_swap(2); return 0;", "const p = ps.snapshot(2); return p.x;",
                 "ps.set(2, new Particle(1, 1, 1)); return 0;",

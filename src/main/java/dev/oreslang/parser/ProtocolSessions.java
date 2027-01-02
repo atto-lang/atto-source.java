@@ -274,7 +274,8 @@ final class ProtocolSessions {
     private static Ast.ClassDecl asPrivate(Ast.ClassDecl actor) {
         return new Ast.ClassDecl(actor.name(), Ast.Visibility.PRIVATE, actor.isAbstract(), actor.actorKind(), actor.genericParameters(),
                 actor.parents(), actor.interfaces(), actor.fields(), actor.constructor(), actor.methods(), actor.actorConcurrency(),
-                actor.sealedStateFields(), actor.annotations(), actor.actorMessageContract(), actor.migrations());
+                actor.sealedStateFields(), dev.oreslang.ast.ProtocolActor.mark(actor.annotations()),
+                actor.actorMessageContract(), actor.migrations());
     }
 
     private static void checkAnswers(Ast.ClassDecl actor, ActorProtocolTypestateV1.Protocol protocol, Map<String, Ast.ClassDecl> classes) {

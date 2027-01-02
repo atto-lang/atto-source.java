@@ -73,6 +73,7 @@ public final class PackageGraph {
             if (!file.startsWith(manifest.folder())) {
                 throw new IllegalArgumentException("E_PACKAGE_MISSING: import leaves package '" + name() + "'");
             }
+            config.requireOwned(file);
             if (digests == null) return;
             String path = manifest.folder().relativize(file).toString().replace('\\', '/');
             if (!PackageLock.sha256(text.getBytes(StandardCharsets.UTF_8)).equals(digests.get(path))) {
@@ -89,6 +90,8 @@ public final class PackageGraph {
     private final Set<String> usedLocks = new HashSet<>();
     private final List<String> order = new ArrayList<>();
     private final PackageLock lock;
+    private final Map<String, String> overrides = new TreeMap<>();
+    private final Map<String, Manifest> members = new TreeMap<>();
 
     static boolean validName(String name) { return NAME.matcher(name).matches(); }
     static boolean validVersion(String version) { return VERSION.matcher(version).matches(); }
@@ -105,15 +108,47 @@ public final class PackageGraph {
         Manifest manifest = readManifest(folder, file.getFileName().toString(), null);
         Path lockFile = folder.resolve(PackageLock.FILE_NAME);
         lock = Files.exists(lockFile, LinkOption.NOFOLLOW_LINKS) ? PackageLock.read(lockFile) : null;
-        if (lock != null && !lock.root().equals(manifest.name() + "@" + manifest.version())) {
+        var roots = new ArrayList<Manifest>();
+        roots.add(manifest);
+        if (config.sharedFolder() != null) {
+            for (String peer : config.sharedFolder().files()) {
+                if (!peer.equals(file.getFileName().toString())) {
+                    roots.add(readManifest(folder, peer, null));
+                }
+            }
+        }
+        for (Manifest member : roots) {
+            if (member.name() != null) members.put(member.name(), member);
+            if (roots.size() > 1 && (member.version() == null || member.name() == null)) {
+                throw manifest(member.file(), "a shared package needs a name and version");
+            }
+            for (var override : member.overrides().entrySet()) {
+                String prior = overrides.putIfAbsent(override.getKey(), override.getValue());
+                if (prior != null && !prior.equals(override.getValue())) {
+                    throw manifest(member.file(), "conflicting overrides for " + override.getKey());
+                }
+            }
+        }
+        String identities = String.join(",", roots.stream().map(m -> m.name() + "@" + m.version()).sorted().toList());
+        if (lock != null && !lock.root().equals(identities)) {
             throw PackageLock.bad("belongs to " + lock.root() + ", not to this package; regenerate it");
         }
         root = new Node(manifest, null);
         root.config = config;
         if (manifest.name() != null) nodes.put(manifest.name(), root);
         link(root, null);
-        for (String name : manifest.overrides().keySet()) {
-            if (name.equals(manifest.name()) || !nodes.containsKey(name)) {
+        // A peer may use a vendored package that the selected program cannot import.
+        // Check those locks too, without exposing the peer's edges to the program.
+        for (Manifest peer : roots) {
+            if (peer == manifest || nodes.containsKey(peer.name())) continue;
+            if (nodes.size() >= MAX_PACKAGES) throw manifest(peer.file(), "too many packages");
+            Node node = new Node(peer, null);
+            node.config = OresProjectConfig.load(peer.file(), Map.of());
+            nodes.put(peer.name(), node);
+            link(node, null);
+        }
+        for (String name : overrides.keySet()) {
+            if (members.containsKey(name) || !nodes.containsKey(name)) {
                 throw manifest(file, "[overrides] names '" + name + "', which no package uses");
             }
         }
@@ -175,7 +210,16 @@ public final class PackageGraph {
     private Node resolve(Manifest from, String name, Dependency declared) throws IOException {
         // The root decides for every package, so that the graph can have one version of each.
         Dependency wanted = new Dependency(declared.path(),
-                root.manifest.overrides().getOrDefault(name, declared.version()));
+                overrides.getOrDefault(name, declared.version()));
+        Manifest peer = members.get(name);
+        if (members.size() > 1 && peer != null && !name.equals(from.name())) {
+            if (!peer.file().getFileName().toString().equals(OresProjectConfig.ATTO_MANIFEST_NAME)) {
+                throw manifest(from.file(), "only a library may be imported: " + name);
+            }
+            if (wanted.path() == null || (from.folder().equals(peer.folder()) && !".".equals(wanted.path()))) {
+                throw manifest(from.file(), "the sibling library requires path = \".\"");
+            }
+        }
         PackageLock.Entry entry = null;
         Path base = from.folder();
         String spelled = wanted.path();
@@ -189,16 +233,22 @@ public final class PackageGraph {
                         + ", which '" + from.name() + "' needs; regenerate it");
             }
             usedLocks.add(name);
-            if (entry.vendor() == null) {
+            if (entry.vendor() == null && entry.dependencyPath() == null) {
                 throw PackageLock.bad("says " + entry.id() + " is not vendored; compiling never downloads packages");
             }
             base = root.manifest.folder();
             spelled = entry.vendor();
         }
-        Path folder = folder(base, spelled, name, from.name());
+        Path folder = entry != null && entry.dependencyPath() != null
+                ? PackageLock.dependencyFolder(root.config.dependencyRoot(), entry)
+                : folder(base, spelled, name, from.name());
+        if (peer != null && !peer.folder().equals(folder)) {
+            throw new IllegalArgumentException("E_PACKAGE_CONFLICT: " + name + " conflicts with " + peer.file());
+        }
         Node known = nodes.get(name);
         if (known != null) {
-            if (!known.manifest.folder().equals(folder)) {
+            // A link cannot alias a previously accepted path dependency and bypass its digest.
+            if ((entry != null) != (known.digests != null) || !known.manifest.folder().equals(folder)) {
                 throw new IllegalArgumentException("E_PACKAGE_CONFLICT: '" + name + "' is both "
                         + known.manifest.folder() + " and " + folder);
             }
@@ -433,7 +483,7 @@ public final class PackageGraph {
                     .toList();
             if (matches.size() == 1) key = matches.getFirst();
         }
-        List<Source> sources = sources(manifest.folder());
+        List<Source> sources = sources(manifest.folder(), owner.config.sharedFolder());
         String entry = manifest.namespaces().get(key);
         if (entry == null && key.equals(DEFAULT)) entry = impliedDefault(manifest, sources);
         if (entry == null) {
@@ -479,14 +529,15 @@ public final class PackageGraph {
     }
 
     /** Namespace headers of the package's own sources, without tests and nested packages. */
-    private static List<Source> sources(Path folder) throws IOException {
+    private static List<Source> sources(Path folder, PackageFolder shared) throws IOException {
         List<Source> found = new ArrayList<>();
-        collectSources(folder, "", found);
+        collectSources(folder, "", found, shared);
         found.sort(java.util.Comparator.comparing(Source::path));
         return found;
     }
 
-    private static void collectSources(Path folder, String prefix, List<Source> found) throws IOException {
+    private static void collectSources(Path folder, String prefix, List<Source> found,
+                                       PackageFolder shared) throws IOException {
         List<Path> entries = new ArrayList<>();
         try (var stream = Files.newDirectoryStream(folder)) { stream.forEach(entries::add); }
         for (Path entry : entries) {
@@ -496,8 +547,9 @@ public final class PackageGraph {
                         || OresProjectConfig.startsPackage(entry)) {
                     continue;
                 }
-                collectSources(entry, prefix + name + "/", found);
+                collectSources(entry, prefix + name + "/", found, shared);
             } else if (name.endsWith(".atto") && Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                if (shared != null && !OresProjectConfig.ATTO_MANIFEST_NAME.equals(shared.owner(entry))) continue;
                 if (found.size() >= MAX_SOURCES) {
                     throw new IllegalArgumentException("E_PACKAGE_MANIFEST: more than " + MAX_SOURCES + " sources");
                 }

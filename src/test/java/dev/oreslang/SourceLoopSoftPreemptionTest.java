@@ -97,7 +97,7 @@ final class SourceLoopSoftPreemptionTest {
             throws Exception {
         String output = run("""
                 define serial actor Worker as
-                  let int count;
+                  state { let int count; }
 
                   on_start(): void {
                     self.handle_state(critical-write |s| -> { s.count = 0; });
@@ -403,7 +403,7 @@ final class SourceLoopSoftPreemptionTest {
         try {
             String output = run("""
                     define serial actor Greedy as
-                      let int spins;
+                      state { let int spins; }
 
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.spins = 0; });
@@ -469,7 +469,7 @@ final class SourceLoopSoftPreemptionTest {
         // This tests a transitive loop, rather than a loop directly in receive.
         String output = run("""
                 define serial actor Worker as
-                  let int count;
+                  state { let int count; }
                   count_in_helper(n: int): int {
                     let result = 0;
                     for (let i = 0; i < n; set i <- i + 1) do
@@ -657,7 +657,7 @@ final class SourceLoopSoftPreemptionTest {
                     end
 
                     define serial actor Peer as
-                      let int count;
+                      state { let int count; }
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.count = 0; });
                         return;
@@ -820,7 +820,7 @@ final class SourceLoopSoftPreemptionTest {
                         end
 
                         define serial actor Peer as
-                          let int count;
+                          state { let int count; }
                           on_start(): void {
                             self.handle_state(critical-write |s| -> { s.count = 0; });
                             return;

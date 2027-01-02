@@ -27,7 +27,7 @@ source transfer remains blocked by platform-conformance issue #22.
 | `release-waiting.ores` | `release:waiting` | `2f99ce9bf194689659d49dbac57496cee022a759` |
 | `bounded-retry.ores` | `retry:complete-after-two` | `606f40654c35da572f8ef35fd71f53ed8a9e2508` |
 | `cancel-before-work.ores` | `cancel:stopped-before-work` | `b774babccb52ce4d51eff2d8262f6a5e6eeab0de` |
-| `coordinator-state.ores` | `workflow:state-guarded` | `ea898a6a5c73a827efbd52a2f8998cd2a2ebd69b` |
+| `coordinator-state.ores` | `workflow:state-guarded` | `63cdb366ac2501df5885d6e61f6988ccaecf0b0d` |
 
 ## October 29: 13/13 exact source blob parity (NOT executable acceptance)
 

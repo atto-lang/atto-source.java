@@ -7433,9 +7433,8 @@ public final class TypeChecker {
             // A uniquely linked, concrete named import can be invoked
             // directly when no lexical/local callable family owns the name.
             // Reuse the explicit-import type/effect path, not a local AOT slot
-            // or an opaque first-class callable. Actor calls remain explicit.
-            if (currentActorKind == Ast.ActorKind.NONE
-                    && call.origin() == Ast.CallOrigin.DIRECT
+            // or an opaque first-class callable.
+            if (call.origin() == Ast.CallOrigin.DIRECT
                     && call.callee() instanceof Ast.NameExpr importedName
                     && env.lookup(importedName.name()) == null
                     && !functions.containsKey(importedName.name())
@@ -17562,6 +17561,19 @@ public final class TypeChecker {
             return strictNumericSource(unary.operand(), env);
         }
         if (expr instanceof Ast.AwaitExpr awaited && !awaited.coreAdapter()) {
+            // A direct closed call preserves its declared Future payload width.
+            if (closedAotNominals && awaited.expression() instanceof Ast.CallExpr call
+                    && call.origin() == Ast.CallOrigin.DIRECT && !call.typeArgumentsPresent()
+                    && call.callee() instanceof Ast.NameExpr name && env.lookup(name.name()) == null
+                    && !lexicalMethodOwnsCallName(call, env, name.name())) {
+                Ast.FunctionDecl target = findFunction(name.name(), call.arguments().size());
+                if (target != null && target.genericParameters().isEmpty() && !target.async()
+                        && !target.generator() && !target.trapped() && target.returnType() != null
+                        && target.returnType().name().equals("Future")
+                        && target.returnType().arguments().size() == 1) {
+                    return strictNumericName(target.returnType().arguments().getFirst());
+                }
+            }
             // Immediate int await is identity, but erased INT alone is not
             // an exact width witness. Do not claim Future or projection width.
             return "int".equals(strictNumericSource(awaited.expression(), env)) ? "int" : null;
@@ -17627,6 +17639,13 @@ public final class TypeChecker {
                 return null;
             }
             return common;
+        }
+        if (expr instanceof Ast.BinaryExpr xor && xor.operator().equals("^^")) {
+            // XOR preserves a known signed 64-bit width. Erased integer types
+            // and mixed widths cannot establish the width of an assignment.
+            String left = strictNumericSource(xor.left(), env);
+            if (!"int".equals(left) && !"i64".equals(left)) return null;
+            return left.equals(strictNumericSource(xor.right(), env)) ? left : null;
         }
         if (expr instanceof Ast.BinaryExpr arithmetic
                 && Set.of("+", "-", "*", "/").contains(arithmetic.operator())) {

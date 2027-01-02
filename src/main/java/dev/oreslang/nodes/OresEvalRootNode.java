@@ -4012,7 +4012,9 @@ public final class OresEvalRootNode extends RootNode {
                 OresScheduler.Step<Object> result = nextStep;
                 nextStep = null;
                 // S-67: every await commits. Handing off the carrier or waiting for output does not.
-                if (result instanceof OresScheduler.Await<?> || result instanceof OresScheduler.Sleep<?>)
+                // A task that ends commits too: nothing else may run in the actor until someone answers its mail.
+                if (result instanceof OresScheduler.Await<?> || result instanceof OresScheduler.Sleep<?>
+                        || result instanceof OresScheduler.Done<?>)
                     context.actors().commitCurrentActorStep();
                 return result;
             }
@@ -20787,6 +20789,9 @@ public final class OresEvalRootNode extends RootNode {
             Objects.requireNonNull(object, "object");
         }
 
+        @Override public boolean terminalRequestFailure() {
+            return dev.oreslang.ast.ProtocolActor.isSession(object.klass);
+        }
         @Override public boolean serialReceive() {
             return object.klass.actorConcurrency().serialReceive();
         }

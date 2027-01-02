@@ -333,6 +333,32 @@ final class StaticNominalAotCompilerTest {
         assertFalse(Files.exists(output));
     }
 
+    @Test
+    void aSuspendingMainUsesTheContinuationDriverAfterSourceRemoval() throws Exception {
+        Path entry = Files.writeString(root.resolve("scheduled.atto"), """
+                define class Item as pub let int x; end
+                susp fnc later(rebind Item item): int { await process.sleep_async(1); return item.x; }
+                fnc start(): Future<int> {
+                  let mut Item a = new Item(42);
+                  return task<int> { return later(take! a); };
+                }
+                pub susp fnc main(): int {
+                  val int n = await start();
+                  return n;
+                }
+                """);
+        Path output = root.resolve("classes");
+        var generated = StaticNominalAotCompiler.compileExecutable(entry, Map.of(), output);
+        assertTrue(generated.javaSource().contains("CompiledActorGuest.runScalar("));
+        assertTrue(generated.javaSource().contains("extends CompiledFrame"));
+        assertFalse(generated.javaSource().contains("AsyncRuntime"));
+        assertFalse(generated.javaSource().contains("OresTimers"));
+        Files.delete(entry);
+        try (var loader = new URLClassLoader(new URL[]{output.toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(42L, loader.loadClass(generated.binaryName()).getMethod("run").invoke(null));
+        }
+    }
+
     private Object run(String name, String source) throws Exception {
         Path entry = Files.writeString(root.resolve(name + ".atto"), source);
         Path output = root.resolve(name + "-classes");

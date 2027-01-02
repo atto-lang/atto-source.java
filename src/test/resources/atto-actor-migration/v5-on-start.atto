@@ -1,9 +1,11 @@
 // on_start sets origin, but a hot upgrade never runs on_start. The first block
 // gives it a value. The second lets a v2 actor skip to this version.
 define serial actor Counter as
-  let int total = 0;
-  let int count = 0;
-  let int origin = 0;
+  state {
+    let int total = 0;
+    let int count = 0;
+    let int origin = 0;
+  }
 
   upgrade from (int total, int count, int scratch) as |old, s| -> {
     s.origin = old.scratch;
@@ -19,9 +21,10 @@ define serial actor Counter as
     return;
   }
 
-  receive(ActorMail<int> mail): void {
+  receive(ActorMail<int> mail): void using state.read, state.write {
+    val int amount = mail.value;
     self.handle_state(critical-write |s| -> {
-      s.total = s.total + mail.value;
+      s.total = s.total + amount;
       s.count = s.count + 1;
     });
     self.send(self.handle_state(critical-read |s| -> s.total * 1000 + s.count * 10 + s.origin));

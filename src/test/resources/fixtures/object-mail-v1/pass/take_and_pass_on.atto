@@ -1,14 +1,14 @@
 // A receive owns its message: it can change it, pass it on, or hand it to a function.
-// say: odd 11 0
-// say: loop 129 1
-// say: even+ 1023 2
+// say: odd 11
+// say: loop 129
+// say: even+ 1023
 import class Parcel from "../types.atto";
 import class Crate from "../types.atto";
 define actor Last as
   receive(ActorMail<Parcel> mail): void {
     val p = take! mail.value;
     val String label = p.label + " ";
-    stdio.println(label + to_string(Parcel.weigh(take! p)) + " " + to_string(mail.sequence));
+    stdio.println(label + to_string(Parcel.weigh(take! p)));
   }
 end
 define actor Middle as

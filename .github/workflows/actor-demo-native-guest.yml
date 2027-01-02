@@ -49,7 +49,7 @@ jobs:
           for name in step-sequential step-parallel step-rejection coordinator-fork-join; do
             git ls-files --error-unmatch "src/test/resources/parity/actor-$name.ores"
           done
-          test "$(git hash-object src/test/resources/parity/actor-coordinator-fork-join.ores)" = "6f089f24ca103f5cb4b074d4bc5540cd86ea5983"
+          test "$(git hash-object src/test/resources/parity/actor-coordinator-fork-join.ores)" = "3d665be235e2b24103d12f7ec0b809a7c4a12f8f"
           echo "NATIVE_GUEST_SOURCE_HEAD=$EXPECTED_SHA"
       - name: Set up GraalVM
         uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
