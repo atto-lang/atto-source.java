@@ -44,7 +44,7 @@ jobs:
           version: '25.3'
           java-version: '25'
           distribution: 'graalvm'
-      - name: Run 69 compiler lexical/parser cases
+      - name: Run compiler lexical/parser cases
         run: mvn -B -ntp -Dtest=EditorSyntaxLexerFixtureTest test
 
   private-grammar-drift:
@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:src/main/java/dev/oreslang/parser/Lexer.java)" = a01f4cd90fecee17139a952a1325ceb16b11dac5 ||
+          test "$(git rev-parse HEAD:src/main/java/dev/oreslang/parser/Lexer.java)" = f687112f42fb9abf9cb817122dfaa614265c65dc ||
             { echo "::error::Compiler Lexer.java changed; review editor contract and fixtures"; exit 1; }
-          test "$(git rev-parse HEAD:docs/grammar.ebnf)" = 71b3411d868917250a2dd84eb5b8ec0fc044c061 ||
+          test "$(git rev-parse HEAD:docs/grammar.ebnf)" = 5d92f538b78df1ad481acbc5f227acfb7d0c523d ||
             { echo "::error::Compiler EBNF changed; review editor contract and fixtures"; exit 1; }
