@@ -2675,6 +2675,7 @@ public final class StaticNominalAotCompiler {
             return copy(type, type == VOID ? "CompiledActorGuest.done" + code : code.toString());
         }
         private Value actorCall(Value actor, String name, Ast.CallExpr call, int depth) {
+            if (dev.oreslang.ast.ActorRequest.is(call)) throw unsupported("unsupported send of a message with an answer");
             if (name.equals("send") || name.equals("try_send")) sent.add(actor.type.element);
             return switch (name) {
                 case "send" -> copy(VOID, actor.code + ".send(" + exactArguments(call, depth, actor.type.element).getFirst().code + ")");

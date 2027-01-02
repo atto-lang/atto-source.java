@@ -47,7 +47,7 @@ final class SharedStreamModulesTest {
                   writech ch, 1; writech ch, 2;
                   val squarer = spawn Squarer();
                   val squares = stream.map_limit<int, int>(stream.from_ch<int>(ch), 1,
-                    susp |int n| : int -> request.answer<int>(await squarer.ask(new Square(n))));
+                    susp |int n| : int -> request.answer<int>(await squarer.send(new Square(n))));
                   try { for await (const n of squares) { stdio.stdout.write(n.to_string() + " "); } }
                   catch (e) { stdio.stdout.write(e.message); }
                   stop! squarer;

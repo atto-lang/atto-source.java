@@ -7068,13 +7068,13 @@ public final class OwnershipChecker {
             Ast.TypeRef owner = syntacticType(member.receiver(), scope);
             if (dev.oreslang.ast.ActorRequest.is(call) && isVerifiedActorReference(owner)) {
                 if (admittedRequestCall != call || !(member.receiver() instanceof Ast.NameExpr))
-                    throw error(E_LIFETIME, "typed request: directly await a request or retain one task-local pending val");
+                    throw error(E_LIFETIME, "typed request: the answer of an actor must be awaited: await actor.send(message)");
                 checkExpr(member.receiver(), scope, false);
                 if (call.arguments().getFirst() instanceof Ast.NameExpr)
-                    throw error(E_MOVE_UNPROVEN, "typed request: transfer a named request owner with take!");
+                    throw error(E_MOVE_UNPROVEN, "typed request: transfer a named message with take!");
                 ValueInfo message = checkExpr(call.arguments().getFirst(), scope, true);
                 if (isBorrowValue(message) || containsBorrowType(message.type))
-                    throw error(E_BORROW, "typed request: request requires the owned message");
+                    throw error(E_BORROW, "typed request: send requires the owned message");
                 if (timeout != null) checkExpr(timeout, scope, false);
                 Ast.TypeRef reply = requestReply(message.type);
                 if (reply == null) throw error(E_UNSUPPORTED, "typed request: required nominal request marker");

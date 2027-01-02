@@ -45,10 +45,10 @@ final class RequestErrorGuestTest {
                 "3 actor Squarer failed: three panics"), run(ACTOR + """
                 pub susp fnc main(): int {
                   val squarer = spawn Squarer();
-                  show(await squarer.ask(new Square(1)));
-                  show(await squarer.ask(new Square(2)));
-                  show(await squarer.ask(new Square(6)));
-                  show(await squarer.ask(new Square(3)));
+                  show(await squarer.send(new Square(1)));
+                  show(await squarer.send(new Square(2)));
+                  show(await squarer.send(new Square(6)));
+                  show(await squarer.send(new Square(3)));
                   stop! squarer;
                   return 42;
                 }
@@ -61,7 +61,7 @@ final class RequestErrorGuestTest {
         assertEquals(List.of("3 actor Squarer failed"), run(ACTOR + """
                 pub susp fnc main(): int {
                   val squarer = spawn Squarer();
-                  show(await squarer.ask(new Square(7)));
+                  show(await squarer.send(new Square(7)));
                   stop! squarer;
                   return 42;
                 }
@@ -74,12 +74,12 @@ final class RequestErrorGuestTest {
                 "1 Invalid request timeout_ms", "1 The actor has ended"), run(ACTOR + """
                 pub susp fnc main(): int {
                   val squarer = spawn Squarer();
-                  show(await squarer.ask(new Square(4)));
-                  show(await squarer.ask(new Square(5), timeout_ms = 40));
-                  show(await squarer.ask(new Square(1), timeout_ms = 0 - 1));
+                  show(await squarer.send(new Square(4)));
+                  show(await squarer.send(new Square(5), timeout_ms = 40));
+                  show(await squarer.send(new Square(1), timeout_ms = 0 - 1));
                   stop! squarer;
                   await squarer.get_done();
-                  show(await squarer.ask(new Square(1)));
+                  show(await squarer.send(new Square(1)));
                   return 42;
                 }
                 """));
@@ -102,10 +102,10 @@ final class RequestErrorGuestTest {
                 }
                 pub susp fnc main(): int {
                   val slow = spawn Slow();
-                  for (let int i = 1; i < 4; set i <- i + 1) { val lost = await slow.ask(new Work(i)); }
-                  val first = task<Result<int, RequestError>> { return await slow.ask(new Work(4)); };
+                  for (let int i = 1; i < 4; set i <- i + 1) { val lost = await slow.send(new Work(i)); }
+                  val first = task<Result<int, RequestError>> { return await slow.send(new Work(4)); };
                   await sleep(20);
-                  val second = task<Result<int, RequestError>> { return await slow.ask(new Work(5)); };
+                  val second = task<Result<int, RequestError>> { return await slow.send(new Work(5)); };
                   show(await first);
                   show(await second);
                   return 42;

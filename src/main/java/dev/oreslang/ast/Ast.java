@@ -2753,6 +2753,52 @@ public final class Ast {
     }
 
     /**
+     * A {@code ref.send(message)} whose message has an answer, as the type checker proved. The call gives
+     * a Future then, and nothing in its syntax says so. Keyed by the exact node, like {@link CheckedClassView}.
+     */
+    public static final class CheckedActorRequest {
+        private CheckedActorRequest() { }
+
+        private static final java.lang.ref.ReferenceQueue<CallExpr> CLEARED = new java.lang.ref.ReferenceQueue<>();
+        private static final java.util.Set<Key> REQUESTS = new java.util.HashSet<>();
+
+        private static final class Key extends java.lang.ref.WeakReference<CallExpr> {
+            private final int hash;
+            private Key(CallExpr call, java.lang.ref.ReferenceQueue<CallExpr> queue) {
+                super(call, queue);
+                hash = System.identityHashCode(call);
+            }
+            @Override public int hashCode() { return hash; }
+            @Override public boolean equals(Object other) {
+                if (this == other) return true;
+                if (!(other instanceof Key key)) return false;
+                CallExpr value = get();
+                return value != null && value == key.get();
+            }
+        }
+
+        private static void expunge() {
+            for (java.lang.ref.Reference<? extends CallExpr> cleared; (cleared = CLEARED.poll()) != null; ) {
+                REQUESTS.remove(cleared);
+            }
+        }
+
+        public static synchronized void record(CallExpr call) {
+            expunge();
+            REQUESTS.add(new Key(call, CLEARED));
+        }
+
+        public static synchronized boolean contains(CallExpr call) {
+            expunge();
+            return REQUESTS.contains(new Key(call, null));
+        }
+
+        public static void copy(CallExpr source, CallExpr target) {
+            if (contains(source)) record(target);
+        }
+    }
+
+    /**
      * Central preservation policy for checker-owned, identity-bound AST metadata.
      *
      * <p>Optimizers that replace an expression must use this method instead of
@@ -2783,6 +2829,13 @@ public final class Ast {
             @Override void copy(Expr source, Expr target) {
                 if (source instanceof AwaitExpr from && target instanceof AwaitExpr to) {
                     CheckedReadyAwait.copy(from, to);
+                }
+            }
+        },
+        ACTOR_REQUEST("CheckedActorRequest") {
+            @Override void copy(Expr source, Expr target) {
+                if (source instanceof CallExpr from && target instanceof CallExpr to) {
+                    CheckedActorRequest.copy(from, to);
                 }
             }
         };
