@@ -475,7 +475,10 @@ public final class StaticNominalAotCompiler {
         if (scheduled) {
             wrapper = """
                         public static long run() throws Exception {
-                            return CompiledActorGuest.runScalar(host -> %s);
+                            return run(new String[0]);
+                        }
+                        private static long run(String[] args) throws Exception {
+                            return CompiledActorGuest.runScalar(args, host -> %s);
                         }
                     """.formatted(frameCode(code, ""));
         } else {
@@ -493,9 +496,12 @@ public final class StaticNominalAotCompiler {
                     + "    public static void main(String[] args) throws java.io.IOException {\n"
                     + "        System.exit(runCovered(args));\n    }\n";
         } else if (functionName.equals("main") && code.params.isEmpty() && code.result == INT) {
-            wrapper += "    public static void main(String[] args)" + (scheduled ? " throws Exception" : "") + " {\n"
-                    + "        if (args.length != 0) throw new IllegalArgumentException(\"guest arguments unsupported\");\n"
-                    + "        System.exit(Math.toIntExact(run()));\n    }\n";
+            wrapper += scheduled
+                    ? "    public static void main(String[] args) throws Exception {\n"
+                        + "        System.exit(Math.toIntExact(run(args)));\n    }\n"
+                    : "    public static void main(String[] args) {\n"
+                        + "        if (args.length != 0) throw new IllegalArgumentException(\"guest arguments unsupported\");\n"
+                        + "        System.exit(Math.toIntExact(run()));\n    }\n";
         }
         String template = """
                 package %s;

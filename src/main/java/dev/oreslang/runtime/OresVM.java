@@ -105,6 +105,7 @@ public final class OresVM implements AutoCloseable {
 
     /** Independent ROOT and CONTROL admission domains. */
     private final LocalityCarrierPool controlExecutor;
+    private final CompiledScheduling.Mode schedulerMode;
     private final JavaPoolReceipt topologyReceipt;
     private final LocalityCarrierPool rootExecutor;
     private final OresScheduler controlScheduler;
@@ -185,11 +186,14 @@ public final class OresVM implements AutoCloseable {
 
     private OresVM(int controlParallelism, OresScheduler.TurnExecutor turnExecutor,
             Executor rootAdmission, int physicalParallelism, int physicalQueue) {
-        this(controlParallelism, turnExecutor, rootAdmission, physicalParallelism, physicalQueue, null);
+        this(controlParallelism, turnExecutor, rootAdmission, physicalParallelism, physicalQueue, null,
+                CompiledScheduling.Mode.AUTO);
     }
 
     private OresVM(int controlParallelism, OresScheduler.TurnExecutor turnExecutor,
-            Executor rootAdmission, int physicalParallelism, int physicalQueue, JavaPoolReceipt receipt) {
+            Executor rootAdmission, int physicalParallelism, int physicalQueue, JavaPoolReceipt receipt,
+            CompiledScheduling.Mode schedulerMode) {
+        this.schedulerMode = Objects.requireNonNull(schedulerMode);
         this.topologyReceipt = receipt;
         ActorHeapAdmission.requireSupportedJvmMode(
                 System.getProperty("ores.runtime.gc.mode", "hybrid"));
@@ -209,7 +213,7 @@ public final class OresVM implements AutoCloseable {
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
 
         this.controlExecutor = new LocalityCarrierPool(
-                controlParallelism, DEFAULT_QUEUE_CAPACITY, factory);
+                controlParallelism, DEFAULT_QUEUE_CAPACITY, factory, schedulerMode);
         if (receipt != null) controlExecutor.receipt = receipt.pool(JavaPoolReceipt.CONTROL);
 
         // Limits are fixed at VM startup; no mutable global/test properties
@@ -239,7 +243,7 @@ public final class OresVM implements AutoCloseable {
                 .unstarted(LogicalStackQuota.carrierBody(
                         LogicalStackQuota.CARRIER_STACK_BYTES, runnable));
         this.rootExecutor = rootAdmission == null
-                ? new LocalityCarrierPool(1, DEFAULT_QUEUE_CAPACITY, rootFactory) : null;
+                ? new LocalityCarrierPool(1, DEFAULT_QUEUE_CAPACITY, rootFactory, schedulerMode) : null;
         if (receipt != null && rootExecutor != null) rootExecutor.receipt = receipt.pool(JavaPoolReceipt.ROOT);
         OresScheduler initializedRoot = null;
         OresScheduler initializedControl;
@@ -303,10 +307,25 @@ public final class OresVM implements AutoCloseable {
     }
 
     static OresVM createCompiled(JavaPoolReceipt.Layout layout, JavaPoolReceipt receipt) {
-        return new OresVM(layout.control(), Runnable::run, null,
-                Integer.getInteger("ores.runtime.physical-stop.parallelism", DEFAULT_PHYSICAL_STOP_PARALLELISM),
-                Integer.getInteger("ores.runtime.physical-stop.queue-capacity", DEFAULT_PHYSICAL_STOP_QUEUE_CAPACITY), receipt);
+        return createCompiled(layout, receipt, CompiledScheduling.parse(new String[0]));
     }
+
+    static OresVM createCompiled(JavaPoolReceipt.Layout layout, JavaPoolReceipt receipt,
+            CompiledScheduling scheduling) {
+        int control = layout == null
+                ? configuredControlParallelism(System.getProperty("ores.runtime.control.parallelism"))
+                : layout.control();
+        if (scheduling.singleThreaded()) {
+            if (layout != null) scheduling.requireIndependentSpaces();
+            control = 1;
+        }
+        return new OresVM(control, Runnable::run, null,
+                Integer.getInteger("ores.runtime.physical-stop.parallelism", DEFAULT_PHYSICAL_STOP_PARALLELISM),
+                Integer.getInteger("ores.runtime.physical-stop.queue-capacity", DEFAULT_PHYSICAL_STOP_QUEUE_CAPACITY),
+                receipt, scheduling.mode());
+    }
+
+    CompiledScheduling.Mode schedulerMode() { return schedulerMode; }
 
     static OresVM create(OresScheduler.TurnExecutor turnExecutor) {
         return create(turnExecutor, null);
@@ -350,7 +369,7 @@ public final class OresVM implements AutoCloseable {
                 Objects.requireNonNull(policy, "policy"),
                 Objects.requireNonNull(config, "config"),
                 Objects.requireNonNull(turn, "turn"),
-                this::executeControl, this::executePhysicalStop, null, topologyReceipt);
+                this::executeControl, this::executePhysicalStop, null, topologyReceipt, null, schedulerMode);
         runtime.enableWorkersControl();
         ownedActors = runtime;
         return runtime;

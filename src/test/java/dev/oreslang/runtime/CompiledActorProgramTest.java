@@ -221,8 +221,33 @@ final class CompiledActorProgramTest {
         assertEquals(29, status);
     }
 
+    @Test
+    void schedulerChoicePreservesSuspendedReceivesAfterMain() throws Exception {
+        String guest = """
+                define serial actor Worker as
+                  susp receive(ActorMail<int> mail): void {
+                    await process.sleep_async(1);
+                    stdio.println(to_string(mail.value));
+                    return;
+                  }
+                end
+                pub fnc main(): int {
+                  val w = spawn Worker();
+                  w.send(17); w.send(25);
+                  return 0;
+                }
+                """;
+        for (String mode : List.of("auto", "round-robin", "work-stealing")) {
+            var result = run(guest, "--scheduler-mode=" + mode, "--report-scheduler");
+            assertEquals(0, result.status(), result::errors);
+            assertEquals(List.of("17", "25"), result.lines());
+            int id = CompiledScheduling.Mode.parse(mode).id;
+            assertTrue(result.errors().contains("\"mode\":" + id + ","), result::errors);
+        }
+    }
+
     @SuppressWarnings("unchecked")
-    private Result run(String source) throws Exception {
+    private Result run(String source, String... options) throws Exception {
         Path entry = Files.writeString(root.resolve("program" + programs + ".atto"), source);
         Path classes = root.resolve("classes" + programs++);
         var generated = ActorProgramAotCompiler.compile(entry, Map.of(), classes);
@@ -236,7 +261,7 @@ final class CompiledActorProgramTest {
             var start = program.getMethod("start", CompiledActorGuest.class);
             var out = new ByteArrayOutputStream();
             var err = new ByteArrayOutputStream();
-            int status = CompiledActorGuest.run(new String[0], actors, host -> {
+            int status = CompiledActorGuest.run(options, actors, host -> {
                 try { return (CompiledFrame) start.invoke(null, host); }
                 catch (java.lang.reflect.InvocationTargetException failure) {
                     throw failure.getCause() instanceof Exception cause ? cause : failure;

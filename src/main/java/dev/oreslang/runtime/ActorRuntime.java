@@ -1619,6 +1619,15 @@ public final class ActorRuntime implements AutoCloseable {
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
             TenantExecutionLease tenantLease) {
+        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
+                dispatcherFactoryForTesting, receipt, tenantLease, CompiledScheduling.Mode.AUTO);
+    }
+
+    ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
+            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
+            PhysicalStopDispatcher physicalStopDispatcher,
+            DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
+            TenantExecutionLease tenantLease, CompiledScheduling.Mode schedulerMode) {
         this.tenantLease = tenantLease;
         if (dispatcherFactoryForTesting != null && policyCeiling.adversarial()) {
             throw new SecurityException("controlled dispatcher unavailable to adversarial runtime");
@@ -1658,19 +1667,19 @@ public final class ActorRuntime implements AutoCloseable {
         ExecutorService untrustedPool;
         try {
             privatePool = dispatcherFactoryForTesting == null
-                    ? newActorDispatcher(dispatcherConfig.privateParallelism(),
+                    ? newActorDispatcher(schedulerMode, dispatcherConfig.privateParallelism(),
                             dispatcherConfig.maxActors(), "ores-private-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.PRIVATE))
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.PRIVATE, dispatcherConfig.privateParallelism(),
                             dispatcherConfig.maxActors()), "test PRIVATE dispatcher");
             sharedPool = dispatcherFactoryForTesting == null
-                    ? newActorDispatcher(dispatcherConfig.sharedParallelism(),
+                    ? newActorDispatcher(schedulerMode, dispatcherConfig.sharedParallelism(),
                             dispatcherConfig.maxActors(), "ores-shared-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.SHARED))
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.SHARED, dispatcherConfig.sharedParallelism(),
                             dispatcherConfig.maxActors()), "test SHARED dispatcher");
             // Never inject a test executor into the untrusted carrier lane.
-            untrustedPool = newActorDispatcher(dispatcherConfig.untrustedParallelism(),
+            untrustedPool = newActorDispatcher(schedulerMode, dispatcherConfig.untrustedParallelism(),
                     dispatcherConfig.maxActors(), "ores-untrusted-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.UNTRUSTED));
         } catch (RuntimeException | Error failure) {
             CoreLog.record(CoreLog.Level.ERROR, CoreLog.ACTOR_DISPATCHER_FAILED, 1L);
@@ -13894,8 +13903,17 @@ public final class ActorRuntime implements AutoCloseable {
                 .map(String::trim).mapToInt(Integer::parseInt).toArray();
     }
 
-    private static ExecutorService newActorDispatcher(int parallelism, int capacity, String prefix, JavaPoolReceipt.Pool receipt) {
-        if (actorAffinityMode().equals("none")) return newDispatcher(parallelism, capacity, prefix, receipt);
+    private static ExecutorService newActorDispatcher(CompiledScheduling.Mode mode, int parallelism,
+            int capacity, String prefix, JavaPoolReceipt.Pool receipt) {
+        String affinity = actorAffinityMode();
+        if ((affinity.equals("cpu") && mode != CompiledScheduling.Mode.AUTO)
+                || (affinity.equals("none") && mode == CompiledScheduling.Mode.WORK_STEALING)) {
+            throw new IllegalArgumentException("scheduler mode conflicts with actor affinity " + affinity);
+        }
+        // Re-admit a runnable actor at the FIFO tail after each bounded turn.
+        // Each actor kind still owns a distinct queue and set of physical workers.
+        if (mode == CompiledScheduling.Mode.ROUND_ROBIN || affinity.equals("none"))
+            return newDispatcher(parallelism, capacity, prefix, receipt);
         int[] cpus = configuredActorCpus();
         // Lane carriers start lazily: the first admitted actor starts one,
         // and further lanes start only for runnable work (see dispatcher doc).
@@ -13903,7 +13921,8 @@ public final class ActorRuntime implements AutoCloseable {
         // steal probe a lane can hold, which has no permit.
         return new ActorAffinityDispatcher(parallelism, capacity, cpus,
                 lane -> newDispatcher(1, capacity + 1, prefix + "lane-" + lane + "-", receipt),
-                true);
+                true, mode == CompiledScheduling.Mode.WORK_STEALING
+                        ? 0L : ActorAffinityDispatcher.defaultStealGraceNanos());
     }
 
     /**

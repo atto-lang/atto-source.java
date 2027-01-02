@@ -116,7 +116,10 @@ public final class CompiledHttpGuest {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(stdout);
         List<String> control = new ArrayList<>(), grants = new ArrayList<>();
-        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
+        var scheduling = CompiledScheduling.parse(arguments);
+        scheduling.requireIndependentSpaces();
+        for (String argument : scheduling.remaining())
+            (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
         RuntimePermissions permissions = listenerPermissions(grants.toArray(String[]::new));
         // The closed source root can use stdout, spawn its compiled actors
         // and listen under the separately checked exact operator scope. No
@@ -129,9 +132,10 @@ public final class CompiledHttpGuest {
         try (JavaPoolReceipt receipt = layout == null || layout.receipt() == null ? null : new JavaPoolReceipt(layout)) {
             int status;
             try (SharedCodeImageStore images = new SharedCodeImageStore();
-                 OresVM vm = layout == null ? OresVM.create(Runnable::run) : OresVM.createCompiled(layout, receipt)) {
+                 OresVM vm = OresVM.createCompiled(layout, receipt, scheduling)) {
             ActorRuntime actors = vm.createActorRuntime(policy, layout == null ? ActorRuntime.DispatcherConfig.defaults() : layout.actorConfig(),
                     ActorRuntime.TurnExecutor.direct());
+            scheduling.reportTo(System.err, vm);
             try (NativeHttp transport = new NativeHttp(actors, permissions, vm);
                  CompiledControl operator = CompiledControl.open(control, factory.getClass())) {
                 if (operator != null) offerPools(operator, transport, images);
