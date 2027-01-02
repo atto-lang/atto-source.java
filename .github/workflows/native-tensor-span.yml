@@ -2,7 +2,7 @@ name: Native Oreslang tensor span guest and bounds oracle
 on:
   pull_request:
     paths:
-      - 'stdlib/tensor.ores'
+      - 'stdlib/tensor.atto'
       - 'examples/native-compute-tensor-span.ores'
       - 'examples/native-tensor-owned-array.ores'
       - 'src/test/java/dev/oreslang/TensorOwnedArrayAdmissionTest.java'
@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          git hash-object stdlib/tensor.ores
+          git hash-object stdlib/tensor.atto
           mvn -B -ntp -DskipTests compile
           set -o pipefail
           mvn -B -ntp exec:java -Dexec.args="examples/native-compute-tensor-span.ores" | tee "${RUNNER_TEMP}/tensor-span-guest.out"

@@ -195,8 +195,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
     public boolean isSourceTaskReceipt() { return sourceTaskReceipt; }
 
     void requireSourceTaskControl(Object owner, Object domain) {
-        if (!sourcePrincipalTask || sourceTaskOwner != owner || sourceTaskDomain != domain)
-            throw new SecurityException("E_TASK_CONTROL_TARGET: task control requires the owning source frame");
+        if (!sourcePrincipalTask || sourceTaskOwner != owner || !Objects.equals(sourceTaskDomain, domain))
+            throw new SecurityException("E_TASK_CONTROL_TARGET: a task is controlled only inside the actor that started it");
     }
 
     void claimPrincipalResult() {
@@ -815,16 +815,28 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
         return waiters.size();
     }
 
+    /** A cancellation that the runtime itself makes on every request. Nobody reads its trace. */
+    private static final class RoutineCancellation extends CancellationException {
+        private static final long serialVersionUID = 1L;
+        RoutineCancellation() { super("OresFuture was cancelled"); }
+        @Override public synchronized Throwable fillInStackTrace() { return this; }
+    }
+
     @Override
-    public boolean cancel(boolean mayInterruptIfRunning) {
+    public boolean cancel(boolean mayInterruptIfRunning) { return cancel(false, mayInterruptIfRunning); }
+
+    /** Cancel a timer or a readiness watch that is no longer needed, without recording where. */
+    boolean cancelFromRuntime() { return cancel(true, false); }
+
+    private boolean cancel(boolean routine, boolean mayInterruptIfRunning) {
         if (state.get() != PENDING) return false;
         // Capture the admission capability locally: a concurrent terminal
         // transition may clear the field, but settlement CAS remains final.
         BooleanSupplier admission = cancelAdmission;
         if (admission == null || !admission.getAsBoolean()) return false;
 
-        CancellationException cancelled =
-                new CancellationException("OresFuture was cancelled");
+        CancellationException cancelled = routine ? new RoutineCancellation()
+                : new CancellationException("OresFuture was cancelled");
         if (deferredCancellation) {
             // This request is not terminal. The owner must dispatch its
             // authenticated unwind continuation before publication.

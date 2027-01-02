@@ -168,7 +168,7 @@ final class SourceRequestEffectVerifier {
         if (node instanceof Ast.BinaryExpr binary && binary.operator().equals("pipe"))
             throw denied("helper has a pipeline effect");
         if (node instanceof Ast.RuntimeCallExpr operation && !Set.of("borrow", "take", "copy", "copy!!",
-                "$binding_transfer", "fail", "throw", "raise", "panic", "$sealed_state_read", "$sealed_state_write", "$caught_rethrow").contains(operation.operation()))
+                "$binding_transfer", "$sort_keys", "$sort_key", "fail", "throw", "raise", "panic", "$sealed_state_read", "$sealed_state_write", "$caught_rethrow").contains(operation.operation()))
             throw denied("unproved runtime effect " + operation.operation());
         if (node instanceof java.util.Collection<?> values) {
             for (Object item : values) scan(unit, item);

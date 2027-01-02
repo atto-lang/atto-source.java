@@ -1,5 +1,6 @@
 package dev.oreslang.compiler;
 
+import dev.oreslang.ast.ActorMigration;
 import dev.oreslang.ast.Ast;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Kind;
 import dev.oreslang.compiler.StaticNominalAotCompiler.Module;
@@ -242,7 +243,10 @@ public final class ActorProgramAotCompiler {
             throw unsupported("unsupported kind of actor " + name);
         if (!actor.fields().isEmpty()) throw unsupported("fields of " + name + " outside its state { } block, or in one that no handle_state uses");
         if (actor.constructor() != null) throw unsupported("constructor of actor " + name + "; use init");
-        if (!actor.migrations().isEmpty()) throw unsupported("upgrade blocks of " + name);
+        for (ActorMigration block : actor.migrations())
+            for (ActorMigration.Field field : block.header())
+                if (!java.util.Set.of("int", "bool", "String").contains(field.type()))
+                    throw unsupported("field " + field.name() + " of type " + field.type() + " in an upgrade block of " + name);
         if (actor.actorMessageContract().declared()) throw unsupported("message contract of " + name);
         var concurrency = actor.actorConcurrency();
         if (concurrency.transport() != Ast.ActorTransport.GENERIC || concurrency.unaryHttp()
@@ -359,8 +363,22 @@ public final class ActorProgramAotCompiler {
                     }
                 %s%s}
                 """;
+        List<String> computed = new ArrayList<>();
+        for (ActorMigration block : source.migrations()) {
+            // The hidden function of an assignment takes all fields that the block reads from.
+            var from = block.reverse() ? ActorMigration.fields(source.fields(), source.sealedStateFields()) : block.header();
+            String[] values = from.stream().map(field -> "(" + switch (field.type()) {
+                case "int" -> "Long";
+                case "bool" -> "Boolean";
+                default -> "String";
+            } + ") from.get(" + quote(field.name()) + ")").toArray(String[]::new);
+            for (String field : block.computed()) {
+                Ast.MethodDecl function = source.methods().stream().filter(m -> m.name().equals(block.function(field))).findFirst().orElseThrow();
+                computed.add("case " + quote(block.index() + " " + field) + " -> " + link.call(function, values) + ";");
+            }
+        }
         String members = link.members(), typeName = quote(source.name());
-        String hooks = HttpReceiveAotCompiler.upgradeHooks(source, name(actor.spawned.message()), "void");
+        String hooks = HttpReceiveAotCompiler.upgradeHooks(source, name(actor.spawned.message()), "void", computed);
         List<String> names = new ArrayList<>();
         for (int i = 0; i < actor.spawned.arguments().size(); i++) {
             Type type = actor.spawned.arguments().get(i);

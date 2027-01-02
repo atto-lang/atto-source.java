@@ -1,0 +1,15 @@
+// expect: E_MOVED
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define class Step as
+  pub let Option<Box> item;
+  pub let int late;
+  constructor(int n) { self.item = Some(new Box(n)); self.late = 1; }
+end
+pub fnc main(): int {
+  val Step step = new Step(5);
+  let int d = match take! step.item over on Some(x) -> x.n, on None -> 0 end;
+  return match step.item over on Some(x) -> x.n + d, on None -> d end;
+}

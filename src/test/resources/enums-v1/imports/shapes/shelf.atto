@@ -1,0 +1,8 @@
+import namespace base from "./lib.atto";
+define pub class Crate as pub let int n; pub constructor(int n) { self.n = n; } end
+define pub enum Shelf { Empty, One { crate: Crate } }
+define pub class Painter as
+  pub constructor() { }
+  pub paint(base.Color c): base.Color { return c eq base.Color.Red ? base.Color.Green : base.Color.Red; }
+end
+pub fnc count(Shelf s): int { return match s over on One { crate } -> crate.n, on Empty -> 0 end; }

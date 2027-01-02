@@ -20,6 +20,10 @@ public record TraceParent(String traceId, String spanId, int flags) {
     private static final class RuntimeEntropy {
         private static final SecureRandom RANDOM = new SecureRandom();
     }
+
+    /** Fill {@code target} from the source that native builds open at run time. */
+    static void secureBytes(byte[] target) { RuntimeEntropy.RANDOM.nextBytes(target); }
+
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
     public TraceParent {

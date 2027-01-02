@@ -9,7 +9,7 @@ assert.ok(body);
 const lines=body.trim().split('\n').map(s=>s.trim());
 assert.deepEqual(lines.slice(0,3),['if count < 1 || count > 65536 then return -9223372036854775807; fi','if magnitude < 0 || magnitude > count * 32768 then return -9223372036854775807; fi','let int q = 0;']);
 assert.equal(lines.at(-1),'return q;');
-const bits=lines.slice(3,-1).map(line=>{const m=line.match(/^if \(q \+ ([1-9][0-9]*)\) \* count <= magnitude then set q = q \+ ([1-9][0-9]*); fi$/);assert.ok(m,line);assert.equal(m[1],m[2]);return Number(m[1]);});
+const bits=lines.slice(3,-1).map(line=>{const m=line.match(/^if \(q \+ ([1-9][0-9]*)\) \* count <= magnitude then set q <- q \+ ([1-9][0-9]*); fi$/);assert.ok(m,line);assert.equal(m[1],m[2]);return Number(m[1]);});
 assert.deepEqual(bits,Array.from({length:16},(_,i)=>2**(15-i)));
 let smt=`; Exact fixture SHA and strictly matched source syntax checked by generator.\n; Proof of the mathematical branch semantics, not compiler refinement.\n(set-logic QF_NIA)\n(set-option :timeout 3000)\n(declare-const n Int)\n(declare-const m Int)\n(declare-const q Int)\n(declare-const p Int)\n(declare-const r Int)\n`;
 let expected=[];

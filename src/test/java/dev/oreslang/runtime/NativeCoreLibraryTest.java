@@ -111,8 +111,9 @@ final class NativeCoreLibraryTest {
                 var program = dev.oreslang.parser.Parser.parse(unit.oresSource());
                 for (var imported : program.imports()) {
                     assertTrue(
-                            CoreLibrarySources.isCoreImport(imported.path()),
-                            () -> relative + " depends on non-std module " + imported.path());
+                            CoreLibrarySources.isCoreImport(imported.path())
+                                    || CoreLibrarySources.isLayeredLibraryImport(imported.path()),
+                            () -> relative + " depends on a module outside the library: " + imported.path());
                 }
             }
         }

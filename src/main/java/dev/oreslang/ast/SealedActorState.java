@@ -36,7 +36,8 @@ public final class SealedActorState {
     /** Built-in Map and List methods: they run to completion and call no guest code. */
     private static final Set<String> COLLECTION_READS = Set.of("get", "get_copy", "get_optional");
     private static final Set<String> COLLECTION_WRITES =
-            Set.of("set", "put", "delete", "add", "push", "pop", "reserve", "sort", "sort_desc");
+            Set.of("set", "put", "delete", "add", "push", "pop", "reserve", "sort", "sort_desc",
+                    "erase_swap", "insert", "remove_at", "$sort_rows");
 
     private SealedActorState() { }
 
@@ -95,7 +96,11 @@ public final class SealedActorState {
             }
             Set<String> locals = new HashSet<>();
             List<Ast.Stmt> before = new ArrayList<>();
-            for (Ast.Stmt stmt : body.subList(0, body.size() - 1)) before.add(statement(stmt, locals));
+            for (Ast.Stmt stmt : body.subList(0, body.size() - 1)) {
+                Ast.Stmt lowered = statement(stmt, locals);
+                // A local stays visible to the value, so only the other statements get a marked block.
+                before.add(lowered instanceof Ast.BindingStmt ? lowered : guarded(List.of(lowered)));
+            }
             Ast.Expr value = expression(returned.value(), locals);
             return before.isEmpty() ? value : new Ast.MatchExpr(new Ast.LiteralExpr(true), List.of(
                     new Ast.MatchValueArm(new Ast.WildcardPattern(), null, before, value)));
@@ -103,8 +108,10 @@ public final class SealedActorState {
 
         /** A body in statement position: a block, or a single assignment. */
         public Ast.BlockStmt statement(List<Ast.Stmt> body) {
-            return new Ast.BlockStmt(block(body, Set.of()));
+            return guarded(block(body, Set.of()));
         }
+
+        private static Ast.BlockStmt guarded(List<Ast.Stmt> body) { return new Ast.BlockStmt(body, false, true); }
 
         private List<Ast.Stmt> block(List<Ast.Stmt> body, Set<String> outer) {
             Set<String> locals = new HashSet<>(outer);
@@ -131,7 +138,7 @@ public final class SealedActorState {
                     yield new Ast.BindingStmt(binding.kind(), binding.declaredType(), binding.name(),
                             initializer, binding.mutableReferent(), binding.inferredTypeName());
                 }
-                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals));
+                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals), false, nested.stateGuard());
                 case Ast.IfStmt choice -> {
                     List<Ast.IfBranch> branches = new ArrayList<>();
                     for (Ast.IfBranch branch : choice.branches()) {
@@ -169,17 +176,29 @@ public final class SealedActorState {
             return expr instanceof Ast.AssignExpr assign ? assignment(assign, locals) : expression(expr, locals);
         }
 
-        /** Whether {@code target} is an element of a state field, such as {@code s.rows[0][1]}. */
-        private boolean stateElement(Ast.Expr target) {
-            if (!(target instanceof Ast.IndexExpr)) return false;
-            while (target instanceof Ast.IndexExpr element) target = element.receiver();
-            return target instanceof Ast.MemberExpr member
-                    && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder);
+        /**
+         * Whether {@code target} is a part of a state field, such as {@code s.rows[0][1]} or
+         * {@code s.rows[0].size}, or of a local, such as {@code row.size} in a loop over the rows.
+         * The type checker decides if that local may change what it refers to.
+         */
+        private boolean partOfState(Ast.Expr target, Set<String> locals) {
+            boolean field = false;
+            int steps = 0;
+            while (true) {
+                Ast.Expr receiver = target instanceof Ast.IndexExpr element ? element.receiver()
+                        : target instanceof Ast.MemberExpr member ? member.receiver() : null;
+                if (receiver == null) break;
+                field = target instanceof Ast.MemberExpr;
+                target = receiver;
+                steps++;
+            }
+            return target instanceof Ast.NameExpr owner
+                    && (owner.name().equals(binder) ? field && steps > 1 : locals.contains(owner.name()) && steps > 0);
         }
 
         private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
-            if (stateElement(assign.target())) {
-                if (!writable) throw refused("critical-read cannot assign an element of a state field");
+            if (partOfState(assign.target(), locals)) {
+                if (!writable) throw refused("critical-read cannot assign an element or another part of a state field");
                 return new Ast.AssignExpr(expression(assign.target(), locals), expression(assign.value(), locals));
             }
             if (assign.target() instanceof Ast.MemberExpr member
@@ -227,9 +246,13 @@ public final class SealedActorState {
                         new Ast.CallExpr(call.callee(),
                                 call.arguments().stream().map(argument -> expression(argument, locals)).toList());
                 // `set x <- s.count`: an arrow only marks how the value is handed over.
-                case Ast.RuntimeCallExpr arrow when arrow.operation().equals("$binding_transfer")
+                // A copy reads its operand and runs no code of the program.
+                case Ast.RuntimeCallExpr arrow when Set.of("$binding_transfer", "copy!!").contains(arrow.operation())
                         && arrow.arguments().size() == 1 -> new Ast.RuntimeCallExpr(arrow.operation(),
                                 List.of(expression(arrow.arguments().getFirst(), locals)));
+                // The steps of `s.rows.sort_by_key(key)`.
+                case Ast.RuntimeCallExpr sort when sort.operation().startsWith("$sort_") -> new Ast.RuntimeCallExpr(
+                        sort.operation(), sort.arguments().stream().map(argument -> expression(argument, locals)).toList());
                 default -> throw unsupported(expr);
             };
         }
@@ -275,7 +298,7 @@ public final class SealedActorState {
                     module.contracts(), declarations, module.visibility()) : module);
             changed |= moduleChanged;
         }
-        return changed ? new Ast.Program(program.namespace(), program.imports(), modules, program.exports())
+        return changed ? new Ast.Program(program.namespace(), program.imports(), modules, program.exports(), program.constants())
                 : program;
     }
 
@@ -452,6 +475,23 @@ public final class SealedActorState {
         Set<String> fields = new HashSet<>();
         if (method != null) collectAssigned(method.body(), own, new HashSet<>(Set.of(method.name())), fields);
         return fields;
+    }
+
+    /** Every member name in {@code method} and in the actor's own methods it calls, under source names. */
+    static Set<String> namedMembers(Ast.MethodDecl method, Collection<Ast.MethodDecl> own) {
+        Set<String> names = new HashSet<>();
+        collectMembers(method.body(), own, new HashSet<>(Set.of(method.name())), names);
+        return names;
+    }
+
+    private static void collectMembers(Object node, Collection<Ast.MethodDecl> own, Set<String> seen, Set<String> names) {
+        if (node instanceof Ast.MemberExpr member) names.add(sourceName(member.member()));
+        String called = !(node instanceof Ast.CallExpr call) ? null : call.callee() instanceof Ast.MemberExpr member ? member.member()
+                : call.callee() instanceof Ast.NameExpr direct ? direct.name() : null;
+        if (called != null && seen.add(called)) {
+            for (Ast.MethodDecl callee : own) if (callee.name().equals(called)) collectMembers(callee.body(), own, seen, names);
+        }
+        for (Object child : children(node)) collectMembers(child, own, seen, names);
     }
 
     private static void collectAssigned(Object node, Collection<Ast.MethodDecl> own, Set<String> seen, Set<String> fields) {

@@ -1,8 +1,7 @@
-// Source-owned ASCII identifier and route-segment classification.
-// Java/GraalVM exposes only String.codepoints(): a bounded, fresh scalar
-// snapshot. Validation rules and characters permitted are AttoLang policy.
-// This portable reference matches the legacy String member regex dialect
-// for inputs within the scalar-snapshot quota.
+// Shared AttoLang alloc source: stdlib/alloc/text.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Checks for names: identifiers, and the parts of a URL route. They look at
+// Unicode scalars, so a letter outside ASCII is refused and never split.
 define module text as
   fnc ascii_alpha(int scalar): bool {
     return (scalar >= 65 && scalar <= 90) ||
@@ -21,6 +20,7 @@ define module text as
     return identifier_start(scalar) || ascii_digit(scalar);
   }
 
+  // A letter or "_", then letters, digits and "_". All ASCII.
   pub fnc is_identifier(String value): bool {
     val points = value.codepoints();
     val int count = points.size;
@@ -38,6 +38,8 @@ define module text as
     return true;
   }
 
+  // One or more letters, digits, "_" and "-", or an identifier in brackets for
+  // a parameter, like "[user_id]".
   pub fnc is_route_segment(String value): bool {
     val points = value.codepoints();
     val int count = points.size;

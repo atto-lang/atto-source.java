@@ -1,0 +1,9 @@
+// exit: 3
+import namespace colors from "../shapes/lib.atto";
+import namespace lib from "../shapes/tree.atto";
+import class Painter from "../shapes/shelf.atto";
+pub fnc main(): int {
+  val p = new Painter();
+  val a = p.paint(colors.Color.Red) eq colors.Color.Green ? 1 : 0;
+  return a + (match lib.far() over on lib.Far.Held { color } -> color eq colors.Color.Green ? 2 : 0 end);
+}

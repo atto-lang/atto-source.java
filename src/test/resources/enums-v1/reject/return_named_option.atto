@@ -1,0 +1,7 @@
+// expect: E_BORROW: cannot take 'b' from a match that only reads 'o'; write `match take!`
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+fnc f(rebind Option<Box> o): Box { do match o over on Some(b) -> { return b; } on None -> { return new Box(0); } end }
+pub fnc main(): int { let Box b = f(Some(new Box(42))); return b.n; }

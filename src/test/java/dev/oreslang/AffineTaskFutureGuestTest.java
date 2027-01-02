@@ -18,8 +18,12 @@ final class AffineTaskFutureGuestTest {
     private void guest(String body) throws Exception { guest(body, null); }
 
     private void guest(String body, String expectedOutput) throws Exception {
+        program("pub susp fnc main(): int {\n" + body + "\n}\n", expectedOutput);
+    }
+
+    private void program(String source, String expectedOutput) throws Exception {
         Path file = directory.resolve("main.atto");
-        Files.writeString(file, "pub susp fnc main(): int {\n" + body + "\n}\n");
+        Files.writeString(file, source);
         LinkedProgramRunner.validate(file, Map.of());
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
@@ -80,6 +84,50 @@ final class AffineTaskFutureGuestTest {
                 }
                 return 42;
                 """, "retired");
+    }
+
+    @Test void controlAndResultMoveToAnotherCallWithTheHandle() throws Exception {
+        program("""
+                define class Job as
+                  let mut Array<TaskFuture<int>> work;
+                  constructor(rebind TaskFuture<int> work) {
+                    self.work = new Array<TaskFuture<int>>();
+                    self.work.add(take! work);
+                  }
+                  pub fnc take_work(mut self)(): TaskFuture<int> { return self.work.pop().unwrap(); }
+                end
+
+                fnc start(Channel<int> stopped, int wait): TaskFuture<int> {
+                  return task { defer stopped.close(); await sleep(wait); return 40; };
+                }
+
+                // 0 starts a task, 1 cancels it, 2 waits for its result. Every call is a wait of its own.
+                fnc worker(Channel<int> stopped, int wait): susp fnc(int) => int {
+                  let mut Array<Job> jobs = new Array<Job>();
+                  return susp |int step| : int -> {
+                    await sleep(1);
+                    if step == 0; do jobs.add(new Job(start(stopped, wait))); return 0; fi
+                    let mut Job job = jobs.pop().unwrap();
+                    val TaskFuture<int> work = job.take_work();
+                    if step == 1; do work.cancel(); return 2; fi
+                    return await work;
+                  };
+                }
+
+                pub susp fnc main(): int {
+                  val Channel<int> endless = Channel.new<int>(1);
+                  val Channel<int> short = Channel.new<int>(1);
+                  val first = worker(endless, 60000);
+                  val second = worker(short, 5);
+                  val int a = await first(0);
+                  val int b = await second(0);
+                  await sleep(50);
+                  val int c = await first(1);
+                  val int d = await second(2);
+                  try { val int never = readch endless; } catch (e) { return a + b + c + d; }
+                  return 1;
+                }
+                """, null);
     }
 
     @Test void duplicateResultAndWrongControlFailAdmission() {

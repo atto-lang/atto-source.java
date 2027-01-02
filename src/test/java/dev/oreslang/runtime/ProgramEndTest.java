@@ -37,6 +37,9 @@ final class ProgramEndTest {
               await process.sleep_async(300);
             """;
 
+    /** What the program that failed last has written to stderr. */
+    private List<String> errors;
+
     /** The program's lines. It has to fail with this message. */
     private List<String> fails(String program, String message) throws Exception {
         var out = new ByteArrayOutputStream();
@@ -47,6 +50,7 @@ final class ProgramEndTest {
                 ExecutionProfile.serverJit(), Set.of(), Map.of(),
                 new ByteArrayInputStream(new byte[0]), out, err));
         assertTrue(failure.toString().contains(message), failure.toString());
+        errors = err.toString(StandardCharsets.UTF_8).lines().toList();
         return out.toString(StandardCharsets.UTF_8).lines().toList();
     }
 
@@ -97,6 +101,28 @@ final class ProgramEndTest {
         assertEquals(4, lines.size());
     }
 
+    /** Messages that no receive has begun are not handled any more, and the program says how many. */
+    @Test
+    void waitingMessagesAreDroppedAndCounted() throws Exception {
+        String program = """
+                define serial actor Slow as
+                  susp receive(ActorMail<int> mail): void { stdio.println("begin " + mail.value.to_string()); await process.sleep_async(600000); }
+                end
+                pub susp fnc main(): int {
+                  val a = await spawn Slow();
+                  for (let int i = 0; i < %d; set i <- i + 1) { a.send(i); }
+                  await process.sleep_async(200);
+                  throw! new Error("asked");
+                }
+                """;
+        assertEquals(List.of("begin 0"), fails(program.formatted(4), "asked"));
+        assertEquals(List.of("3 messages were not handled, because main failed"), errors);
+        fails(program.formatted(2), "asked");
+        assertEquals(List.of("1 message was not handled, because main failed"), errors);
+        fails(program.formatted(1), "asked");
+        assertEquals(List.of(), errors);
+    }
+
     @Test
     void theSameHappensAfterAPanicOfMain() throws Exception {
         List<String> lines = fails(TWO_ACTORS + "panic! new Error(\"asked\"); }", "asked");
@@ -110,6 +136,25 @@ final class ProgramEndTest {
                 + "stdio.println(\"waits\"); await process.sleep_async(600000); return 1; }", "waits");
         inOrder(lines, "waits", "old cleanup", "young down", "old down");
         inOrder(lines, "waits", "young cleanup", "young down");
+    }
+
+    /**
+     * The tasks run on while they are cancelled. If a scope's tasks were cancelled before the
+     * task that waits for them, the scope would end normally and its owner would go on.
+     */
+    @Test
+    void aTaskIsCancelledBeforeTheTasksThatItStarted() {
+        int count = 50;
+        List<Integer> cancelled = java.util.Collections.synchronizedList(new ArrayList<>());
+        try (OresScheduler scheduler = new OresScheduler(1)) {
+            OresFuture<Object> never = new OresFuture<>();
+            for (int i = 0; i < count; i++) {
+                int number = i;
+                scheduler.start(resume -> OresScheduler.await(never)).whenCompleteRuntime((value, failure) -> cancelled.add(number));
+            }
+            scheduler.cancelProgramTasks();
+            assertEquals(java.util.stream.IntStream.range(0, count).boxed().toList(), List.copyOf(cancelled));
+        }
     }
 
     @Test

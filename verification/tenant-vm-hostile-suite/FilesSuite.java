@@ -22,9 +22,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Tenants that read and write files, run from Java. The guest is {@code copier.atto} of {@code tests/tenant-vm/lowered/typed}
- * in atto-source.llvm: it copies a file, and where it cannot read it, it writes the reason instead. What the service itself
- * refuses is tested there.
+ * Tenants that read and write files, run from Java. The guests are {@code copier.atto} and {@code copier_waits.atto} of
+ * {@code tests/tenant-vm/lowered/typed} in atto-source.llvm: they copy a file, and where they cannot read it, they write the
+ * reason instead. The first sends messages to the file service, and the second waits with {@code await}. What the service
+ * itself refuses is tested there.
  */
 public final class FilesSuite implements AutoCloseable {
     private static final int FILES = 0, COPIER = 1;
@@ -35,9 +36,15 @@ public final class FilesSuite implements AutoCloseable {
     private final TenantGuest guest;
     private final ActorTypes types;
     private final Path folder;
+    /** Whether the guest is the one that waits. It has the service after its own actors, and no arguments. */
+    private final boolean waits;
+    private final int serviceKind, copierKind;
 
-    private FilesSuite(Path core, Path guests) throws IOException {
-        Path built = guests.resolve("atto_typed_copier");
+    private FilesSuite(Path core, Path guests, boolean waits) throws IOException {
+        this.waits = waits;
+        serviceKind = waits ? COPIER : FILES;
+        copierKind = waits ? FILES : COPIER;
+        Path built = guests.resolve(waits ? "atto_typed_copier_waits" : "atto_typed_copier");
         String manifest = Files.readString(built.resolve("manifest.json")), sha256 = field(manifest, "sha256");
         host = new TenantVmHost(core, 4, 100);
         guest = host.loadGuest(built.resolve(field(manifest, "library")), sha256, GuestTrust.REVIEWED);
@@ -80,8 +87,9 @@ public final class FilesSuite implements AutoCloseable {
 
         Tenant(String name, FileGrant grant) {
             vm = host.open(name, guest, Duration.ofSeconds(5));
-            files = service.open(vm, FILES, types, grant);
-            copier = vm.spawn(COPIER);
+            files = service.open(vm, serviceKind, types, grant);
+            copier = vm.spawn(copierKind);
+            if (waits) return;
             same(copier.call(types.arguments(COPIER, SELF, List.of(files)), 0).status(), TenantVmStatus.OK, "the first message");
         }
 
@@ -89,7 +97,7 @@ public final class FilesSuite implements AutoCloseable {
         String copy(Path root, String from) throws IOException {
             Path to = root.resolve("out/copy.txt");
             Files.deleteIfExists(to);
-            byte[] message = types.message(COPIER, "{\"from\": \"" + from + "\", \"to\": \"out/copy.txt\"}");
+            byte[] message = types.message(copierKind, "{\"source\": \"" + from + "\", \"to\": \"out/copy.txt\"}");
             same(copier.call(message, 0).status(), TenantVmStatus.OK, "the copier");
             same(vm.waitIdle(Duration.ofSeconds(10)), true, "idle");
             return Files.exists(to) ? Files.readString(to) : "-";
@@ -200,15 +208,17 @@ public final class FilesSuite implements AutoCloseable {
 
     /** Throws if something is wrong. */
     static void runAll(Path core, Path guests) throws IOException, InterruptedException {
-        Path folder;
-        try (FilesSuite suite = new FilesSuite(core.toAbsolutePath(), guests)) {
-            folder = suite.folder;
-            suite.permissions();
-            suite.refusals();
-            suite.manyAtOnce();
-        }
-        try (var made = Files.walk(folder)) {
-            for (Path path : made.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+        for (boolean waits : new boolean[] {false, true}) {
+            Path folder;
+            try (FilesSuite suite = new FilesSuite(core.toAbsolutePath(), guests, waits)) {
+                folder = suite.folder;
+                suite.permissions();
+                if (!waits) suite.refusals();
+                suite.manyAtOnce();
+            }
+            try (var made = Files.walk(folder)) {
+                for (Path path : made.sorted(Comparator.reverseOrder()).toList()) Files.delete(path);
+            }
         }
         System.out.println("FILES_SUITE_PASS");
     }

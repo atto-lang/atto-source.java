@@ -114,8 +114,8 @@ public final class ImportRules {
 
     public static boolean isTypeOnlyKind(Ast.ImportKind kind) {
         return switch (kind) {
-            case ACTOR, CLASS, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES -> true;
-            case MODULE, FUNCTION, ALL -> false;
+            case ACTOR, CLASS, INTERFACE, CONTRACT, TRAIT, STRUCT, ENUM, TYPE, TYPES -> true;
+            case MODULE, FUNCTION, ALL, CONST -> false;
         };
     }
 

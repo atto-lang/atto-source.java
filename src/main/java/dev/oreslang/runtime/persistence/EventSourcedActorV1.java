@@ -5,6 +5,7 @@ import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Append;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Event;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.JournalError;
+import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Part;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Pending;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Receipt;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.Snapshot;
@@ -46,6 +47,8 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private static final int DIGEST = 32;
     private static final byte[] ACCEPTED = {1};
     private static final byte REFUSED = 2;
+    /** Another actor of the transaction said no. */
+    private static final byte[] OTHER_REFUSED = {3};
 
     public enum Status {
         /** Stored. */
@@ -85,13 +88,33 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         default void afterCommit(String operation) {}
     }
 
-    /** The command is null for a request to save the state. */
-    private record Request(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply) {}
+    /** One transaction, as its actors see it. */
+    interface Joint {
+        /**
+         * Called on the actor's turn, with what it would store. The actor does nothing else
+         * until `settled` completes: with its receipt, with the error that it has, or with
+         * null if nothing was stored and it can go on.
+         */
+        void proposed(Part part, RuntimeException fault, CompletableFuture<Receipt> settled);
+    }
+
+    /**
+     * The command is null for a request to save the state, and the joint is null outside
+     * transactions. If the actor promises, its change is stored without a saved state.
+     */
+    private record Request(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply, Joint joint, boolean promises) {
+        Request(String operation, Object command, byte[] identity) { this(operation, command, identity, new CompletableFuture<>(), null, false); }
+    }
+    /** How an actor gets its owner. */
+    interface Taking { EventSourcedJournalV2.Taken take(byte[] stream); }
     /** What the actor becomes once a command is stored. */
     private record Candidate(Object state, int declared, boolean saved, List<Effect> effects) {}
+    /** What a command would do. With a fault it does nothing. */
+    private record Proposal(Candidate candidate, Append append, RuntimeException fault) {}
 
     private final ActorRuntime runtime;
     private final EventSourcedJournalV2 journal;
+    private final Taking taking;
     private final EventSourcedProgramV1 program;
     private final Consumer<Effect> receiver;
     private final Probe probe;
@@ -105,6 +128,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private final ArrayDeque<Request> waiting = new ArrayDeque<>(); // Guards the next three fields too.
     private boolean pumping = true; // A turn is queued or a command is in flight.
     private boolean closing;
+    private final int mostWaiting;
     private Request inFlight;
 
     private volatile long epoch;
@@ -116,8 +140,10 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private byte[] declaredDigest = {};
     private ActorRuntime.ActorRef<String> actor;
 
-    private EventSourcedActorV1(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
-                                EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe) {
+    private EventSourcedActorV1(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
+                                EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
+        this.mostWaiting = mostWaiting;
+        this.taking = taking;
         this.runtime = Objects.requireNonNull(runtime);
         this.journal = Objects.requireNonNull(journal);
         this.program = Objects.requireNonNull(program);
@@ -156,7 +182,18 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
             EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe) {
-        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, key, program, receiver, probe);
+        return open(runtime, journal, journal::take, key, program, receiver, probe, MAX_WAITING);
+    }
+
+    /** Any number of commands can wait: each one is a call in the program, and it waits for the answer. */
+    static EventSourcedActorV1 openForProgram(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
+            EventSourcedProgramV1 program) {
+        return open(runtime, journal, taking, key, program, null, new Probe() {}, Integer.MAX_VALUE);
+    }
+
+    private static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
+            EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
+        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, taking, key, program, receiver, probe, mostWaiting);
         owner.actor = runtime.spawnPrivateTrusted(context -> (step, turn) ->
             owner.guarded(step.equals("recover") ? owner::recover : owner::next));
         owner.actor.send("recover");
@@ -176,20 +213,38 @@ public final class EventSourcedActorV1 implements AutoCloseable {
      */
     public CompletionStage<Reply> submit(String operation, Object command) {
         byte[] identity;
+        try { identity = identity(operation, command); }
+        catch (IllegalArgumentException error) { return CompletableFuture.completedStage(new Reply(Status.FAULT, null, 0, false, error.getMessage())); }
+        return enqueue(new Request(operation, command, identity));
+    }
+
+    /**
+     * Takes part in a transaction when it is this command's turn. The identity comes from
+     * identity(). It promises if another actor decides for it, see EventSourcedJournalsV1.
+     * The reply comes even if the actor cannot take part.
+     */
+    void join(String operation, Object command, byte[] identity, boolean promises, CompletableFuture<Reply> reply, Joint joint) {
+        enqueue(new Request(operation, command, identity, reply, joint, promises));
+    }
+
+    /** A digest of the command, or an IllegalArgumentException for the caller. */
+    byte[] identity(String operation, Object command) {
         try {
             EventSourcedJournalV2.checkName(operation);
-            identity = EventSourcedTypeV1.sha256(commandType.identity(command));
-        } catch (IllegalArgumentException | JournalError error) {
-            return CompletableFuture.completedStage(new Reply(Status.FAULT, null, 0, false, "INVALID_COMMAND: " + error.getMessage()));
-        }
-        return enqueue(new Request(operation, command, identity, new CompletableFuture<>()));
+            return EventSourcedTypeV1.sha256(commandType.identity(command));
+        } catch (IllegalArgumentException | JournalError error) { throw new IllegalArgumentException("INVALID_COMMAND: " + error.getMessage()); }
     }
+
+    EventSourcedJournalV2 journal() { return journal; }
+    byte[] stream() { return stream; }
+    boolean sendsEffects() { return receiver != null; }
+    Probe probe() { return probe; }
 
     /**
      * Saves the state, so that the next start reads no events. The actor also does this
      * by itself every SNAPSHOT_EVERY events. A state above 64 KiB is not saved.
      */
-    public CompletionStage<Reply> save() { return enqueue(new Request(null, null, null, new CompletableFuture<>())); }
+    public CompletionStage<Reply> save() { return enqueue(new Request(null, null, null)); }
 
     /**
      * Says that the receiver has stored an effect. It is not sent again after this.
@@ -212,7 +267,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         boolean wake;
         synchronized (waiting) {
             if (closing) return done(request, Status.UNAVAILABLE, "CLOSED");
-            if (waiting.size() >= MAX_WAITING) return done(request, Status.FULL, "QUEUE_FULL");
+            if (waiting.size() >= mostWaiting) return done(request, Status.FULL, "QUEUE_FULL");
             waiting.add(request);
             wake = !pumping;
             pumping = true;
@@ -221,8 +276,8 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         return request.reply().minimalCompletionStage();
     }
 
-    /** Finishes the command in flight and refuses the ones still waiting. Do not call it on an actor's turn. */
-    @Override public void close() {
+    /** As close(), but does not wait for the command in flight. */
+    void stop() {
         boolean wake;
         synchronized (waiting) {
             closing = true;
@@ -230,6 +285,13 @@ public final class EventSourcedActorV1 implements AutoCloseable {
             pumping = true;
         }
         if (wake) wake();
+    }
+    /** It answers no more commands, and can be opened again. */
+    boolean stopped() { synchronized (waiting) { return closing; } }
+
+    /** Finishes the command in flight and refuses the ones still waiting. Do not call it on an actor's turn. */
+    @Override public void close() {
+        stop();
         try { stopped.get(30, TimeUnit.SECONDS); }
         catch (InterruptedException error) { Thread.currentThread().interrupt(); abandon("INTERRUPTED"); }
         catch (Exception error) { abandon("CLOSE_TIMEOUT"); }
@@ -241,9 +303,11 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     }
 
     /** Does work on the store's thread and continues on a later turn of this actor. */
-    private <T> void request(Callable<T> work, BiConsumer<T, Throwable> then) {
+    private <T> void request(Callable<T> work, BiConsumer<T, Throwable> then) { resume(journal.async(work), then); }
+
+    private <T> void resume(CompletionStage<T> stage, BiConsumer<T, Throwable> then) {
         ActorRuntime.ContinuationTarget target = runtime.captureCurrentContinuationTarget();
-        runtime.enqueueOnCompletion(OresFuture.from(journal.async(work)), target,
+        runtime.enqueueOnCompletion(OresFuture.from(stage), target,
             (value, error) -> guarded(() -> then.accept(value, error)));
     }
 
@@ -256,7 +320,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     }
 
     private void recover() {
-        recovering(() -> journal.take(stream), taken -> {
+        recovering(() -> taking.take(stream), taken -> {
             epoch = taken.epoch();
             if (!restore(taken.snapshot())) state = program.initialState();
             readEvents();
@@ -317,14 +381,13 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         }
         if (request == null) abandon("CLOSED");
         else if (request.operation() == null) save(request);
+        else if (request.joint() != null) join(request);
         else decide(request);
     }
 
-    private void decide(Request request) {
+    private Proposal propose(Request request) {
         List<Event> events = new ArrayList<>();
         List<byte[]> outbox = new ArrayList<>();
-        Candidate candidate;
-        Append append;
         try {
             Decision decision = program.decide(state, request.command());
             byte[] reply = ACCEPTED;
@@ -351,36 +414,70 @@ public final class EventSourcedActorV1 implements AutoCloseable {
                     }
                 }
             }
-            byte[] snapshot = events.isEmpty() || version + events.size() - saved < SNAPSHOT_EVERY
+            byte[] snapshot = request.promises() || events.isEmpty() || version + events.size() - saved < SNAPSHOT_EVERY
                 ? null : snapshot(after, schema, eventDigest);
-            candidate = new Candidate(after, schema, snapshot != null, effects);
-            append = new Append(request.operation(), request.identity(), version, events, reply, outbox, snapshot);
+            Append append = new Append(request.operation(), request.identity(), version, events, reply, outbox, snapshot);
             if (!append.fits()) throw new IllegalArgumentException("TOO_LARGE");
+            return new Proposal(new Candidate(after, schema, snapshot != null, effects), append, null);
         } catch (RuntimeException fault) {
+            return new Proposal(null, new Append(request.operation(), request.identity(), version, List.of(), OTHER_REFUSED, List.of(), null), fault);
+        }
+    }
+
+    /** What is stored for an actor that would have said yes, if another one said no. */
+    static Append giveWay(Append append) {
+        return refused(append.reply()) ? append
+            : new Append(append.operation(), append.request(), append.expected(), List.of(), OTHER_REFUSED, List.of(), null);
+    }
+    static boolean refused(byte[] reply) { return reply.length > 0 && reply[0] == REFUSED; }
+
+    private void decide(Request request) {
+        Proposal proposal = propose(request);
+        if (proposal.fault() != null) {
             // Nothing is stored, but an earlier attempt of this command can be.
             request(() -> journal.find(stream, epoch, request.operation(), request.identity()), (earlier, error) -> {
                 if (error != null) { failed(request, error); return; }
-                if (earlier == null) done(request, Status.FAULT, code(fault));
+                if (earlier == null) done(request, Status.FAULT, code(proposal.fault()));
                 else answer(request, earlier);
                 next();
             });
             return;
         }
         probe.beforeAppend(request.operation());
-        request(() -> journal.append(stream, epoch, append), (receipt, error) -> {
+        request(() -> journal.append(stream, epoch, proposal.append()), (receipt, error) -> {
             if (error != null) { failed(request, error); return; }
             probe.afterCommit(request.operation());
-            if (!receipt.duplicate()) {
-                version = receipt.version();
-                state = candidate.state();
-                if (candidate.declared() != declared) declaredDigest = eventDigest;
-                declared = candidate.declared();
-                if (candidate.saved()) saved = version;
-            }
-            answer(request, receipt);
-            if (!receipt.duplicate() && receiver != null) candidate.effects().forEach(receiver);
-            next();
+            finish(request, proposal.candidate(), receipt);
         });
+    }
+
+    private void join(Request request) {
+        Proposal proposal = propose(request);
+        CompletableFuture<Receipt> settled = new CompletableFuture<>();
+        resume(settled, (receipt, error) -> {
+            if (error != null) failed(request, error);
+            else if (receipt != null) finish(request, proposal.candidate(), receipt);
+            else {
+                done(request, Status.UNAVAILABLE, "NOT_STORED");
+                next();
+            }
+        });
+        request.joint().proposed(new Part(stream, epoch, proposal.append()), proposal.fault(), settled);
+    }
+
+    /** The command is on disk, now or since an earlier attempt. */
+    private void finish(Request request, Candidate candidate, Receipt receipt) {
+        boolean changed = !receipt.duplicate() && Arrays.equals(receipt.reply(), ACCEPTED);
+        if (changed) {
+            version = receipt.version();
+            state = candidate.state();
+            if (candidate.declared() != declared) declaredDigest = eventDigest;
+            declared = candidate.declared();
+            if (candidate.saved()) saved = version;
+        }
+        answer(request, receipt);
+        if (changed && receiver != null) candidate.effects().forEach(receiver);
+        next();
     }
 
     private void save(Request request) {
@@ -407,17 +504,28 @@ public final class EventSourcedActorV1 implements AutoCloseable {
             next();
             return;
         }
-        // Without a code from the store, nobody knows how far it came.
-        boolean unknown = request.operation() != null && (!(cause(error) instanceof JournalError known) || known.unknown);
-        done(request, unknown ? Status.OUTCOME_UNKNOWN : code.equals("STALE_EPOCH") ? Status.STALE : Status.UNAVAILABLE, code);
+        done(request, request.operation() == null && status(error) == Status.OUTCOME_UNKNOWN ? Status.UNAVAILABLE : status(error), code);
         abandon(code);
+    }
+
+    /** What the caller of a command gets for an error of the store. */
+    static Status status(Throwable error) {
+        // Without a code from the store, nobody knows how far it came.
+        if (!(cause(error) instanceof JournalError known) || known.unknown) return Status.OUTCOME_UNKNOWN;
+        return switch (known.getMessage()) {
+            case "OPERATION_CONFLICT" -> Status.CONFLICT;
+            case "STALE_EPOCH" -> Status.STALE;
+            default -> Status.UNAVAILABLE;
+        };
     }
 
     private void answer(Request request, Receipt receipt) {
         byte[] reply = receipt.reply();
         if (Arrays.equals(reply, ACCEPTED))
             request.reply().complete(new Reply(Status.COMMITTED, receipt.duplicate() ? null : state, receipt.version(), receipt.duplicate(), ""));
-        else if (reply.length > 0 && reply[0] == REFUSED)
+        else if (Arrays.equals(reply, OTHER_REFUSED))
+            request.reply().complete(new Reply(Status.REFUSED, null, receipt.version(), receipt.duplicate(), ""));
+        else if (refused(reply))
             request.reply().complete(new Reply(Status.REFUSED, null, receipt.version(), receipt.duplicate(),
                 (String) EventSourcedTypeV1.STRING.decode(Arrays.copyOfRange(reply, 1, reply.length))));
         else throw new JournalError("CORRUPT_JOURNAL");
@@ -502,11 +610,11 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         }
     }
 
-    private static Throwable cause(Throwable error) {
+    static Throwable cause(Throwable error) {
         while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
         return error;
     }
-    private static String code(Throwable thrown) {
+    static String code(Throwable thrown) {
         Throwable error = cause(thrown);
         return error instanceof ArithmeticException ? "ArithmeticOverflowError"
             : error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();

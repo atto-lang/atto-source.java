@@ -4,6 +4,7 @@ import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -121,6 +122,8 @@ public final class SelectArmsV1 {
     /** Check only: no commits, writes or output. */
     private boolean dry;
     private boolean selects;
+    /** Inside a guard, where a bare {@code >} closes the policy list. */
+    private boolean angle;
 
     private SelectArmsV1(List<Token> tokens) {
         this.tokens = tokens;
@@ -358,17 +361,21 @@ public final class SelectArmsV1 {
         if (scope != null) scope.proven = saved;
     }
 
+    private boolean relation(String op) {
+        return is(op) && !(angle && op.equals(">"));
+    }
+
     private Expr comparison() {
         int start = at;
         Expr left = sum();
         for (String op : COMPARISONS) {
-            if (!is(op)) continue;
+            if (!relation(op)) continue;
             operator();
             int from = at;
             Expr right = sum();
             if (!op.equals("==") && !op.equals("!=")) expectType(start, typeOf(left), Ty.INT);
             expectType(from, typeOf(right), typeOf(left));
-            if (any(COMPARISONS)) throw fail("SYNTAX", "comparisons do not chain");
+            if (Arrays.stream(COMPARISONS).anyMatch(this::relation)) throw fail("SYNTAX", "comparisons do not chain");
             return node(Op.COMPARE, op, left, right);
         }
         return left;
@@ -444,7 +451,10 @@ public final class SelectArmsV1 {
         if (eat("true")) return leaf(Op.FLAG, 0, Ty.BOOL, true);
         if (eat("false")) return leaf(Op.FLAG, 0, Ty.BOOL, false);
         if (eat("(")) {
+            boolean outer = angle;
+            angle = false;
             Expr e = expr();
+            angle = outer;
             need(")");
             return e;
         }
@@ -501,20 +511,42 @@ public final class SelectArmsV1 {
         return e;
     }
 
+    /** A {@code do if} on one line, which opens its body with {@code then}. */
+    private boolean prefixed() {
+        return is("do") && nextIs(1, "if") && token().line == tokens.get(at + 1).line;
+    }
+    /** Opens the body of an {@code if}. True for {@code do}, false for the older {@code then}. */
+    private boolean opener(boolean prefixed) {
+        if (prefixed) need("then");
+        else if (eat("do")) return true;
+        else if (!eat("then")) throw fail("SYNTAX", "expected do or then");
+        return false;
+    }
+    /** The optional {@code do} of {@code else do}, which belongs to {@code if ... do} only. */
+    private void elseDo(boolean marked) {
+        if (!is("do") || prefixed()) return;
+        if (!marked) throw fail("SYNTAX", "else do needs if ... do");
+        if (token().line != tokens.get(at - 1).line) throw fail("SYNTAX", "do after else belongs on the same line");
+        at++;
+    }
+
     private Expr block() {
         enter();
         Expr e;
         if (eat("return") || eat("^")) {
             e = expr();
             need(";");
-        } else if (eat("if")) {
+        } else if (is("if") || prefixed()) {
+            boolean prefixed = eat("do");
+            at++;
             Expr c = condition();
-            need("then");
+            boolean marked = opener(prefixed);
             Set<Integer> saved = assume(c, true);
             Expr a = block();
             restore(saved);
             boolean hasElse = eat("else");
-            if (!hasElse) need("fi");
+            if (hasElse) elseDo(marked);
+            else need("fi");
             saved = assume(c, false);
             int from = at;
             Expr b = block();
@@ -571,7 +603,8 @@ public final class SelectArmsV1 {
                 need("=");
                 duration();
             } else if (key.equals("guard")) {
-                throw failAt(where, "UNSUPPORTED", "guard policies are not in this profile");
+                need("=");
+                n = guard();
             } else if (!combination) {
                 throw failAt(where, "POLICY", "unknown policy " + key);
             }
@@ -584,7 +617,19 @@ public final class SelectArmsV1 {
             throw failAt(open, "POLICY", "per and burst require rl");
         }
         if (seen.getOrDefault("burst", 0) > rl) throw failAt(open, "POLICY", "burst cannot exceed rl");
+        if (seen.getOrDefault("guard", 1) == 0) return new Policy(group, 0);
         return new Policy(group, seen.getOrDefault("count", seen.getOrDefault("limit", usual)));
+    }
+
+    /** The value of a guard, read once when the select starts. */
+    private int guard() {
+        operators = 0;
+        angle = true;
+        int where = at;
+        Expr e = expr();
+        angle = false;
+        if (typeOf(e) != Ty.BOOL) throw failAt(where, "TYPE", "a guard is a bool, and a comparison with > needs parentheses");
+        return (int) decide(where, e, "guard is not known");
     }
 
     private int channel() {
@@ -773,7 +818,7 @@ public final class SelectArmsV1 {
     }
 
     private Code branch(Code l, String op, Code r, Code yes, Code no) {
-        return helper("  if " + l.text + " " + op + " " + r.text + " then return " + yes.text + "; fi\n  return "
+        return helper("  if " + l.text + " " + op + " " + r.text + " do return " + yes.text + "; fi\n  return "
                 + no.text + ";\n", join(join(l.vars, r.vars), join(yes.vars, no.vars)));
     }
 
@@ -949,7 +994,8 @@ public final class SelectArmsV1 {
         }
         if (dry) return lower(null, List.of(), site.type);
         if (site.winner == null && site.arms.stream().allMatch(arm -> counters.get(arm.wins) >= arm.limit)) {
-            throw failAt(where, "EXHAUSTED", "every arm of this select has reached its limit");
+            throw failAt(where, "EXHAUSTED", site.arms.stream().anyMatch(arm -> arm.limit == 0)
+                ? "every arm of this select has a false guard or has reached its limit" : "every arm of this select has reached its limit");
         }
         if (site.winner == null) throw failAt(where, "NEVER_READY", "no arm of this select can ever commit");
         return lower(site.winner.body, site.taken, site.type);
@@ -1065,9 +1111,13 @@ public final class SelectArmsV1 {
 
     /** The value a loop depends on. A dry pass only checks, so any value will do. */
     private long decide(int where, Expr e) {
+        return decide(where, e, "loop cannot be followed");
+    }
+
+    private long decide(int where, Expr e, String problem) {
         if (dry) return 0;
         Long n = evaluate(e, List.of());
-        if (n == null) throw failAt(where, "UNSUPPORTED", "this value overflows, so the loop cannot be followed");
+        if (n == null) throw failAt(where, "UNSUPPORTED", "this value overflows, so the " + problem);
         return n;
     }
 
@@ -1179,11 +1229,11 @@ public final class SelectArmsV1 {
         }
         if (any("break", "continue")) return leave(true);
         if (is("if") || (is("do") && nextIs(1, "if"))) {
-            eat("do");
+            boolean prefixed = eat("do");
             int from = ++at;
             Expr c = condition();
             String close = eat("{") ? "}" : "fi";
-            if (close.equals("fi")) need("then");
+            if (close.equals("fi")) opener(prefixed);
             if (!any("break", "continue")) {
                 throw fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
             }

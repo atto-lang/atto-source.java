@@ -1,8 +1,10 @@
-// Portable overlap/read-only independence from DopRegionSchedule.java.
-// Input root identity is OWNER-VERIFIED metadata, never a guest capability.
-// Do not use a caller-supplied same_root boolean to authorize parallel tasks.
+// Shared AttoLang core source: stdlib/core/policy/region_policy.atto (atto-common-source).
+// Compilers pin and vendor it via vendor/atto-stdlib/lock.json; see docs/SHARED_STDLIB.md.
+// Whether two accesses to parts of a table can run at the same time. The caller
+// must know that both table identities are real; `same_root` is not a permission.
 define module region_policy as
-  // Modes: 1=READ, 2=WRITE, 3=DISCARD, 4=REDUCE, 5=ATOMIC.
+  // Modes: 1 = read, 2 = write, 3 = discard, 4 = reduce, 5 = atomic.
+  // Rows are a half-open range.
   pub fnc valid_access(int rows, int fields, int field,
                        int row_begin, int row_end, int mode): bool {
     return rows >= 0 && fields > 0 && field >= 0 && field < fields &&
@@ -14,7 +16,7 @@ define module region_policy as
       int rows, int fields, bool same_root,
       int left_field, int left_begin, int left_end, int left_mode,
       int right_field, int right_begin, int right_end, int right_mode): bool {
-    // Fail CLOSED on an invalid slice, even if the other root differs.
+    // An invalid access is never independent, even in another table.
     if !valid_access(rows, fields, left_field, left_begin, left_end, left_mode) ||
        !valid_access(rows, fields, right_field, right_begin, right_end, right_mode); do
       return false;
@@ -24,7 +26,7 @@ define module region_policy as
        left_end <= right_begin || right_end <= left_begin; do
       return true;
     fi
-    // Same-operator reductions still conflict without a certified tree.
+    // Two reductions of the same rows still conflict.
     return left_mode == 1 && right_mode == 1;
   }
 end

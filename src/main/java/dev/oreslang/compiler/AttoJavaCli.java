@@ -1,5 +1,7 @@
 package dev.oreslang.compiler;
 
+import dev.oreslang.runtime.deploy.AttoRuntimeCodeV1;
+
 import java.nio.file.Path;
 import java.util.Map;
 
@@ -10,6 +12,7 @@ import java.util.Map;
  * build-program-v1 SOURCE DIRECTORY        prints the class to start
  * build-actor-image-v1 SOURCE ACTOR IMAGE  prints the SHA-256 of the image
  * print-actor-code-v1 SOURCE               prints the lines of {@link ActorProgramAotCompiler#describe}
+ * print-runtime-code-v1                    prints the SHA-256 of the runtime, as {@code inspect} shows it
  * </pre>
  */
 public final class AttoJavaCli {
@@ -33,7 +36,8 @@ public final class AttoJavaCli {
             return ActorImageCli.build(Path.of(args[1]), args[2], environment, Path.of(args[3])) + "\n";
         if (verb.equals("print-actor-code-v1") && args.length == 2)
             return ActorProgramAotCompiler.describe(Path.of(args[1]), environment);
+        if (verb.equals("print-runtime-code-v1") && args.length == 1) return AttoRuntimeCodeV1.ofRuntime() + "\n";
         throw new IllegalArgumentException("usage: atto-java build-program-v1 SOURCE DIRECTORY | build-actor-image-v1 SOURCE ACTOR IMAGE"
-                + " | print-actor-code-v1 SOURCE");
+                + " | print-actor-code-v1 SOURCE | print-runtime-code-v1");
     }
 }

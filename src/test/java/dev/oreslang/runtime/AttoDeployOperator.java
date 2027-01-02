@@ -74,13 +74,13 @@ record AttoDeployOperator(Path socket, String cohort) {
                     yield stage;
                 }
                 case "traffic" -> List.of(option.get("--percent") + "00");
-                case "rollback" -> List.of("0");
+                case "rollback" -> List.of(option.getOrDefault("--lose-changes", "0"));
                 case "canary" -> List.of(Arrays.stream(option.get("--steps").split(",")).map(step -> step + "00").collect(Collectors.joining(",")),
                         option.get("--samples") + "," + option.get("--step-timeout") + "000,0");
                 default -> List.of();
             };
             text = cancels ? cancel() : raw(switch (verb) {
-                case "rollback" -> "traffic";
+                case "rollback" -> option.containsKey("--lose-changes") ? "restore" : "traffic";
                 case "canary" -> "canary-start";
                 default -> verb;
             }, rest);

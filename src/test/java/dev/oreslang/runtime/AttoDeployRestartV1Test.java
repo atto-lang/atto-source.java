@@ -180,7 +180,8 @@ final class AttoDeployRestartV1Test {
     private static String record(String version, int starts) {
         return "atto-deploy-record/1\nbase\tone\ntype\tShop\nimage\t" + sha(version) + "\nstarts\t" + starts + "\nend\n";
     }
-    private String record() throws IOException { return Files.readString(store.resolve("shop.record")); }
+    /** Without the operation, whose ID is another one in every process. */
+    private String record() throws IOException { return Files.readString(store.resolve("shop.record")).replaceFirst("operation\t.*\n", ""); }
     private void promoted(String version) throws Exception { try (Program first = program()) { first.promote(version); } }
 
     private Set<String> images() throws IOException {
@@ -350,6 +351,72 @@ final class AttoDeployRestartV1Test {
             assertEquals(sha("v2"), first.after());
         }
         assertEquals(record("v2", 0), record());
+    }
+
+    /** An ID of an earlier process, as namespace and sequence. */
+    private static String[] id(String reply) { return field(reply, "operation").split(":"); }
+
+    private static String field(String reply, String key) {
+        for (String line : reply.split("\n")) if (line.startsWith(key + "\t")) return line.substring(key.length() + 1);
+        return "";
+    }
+
+    private static void recalled(Program program, String[] id, String kind, String version) throws Exception {
+        assertEquals("atto-deploy-control/1\t0\tOK\nran\t1\nreplayed\t1\nkind\t" + kind + "\noperation\t" + id[0] + ":" + id[1]
+                + "\nresult\tOK\nbefore_restart\t1\nstable\t" + sha(version) + "\nafter_restart\t" + sha(version) + "\n",
+                program.operator.ask("receipt", "shop", id[0], id[1]).replaceFirst("unconfirmed_starts\t.*\n", "").replaceFirst("end\n$", ""));
+    }
+
+    private static void answers(Program program, String status, String... request) throws Exception {
+        String reply = program.operator.ask(request);
+        assertTrue(reply.startsWith("atto-deploy-control/1\t" + status + "\n"), reply);
+        assertEquals("0", field(reply, "ran"), reply);
+    }
+
+    @Test void theReceiptOfTheLastPromotionSurvivesARestart() throws Exception {
+        String[] traffic, promote, canary;
+        String epoch;
+        try (Program first = program()) {
+            first.stage(0, "v2");
+            traffic = id(first.operator.raw("traffic", List.of("10000")));
+            epoch = first.operator.field("epoch");
+            String reply = first.operator.raw("promote", List.of());
+            assertEquals("", field(reply, "before_restart"));
+            promote = id(reply);
+        }
+        assertTrue(Files.readString(store.resolve("shop.record")).endsWith("\noperation\t" + promote[0] + ":" + promote[1] + "\tpromote\t" + epoch + "\nend\n"));
+        for (int confirm : new int[] { NEVER, 1 }) {
+            try (Program next = program(confirm)) {
+                recalled(next, promote, "promote", "v2");
+                if (confirm == NEVER) continue;
+                until(() -> next.operator.field("unconfirmed_starts").isEmpty());
+                recalled(next, promote, "promote", "v2");
+            }
+        }
+        try (Program next = program()) {
+            String before = next.operator.field("epoch"), other = Long.toString(Long.parseLong(epoch) + 1);
+            assertEquals("1", field(next.operator.ask("promote", "shop", promote[0], promote[1], epoch), "replayed"), "sent again");
+            answers(next, "11\tOPERATION_CONFLICT", "promote", "shop", promote[0], promote[1], other);
+            answers(next, "11\tOPERATION_CONFLICT", "abort", "shop", promote[0], promote[1], epoch);
+            answers(next, "13\tOUTCOME_UNKNOWN", "receipt", "shop", traffic[0], traffic[1]);
+            assertEquals(before, next.operator.field("epoch"), "nothing ran");
+            next.stage(0, "v3");
+            canary = id(next.operator.raw("canary-start", List.of("10000", "1,1000,0")));
+            until(() -> next.after().equals(sha("v3")));
+        }
+        try (Program last = program()) {
+            recalled(last, canary, "canary-start", "v3");
+            answers(last, "13\tOUTCOME_UNKNOWN", "canary-start", "shop", canary[0], canary[1], "1", "10000", "1,1000,0");
+            answers(last, "13\tOUTCOME_UNKNOWN", "receipt", "shop", promote[0], promote[1]);
+        }
+        String good = Files.readString(store.resolve("shop.record"));
+        for (String text : List.of(good.replace("\tcanary-start\t", "\tabort\t"), good.replace("operation\t", "operation\t0"), good.replace(":", ":0"),
+                good.replaceFirst(":[0-9]+", ":0"), good.replaceFirst(":[0-9]+", ":99999999999999999999"), good.replace("\nend\n", "\tmore\nend\n"))) {
+            Files.writeString(store.resolve("shop.record"), text);
+            try (Program next = program()) { assertNull(next.target.stable, text); }
+        }
+        Files.writeString(store.resolve("shop.record"), good);
+        try (Program next = program()) { recalled(next, canary, "canary-start", "v3"); }
     }
 
     @Test void anotherBuildForgetsWhatWasPromoted() throws Exception {

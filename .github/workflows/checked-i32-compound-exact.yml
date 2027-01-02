@@ -83,7 +83,7 @@ jobs:
           actual="$(node formal/CheckedI32DirectedCallGraphReference.mjs)"
           printf '%s\n' "$actual"
           test "$actual" = '{"cases":393216,"accepted":23568,"rejected":369648,"mutantMismatch":12552}'
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = 881a9a9b43522c272ba870b5fe2c20e5e5b5d81d
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = ea30f237725218a12827d553b0ab0b67367e8be5
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = a2480165bdfad179e565660ff8d31d8b3010b159
           test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = aec7fce5d8f48e4a96495e47a8c51d1c71a712b9
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245

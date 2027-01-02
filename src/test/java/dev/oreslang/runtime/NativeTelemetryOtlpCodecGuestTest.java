@@ -20,22 +20,23 @@ final class NativeTelemetryOtlpCodecGuestTest {
         Path guest = Files.createTempFile("atto-otlp-json-", ".atto");
         try {
             Files.writeString(guest, """
-                    import module telemetry from "ores.std/telemetry";
+                    import module spans from alloc.spans;
+                    import module otlp from std.otlp;
                     pub routine main(): void {
-                      val batch = telemetry.span_batch(2);
-                      val server = telemetry.completed_span(
+                      let mut batch = spans.span_batch(2);
+                      val server = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "1111111111111111", "",
-                        201, 2, 1780000000000000000, 1780000000000000100, 200, false);
-                      val actor_span = telemetry.completed_span(
+                        "1111111111111111", "", "HTTP SERVER",
+                        2, 1780000000000000000, 1780000000000000100, false);
+                      val actor_span = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "2222222222222222", "1111111111111111",
-                        501, 1, 1780000000000000010, 1780000000000000090, 0, true);
-                      batch.offer(server);
-                      batch.offer(actor_span);
-                      stdio.println(batch.to_otlp_json());
+                        "2222222222222222", "1111111111111111", "Actor.receive",
+                        1, 1780000000000000010, 1780000000000000090, true);
+                      batch.offer(take! server);
+                      batch.offer(take! actor_span);
+                      stdio.println(otlp.traces_json(batch, "shop"));
                       stdio.println(batch.count());
-                      batch.clear_acked();
+                      batch.clear();
                       stdio.println(batch.count());
                       return;
                     }
@@ -73,21 +74,21 @@ final class NativeTelemetryOtlpCodecGuestTest {
         Path guest = Files.createTempFile("atto-otlp-id-guard-", ".atto");
         try {
             Files.writeString(guest, """
-                    import module telemetry from "ores.std/telemetry";
+                    import module spans from alloc.spans;
                     pub routine main(): void {
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "0123456789abcdef0123456789abcdef", 32));
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "abcdef0123456789", 16));
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "abcdef012345678", 16));
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "0000000000000000", 16));
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "ABCDEF0123456789", 16));
-                      stdio.println(telemetry.is_exact_lower_hex(
-                        "abcdefXmalicious", 16));
-                      stdio.println(telemetry.is_exact_lower_hex("", 16));
+                      stdio.println(spans.is_trace_id(
+                        "0123456789abcdef0123456789abcdef"));
+                      stdio.println(spans.is_span_id(
+                        "abcdef0123456789"));
+                      stdio.println(spans.is_span_id(
+                        "abcdef012345678"));
+                      stdio.println(spans.is_span_id(
+                        "0000000000000000"));
+                      stdio.println(spans.is_span_id(
+                        "ABCDEF0123456789"));
+                      stdio.println(spans.is_span_id(
+                        "abcdefXmalicious"));
+                      stdio.println(spans.is_span_id(""));
                       return;
                     }
                     """);

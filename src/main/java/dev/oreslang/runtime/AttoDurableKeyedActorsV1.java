@@ -589,6 +589,36 @@ public final class AttoDurableKeyedActorsV1 implements AutoCloseable {
     }
 
     /**
+     * Know a version that an earlier process was trying when it ended, so that the
+     * running version can go on with what that one saved. Its nodes get no shard. Once
+     * {@link #convertIdle} has converted the rest, {@link #removeNode} lets them go.
+     *
+     * <p>Unlike {@link #addNode} this asks only for the way back: from this version to the one that the shards run.</p>
+     *
+     * @param tried nodes that all run that version
+     * @throws IllegalArgumentException without any effect, if a name is taken, the versions differ, or the
+     *     running version cannot go on from this one
+     */
+    public void takeBack(List<AttoKeyedActorShardsV1.Node> tried) {
+        if (tried.isEmpty()) throw new IllegalArgumentException("at least one node is required");
+        synchronized (membership) {
+            ActorRuntime.SourceUpgradeIdentity code = tried.getFirst().executor().upgradeIdentity(actorType);
+            requireSavable(actorType, tried.getFirst().executor());
+            Set<String> names = new HashSet<>(nodes.keySet());
+            for (AttoKeyedActorShardsV1.Node node : tried) {
+                if (!names.add(node.name())) throw new IllegalArgumentException("duplicate node " + node.name());
+                if (!node.executor().upgradeIdentity(actorType).equals(code))
+                    throw new IllegalArgumentException("node " + node.name() + " runs another version than " + tried.getFirst().name());
+            }
+            Set<String> running = new HashSet<>();
+            for (Shard s : shards) running.add(s.placement.owner());
+            for (String owner : running)
+                requireSwitch(code, tried.getFirst().name(), nodes.get(owner).executor().upgradeIdentity(actorType), owner);
+            for (AttoKeyedActorShardsV1.Node node : tried) join(node, code);
+        }
+    }
+
+    /**
      * @param reason      why the node is still there, or empty
      * @param unconverted actors that still need this version's code; {@link #convertIdle} converts them
      */

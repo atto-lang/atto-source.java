@@ -68,7 +68,7 @@ public final class EventSourcedActorSourceV1 {
     private record Local(EventSourcedTypeV1 type, Long constant) {}
     private record Method(String name, int from, int to) {}
     /** The effect is null if the actor publishes nothing. The header ends where the namespace does. */
-    private record Actor(String namespace, int header, String name, String state, String command, String event,
+    private record Actor(String namespace, int header, boolean open, String name, String state, String command, String event,
                          String effect, String field, int from, int to, Method initial, List<Method> methods) {}
 
     private static IllegalArgumentException deny(String why) {
@@ -96,6 +96,21 @@ public final class EventSourcedActorSourceV1 {
         return folder.resolve(CLASS_NAME + ".class");
     }
 
+    /** Compiles an actor for the program that is running now. This needs a full JDK. */
+    public static EventSourcedProgramV1 compile(String source) throws IOException {
+        Path folder = Files.createTempDirectory("atto-actor-");
+        try {
+            byte[] code = Files.readAllBytes(compile(source, folder));
+            return (EventSourcedProgramV1) new ClassLoader(EventSourcedActorSourceV1.class.getClassLoader()) {
+                Class<?> define() { return defineClass(CLASS_NAME, code, 0, code.length); }
+            }.define().getDeclaredConstructor().newInstance();
+        } catch (ReflectiveOperationException error) { throw new IllegalStateException(error); }
+        finally {
+            try (var files = Files.list(folder)) { for (Path file : files.toList()) Files.delete(file); }
+            Files.delete(folder);
+        }
+    }
+
     /** Loads a class file that compile() wrote earlier. The folder must be trusted. */
     public static EventSourcedProgramV1 load(Path folder) throws ReflectiveOperationException, IOException {
         // The loader stays open because the program is used for the owner's lifetime.
@@ -104,7 +119,11 @@ public final class EventSourcedActorSourceV1 {
         return (EventSourcedProgramV1) loader.loadClass(CLASS_NAME).getDeclaredConstructor().newInstance();
     }
 
-    public static String emitJava(String source) {
+    public static String emitJava(String source) { return analyze(source).java(); }
+
+    private record Analysis(Actor actor, Map<String, EventSourcedTypeV1> types, String java) {}
+
+    private static Analysis analyze(String source) {
         Objects.requireNonNull(source);
         if (source.length() > MAX_SOURCE) throw deny("source is larger than " + MAX_SOURCE + " characters");
         Actor actor = new Reader(source).actor();
@@ -138,7 +157,7 @@ public final class EventSourcedActorSourceV1 {
         String start = initial.body(), fold = apply.body();
         String rules = HexFormat.of().formatHex(EventSourcedTypeV1.sha256(
             REPLAY_VERSION + "\n" + state.text() + "\n" + types.get(actor.event()).text() + "\n" + start + "\n" + fold));
-        return """
+        return new Analysis(actor, types, """
             import dev.oreslang.runtime.persistence.EventSourcedProgramV1;
             import dev.oreslang.runtime.persistence.EventSourcedTypeV1;
             import dev.oreslang.runtime.persistence.EventSourcedValueV1;
@@ -158,7 +177,94 @@ public final class EventSourcedActorSourceV1 {
             %s}
             """.formatted(CLASS_NAME, actor.namespace(), actor.name() + "." + actor.field(), quote(state.text()),
                 quote(types.get(actor.command()).text()), quote(types.get(actor.event()).text()),
-                rules, start, decide.body(), fold, effects);
+                rules, start, decide.body(), fold, effects));
+    }
+
+    /** The newest answers of callers(), because every step of a build parses the source again. */
+    private static final Map<String, String> CALLERS = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, String> eldest) { return size() > 64; }
+    };
+
+    /** True if the file has an event-sourced actor, which is compiled by itself. */
+    public static boolean has(String source) {
+        if (!source.contains("EventSourced")) return false;
+        List<Token> tokens = new Lexer(source).scan();
+        for (int i = 0; i + 3 < tokens.size(); i++)
+            if (word(tokens.get(i), "actor") && word(tokens.get(i + 2), "implements") && word(tokens.get(i + 3), "EventSourced")) return true;
+        return false;
+    }
+    private static boolean word(Token token, String word) { return token.type() != Token.Type.STRING && token.lexeme().equals(word); }
+
+    /**
+     * What a file with an event-sourced actor offers to the files that import it: a class with
+     * the same name, which names one actor and makes commands for it (atto-spec,
+     * architecture/actor-transactions-v1.md). The library file std.distributed.transaction
+     * sends them. Any other source stays as it is. The rules are those of
+     * event_sourced_calls.rs in atto-source.cranelift: change them together.
+     */
+    public static String callers(String source) {
+        if (!has(source)) return source;
+        synchronized (CALLERS) {
+            String known = CALLERS.get(source);
+            if (known == null) CALLERS.put(source, known = callers(source, analyze(source)));
+            return known;
+        }
+    }
+
+    private static String callers(String source, Analysis analysis) {
+        Actor actor = analysis.actor();
+        String name = actor.name(), command = actor.command(), visible = actor.open() ? "pub " : "";
+        EventSourcedTypeV1 type = analysis.types().get(command);
+        if (actor.effect() != null)
+            throw new IllegalArgumentException("E_EVENT_SOURCED_CALL: " + name + " publishes messages, and only a host program can send those so far");
+        if (type.isRecord())
+            throw new IllegalArgumentException("E_EVENT_SOURCED_CALL: " + name + " takes the record " + command + "; a program can send only commands of an enum, int, bool or string");
+        StringBuilder out = new StringBuilder("use namespace " + actor.namespace()
+            + ";\nimport module transaction as atto_transaction from std.distributed.transaction;\n");
+        StringBuilder arms = new StringBuilder();
+        if (type.isEnum()) {
+            if (actor.open() && !isPublicEnum(source, command))
+                throw new IllegalArgumentException("E_EVENT_SOURCED_CALL: " + name + " is public, so its commands must be too: define pub enum " + command);
+            List<String> cases = new ArrayList<>();
+            arms.append("    do match atto_command over\n");
+            for (EventSourcedTypeV1.Case one : type.cases()) {
+                String number = "" + (cases.size() + 1);
+                cases.add(one.name() + braces(one.fields().stream().map(field -> field.name() + ": " + shown(field.type())).toList()));
+                arms.append("      on ").append(command).append('.').append(one.name()).append(braces(one.fields().stream().map(EventSourcedTypeV1.Field::name).toList()))
+                    .append(" -> { ").append(made(number.length() + ":" + number, one.fields())).append(" }\n");
+            }
+            arms.append("    end\n");
+            out.append("define ").append(visible).append("enum ").append(command).append(" { ").append(String.join(", ", cases)).append(" }\n");
+        } else arms.append("    ").append(made("", List.of(new EventSourcedTypeV1.Field("atto_command", type)))).append('\n');
+        String stored = name + "." + actor.field();
+        return out.append("""
+            define %sclass %s as
+              val String atto_key;
+              pub static fnc ref_for(String key): %s { return new %s(key); }
+              pub fnc command(%s atto_command): atto_transaction.ActorCommand {
+                const atto_to = "%d:%s%d:%s" + atto_transaction.item(self.atto_key);
+            %s  }
+            end
+            """.formatted(visible, name, name, name, type.isEnum() ? command : shown(type), actor.namespace().length(), actor.namespace(),
+                stored.length(), stored, arms)).toString();
+    }
+
+    private static boolean isPublicEnum(String source, String name) {
+        List<Token> tokens = new Lexer(source).scan();
+        for (int i = 2; i + 1 < tokens.size(); i++)
+            if (word(tokens.get(i), "enum") && word(tokens.get(i + 1), name)
+                    && (word(tokens.get(i - 1), "pub") && word(tokens.get(i - 2), "define") || word(tokens.get(i - 1), "define") && word(tokens.get(i - 2), "pub"))) return true;
+        return false;
+    }
+    private static String braces(List<String> parts) { return parts.isEmpty() ? "" : " { " + String.join(", ", parts) + " }"; }
+    private static String shown(EventSourcedTypeV1 type) { return type.equals(STRING) ? "String" : type.text(); }
+
+    /** The command as text: the actor, the number of the case, and its fields in stored order, each with its length. */
+    private static String made(String number, List<EventSourcedTypeV1.Field> fields) {
+        StringBuilder text = new StringBuilder("return new atto_transaction.ActorCommand(atto_to + \"" + number + "\"");
+        for (EventSourcedTypeV1.Field field : fields)
+            text.append(" + atto_transaction.item(").append(field.type().equals(STRING) ? field.name() : "to_string(" + field.name() + ")").append(')');
+        return text.append(");").toString();
     }
 
     private static Ast.TypeRef array(String element) {
@@ -315,7 +421,7 @@ public final class EventSourcedActorSourceV1 {
             if (!findActor()) throw deny("expected one 'define durable actor'");
             int from = offset(peek());
             expect("define");
-            accept("pub");
+            boolean open = accept("pub");
             expect("durable", "actor");
             String name = name();
             expect("implements", "EventSourced", "<");
@@ -352,7 +458,7 @@ public final class EventSourcedActorSourceV1 {
             if (effect != null && !defined.contains("effects")) throw deny(name + " must define effects, because it implements Publishes");
             if (effect == null && defined.contains("effects")) throw deny("effects needs 'Publishes<" + state + ", " + event + ", Effect>'");
             if (findActor()) throw unexpected("only one durable actor in the file");
-            return new Actor(namespace, header, name, state, command, event, effect, field, from, to, initial, methods);
+            return new Actor(namespace, header, open, name, state, command, event, effect, field, from, to, initial, methods);
         }
 
         private Method method(List<Method> earlier) {

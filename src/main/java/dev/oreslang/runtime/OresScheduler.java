@@ -1,5 +1,6 @@
 package dev.oreslang.runtime;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -888,15 +889,18 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /**
-     * A task before those it started. In the other order a scope whose only task is
-     * cancelled ends normally, and its body goes on until its own cancellation comes.
+     * A task is cancelled before the tasks that it started. They run on while this goes on,
+     * and a scope whose tasks were all cancelled ends normally: its owner would go on after it.
      */
     private List<TaskRunner<?>> oldestFirst() {
-        return tasks.stream().sorted(java.util.Comparator.comparingLong(
-                runner -> runner.executionContext.id().execution())).toList();
+        List<TaskRunner<?>> oldestFirst = new ArrayList<>(tasks);
+        oldestFirst.sort(java.util.Comparator.comparingLong(runner -> runner.executionContext.id().execution()));
+        return oldestFirst;
     }
 
-    /** The program has to stop: cancel every task, except what a running cleanup waits for. */
+    /**
+     * The program has to stop: cancel every task, except what a running cleanup waits for.
+     */
     void cancelProgramTasks() {
         for (TaskRunner<?> runner : oldestFirst()) {
             if (!runner.partOfCleanup) runner.completion.cancel(false);

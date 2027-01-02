@@ -268,6 +268,135 @@ final class CompiledActorDeployTest {
         assertFalse(Files.readString(errors).contains("went back"));
     }
 
+    /** Version 2 of PROGRAM: both fields have new names, and there is one more. */
+    private static String renamed(String visits) {
+        return PROGRAM.replace("ROUNDS", "1").replace(" v1 ", " v2 ").replace("s.total", "s.visits").replace("s.name", "s.label")
+                .replace("state { let int total = 0; let String name = \"\"; }", """
+                        state { let int visits = 0; let String label = ""; let bool moved = false; }
+                          upgrade from (String name, int total) as |old, s| -> {
+                            s.visits = VISITS;
+                            s.label = if old.total > 0 then old.name + "!" else old.name fi;
+                            s.moved = true;
+                          }
+                          downgrade to (int total, String name) as |now, s| -> {
+                            s.total = now.visits;
+                            s.name = if now.moved then "back" else now.label fi;
+                          }""".replace("VISITS", visits));
+    }
+
+    @Test void upgradeBlocksCarryTheStateThereAndBack() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        await(() -> running.versions().size() == 8);
+        operator.operate(0, "stage", stage(image(renamed("old.total"), "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("draining").equals("0"));
+        int then = running.lines().size();
+        await(() -> running.lines().size() > then + 100);
+        int until = running.lines().size();
+        operator.operate(0, "rollback");
+        await(() -> operator.own("draining").equals("0"));
+        int after = running.lines().size();
+        await(() -> running.lines().size() > after + 100);
+        running.process.destroyForcibly().waitFor();
+        // The state of each cart counts on under three names, of which each tells which block gave it.
+        Map<String, Integer> totals = new HashMap<>();
+        assertTrue(running.lines().subList(then, until).stream().allMatch(line -> line.contains("! v2 ")), () -> running.lines().get(then));
+        assertTrue(running.lines().subList(after, running.lines().size()).stream().allMatch(line -> line.startsWith("back v1 ")), () -> running.lines().get(after));
+        for (String line : running.lines()) {
+            String[] words = line.split(" ");
+            totals.merge(words[2], 1, Integer::sum);
+        }
+        // Eight carts that each count 1, 2, 3 and so on print each number eight times, but for the last ones.
+        int full = totals.keySet().stream().mapToInt(Integer::parseInt).max().orElseThrow() - 20;
+        for (int number = 1; number <= full; number++) assertEquals(8, totals.get(String.valueOf(number)), "number " + number);
+    }
+
+    /**
+     * The upgrade gave each cart a name with "!". Without the lines that have it, each cart counted 1, 2, 3 and so on,
+     * as if they had never been. They went on counting from there too.
+     */
+    private static void countedAsIfNeverUpgraded(List<String> lines) {
+        Map<String, List<Integer>> kept = new HashMap<>(), lost = new HashMap<>();
+        for (String line : lines) {
+            String[] words = line.split(" ");
+            if (!words[0].startsWith("eve")) (words[0].endsWith("!") ? lost : kept).computeIfAbsent(words[0].replace("!", ""), cart -> new ArrayList<>())
+                    .add(Integer.parseInt(words[2]));
+        }
+        assertEquals(8, kept.size());
+        assertEquals(kept.keySet(), lost.keySet());
+        kept.forEach((cart, numbers) -> {
+            assertEquals(java.util.stream.IntStream.rangeClosed(1, numbers.size()).boxed().toList(), numbers, cart);
+            int from = lost.get(cart).getFirst();
+            assertEquals(java.util.stream.IntStream.range(from, from + lost.get(cart).size()).boxed().toList(), lost.get(cart), cart);
+            assertTrue(from > 1 && from < numbers.size(), cart);
+        });
+    }
+
+    private void more(Running running, int lines) throws InterruptedException {
+        int now = running.lines().size();
+        await(() -> running.lines().size() > now + lines);
+    }
+
+    @Test void theStateFromBeforeAnUpgradeComesBack() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        await(() -> running.versions().size() == 8);
+        more(running, 50);
+        // This version declares no way back, and needs none.
+        operator.operate(0, "stage", stage(image(renamed("old.total").replaceFirst("(?s)downgrade to.*?fi;\\s*}", ""), "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("draining").equals("0"));
+        more(running, 100);
+        operator.operate(1, "rollback");
+        String epoch = operator.own("epoch"), refusal = operator.operate(1, "rollback", "--lose-changes", "5");
+        assertTrue(refusal.contains("has changed its state") && refusal.contains("ROLLBACK_UNAVAILABLE"), refusal);
+        assertEquals(List.of(epoch, "8", "10000"), List.of(operator.own("epoch"), operator.own("on_candidate"), operator.own("candidate_bps")));
+        String done = operator.operate(0, "rollback", "--lose-changes", "1000000");
+        assertTrue(done.contains("\nrestored\t8\ncarried\t0\n") && done.contains("\nmoved_to_stable\t8\n"), done);
+        await(() -> operator.own("draining").equals("0"));
+        more(running, 200);
+        assertEquals("0", operator.own("stable_unhealthy"));
+        operator.operate(0, "abort");
+        running.process.destroyForcibly().waitFor();
+        countedAsIfNeverUpgraded(running.lines());
+    }
+
+    @Test void theStateFromBeforeAnUpgradeComesBackAfterAPlainRollbackToo() throws Exception {
+        // One more cart now and then, which may start on version 2 and then has no earlier state. The trial does not end by itself.
+        Running running = start(PROGRAM.replace("ROUNDS", "20000").replace("await sleep(5ms);",
+                "await sleep(5ms);\n    if Integer.rem(i, 50) == 0 do val late = spawn Cart(\"eve\", i); late.send(i); fi"), "--actor-trial-ms=600000");
+        var operator = running.operator("Cart");
+        await(() -> running.versions().size() >= 8);
+        operator.operate(0, "stage", stage(image(renamed("old.total").replace("\"back\"", "now.label"), "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> running.lines().stream().anyMatch(line -> line.startsWith("eve") && line.contains(" v2 ")));
+        operator.operate(0, "rollback");
+        operator.operate(0, "abort");
+        await(() -> operator.own("draining").equals("0"));
+        more(running, 100);
+        assertTrue(running.lines().stream().anyMatch(line -> line.startsWith("ann-1! v1 ")), "the work since is kept");
+        String done = operator.operate(0, "rollback", "--lose-changes", "1000000");
+        assertTrue(done.contains("\ncarried\t0\n") && done.contains("\nmoved_to_stable\t0\n") && !done.contains("\nrestored\t0\n"), done);
+        await(() -> operator.own("draining").equals("0"));
+        more(running, 200);
+        running.process.destroyForcibly().waitFor();
+        countedAsIfNeverUpgraded(running.lines());
+    }
+
+    @Test void aBlockThatFailsLeavesTheActorAsItWas() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        await(() -> running.versions().size() == 8);
+        operator.operate(0, "stage", stage(image(renamed("Integer.div_trunc(7, old.total - old.total)"), "Cart")));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("candidate_unhealthy").equals("8"));
+        int then = running.lines().size();
+        await(() -> running.lines().size() > then + 100);
+        assertEquals(Set.of("v1"), Set.copyOf(running.versions().values()));
+        running.countWithoutGaps();
+    }
+
     /** atto-deploy with the compiler of this repository: it finds out what changed, builds it and brings it there. */
     @Test @EnabledIfEnvironmentVariable(named = "ATTO_DEPLOY", matches = ".+") void aReleaseBuildsFromSource() throws Exception {
         String program = PROGRAM.replace("ROUNDS", "20000");
@@ -281,6 +410,20 @@ final class CompiledActorDeployTest {
         tool(0, "release", running, first, "--from", second.toString());
         await(() -> Set.copyOf(running.versions().values()).equals(Set.of("v1")));
         running.countWithoutGaps();
+    }
+
+    /** UPGRADE-06 in atto-spec conformance/actor-hot-upgrade-v1.json. */
+    @Test @EnabledIfEnvironmentVariable(named = "ATTO_DEPLOY", matches = ".+") void onlyActorsCanBeDeployed() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        String before = operator.own("epoch");
+        for (String program : List.of("pub fnc Cart(int n): int { return n * 2; }\n\npub fnc main(): int { return Cart(4); }\n",
+                "define class Cart as\n  let int n = 1;\n  pub twice(): int { return self.n * 2; }\nend\n\npub fnc main(): int { val c = new Cart(); return c.twice(); }\n")) {
+            String answer = tool(2, "stage", running, source(program), "--cohort", "Cart");
+            assertTrue(answer.contains("unknown actor Cart") && answer.contains("no action taken"), answer);
+        }
+        assertEquals(List.of("none", before), List.of(operator.own("candidate"), operator.own("epoch")));
+        assertTrue(running.versions().values().stream().allMatch("v1"::equals));
     }
 
     private static String tool(int code, String verb, Running running, Path source, String... options) throws Exception {
@@ -308,6 +451,7 @@ final class CompiledActorDeployTest {
         String before = operator.own("stable_code");
         assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "actor\tCart"), before);
         assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "main"), operator.field("main_code"));
+        assertEquals(dev.oreslang.runtime.deploy.AttoRuntimeCodeV1.ofRuntime(), operator.field("runtime_code"));
         assertEquals("", operator.own("candidate_code"));
         operator.operate(0, "stage", stage(image(PROGRAM.replace(" v1 ", " v2 "), "Cart")));
         String after = operator.own("candidate_code");

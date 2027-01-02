@@ -89,7 +89,7 @@ public final class OresTimers implements AutoCloseable {
         AtomicReference<OresFuture<Void>> vmAlarm = new AtomicReference<>();
         OresFuture<Void> future = new OresFuture<>(() -> {
             OresFuture<Void> alarm = vmAlarm.getAndSet(null);
-            if (alarm != null) alarm.cancel(false);
+            if (alarm != null) alarm.cancelFromRuntime();
             long event = scheduled.getAndSet(0);
             if (event != 0) clock().cancel(event);
         });

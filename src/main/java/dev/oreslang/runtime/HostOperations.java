@@ -7,7 +7,8 @@ import java.util.Map;
  * runtime can do. Each belongs to one file, and no other source can use it.
  */
 public final class HostOperations {
-    private static final Map<String, String> OWNERS = Map.of("host_fs", "@std/fs.atto");
+    private static final Map<String, String> OWNERS = Map.of("host_fs", "@std/fs.atto",
+            "host_actors", "@atto.std/distributed/transaction.atto");
 
     private HostOperations() { }
 
@@ -21,7 +22,7 @@ public final class HostOperations {
     }
 
     public static IllegalArgumentException refused(String name, String operation) {
-        String file = OWNERS.get(name).replaceAll("^@|\\.atto$", "");
+        String file = OWNERS.get(name).replaceAll("^@(atto\\.)?|\\.atto$", "");
         return new IllegalArgumentException("E_HOST_OPERATION: only atto." + file + " can call "
                 + name + "." + operation + ", so import that file");
     }

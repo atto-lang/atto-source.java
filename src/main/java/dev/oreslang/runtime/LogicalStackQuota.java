@@ -256,8 +256,7 @@ public final class LogicalStackQuota {
     public static void exitHeapTurn(HeapTurn turn) {
         Objects.requireNonNull(turn, "heap turn");
         if (HEAP_TURN.get() != turn) throw new IllegalStateException("heap turns nest strictly");
-        if (turn.previous == null) HEAP_TURN.remove();
-        else HEAP_TURN.set(turn.previous);
+        HEAP_TURN.set(turn.previous);
     }
 
     /** The heap-frame quota a call launched now inherits. */

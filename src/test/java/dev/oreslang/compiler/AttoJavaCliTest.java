@@ -72,7 +72,26 @@ final class AttoJavaCliTest {
         for (String same : List.of("actor\tShop", "actor\tCart", "actor\tLog")) assertEquals(code(old, same), code(main, same), same);
     }
 
+    @Test void aClassOfTheFileCountsForTheActorsThatUseIt() throws Exception {
+        String program = PROGRAM.replace("val int n = mail.value;", "val int n = new Price().total(mail.value);") + """
+                define class Price as
+                  pub let int base = 5;
+                  pub total(int n): int { return self.base * n; }
+                end
+                """;
+        List<String> old = lines(program);
+        for (String changed : List.of(program.replace("base = 5", "base = 6"), program.replace("self.base * n", "self.base + n"))) {
+            List<String> next = lines(changed);
+            assertNotEquals(code(old, "actor\tCart"), code(next, "actor\tCart"));
+            for (String same : List.of("main", "actor\tShop", "actor\tLog")) assertEquals(code(old, same), code(next, same), same);
+        }
+    }
+
     @Test void itRefusesWhatItDoesNotKnow() {
         assertThrows(IllegalArgumentException.class, () -> AttoJavaCli.run(new String[] {"build"}, Map.of()));
+    }
+
+    @Test void theRuntimeIsPrinted() throws Exception {
+        assertEquals(dev.oreslang.runtime.deploy.AttoRuntimeCodeV1.sha256() + "\n", AttoJavaCli.run(new String[] {"print-runtime-code-v1"}, Map.of()));
     }
 }

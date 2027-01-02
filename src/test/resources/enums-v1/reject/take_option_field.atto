@@ -1,0 +1,10 @@
+// expect: E_BORROW: cannot take 'b' from a match that only reads 'step'; write `match take!`
+define class Box as
+  pub let int n;
+  constructor(int n) { self.n = n; }
+end
+define class Step as
+  pub let Option<Box> item;
+  constructor(int n) { self.item = Some(new Box(n)); }
+end
+pub fnc main(): int { let Step step = new Step(42); do match step.item over on Some(b) -> { let Box c = take! b; return c.n; } on None -> { return 0; } end }

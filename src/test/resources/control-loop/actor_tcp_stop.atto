@@ -35,8 +35,8 @@ pub suspends fnc main(): void {
   val reply = (await peer.outputs.next()).value.unwrap();
   await peer.get_done();
   stdio.println("peer:", reply.value);
-  reader.stop();
-  await reader.get_done();
+  reader.cancel();
+  val ended = trap! await reader.get_done();
   stdio.println("reader-stopped");
   val finished = await control.read_bytes_async(1);
   await control.close_async();
