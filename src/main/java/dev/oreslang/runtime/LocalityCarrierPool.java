@@ -103,6 +103,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
     private final java.util.concurrent.atomic.AtomicLong submissions = new java.util.concurrent.atomic.AtomicLong();
     private final Semaphore queueSlots;
     private final long graceNanos;
+    private final boolean preferLocal;
     private final int localSlack;
     private final AtomicInteger runState = new AtomicInteger(RUNNING);
     private final AtomicInteger parkedCount = new AtomicInteger();
@@ -136,8 +137,20 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         this(carriers, queueCapacity, factory, DEFAULT_GRACE_NANOS, DEFAULT_LOCAL_SLACK);
     }
 
+    LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory, CompiledScheduling.Mode mode) {
+        this(carriers, queueCapacity, factory,
+                mode == CompiledScheduling.Mode.AUTO ? DEFAULT_GRACE_NANOS : 0, DEFAULT_LOCAL_SLACK,
+                mode == CompiledScheduling.Mode.WORK_STEALING
+                        || (mode == CompiledScheduling.Mode.AUTO && DEFAULT_GRACE_NANOS > 0));
+    }
+
     LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
                         long graceNanos, int localSlack) {
+        this(carriers, queueCapacity, factory, graceNanos, localSlack, graceNanos > 0);
+    }
+
+    private LocalityCarrierPool(int carriers, int queueCapacity, ThreadFactory factory,
+                        long graceNanos, int localSlack, boolean preferLocal) {
         if (carriers < 1) throw new IllegalArgumentException("carrier count must be positive");
         if (queueCapacity < 1) throw new IllegalArgumentException("queue capacity must be positive");
         if (graceNanos < 0) throw new IllegalArgumentException("grace must be non-negative");
@@ -145,6 +158,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
         this.factory = Objects.requireNonNull(factory, "factory");
         this.queueSlots = new Semaphore(queueCapacity);
         this.graceNanos = graceNanos;
+        this.preferLocal = preferLocal;
         this.localSlack = localSlack;
         this.workers = new Worker[carriers];
         for (int i = 0; i < carriers; i++) workers[i] = new Worker(i);
@@ -297,7 +311,7 @@ final class LocalityCarrierPool extends AbstractExecutorService {
             }
             if (receipt != null) receipt.admit();
             Worker home = preferred >= 0 && preferred < workers.length ? workers[preferred] : null;
-            if (home != null && graceNanos > 0 && home.thread != null && !home.exited) {
+            if (home != null && preferLocal && home.thread != null && !home.exited) {
                 if (home.localSize.incrementAndGet() <= localSlack) {
                     home.local.offerLast(new Entry(task, System.nanoTime(), submissions.incrementAndGet()));
                     preferredPlacements.increment();

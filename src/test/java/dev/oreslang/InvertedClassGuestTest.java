@@ -201,6 +201,33 @@ final class InvertedClassGuestTest {
                 """));
     }
 
+    @Test void oneFieldOfARow() throws Exception {
+        gives(91_102, "", """
+                val int x = 1; // The field is meant, not this variable.
+                ps.set(0, x, 9);
+                ps.set(x, v, ps.get(0, x) + ps.get(x, v));
+                ps.get(x, v);
+                return ps.get(0, x) * 10000 + ps[1].v * 90 + ps.get(1, x) * 2 + ps.get(0, v);""");
+        // Each operand runs once.
+        gives(21, """
+                fnc next(mut Array<int> seen): int { seen.add(1); return seen.size - 1; }
+                """, """
+                const mut seen = new Array<int>();
+                ps.set(next(borrow! mut seen), x, 20);
+                return ps.get(0, x) + seen.size;""");
+    }
+
+    @Test void oneFieldFollowsTheRulesOfFields() {
+        refused("E_INVERTED_FIELD", particles("", "return ps.get(0, 1);"));
+        refused("no field nowhere", particles("", "return ps.get(0, nowhere);"));
+        refused("id", particles("", "ps.set(0, id, 3); return 1;"));
+        refused("StringLiteral", particles("", "ps.set(0, x, \"text\"); return 1;"));
+        refused("E_MUTABILITY", particles("fnc f(InvertedArray<Particle> ps): void { ps.set(0, x, 3); return; }", "return 1;"));
+        refused("VOID", particles("", "val int a = ps.set(0, x, 3); return a;"));
+        refused("secret", "define inverted class Hidden as let int secret; constructor(int n) { self.secret = n; } end "
+                + "pub fnc main(): int { const mut hs = new InvertedArray<Hidden>(); hs.push(new Hidden(1)); return hs.get(0, secret); }");
+    }
+
     @Test void aRowNeverLeavesItsArray() {
         refused("E_INVERTED_ESCAPE", particles("", "const p = ps.get(0); return p.x;"));
         refused("E_BORROW", particles(

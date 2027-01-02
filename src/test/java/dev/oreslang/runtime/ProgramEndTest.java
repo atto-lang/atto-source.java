@@ -37,6 +37,9 @@ final class ProgramEndTest {
               await process.sleep_async(300);
             """;
 
+    /** What the program that failed last has written to stderr. */
+    private List<String> errors;
+
     /** The program's lines. It has to fail with this message. */
     private List<String> fails(String program, String message) throws Exception {
         var out = new ByteArrayOutputStream();
@@ -47,6 +50,7 @@ final class ProgramEndTest {
                 ExecutionProfile.serverJit(), Set.of(), Map.of(),
                 new ByteArrayInputStream(new byte[0]), out, err));
         assertTrue(failure.toString().contains(message), failure.toString());
+        errors = err.toString(StandardCharsets.UTF_8).lines().toList();
         return out.toString(StandardCharsets.UTF_8).lines().toList();
     }
 
@@ -95,6 +99,28 @@ final class ProgramEndTest {
         inOrder(lines, "old cleanup", "young down", "old down");
         inOrder(lines, "young cleanup", "young down");
         assertEquals(4, lines.size());
+    }
+
+    /** Messages that no receive has begun are not handled any more, and the program says how many. */
+    @Test
+    void waitingMessagesAreDroppedAndCounted() throws Exception {
+        String program = """
+                define serial actor Slow as
+                  susp receive(ActorMail<int> mail): void { stdio.println("begin " + mail.value.to_string()); await process.sleep_async(600000); }
+                end
+                pub susp fnc main(): int {
+                  val a = await spawn Slow();
+                  for (let int i = 0; i < %d; set i <- i + 1) { a.send(i); }
+                  await process.sleep_async(200);
+                  throw! new Error("asked");
+                }
+                """;
+        assertEquals(List.of("begin 0"), fails(program.formatted(4), "asked"));
+        assertEquals(List.of("3 messages were not handled, because main failed"), errors);
+        fails(program.formatted(2), "asked");
+        assertEquals(List.of("1 message was not handled, because main failed"), errors);
+        fails(program.formatted(1), "asked");
+        assertEquals(List.of(), errors);
     }
 
     @Test

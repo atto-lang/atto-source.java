@@ -382,16 +382,16 @@ final class AttoActorMigrationBlockTest {
         refused(MOOD_ACTOR.replace(block, block.replace("Level level", "List<int> level")), "int, bool, String, an enum or ActorRef<Name>");
     }
 
-    /** Only plain data is a type without authority; everything else stays isolated. */
+    /** An enum of the file must hold plain data. A class of the file may be used like an imported one. */
     @Test
-    void anActorUsesOnlyPlainDataFromItsFile() {
+    void anActorUsesPlainEnumsAndClassesOfItsFile() {
         String actor = "define %s Keeper as\n  state { let %s held = %s; }\n  receive(ActorMail<int> mail): void { return; }\nend\n";
         String isolated = "cannot use same-file";
         refused("define enum Kept as\n  None = 1\n  Some: List<int> = 2\nend\n"
                 + actor.formatted("actor", "Kept", "Kept.None"), isolated);
         refused("define class Box as\nend\ndefine enum Kept as\n  None = 1\n  Some: Box = 2\nend\n"
                 + actor.formatted("actor", "Kept", "Kept.None"), isolated);
-        refused("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()"), isolated);
+        OresCompiler.parseAndTypeCheck("define class Box as\nend\n" + actor.formatted("actor", "Box", "new Box()") + MAIN);
         for (String kind : new String[]{"actor", "untrusted actor"})
             OresCompiler.parseAndTypeCheck("define enum Kept { None }\n" + actor.formatted(kind, "Kept", "Kept.None") + MAIN);
     }

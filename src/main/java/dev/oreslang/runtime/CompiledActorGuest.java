@@ -66,19 +66,27 @@ public final class CompiledActorGuest {
         if (control != null) actors.forEach((name, actor) -> control.offer(name, name, actor.cohort()));
     }
 
-    public static int run(String[] arguments, List<ActorDescriptor> actors, Main main) throws Exception {
-        return run(arguments, actors, main, utf8(FileDescriptor.out), utf8(FileDescriptor.err));
+    /** @param mainCode the SHA-256 of the code outside the actors, as the compiler prints it */
+    public static int run(String[] arguments, List<ActorDescriptor> actors, Main main, String mainCode) throws Exception {
+        return run(arguments, actors, main, mainCode, utf8(FileDescriptor.out), utf8(FileDescriptor.err));
     }
 
     /** Host entry for a suspending scalar program with no actor declarations.
      * Keep the full Atto int until the CLI converts it to an exit status. */
     public static long runScalar(Main main) throws Exception {
+        return runScalar(new String[0], main);
+    }
+
+    public static long runScalar(String[] arguments, Main main) throws Exception {
+        var scheduling = CompiledScheduling.parse(arguments);
+        if (!scheduling.remaining().isEmpty()) throw new IllegalArgumentException("guest arguments unsupported");
         if (OresScheduler.current() != null || ActorRuntime.inActorExecution())
             throw new IllegalStateException("a carrier cannot block on a second program");
-        try (OresVM vm = OresVM.create(Runnable::run);
+        try (OresVM vm = OresVM.createCompiled(null, null, scheduling);
              OresTimers timers = new OresTimers(vm.nioReadiness())) {
             ActorRuntime runtime = vm.createActorRuntime(IsolatePolicy.strictFaas(),
                     ActorRuntime.DispatcherConfig.defaults(), ActorRuntime.TurnExecutor.direct());
+            scheduling.reportTo(System.err, vm);
             var host = new CompiledActorGuest(runtime, timers, System.out, System.err);
             var root = vm.rootScheduler().startTracked(new CompiledFrame.Driver(runtime, main.start(host)));
             try {
@@ -103,20 +111,34 @@ public final class CompiledActorGuest {
         return new PrintStream(new FileOutputStream(descriptor), false, StandardCharsets.UTF_8);
     }
 
-    static int run(String[] arguments, List<ActorDescriptor> descriptors, Main main,
+    static int run(String[] arguments, List<ActorDescriptor> descriptors, Main main, String mainCode,
                    PrintStream stdout, PrintStream stderr) throws Exception {
-        for (String argument : arguments)
+        var scheduling = CompiledScheduling.parse(arguments);
+        scheduling.rejectSingleThreadedActors();
+        for (String argument : scheduling.remaining())
             if (!CompiledControl.isOption(argument)) throw new IllegalArgumentException("unknown option " + argument);
+        if (!descriptors.isEmpty()) ActorNativeArena.requireCompiledStorage();
+        var layout = JavaPoolReceipt.Layout.read(System.getenv());
+        return JavaPoolReceipt.observe(layout, receipt -> runActors(scheduling, layout, receipt,
+                descriptors, main, mainCode, stdout, stderr));
+    }
+
+    private static int runActors(CompiledScheduling scheduling, JavaPoolReceipt.Layout layout, JavaPoolReceipt receipt,
+            List<ActorDescriptor> descriptors, Main main, String mainCode,
+            PrintStream stdout, PrintStream stderr) throws Exception {
         // Printing and starting its own actors is all that such a program can do.
         IsolatePolicy policy = new IsolatePolicy(
                 Set.of(IsolatePolicy.Capability.STDOUT, IsolatePolicy.Capability.ACTOR_SPAWN,
                         IsolatePolicy.Capability.SHARED_MEMORY),
                 512L * 1024 * 1024, 8192, Duration.ofMinutes(10), false);
-        try (SharedCodeImageStore images = new SharedCodeImageStore(); OresVM vm = OresVM.create(Runnable::run);
+        try (SharedCodeImageStore images = new SharedCodeImageStore();
+             OresVM vm = OresVM.createCompiled(layout, receipt, scheduling);
              OresTimers timers = new OresTimers(vm.nioReadiness());
-             CompiledControl control = CompiledControl.open(List.of(arguments), main.getClass())) {
-            ActorRuntime runtime = vm.createActorRuntime(policy, ActorRuntime.DispatcherConfig.defaults(),
+             CompiledControl control = CompiledControl.open(scheduling.remaining(), main.getClass())) {
+            if (control != null) control.mainCode(mainCode);
+            ActorRuntime runtime = vm.createActorRuntime(policy, scheduling.actorConfig(layout),
                     ActorRuntime.TurnExecutor.direct());
+            scheduling.reportTo(stderr, vm);
             CompiledActorGuest host = new CompiledActorGuest(runtime, timers, images, descriptors, control, stdout, stderr);
             long status;
             try {

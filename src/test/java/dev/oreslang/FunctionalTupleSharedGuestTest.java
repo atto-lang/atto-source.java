@@ -133,7 +133,7 @@ final class FunctionalTupleSharedGuestTest {
     Stream<DynamicTest> exactWidthRejectionControls() {
         return Stream.of(
             "fnc probe(i32 x): int { return (x,2) |> |(_,b)| -> b; }",
-            "fnc probe(i64 x): int { return (1,x) |> |(a,_)| -> a; }",
+            "fnc probe(u32 x): int { return (1,x) |> |(a,_)| -> a; }",
             "fnc probe(uint x): int { return (x,2) |> |(a,b)| -> b; }",
             "fnc probe(Tuple[int,int] x): int { return x |> |(a,b)| -> a+b; }"
         ).map(src -> DynamicTest.dynamicTest(src, () -> {
@@ -148,7 +148,7 @@ final class FunctionalTupleSharedGuestTest {
     Stream<DynamicTest> scopeAndReturnWidthControls() {
         return Stream.of(
             "pub fnc main(): i32 { return (1,2) |> |(a,b)| -> a+b; }",
-            "pub fnc main(): i64 { return (1,2) |> |(a,b)| -> a+b; }"
+            "pub fnc main(): u64 { return (1,2) |> |(a,b)| -> a+b; }"
         ).map(src -> DynamicTest.dynamicTest(src, () -> {
             var failure=assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(src));

@@ -1045,7 +1045,7 @@ public final class ActorRuntime implements AutoCloseable {
     public interface SendError {
         enum Reason {
             TERMINATED, MAILBOX_FULL, INVALID_REFERENCE, SEALED, MESSAGE_CLOSED,
-            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK
+            RESOURCE_EXHAUSTED, TRANSPORT_UNAVAILABLE, WOULD_DEADLOCK, UNHEALTHY
         }
         Reason reason();
     }
@@ -1084,6 +1084,69 @@ public final class ActorRuntime implements AutoCloseable {
             super("awaitable self-send would deadlock actor " + id);
         }
         @Override public Reason reason() { return Reason.WOULD_DEADLOCK; }
+    }
+
+    public static final class ActorUnhealthyException
+            extends IllegalStateException implements SendError {
+        private ActorUnhealthyException(ActorId id) {
+            super("actor " + id + " is unhealthy for ordinary messages");
+        }
+        @Override public Reason reason() { return Reason.UNHEALTHY; }
+    }
+
+    /** Trusted runtime policy only. Neither the monitor nor its decisions are guest capabilities. */
+    enum DataHealth { UNKNOWN, HEALTHY, DEGRADED, UNHEALTHY }
+
+    private static void requireHealthHost() {
+        if (currentActorKind() != null) throw new SecurityException("only the host can change actor health");
+    }
+
+    /** Bind to a successfully started incarnation. Do not retain its ActorCell or private heap. */
+    final class DataHealthControl {
+        private final ActorRef<?> ref;
+        private final long fence;
+
+        private DataHealthControl(ActorRef<?> ref, long fence) {
+            this.ref = ref;
+            this.fence = fence;
+        }
+
+        boolean update(DataHealth next) { return change(Objects.requireNonNull(next), false); }
+        boolean quarantine() { return change(DataHealth.UNHEALTHY, true); }
+
+        private boolean change(DataHealth next, boolean quarantine) {
+            requireHealthHost();
+            ActorCell<?> cell = actors.get(ref.id());
+            if (cell == null || cell.ref != ref) return false;
+            Runnable reject = null;
+            synchronized (cell.lifecycleLock) {
+                if (cell.turnFence != fence || !cell.canMonitorData() || cell.dataQuarantined) return false;
+                cell.dataQuarantined = quarantine;
+                cell.dataHealth = next;
+                // A suspended producer owns a reservation, never an admission.
+                if (next != DataHealth.HEALTHY)
+                    reject = cell.detachAsyncSenders(new ActorUnhealthyException(ref.id()), false);
+            }
+            // An admission predicate can call back into the trusted monitor. In that
+            // case the enclosing publication still holds runtime locks here.
+            if (reject != null) {
+                if (Thread.holdsLock(cell.lifecycleLock) || Thread.holdsLock(runtimeLifecycleLock))
+                    ActorUpgrade.TIMERS.execute(reject);
+                else reject.run();
+            }
+            return true;
+        }
+    }
+
+    DataHealthControl monitorDataHealth(ActorRef<?> ref) {
+        requireHealthHost();
+        if (!ref.ownedBy(this)) throw new ActorInvalidReferenceException("foreign health monitor");
+        ActorCell<?> cell = actors.get(ref.id());
+        if (cell == null || cell.ref != ref) throw terminated(ref);
+        synchronized (cell.lifecycleLock) {
+            if (!cell.canMonitorData()) throw new IllegalStateException("actor is not running");
+            return new DataHealthControl(ref, cell.turnFence);
+        }
     }
 
     public static final class ActorSealedException
@@ -1435,7 +1498,8 @@ public final class ActorRuntime implements AutoCloseable {
             TurnExecutor turns, ControlDispatcher control, PhysicalStopDispatcher stop,
             TenantExecutionLease lease) {
         Objects.requireNonNull(lease).claim();
-        return new ActorRuntime(ceiling, config, turns, control, stop, null, null, lease);
+        return new ActorRuntime(ceiling, config, turns, control, stop, null, null, lease,
+                CompiledScheduling.Mode.AUTO);
     }
 
     private void checkTenantEntry() {
@@ -1541,21 +1605,30 @@ public final class ActorRuntime implements AutoCloseable {
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting) {
         this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
-                dispatcherFactoryForTesting, null, null);
+                dispatcherFactoryForTesting, null, CompiledScheduling.Mode.AUTO);
     }
 
     ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig, TurnExecutor turnExecutor,
             ControlDispatcher controlDispatcher, PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt) {
         this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
-                dispatcherFactoryForTesting, receipt, null);
+                dispatcherFactoryForTesting, receipt, CompiledScheduling.Mode.AUTO);
+    }
+
+    ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
+            TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
+            PhysicalStopDispatcher physicalStopDispatcher,
+            DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
+            CompiledScheduling.Mode schedulerMode) {
+        this(policyCeiling, dispatcherConfig, turnExecutor, controlDispatcher, physicalStopDispatcher,
+                dispatcherFactoryForTesting, receipt, null, schedulerMode);
     }
 
     private ActorRuntime(IsolatePolicy policyCeiling, DispatcherConfig dispatcherConfig,
             TurnExecutor turnExecutor, ControlDispatcher controlDispatcher,
             PhysicalStopDispatcher physicalStopDispatcher,
             DispatcherFactoryForTesting dispatcherFactoryForTesting, JavaPoolReceipt receipt,
-            TenantExecutionLease tenantLease) {
+            TenantExecutionLease tenantLease, CompiledScheduling.Mode schedulerMode) {
         this.tenantLease = tenantLease;
         if (dispatcherFactoryForTesting != null && policyCeiling.adversarial()) {
             throw new SecurityException("controlled dispatcher unavailable to adversarial runtime");
@@ -1595,19 +1668,19 @@ public final class ActorRuntime implements AutoCloseable {
         ExecutorService untrustedPool;
         try {
             privatePool = dispatcherFactoryForTesting == null
-                    ? newActorDispatcher(dispatcherConfig.privateParallelism(),
+                    ? newActorDispatcher(schedulerMode, dispatcherConfig.privateParallelism(),
                             dispatcherConfig.maxActors(), "ores-private-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.PRIVATE))
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.PRIVATE, dispatcherConfig.privateParallelism(),
                             dispatcherConfig.maxActors()), "test PRIVATE dispatcher");
             sharedPool = dispatcherFactoryForTesting == null
-                    ? newActorDispatcher(dispatcherConfig.sharedParallelism(),
+                    ? newActorDispatcher(schedulerMode, dispatcherConfig.sharedParallelism(),
                             dispatcherConfig.maxActors(), "ores-shared-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.SHARED))
                     : Objects.requireNonNull(dispatcherFactoryForTesting.create(
                             ActorKind.SHARED, dispatcherConfig.sharedParallelism(),
                             dispatcherConfig.maxActors()), "test SHARED dispatcher");
             // Never inject a test executor into the untrusted carrier lane.
-            untrustedPool = newActorDispatcher(dispatcherConfig.untrustedParallelism(),
+            untrustedPool = newActorDispatcher(schedulerMode, dispatcherConfig.untrustedParallelism(),
                     dispatcherConfig.maxActors(), "ores-untrusted-actor-dispatcher-", receipt == null ? null : receipt.pool(JavaPoolReceipt.UNTRUSTED));
         } catch (RuntimeException | Error failure) {
             CoreLog.record(CoreLog.Level.ERROR, CoreLog.ACTOR_DISPATCHER_FAILED, 1L);
@@ -4457,6 +4530,9 @@ public final class ActorRuntime implements AutoCloseable {
 
         /** Whether {@code tear_down} of this actor can wait. It then runs through {@link #startTearDown}. */
         default boolean tearDownWaits(String actorTypeName) { return false; }
+
+        /** Whether the end of such an actor runs code of the program. */
+        default boolean hasTearDown(String actorTypeName) { return false; }
 
         /** Starts a {@code tear_down} that waits, as a task of the actor, which still has everything it owns. */
         default OresFuture<?> startTearDown(
@@ -11397,6 +11473,7 @@ public final class ActorRuntime implements AutoCloseable {
             cell.hotRouteIngress.require(routePermit);
             if (cell.stopped.get() || cell.finalized) throw terminated(ref);
             if (cell.sealing) throw new ActorSealedException(ref.id());
+            cell.requireHealthyData();
             if (!cell.reserveMailboxSlot()) {
                 throw new ActorMailboxFullException(ref.id());
             }
@@ -11501,6 +11578,7 @@ public final class ActorRuntime implements AutoCloseable {
                                         + " is fenced while force cancellation is pending");
                     }
                     cell.requireReadable(prepared, sourceReply);
+                    cell.requireHealthyData();
                     if (held != null) {
                         held.mutexes = sharedMutexReservations;
                         cell.reservedMail.add(held);
@@ -11525,6 +11603,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 "actor mailbox credit/capacity invariant violated for " + ref.id());
                     }
                     cell.nextUserMessageSequence = nextSequence;
+                    acceptedWhileEnding();
                     if (pipelineFrame != null) cell.recordPipelineFrameLocked(sequence, pipelineFrame);
                     mailboxSlotTransferred = true;
                     admitted = true;
@@ -11806,6 +11885,7 @@ public final class ActorRuntime implements AutoCloseable {
                                             + " is fenced while force cancellation is pending");
                         }
                         cell.requireReadable(prepared, null);
+                        cell.requireHealthyData();
                         cell.validateTransferredMailboxSlot();
                         long sequence = cell.nextUserMessageSequence;
                         long nextSequence;
@@ -11824,6 +11904,7 @@ public final class ActorRuntime implements AutoCloseable {
                                             + ref.id());
                         }
                         cell.nextUserMessageSequence = nextSequence;
+                    acceptedWhileEnding();
                         admitted = true;
                         commitSharedMutexBindings(sharedMutexReservations);
                     }
@@ -13473,6 +13554,56 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** Set while actors stop one at a time, and then whether one of them has sent something. */
+    private volatile boolean endingInOrder;
+    private volatile boolean sentWhileEnding;
+
+    private void acceptedWhileEnding() {
+        if (endingInOrder) sentWhileEnding = true;
+    }
+
+    /**
+     * {@code main} has returned and no work is left. The actors with a
+     * {@code tear_down} stop one at a time, the newest first, so a child stops
+     * before the actor that created it (atto-spec S-68). What a tear_down sends
+     * to an actor that is still open is handled before the next one stops. The
+     * others run no code when they stop, and {@link #drainLinkedExit} ends them.
+     */
+    void stopNewestFirst() throws InterruptedException {
+        requireSupervisorContext("stop program actors");
+        requireBlockingHostContext("stop program actors");
+        endingInOrder = true;
+        try {
+            long seen = -1;
+            ArrayDeque<ActorCell<?>> order = new ArrayDeque<>();
+            while (true) {
+                while (sentWhileEnding) {
+                    sentWhileEnding = false;
+                    awaitProgramQuiet(null);
+                }
+                if (actorsCreated.get() != seen) { // at first, and when a tear_down has started an actor
+                    seen = actorsCreated.get();
+                    List<ActorCell<?>> open;
+                    synchronized (runtimeLifecycleLock) { open = new ArrayList<>(actors.values()); }
+                    open.removeIf(cell -> !cell.hasTearDown());
+                    open.sort(NEWEST_FIRST);
+                    order = new ArrayDeque<>(open);
+                }
+                ActorCell<?> next = order.poll();
+                if (next == null) return;
+                next.stop();
+                next.awaitFinalized(ProgramStop.LIMIT_NANOS);
+                if (!next.retirementFinished())
+                    throw new IllegalStateException("an actor did not stop in time: " + next.ref.id());
+            }
+        } finally {
+            endingInOrder = false;
+        }
+    }
+
+    private static final java.util.Comparator<ActorCell<?>> NEWEST_FIRST =
+            java.util.Comparator.comparingLong((ActorCell<?> cell) -> cell.created).reversed();
+
     /**
      * Finite linked-process mailbox drain, not the embedder's general close.
      * All callbacks/waits run outside admission locks. One deadline bounds
@@ -13576,8 +13707,10 @@ public final class ActorRuntime implements AutoCloseable {
      * {@code main} failed, or the process was told to stop. Every receive that
      * waits runs its cleanup. When all have ended, the actors tear down, the
      * newest first. What is not done at the deadline is dropped by {@link #close}.
+     *
+     * @return how many accepted messages no receive has begun to handle
      */
-    void endFailedProgram(long deadline) throws InterruptedException {
+    int endFailedProgram(long deadline) throws InterruptedException {
         requireSupervisorContext("end the actors of a program");
         requireBlockingHostContext("end the actors of a program");
         Set<ActorCell<?>> handled = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -13587,7 +13720,7 @@ public final class ActorRuntime implements AutoCloseable {
             List<CompletableFuture<Void>> held = new ArrayList<>();
             List<ActorCell<?>> round = new ArrayList<>();
             synchronized (runtimeLifecycleLock) {
-                if (closed.get()) return;
+                if (closed.get()) return 0;
                 linkedExitSealed = true;
                 for (ActorCell<?> cell : actors.values()) if (handled.add(cell)) round.add(cell);
             }
@@ -13598,16 +13731,28 @@ public final class ActorRuntime implements AutoCloseable {
                 try {
                     one.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (ExecutionException | TimeoutException unfinished) {
-                    return;
+                    return waitingMessages(ending);
                 }
             }
         }
-        ending.sort(java.util.Comparator.comparingLong((ActorCell<?> cell) -> cell.created).reversed());
-        for (ActorCell<?> cell : ending) {
+        ending.sort(NEWEST_FIRST);
+        int dropped = 0;
+        for (int i = 0; i < ending.size(); i++) {
+            ActorCell<?> cell = ending.get(i);
+            // A cleanup that used up the time was dropped at the deadline. No tear_down starts after it.
+            if (System.nanoTime() >= deadline) return dropped + waitingMessages(ending.subList(i, ending.size()));
+            dropped += waitingMessages(List.of(cell));
             cell.stop();
             cell.awaitFinalized(deadline - System.nanoTime());
-            if (!cell.retirementFinished()) return;
+            if (!cell.retirementFinished()) return dropped + waitingMessages(ending.subList(i + 1, ending.size()));
         }
+        return dropped;
+    }
+
+    private static int waitingMessages(List<ActorCell<?>> cells) {
+        int waiting = 0;
+        for (ActorCell<?> cell : cells) synchronized (cell.lifecycleLock) { waiting += cell.queuedUserMessages; }
+        return waiting;
     }
 
     private final AtomicLong actorsCreated = new AtomicLong();
@@ -13828,8 +13973,17 @@ public final class ActorRuntime implements AutoCloseable {
                 .map(String::trim).mapToInt(Integer::parseInt).toArray();
     }
 
-    private static ExecutorService newActorDispatcher(int parallelism, int capacity, String prefix, JavaPoolReceipt.Pool receipt) {
-        if (actorAffinityMode().equals("none")) return newDispatcher(parallelism, capacity, prefix, receipt);
+    private static ExecutorService newActorDispatcher(CompiledScheduling.Mode mode, int parallelism,
+            int capacity, String prefix, JavaPoolReceipt.Pool receipt) {
+        String affinity = actorAffinityMode();
+        if ((affinity.equals("cpu") && mode != CompiledScheduling.Mode.AUTO)
+                || (affinity.equals("none") && mode == CompiledScheduling.Mode.WORK_STEALING)) {
+            throw new IllegalArgumentException("scheduler mode conflicts with actor affinity " + affinity);
+        }
+        // Re-admit a runnable actor at the FIFO tail after each bounded turn.
+        // Each actor kind still owns a distinct queue and set of physical workers.
+        if (mode == CompiledScheduling.Mode.ROUND_ROBIN || affinity.equals("none"))
+            return newDispatcher(parallelism, capacity, prefix, receipt);
         int[] cpus = configuredActorCpus();
         // Lane carriers start lazily: the first admitted actor starts one,
         // and further lanes start only for runnable work (see dispatcher doc).
@@ -13837,7 +13991,8 @@ public final class ActorRuntime implements AutoCloseable {
         // steal probe a lane can hold, which has no permit.
         return new ActorAffinityDispatcher(parallelism, capacity, cpus,
                 lane -> newDispatcher(1, capacity + 1, prefix + "lane-" + lane + "-", receipt),
-                true);
+                true, mode == CompiledScheduling.Mode.WORK_STEALING
+                        ? 0L : ActorAffinityDispatcher.defaultStealGraceNanos());
     }
 
     /**
@@ -14252,6 +14407,21 @@ public final class ActorRuntime implements AutoCloseable {
         private volatile long codeGeneration = 1;
         /** Changes with every code generation and every restart: older continuations no longer run. */
         private volatile long turnFence = 1;
+        // The existing spawn contract allows queued mail before readiness. A
+        // health monitor can only attach after startup. Degraded defaults to deny.
+        private volatile DataHealth dataHealth = DataHealth.HEALTHY;
+        private boolean dataQuarantined;
+
+        private boolean canMonitorData() {
+            return !closed.get() && !stopped.get() && !finalized && !sealing && !forceKillFenced
+                    && !endRequested && restart == null
+                    && ref.readyFuture.isDone() && !ref.readyFuture.isCompletedExceptionally();
+        }
+
+        private void requireHealthyData() {
+            if (dataHealth != DataHealth.HEALTHY) throw new ActorUnhealthyException(ref.id());
+        }
+
         /** A program's own actor: its failure stays its own. Set before publication. */
         private boolean programActor;
         /** Its state can undo a failed step, so that it can restart. Own turn only. */
@@ -15247,6 +15417,13 @@ public final class ActorRuntime implements AutoCloseable {
             return held;
         }
 
+        private boolean hasTearDown() {
+            synchronized (lifecycleLock) {
+                return !stopped.get() && codeExecutor != null && codeActorState != null
+                        && codeExecutor.hasTearDown(codeActorType);
+            }
+        }
+
         /** On the actor's own turn, with none of its code running. */
         private void beginProgramEnd(PendingRestart ending) {
             synchronized (lifecycleLock) {
@@ -15415,7 +15592,11 @@ public final class ActorRuntime implements AutoCloseable {
             synchronized (lifecycleLock) {
                 codeActorState = created;
                 turnFence++; // the cleanup may have left continuations of its own
-                if (restart == pending) restart = null;
+                if (restart == pending) {
+                    restart = null;
+                    dataQuarantined = false;
+                    dataHealth = DataHealth.HEALTHY;
+                }
             }
             // What on_start sent goes out before anyone can see this actor as idle.
             if (!beginStartHook()) publishHeldMail();
@@ -15762,6 +15943,7 @@ public final class ActorRuntime implements AutoCloseable {
                 // which have already reached pendingAsyncSends. Otherwise a
                 // burst of concurrent producers could all freeze/copy payloads
                 // before the waiter cap was observed.
+                requireHealthyData();
                 if (activeAsyncSendAdmissions >= maxPendingAsyncSends) {
                     throw new ActorSendBackpressureException(
                             ref.id(), maxPendingAsyncSends);
@@ -15796,6 +15978,8 @@ public final class ActorRuntime implements AutoCloseable {
                     Throwable failure = asyncSendAdmissionFailure;
                     return OresFuture.failed(failure == null ? terminated(ref) : failure);
                 }
+                if (dataHealth != DataHealth.HEALTHY)
+                    return OresFuture.failed(new ActorUnhealthyException(ref.id()));
                 if (queuedUserMessages < policy.maxMailboxMessages()
                         && queuedMessages < mailboxCapacityWithControlHeadroom()) {
                     queuedUserMessages++;
@@ -15834,11 +16018,17 @@ public final class ActorRuntime implements AutoCloseable {
          * accounting locks have both been released.
          */
         private Runnable sealAsyncSendAdmission(Throwable failure) {
+            return detachAsyncSenders(failure, true);
+        }
+
+        private Runnable detachAsyncSenders(Throwable failure, boolean seal) {
             Objects.requireNonNull(failure, "failure");
             final List<MailboxAdmissionWaiter> detached;
             synchronized (mailboxAccountingLock) {
-                asyncSendAdmissionSealed = true;
-                if (asyncSendAdmissionFailure == null) asyncSendAdmissionFailure = failure;
+                if (seal) {
+                    asyncSendAdmissionSealed = true;
+                    if (asyncSendAdmissionFailure == null) asyncSendAdmissionFailure = failure;
+                }
                 if (pendingAsyncSends.isEmpty()) return () -> { };
                 ArrayList<MailboxAdmissionWaiter> copy =
                         new ArrayList<>(pendingAsyncSends.size());
@@ -16037,6 +16227,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (sequence == Long.MAX_VALUE || !mailbox.tryWrite(MessageEnvelope.message(
                     mail.value, mail.release, mail.sender, sequence, mail.trace, mail.reply))) return false;
             nextUserMessageSequence = sequence + 1;
+            acceptedWhileEnding();
             for (DrainWaiter waiter : mail.drains) waiter.sequence = Math.max(waiter.sequence, sequence);
             PendingUpgrade<M> next = pendingUpgrade;
             if (next != null && !next.plan.handOff && !next.cancelIssued)
@@ -18058,6 +18249,7 @@ public final class ActorRuntime implements AutoCloseable {
                         "actor mailbox credit/capacity invariant violated for " + ref.id());
             }
             nextUserMessageSequence = sequence + 1;
+            acceptedWhileEnding();
             return true;
         }
 

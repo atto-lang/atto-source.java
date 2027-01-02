@@ -48,10 +48,19 @@ final class StrictAttoEqualityAdmissionTest {
                 "pub fnc main(): bool { return 7 != 8; }"));
     }
 
+    /** atto-spec decisions/2026-12-31-double-text-and-mixing.md, rule 5. */
+    @Test
+    void strictEqualityTakesAnIntegerConstantThatADoubleHoldsExactly() {
+        for (String op : new String[]{"eq", "neq", "!eq", "==", "!="}) {
+            assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(
+                    "pub fnc main(): bool { return 7 " + op + " 7.0; }"), op);
+        }
+    }
+
     @Test
     void strictEqualityRequiresExactlyCompatibleNumericTypes() {
         for (String op : new String[]{"eq", "neq", "!eq", "==", "!="}) {
-            String expr = "pub fnc main(): bool { return 7 " + op + " 7.0; }";
+            String expr = "pub fnc main(): bool { return 9007199254740993 " + op + " 7.0; }";
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(expr), op);
             assertTrue(error.getMessage().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),

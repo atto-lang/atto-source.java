@@ -24,6 +24,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.locks.LockSupport;
 
 import org.sqlite.BusyHandler;
+import org.sqlite.SQLiteErrorCode;
 
 /**
  * {@link DurableActorStore} in one SQLite file. Every operation runs in a
@@ -42,6 +43,7 @@ public final class SqliteDurableActorStore implements SharedDurableActorStore, A
     private static final String KEY = "tenant=? AND workflow=? AND run=? AND node=?";
     private static final String TYPE = "tenant=? AND workflow=? AND run=?";
     private static final byte[] PRUNED = new byte[0];
+    private static final int WAITS = 25_000;
 
     private final Connection db;
 
@@ -52,12 +54,12 @@ public final class SqliteDurableActorStore implements SharedDurableActorStore, A
         // others would hardly ever get it. This gives up after about 30 seconds.
         BusyHandler.setHandler(db, new BusyHandler() {
             @Override protected int callback(int times) {
-                if (times >= 25_000) return 0;
+                if (times >= WAITS) return 0;
                 LockSupport.parkNanos(1_000_000);
                 return 1;
             }
         });
-        execute("PRAGMA journal_mode=WAL");
+        useLog();
         execute("PRAGMA synchronous=FULL");
         execute("PRAGMA fullfsync=ON"); // macOS: a plain fsync may stay in the drive's cache
         execute("PRAGMA foreign_keys=ON");
@@ -114,6 +116,22 @@ public final class SqliteDurableActorStore implements SharedDurableActorStore, A
         execute("""
                 CREATE TABLE IF NOT EXISTS durable_state_schemas (
                   code_generation TEXT PRIMARY KEY, descriptor TEXT NOT NULL)""");
+    }
+
+    /**
+     * A new file gets its write-ahead log. While another process does the same, SQLite says that the file is
+     * locked and does not ask the busy handler, so this tries again for as long.
+     */
+    private void useLog() throws SQLException {
+        for (int times = 0; ; times++) {
+            try {
+                execute("PRAGMA journal_mode=WAL");
+                return;
+            } catch (SQLException failure) {
+                if ((failure.getErrorCode() & 0xff) != SQLiteErrorCode.SQLITE_BUSY.code || times >= WAITS) throw failure;
+                LockSupport.parkNanos(1_000_000);
+            }
+        }
     }
 
     /** The host chooses the file; a guest must never be able to. */
@@ -432,9 +450,10 @@ public final class SqliteDurableActorStore implements SharedDurableActorStore, A
                     tenantId, workflowId, runId, now, now);
             // Revoke every expired process, including shards outside a smaller
             // replacement layout. Keep epoch rows so later growth cannot replay a claim.
+            // This process keeps what nobody took while it was late, so its keys go on without a new start.
             change("UPDATE durable_shards SET owner='' WHERE " + TYPE
-                    + " AND owner<>'' AND owner NOT IN (SELECT process FROM durable_processes WHERE " + TYPE + ")",
-                    tenantId, workflowId, runId, tenantId, workflowId, runId);
+                    + " AND owner<>'' AND owner NOT IN (SELECT process FROM durable_processes WHERE " + TYPE + ") AND NOT (owner=? AND shard<?)",
+                    tenantId, workflowId, runId, tenantId, workflowId, runId, process, (long) shards);
             change("""
                     INSERT OR REPLACE INTO durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms)
                     VALUES (?,?,?,?,?,?,?)""", tenantId, workflowId, runId, process, (long) shards, now + time, time);

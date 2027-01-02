@@ -171,6 +171,18 @@ public final class ActorNativeArena implements AutoCloseable {
     /** Lazy per-actor byte-addressed guest heap; no other actor can access it. */
     private ActorLinearMemory linearMemory;
 
+    /** Compiled receives allocate arena frames even with JVM carrier threads.
+     * Surface linkage failure on the launcher before a published actor can lose mail. */
+    static void requireCompiledStorage() {
+        try {
+            NativeCarrierExecutor.ensureNativeLibraryLoaded();
+        } catch (UnsatisfiedLinkError | SecurityException unavailable) {
+            throw new IllegalStateException(
+                    "compiled actor storage requires liboresthread. Set ores.thread.native.path or java.library.path",
+                    unavailable);
+        }
+    }
+
     ActorNativeArena(long limit, Runnable checkOwner, Budget budget) {
         this(limit, checkOwner, budget, bytes -> { });
     }

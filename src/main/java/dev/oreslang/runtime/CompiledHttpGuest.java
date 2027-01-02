@@ -116,8 +116,12 @@ public final class CompiledHttpGuest {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(stdout);
         List<String> control = new ArrayList<>(), grants = new ArrayList<>();
-        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
+        var scheduling = CompiledScheduling.parse(arguments);
+        scheduling.rejectSingleThreadedActors();
+        for (String argument : scheduling.remaining())
+            (CompiledControl.isOption(argument) && !CompiledControl.isOrdinaryOption(argument) ? control : grants).add(argument);
         RuntimePermissions permissions = listenerPermissions(grants.toArray(String[]::new));
+        if (!descriptors.isEmpty()) ActorNativeArena.requireCompiledStorage();
         // The closed source root can use stdout, spawn its compiled actors
         // and listen under the separately checked exact operator scope. No
         // host interop, filesystem, process-run, or outbound connect bridge.
@@ -126,64 +130,57 @@ public final class CompiledHttpGuest {
                         IsolatePolicy.Capability.SHARED_MEMORY, IsolatePolicy.Capability.NETWORK),
                 512L * 1024 * 1024, 8192, Duration.ofMinutes(10), false);
         JavaPoolReceipt.Layout layout = JavaPoolReceipt.Layout.read(System.getenv());
-        try (JavaPoolReceipt receipt = layout == null || layout.receipt() == null ? null : new JavaPoolReceipt(layout)) {
-            int status;
+        return JavaPoolReceipt.observe(layout, receipt -> {
             try (SharedCodeImageStore images = new SharedCodeImageStore();
-                 OresVM vm = layout == null ? OresVM.create(Runnable::run) : OresVM.createCompiled(layout, receipt)) {
-            ActorRuntime actors = vm.createActorRuntime(policy, layout == null ? ActorRuntime.DispatcherConfig.defaults() : layout.actorConfig(),
-                    ActorRuntime.TurnExecutor.direct());
-            try (NativeHttp transport = new NativeHttp(actors, permissions, vm);
-                 CompiledControl operator = CompiledControl.open(control, factory.getClass())) {
-                if (operator != null) offerPools(operator, transport, images);
-                CompiledHttpGuest host = new CompiledHttpGuest(vm.rootScheduler(), transport, images,
-                        List.copyOf(descriptors));
-                TaskScope scope = vm.rootScheduler().newTaskScope();
-                TaskHandle<Integer> root = scope.startTask(factory.create(host));
-                scope.seal();
-                try {
-                    while (!root.getDone().isDone() || !host.output.isEmpty()) {
-                        OutputLine line = host.output.poll(25, TimeUnit.MILLISECONDS);
-                        if (operator != null) operator.poll();
-                        if (line == null) continue;
-                        stdout.println(line.text());
-                        if (stdout.checkError()) {
-                            if (line.receipt() == null) throw new IllegalStateException("stdout write failed");
-                            line.receipt().failFromRuntime(new IllegalStateException("stdout write failed"));
-                        } else if (line.receipt() != null) {
-                            line.receipt().completeFromRuntime(null);
+                 OresVM vm = OresVM.createCompiled(layout, receipt, scheduling)) {
+                ActorRuntime actors = vm.createActorRuntime(policy, scheduling.actorConfig(layout),
+                        ActorRuntime.TurnExecutor.direct());
+                scheduling.reportTo(System.err, vm);
+                try (NativeHttp transport = new NativeHttp(actors, permissions, vm);
+                     CompiledControl operator = CompiledControl.open(control, factory.getClass())) {
+                    if (operator != null) offerPools(operator, transport, images);
+                    CompiledHttpGuest host = new CompiledHttpGuest(vm.rootScheduler(), transport, images,
+                            List.copyOf(descriptors));
+                    TaskScope scope = vm.rootScheduler().newTaskScope();
+                    TaskHandle<Integer> root = scope.startTask(factory.create(host));
+                    scope.seal();
+                    try {
+                        while (!root.getDone().isDone() || !host.output.isEmpty()) {
+                            OutputLine line = host.output.poll(25, TimeUnit.MILLISECONDS);
+                            if (operator != null) operator.poll();
+                            if (line == null) continue;
+                            stdout.println(line.text());
+                            if (stdout.checkError()) {
+                                if (line.receipt() == null) throw new IllegalStateException("stdout write failed");
+                                line.receipt().failFromRuntime(new IllegalStateException("stdout write failed"));
+                            } else if (line.receipt() != null) {
+                                line.receipt().completeFromRuntime(null);
+                            }
+                        }
+                        scope.getDone().get();
+                        if (!scope.cleanupFailures().get().isEmpty())
+                            throw new IllegalStateException("compiled root physical cleanup failed");
+                        int status = switch (root.getDone().get()) {
+                            case TaskHandle.Success<Integer> success -> success.value();
+                            case TaskHandle.Cancelled<Integer> cancelled ->
+                                    throw new IllegalStateException("compiled root cancelled: " + cancelled.reason());
+                            case TaskHandle.Failed<Integer> failed -> propagate(failed.failure());
+                        };
+                        if (operator != null && status == 0) operator.confirm();
+                        return status;
+                    } finally {
+                        if (!root.getDone().isDone()) {
+                            scope.cancel("compiled root host interrupted");
+                            OutputLine line;
+                            while ((line = host.output.poll()) != null)
+                                if (line.receipt() != null)
+                                    line.receipt().failFromRuntime(new IllegalStateException("compiled root host closed"));
+                            scope.getDone().get(5, TimeUnit.SECONDS);
                         }
                     }
-                    scope.getDone().get();
-                    if (!scope.cleanupFailures().get().isEmpty())
-                        throw new IllegalStateException("compiled root physical cleanup failed");
-                    status = switch (root.getDone().get()) {
-                        case TaskHandle.Success<Integer> success -> success.value();
-                        case TaskHandle.Cancelled<Integer> cancelled ->
-                                throw new IllegalStateException("compiled root cancelled: " + cancelled.reason());
-                        case TaskHandle.Failed<Integer> failed -> propagate(failed.failure());
-                    };
-                    if (operator != null && status == 0) operator.confirm();
-                } finally {
-                    if (!root.getDone().isDone()) {
-                        scope.cancel("compiled root host interrupted");
-                        OutputLine line;
-                        while ((line = host.output.poll()) != null)
-                            if (line.receipt() != null)
-                                line.receipt().failFromRuntime(new IllegalStateException("compiled root host closed"));
-                        scope.getDone().get(5, TimeUnit.SECONDS);
-                    }
                 }
             }
-            } catch (Exception | Error failure) {
-                if (receipt != null) {
-                    try { receipt.write(false); }
-                    catch (java.io.IOException receiptFailure) { failure.addSuppressed(receiptFailure); }
-                }
-                throw failure;
-            }
-            if (receipt != null) receipt.write(true);
-            return status;
-        }
+        });
     }
 
     private static int propagate(Throwable failure) throws Exception {

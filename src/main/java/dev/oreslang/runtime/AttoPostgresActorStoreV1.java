@@ -467,9 +467,10 @@ public final class AttoPostgresActorStoreV1 implements SharedDurableActorStore {
                     tenantId, workflowId, runId, now, now);
             // Revoke every expired process, including shards outside a smaller
             // replacement layout. Keep epoch rows so later growth cannot replay a claim.
+            // This process keeps what nobody took while it was late, so its keys go on without a new start.
             t.change("UPDATE atto_durable_shards SET owner='' WHERE " + TYPE
-                    + " AND owner<>'' AND owner NOT IN (SELECT process FROM atto_durable_processes WHERE " + TYPE + ")",
-                    tenantId, workflowId, runId, tenantId, workflowId, runId);
+                    + " AND owner<>'' AND owner NOT IN (SELECT process FROM atto_durable_processes WHERE " + TYPE + ") AND NOT (owner=? AND shard<?)",
+                    tenantId, workflowId, runId, tenantId, workflowId, runId, process, shards);
             t.change("""
                     INSERT INTO atto_durable_processes (tenant,workflow,run,process,shards,until_ms,lease_ms) VALUES (?,?,?,?,?,?,?)
                     ON CONFLICT (tenant,workflow,run,process) DO UPDATE

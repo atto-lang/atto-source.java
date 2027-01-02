@@ -1375,6 +1375,7 @@ public final class IncrementalCompiler {
         StringBuilder out = new StringBuilder();
         if (fn.structural()) out.append("structural ");
         if (fn.mutableReceiver()) out.append("mut-self ");
+        if (fn.suspends()) out.append("susp ");
         out.append(" iface-fnc ").append(fn.name())
                 .append("#arity").append(fn.parameters().size());
         appendGenerics(out, fn.genericParameters());

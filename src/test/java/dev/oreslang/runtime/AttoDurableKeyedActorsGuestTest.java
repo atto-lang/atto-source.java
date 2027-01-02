@@ -354,6 +354,22 @@ class AttoDurableKeyedActorsGuestTest {
         await(() -> keys.stream().filter(key -> active(h, key)).toList().equals(List.of(keys.get(0), keys.get(4))));
     }
 
+    /** Processes that start together all find a new file. Connections lock each other out in the same way. */
+    @Test void aNewFileIsOpenedTogether() throws Exception {
+        for (int round = 0; round < 40; round++) {
+            Path file = folder.resolve("new-" + round + ".db");
+            var ready = new java.util.concurrent.CyclicBarrier(6);
+            try (var owners = java.util.concurrent.Executors.newFixedThreadPool(6)) {
+                var opened = java.util.stream.IntStream.range(0, 6).mapToObj(i -> owners.submit(() -> {
+                    ready.await();
+                    SqliteDurableActorStore.open(file).close();
+                    return null;
+                })).toList();
+                for (var one : opened) one.get(60, TimeUnit.SECONDS);
+            }
+        }
+    }
+
     @Test void savesThatWaitShareATransaction() throws Exception {
         Path file = folder.resolve("together.db");
         try (SqliteDurableActorStore store = SqliteDurableActorStore.open(file);
