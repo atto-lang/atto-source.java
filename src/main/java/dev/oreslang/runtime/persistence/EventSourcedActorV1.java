@@ -98,8 +98,15 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         void proposed(Part part, RuntimeException fault, CompletableFuture<Receipt> settled);
     }
 
-    /** The command is null for a request to save the state, and the joint is null outside transactions. */
-    private record Request(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply, Joint joint) {}
+    /**
+     * The command is null for a request to save the state, and the joint is null outside
+     * transactions. If the actor promises, its change is stored without a saved state.
+     */
+    private record Request(String operation, Object command, byte[] identity, CompletableFuture<Reply> reply, Joint joint, boolean promises) {
+        Request(String operation, Object command, byte[] identity) { this(operation, command, identity, new CompletableFuture<>(), null, false); }
+    }
+    /** How an actor gets its owner. */
+    interface Taking { EventSourcedJournalV2.Taken take(byte[] stream); }
     /** What the actor becomes once a command is stored. */
     private record Candidate(Object state, int declared, boolean saved, List<Effect> effects) {}
     /** What a command would do. With a fault it does nothing. */
@@ -107,6 +114,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     private final ActorRuntime runtime;
     private final EventSourcedJournalV2 journal;
+    private final Taking taking;
     private final EventSourcedProgramV1 program;
     private final Consumer<Effect> receiver;
     private final Probe probe;
@@ -132,9 +140,10 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     private byte[] declaredDigest = {};
     private ActorRuntime.ActorRef<String> actor;
 
-    private EventSourcedActorV1(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
+    private EventSourcedActorV1(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
                                 EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
         this.mostWaiting = mostWaiting;
+        this.taking = taking;
         this.runtime = Objects.requireNonNull(runtime);
         this.journal = Objects.requireNonNull(journal);
         this.program = Objects.requireNonNull(program);
@@ -173,18 +182,18 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
             EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe) {
-        return open(runtime, journal, key, program, receiver, probe, MAX_WAITING);
+        return open(runtime, journal, journal::take, key, program, receiver, probe, MAX_WAITING);
     }
 
     /** Any number of commands can wait: each one is a call in the program, and it waits for the answer. */
-    static EventSourcedActorV1 openForProgram(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
+    static EventSourcedActorV1 openForProgram(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
             EventSourcedProgramV1 program) {
-        return open(runtime, journal, key, program, null, new Probe() {}, Integer.MAX_VALUE);
+        return open(runtime, journal, taking, key, program, null, new Probe() {}, Integer.MAX_VALUE);
     }
 
-    private static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, String key,
+    private static EventSourcedActorV1 open(ActorRuntime runtime, EventSourcedJournalV2 journal, Taking taking, String key,
             EventSourcedProgramV1 program, Consumer<Effect> receiver, Probe probe, int mostWaiting) {
-        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, key, program, receiver, probe, mostWaiting);
+        EventSourcedActorV1 owner = new EventSourcedActorV1(runtime, journal, taking, key, program, receiver, probe, mostWaiting);
         owner.actor = runtime.spawnPrivateTrusted(context -> (step, turn) ->
             owner.guarded(step.equals("recover") ? owner::recover : owner::next));
         owner.actor.send("recover");
@@ -206,12 +215,16 @@ public final class EventSourcedActorV1 implements AutoCloseable {
         byte[] identity;
         try { identity = identity(operation, command); }
         catch (IllegalArgumentException error) { return CompletableFuture.completedStage(new Reply(Status.FAULT, null, 0, false, error.getMessage())); }
-        return enqueue(new Request(operation, command, identity, new CompletableFuture<>(), null));
+        return enqueue(new Request(operation, command, identity));
     }
 
-    /** Takes part in a transaction when it is this command's turn. The identity comes from identity(). */
-    CompletionStage<Reply> join(String operation, Object command, byte[] identity, Joint joint) {
-        return enqueue(new Request(operation, command, identity, new CompletableFuture<>(), joint));
+    /**
+     * Takes part in a transaction when it is this command's turn. The identity comes from
+     * identity(). It promises if another actor decides for it, see EventSourcedJournalsV1.
+     * The reply comes even if the actor cannot take part.
+     */
+    void join(String operation, Object command, byte[] identity, boolean promises, CompletableFuture<Reply> reply, Joint joint) {
+        enqueue(new Request(operation, command, identity, reply, joint, promises));
     }
 
     /** A digest of the command, or an IllegalArgumentException for the caller. */
@@ -224,13 +237,14 @@ public final class EventSourcedActorV1 implements AutoCloseable {
 
     EventSourcedJournalV2 journal() { return journal; }
     byte[] stream() { return stream; }
+    boolean sendsEffects() { return receiver != null; }
     Probe probe() { return probe; }
 
     /**
      * Saves the state, so that the next start reads no events. The actor also does this
      * by itself every SNAPSHOT_EVERY events. A state above 64 KiB is not saved.
      */
-    public CompletionStage<Reply> save() { return enqueue(new Request(null, null, null, new CompletableFuture<>(), null)); }
+    public CompletionStage<Reply> save() { return enqueue(new Request(null, null, null)); }
 
     /**
      * Says that the receiver has stored an effect. It is not sent again after this.
@@ -306,7 +320,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
     }
 
     private void recover() {
-        recovering(() -> journal.take(stream), taken -> {
+        recovering(() -> taking.take(stream), taken -> {
             epoch = taken.epoch();
             if (!restore(taken.snapshot())) state = program.initialState();
             readEvents();
@@ -400,7 +414,7 @@ public final class EventSourcedActorV1 implements AutoCloseable {
                     }
                 }
             }
-            byte[] snapshot = events.isEmpty() || version + events.size() - saved < SNAPSHOT_EVERY
+            byte[] snapshot = request.promises() || events.isEmpty() || version + events.size() - saved < SNAPSHOT_EVERY
                 ? null : snapshot(after, schema, eventDigest);
             Append append = new Append(request.operation(), request.identity(), version, events, reply, outbox, snapshot);
             if (!append.fits()) throw new IllegalArgumentException("TOO_LARGE");

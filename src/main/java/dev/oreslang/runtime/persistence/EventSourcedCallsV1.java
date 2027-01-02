@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Commands that a program sends to its event-sourced actors, and the answers, as text. This
@@ -31,12 +32,19 @@ import java.util.concurrent.TimeUnit;
  * a reason or an empty item, and then two items for each refusal: the number of the command,
  * from 0, and its reason.
  *
- * <p>Each actor opens when its first command comes. Everything here runs on the store's thread.
+ * <p>Each actor opens when its first command comes, and lives in one of the journals, see
+ * EventSourcedJournalsV1. Everything here runs on the store's thread.
  */
 public final class EventSourcedCallsV1 implements AutoCloseable {
     /** Another program can have an actor, and then a command is tried again for this long. */
     private static final long PATIENCE = TimeUnit.SECONDS.toNanos(12);
     private static final int MOST_OPEN = 1024;
+    /**
+     * How often a program looks for transactions between journals that another one has left
+     * open. The second look that finds the same one ends it.
+     */
+    private static final long LOOK_MILLIS = 5000;
+    private static final int MOST_LOOKED = 64;
 
     private record Type(String namespace, String actorType) {}
     private record Name(Type type, String key) {}
@@ -49,21 +57,44 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
     private record Request(boolean one, String operation, List<Name> names, List<Object> commands,
                            CompletableFuture<String> answer, long end) {}
 
-    private final EventSourcedJournalV2 journal;
+    private final EventSourcedJournalsV1 journals;
+    private final int mostOpen;
+    private final EventSourcedJournalV2 first; // Its thread is that of all journals.
     private final Map<Type, EventSourcedProgramV1> programs = new HashMap<>();
     /** The actor that was used last is at the end. */
     private final LinkedHashMap<Name, Open> open = new LinkedHashMap<>(16, 0.75f, true);
     private boolean closed;
 
-    /** The host chooses the file, never the program. */
-    public EventSourcedCallsV1(Path file, List<EventSourcedProgramV1> programs) {
-        this(new EventSourcedJournalV2(file, "default"), programs);
+    /** The host chooses the files, never the program. Their order must always be the same. */
+    public EventSourcedCallsV1(List<Path> files, List<EventSourcedProgramV1> programs) {
+        this(new EventSourcedJournalsV1(files, "default"), programs, MOST_OPEN);
+        try { number(); }
+        catch (RuntimeException | Error error) { journals.close(); throw error; }
+        if (journals.size() > 1) // Not in step with others.
+            first.every(LOOK_MILLIS + ThreadLocalRandom.current().nextInt(5, 61), () -> journals.finishOpen(MOST_LOOKED));
     }
 
-    EventSourcedCallsV1(EventSourcedJournalV2 journal, List<EventSourcedProgramV1> programs) {
-        this.journal = journal;
+    /** This does not look for open transactions by itself. */
+    EventSourcedCallsV1(EventSourcedJournalsV1 journals, List<EventSourcedProgramV1> programs, int mostOpen) {
+        this.journals = journals;
+        this.first = journals.at(0);
+        this.mostOpen = mostOpen;
         for (EventSourcedProgramV1 program : programs)
-            if (this.programs.put(new Type(program.namespace(), program.actorType()), program) != null) throw new JournalError("ACTOR_TYPE_TWICE");
+            if (this.programs.put(new Type(program.namespace(), program.actorType()), program) != null) {
+                journals.close();
+                throw new JournalError("ACTOR_TYPE_TWICE");
+            }
+    }
+
+    private void number() {
+        for (long end = System.nanoTime() + PATIENCE;;) {
+            try { journals.number(); return; }
+            catch (JournalError error) { // Another program can do the same now.
+                if (!error.getMessage().equals("STALE_EPOCH") || System.nanoTime() - end >= 0)
+                    throw new JournalError("cannot use the journals: " + error.getMessage(), error);
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(ThreadLocalRandom.current().nextInt(5, 61)));
+            }
+        }
     }
 
     /** Requests for the same actor are done in their order. The answer comes on the store's thread. */
@@ -80,17 +111,17 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
 
     /** Lets go of every actor. A command on its way to the disk can still be stored. */
     @Override public void close() {
-        journal.async(() -> {
+        first.async(() -> {
             closed = true;
             open.values().forEach(one -> one.actor.stop());
             open.clear();
             return null;
         });
-        journal.close();
+        journals.close();
     }
 
     private void onStore(CompletableFuture<String> answer, Runnable work) {
-        journal.async(() -> { work.run(); return null; }).exceptionally(error -> {
+        first.async(() -> { work.run(); return null; }).exceptionally(error -> {
             answer.complete(status("unavailable", EventSourcedActorV1.code(error)));
             return null;
         });
@@ -111,7 +142,7 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         } else {
             List<Command> commands = new ArrayList<>();
             for (int i = 0; i < actors.size(); i++) commands.add(new Command(actors.get(i), request.commands().get(i)));
-            result = EventSourcedTransactionV1.commit(request.operation(), commands);
+            result = EventSourcedTransactionV1.commit(journals, request.operation(), commands);
         }
         result.whenComplete((done, error) -> onStore(request.answer(), () -> {
             for (int i = 0; i < taken.size(); i++) {
@@ -123,7 +154,7 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
             if (error != null) request.answer().complete(status("unknown", EventSourcedActorV1.code(error)));
             else if (!again(done) || closed || System.nanoTime() - request.end() >= 0) request.answer().complete(text(done));
             // Two programs that want the same actors must not try in step.
-            else journal.later(ThreadLocalRandom.current().nextInt(5, 61), () -> onStore(request.answer(), () -> start(runtime, request)));
+            else first.later(ThreadLocalRandom.current().nextInt(5, 61), () -> onStore(request.answer(), () -> start(runtime, request)));
         }));
     }
 
@@ -131,13 +162,16 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         Open one = open.get(name);
         if (one != null && one.actor.stopped()) one = null;
         if (one == null) {
-            close(MOST_OPEN - 1);
-            one = new Open(EventSourcedActorV1.openForProgram(runtime, journal, name.key(), programs.get(name.type())));
+            close(mostOpen - 1);
+            EventSourcedJournalV2 journal = journal(name);
+            one = new Open(EventSourcedActorV1.openForProgram(runtime, journal, stream -> journals.take(journal, stream), name.key(), programs.get(name.type())));
             open.put(name, one);
         }
         one.waiting++;
         return one;
     }
+
+    private EventSourcedJournalV2 journal(Name name) { return journals.at(journals.place(name.type().namespace(), name.type().actorType(), name.key())); }
 
     /** Closes actors that nobody waits for, those first that were not used for the longest time. */
     private void close(int most) {
@@ -149,11 +183,15 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         }
     }
 
-    /** Whether another program has taken one of the actors, or it has stopped for another command. Nothing is stored then. */
+    /**
+     * Whether another program has taken one of the actors, or it waits for a transaction, or it
+     * has stopped for another command. Nothing is stored then.
+     */
     private static boolean again(Result result) {
         return result.status() == Status.STALE
-            || result.status() == Status.UNAVAILABLE && (result.detail().equals("CLOSED") || result.detail().equals("STALE_EPOCH"));
+            || result.status() == Status.UNAVAILABLE && AGAIN.contains(result.detail());
     }
+    private static final List<String> AGAIN = List.of("CLOSED", "STALE_EPOCH", "STREAM_RESERVED");
 
     private static String text(Result result) {
         String reason = result.part() < 0 ? result.detail() : "command " + result.part() + ": " + result.detail();
@@ -216,7 +254,7 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         Name name = new Name(new Type(parts.get(0), parts.get(1)), parts.get(2));
         EventSourcedProgramV1 program = programs.get(name.type());
         if (program == null) throw new IllegalArgumentException("UNKNOWN_ACTOR_TYPE");
-        journal.stream(parts.get(0), parts.get(1), parts.get(2)); // Checks the key.
+        first.stream(parts.get(0), parts.get(1), parts.get(2)); // Checks the key.
         EventSourcedTypeV1 type = program.commandType();
         int at = 3;
         Object command;
