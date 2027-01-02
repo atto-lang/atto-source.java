@@ -97,13 +97,17 @@ The directory `src/test/resources/supervisor-recovery-v1` matches
 when updating the vectors. Run the following from this checkout.
 
 ```sh
-mvn -Dtest=DeclarativeSupervisorTest,SupervisorStrategyTest,SupervisorRestartWindowTest test
+mvn -Dtest=NativeSupervisorTest,SupervisorRetryClockTest,DeclarativeSupervisorTest,SupervisorStrategyTest,SupervisorRestartWindowTest test
 ```
 
 Guest traces inject a division failure and check replacement identity,
 stale references, outputs, restart counts, escalation and memory retirement.
-The budget boundary tests inject a monotonic clock. Delay tests exercise
-the runtime timer. Latches hold initial and replacement children before READY.
+The budget boundary tests inject a monotonic clock. Integration tests use
+the runtime timer. SupervisorRetryClockTest advances a manual clock past
+signed wrap, releases a cancelled callback one nanosecond before the new
+deadline and checks the exact deadline and post-stop behavior. Latches
+hold initial and replacement children before READY. The dispatcher test
+checks an expired wait against both a held carrier and a terminated one.
 
 ## Ordered shutdown
 

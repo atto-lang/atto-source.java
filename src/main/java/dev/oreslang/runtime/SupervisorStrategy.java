@@ -244,10 +244,28 @@ public final class SupervisorStrategy {
     /** Closed, non-suspending decisions. No guest callback runs in a failure turn. */
     public enum Decision { DEFAULT, STOP, ESCALATE }
 
-    record Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos) {
+    /** Runtime-internal wakeups. A test may deliver a cancelled callback to model a lost race. */
+    interface RetryClock {
+        long now();
+        long arm(long nanos, Runnable wake);
+        void cancel(long ticket);
+    }
+
+    private static final RetryClock SYSTEM_RETRIES = new RetryClock() {
+        public long now() { return System.nanoTime(); }
+        public long arm(long nanos, Runnable wake) { return MonotonicTimerDriver.shared().armAfter(nanos, wake); }
+        public void cancel(long ticket) { MonotonicTimerDriver.shared().cancel(ticket); }
+    };
+
+    record Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos, RetryClock retries) {
+        Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos) {
+            this(failure, quota, baseNanos, maxNanos, SYSTEM_RETRIES);
+        }
+
         Recovery {
             Objects.requireNonNull(failure);
             Objects.requireNonNull(quota);
+            Objects.requireNonNull(retries);
             if (baseNanos < 0 || maxNanos < baseNanos) throw new IllegalArgumentException("backoff bounds");
         }
 
@@ -465,7 +483,7 @@ public final class SupervisorStrategy {
             if (recovery != null) {
                 starting = true;
                 context.self().done().whenCompleteRuntime((unused, error) -> {
-                    if (retryTimer != 0) MonotonicTimerDriver.shared().cancel(retryTimer);
+                    if (retryTimer != 0) recovery.retries().cancel(retryTimer);
                     if (retirementTimer != 0) MonotonicTimerDriver.shared().cancel(retirementTimer);
                     children.current.clear();
                     children.nested.clear();
@@ -653,11 +671,11 @@ public final class SupervisorStrategy {
                 failureOrdinal = Math.min(63, failureOrdinal + 1);
                 // Overlapping failures coalesce into one pending recovery batch.
                 // Old callbacks can only request a recheck of the new deadline.
-                if (retryTimer != 0) MonotonicTimerDriver.shared().cancel(retryTimer);
-                retryAt = System.nanoTime() + delay;
+                if (retryTimer != 0) recovery.retries().cancel(retryTimer);
+                retryAt = recovery.retries().now() + delay;
                 var owner = context.self();
                 var runtime = context.runtime();
-                retryTimer = MonotonicTimerDriver.shared().armAfter(delay, () -> runtime.recheckRestarts(owner));
+                retryTimer = recovery.retries().arm(delay, () -> runtime.recheckRestarts(owner));
             }
             children.restartEvents.incrementAndGet();
             retiring[failed] = previous;
@@ -749,8 +767,8 @@ public final class SupervisorStrategy {
             }
             if (pendingRestarts == 0) return;
             if (retryTimer != 0) {
-                if (System.nanoTime() - retryAt < 0) return;
-                MonotonicTimerDriver.shared().cancel(retryTimer);
+                if (recovery.retries().now() - retryAt < 0) return;
+                recovery.retries().cancel(retryTimer);
                 retryTimer = 0;
             }
             if (mode != Mode.ONE_FOR_ONE) {
