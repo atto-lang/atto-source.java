@@ -16836,6 +16836,19 @@ public final class OresEvalRootNode extends RootNode {
                 if (!name.equals("new")) throw new IllegalArgumentException("unknown mutex factory member " + name);
                 return (Invokable) factory::create;
             }
+            if (receiver instanceof ActorRuntime.ActorWatch watch) {
+                return (Invokable) args -> {
+                    requireZero(args, name);
+                    return switch (name) {
+                        case "logical_id" -> watch.logicalId();
+                        case "incarnation" -> watch.incarnation();
+                        case "reason" -> watch.reason();
+                        case "unwatch" -> watch.unwatch();
+                        case "get_done" -> watch.getDone();
+                        default -> throw new IllegalArgumentException("unknown actor watch operation");
+                    };
+                };
+            }
             if (receiver instanceof ActorRuntime.SendAck ack && name.equals("sequence")) return ack.sequence();
             if (receiver instanceof ActorRuntime.SendFailure refused) {
                 if (name.equals("code")) return refused.code();
@@ -16846,6 +16859,9 @@ public final class OresEvalRootNode extends RootNode {
                 ActorRuntime.ActorRef<Object> typedRef =
                         (ActorRuntime.ActorRef<Object>) actorRef;
                 return switch (name) {
+                    case "logical_id" -> (Invokable) args -> { requireZero(args, name); return actorRef.generation(); };
+                    case "incarnation" -> (Invokable) args -> { requireZero(args, name); return actorRef.incarnation(); };
+                    case "watch" -> (Invokable) args -> { requireZero(args, name); return actorRef.watch(); };
                     case "get_ready" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.get_ready");
                         return actorRef.getReady();

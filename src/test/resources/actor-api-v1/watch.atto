@@ -1,0 +1,22 @@
+define serial actor Probe as
+    receive(ActorMail<int> mail) -> void {}
+end
+
+pub susp fnc main() -> int {
+    val probe = await spawn Probe();
+    val first = probe.watch();
+    val second = probe.watch();
+    if first.logical_id() != probe.logical_id() do return 1; fi
+    if first.incarnation() != probe.incarnation() do return 2; fi
+    if first.reason() != 0 do return 3; fi
+    if !first.unwatch() do return 4; fi
+    if first.unwatch() do return 5; fi
+    stop! probe;
+    await second.get_done();
+    if first.reason() != 3 do return 6; fi
+    if second.reason() != 1 do return 7; fi
+    val late = probe.watch();
+    if late.reason() != 1 do return 8; fi
+    if late.unwatch() do return 9; fi
+    return 42;
+}

@@ -5860,7 +5860,44 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    public static final class ActorWatch {
+        private final ActorRuntime.ActorRef<?> target;
+        private final long incarnation;
+        private boolean detached;
+
+        private ActorWatch(ActorRuntime.ActorRef<?> target) {
+            this.target = target;
+            incarnation = target.incarnation();
+        }
+
+        public long logicalId() { return target.generation(); }
+        public long incarnation() { return incarnation; }
+
+        // Observers share no mutable state. Terminal information is retained by
+        // the reference even after its cell has been removed from the runtime.
+        public synchronized long reason() {
+            if (detached) return 3;
+            if (target.incarnation() != incarnation) return 4;
+            if (!target.doneFuture.isDone()) return 0;
+            return target.terminationCause.get() == null ? 1 : 2;
+        }
+
+        public synchronized boolean unwatch() {
+            if (reason() != 0) return false;
+            detached = true;
+            return true;
+        }
+
+        public synchronized OresFuture<Void> getDone() {
+            if (detached) throw new IllegalStateException("detached actor watch");
+            return target.getDone();
+        }
+    }
+
     public final class ActorRef<M> {
+        private volatile long incarnation = 1;
+        public long incarnation() { return incarnation; }
+        public ActorWatch watch() { return new ActorWatch(this); }
         // Set before READY by a declarative director. The slot is stable across replacements.
         private volatile int supervisorSlot = -1;
         private volatile boolean treeDraining;
@@ -14720,6 +14757,7 @@ public final class ActorRuntime implements AutoCloseable {
                 throw new SecurityException("restarted source actor state differs from the state it replaces");
             synchronized (lifecycleLock) {
                 codeActorState = created;
+                ref.incarnation = Math.incrementExact(ref.incarnation);
                 turnFence++; // the cleanup may have left continuations of its own
                 if (restart == pending) restart = null;
             }
