@@ -552,9 +552,9 @@ public final class OwnershipChecker {
             if (modules.contains(alias)) continue; // a local module wins
             modules.add(alias);
             for (Ast.Decl declaration : entry.getValue().declarations()) {
-                // An inferred generic call keeps the opaque path: ownership has
-                // no cross-module inference. With explicit type arguments the
-                // signature is known, so its borrow parameters are honoured.
+                // With explicit type arguments, or if they follow from arguments
+                // whose types are known here, the signature is known, so its borrow
+                // parameters are honoured. Any other generic call keeps the opaque path.
                 if (declaration instanceof Ast.FunctionDecl fn
                         && fn.visibility() == Ast.Visibility.PUBLIC) {
                     runtimeParking.foreign(fn, new RuntimeParkingLoanGraph.Foreign(
@@ -579,7 +579,6 @@ public final class OwnershipChecker {
     /** Public generic functions of imported modules, keyed by {@code alias.name}. */
     private final Map<String, List<Ast.FunctionDecl>> linkedGenericFunctions = new HashMap<>();
 
-    /** The imported generic selected by a call that spells every type argument, or null. */
     /**
      * The signature describes how this function uses its arguments, and its
      * result cannot carry a loan back to the caller. Parking is not described.
@@ -599,19 +598,28 @@ public final class OwnershipChecker {
                         && !containsMutexGuardType(param.type()));
     }
 
+    /** The imported generic function that a call selects, if all of its type arguments are known, or null. */
     private Ast.FunctionDecl linkedGenericFunction(String name, Ast.CallExpr call, Scope scope) {
         List<Ast.FunctionDecl> candidates = linkedGenericFunctions.get(name);
-        if (candidates == null || call.typeArguments().isEmpty()
+        boolean infers = !call.typeArgumentsPresent();
+        if (candidates == null || !infers && call.typeArguments().isEmpty()
                 || call.typeArguments().stream().anyMatch(ref -> ref.name().equals("$infer$"))) return null;
         int arity = syntacticCallArgumentTypes(call.arguments(), scope).size();
         Ast.FunctionDecl selected = null;
         for (Ast.FunctionDecl fn : candidates) {
             if (fn.parameters().size() != arity
-                    || fn.genericParameters().size() != call.typeArguments().size()) continue;
+                    || !infers && fn.genericParameters().size() != call.typeArguments().size()) continue;
             if (selected != null) return null; // ambiguous: keep the opaque path
             selected = fn;
         }
-        return selected;
+        if (selected == null || !infers) return selected;
+        try {
+            specializeCall(selected.genericParameters(), selected.genericParameters(), selected.parameters(),
+                    selected.returnType(), call, scope, Map.of(), selected.genericSpecs());
+            return selected;
+        } catch (IllegalArgumentException unknown) {
+            return null;
+        }
     }
 
     private void publishTaskAdmissions() {
@@ -12341,12 +12349,16 @@ public final class OwnershipChecker {
             inferGenericBindings(pattern.borrowedTarget(), actual.borrowedTarget(), genericNames, bindings, fixed);
             return;
         }
-        if (pattern.name().equals(actual.name()) && pattern.arguments().size() == actual.arguments().size()) {
+        // Each file has its own name for a module, so `m.Part` here can be `Part` or `n.Part` there.
+        // The type checker has already proven that the argument fits.
+        if (plainName(pattern).equals(plainName(actual)) && pattern.arguments().size() == actual.arguments().size()) {
             for (int i = 0; i < pattern.arguments().size(); i++) {
                 inferGenericBindings(pattern.arguments().get(i), actual.arguments().get(i), genericNames, bindings, fixed);
             }
         }
     }
+
+    private static String plainName(Ast.TypeRef type) { return type.name().substring(type.name().lastIndexOf('.') + 1); }
 
     /**
      * One type per parameter slot filled by {@code f(...value)}, or null when
@@ -12426,7 +12438,25 @@ public final class OwnershipChecker {
     /** The declared result of calling one ordinary function, or the inference marker. */
     private Ast.TypeRef plainCallResult(Ast.CallExpr call, Scope scope) {
         Ast.FunctionDecl callee = selectedPlainFunction(call.callee(), scope);
+        if (callee == null && call.callee() instanceof Ast.MemberExpr member) return plainMethodResult(call, member, scope);
         return callee == null || callee.returnType() == null ? Ast.TypeRef.inferred() : callee.returnType();
+    }
+
+    /** The same for {@code value.method(...)} and {@code Class.method(...)}, if the class itself has one such method. */
+    private Ast.TypeRef plainMethodResult(Ast.CallExpr call, Ast.MemberExpr member, Scope scope) {
+        boolean onClass = member.receiver() instanceof Ast.NameExpr name && scope.lookup(name.name()) == null;
+        Ast.TypeRef receiver = onClass ? Ast.TypeRef.simple(((Ast.NameExpr) member.receiver()).name())
+                : member.receiver() instanceof Ast.CallExpr inner ? plainCallResult(inner, scope)
+                : receiverType(member.receiver(), scope);
+        Ast.ClassDecl klass = receiver == null ? null : findClass(receiver.name());
+        if (klass == null) return Ast.TypeRef.inferred();
+        List<Ast.MethodDecl> named = klass.methods().stream().filter(method -> method.name().equals(member.member())).toList();
+        if (named.size() != 1) return Ast.TypeRef.inferred();
+        Ast.MethodDecl method = named.getFirst();
+        if (method.isStatic() != onClass || method.async() || method.suspends() || method.returnType() == null
+                || !method.genericParameters().isEmpty() || method.parameters().size() != call.arguments().size()
+                || receiver.arguments().size() != klass.genericParameters().size()) return Ast.TypeRef.inferred();
+        return substituteType(method.returnType(), genericBindings(klass.genericParameters(), receiver.arguments()));
     }
 
     private Ast.TypeRef namedCallableType(Ast.Expr expression, Scope scope) {
