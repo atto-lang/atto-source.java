@@ -2,9 +2,6 @@ name: java native continuation retirement races
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'verification/NativeContinuationRetirementCheck.java', '.github/workflows/java-native-continuation-retirement.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java', 'verification/NativeContinuationRetirementCheck.java', '.github/workflows/java-native-continuation-retirement.yml']
   workflow_dispatch:
 permissions:
   contents: read

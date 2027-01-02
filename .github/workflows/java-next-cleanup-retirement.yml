@@ -2,9 +2,6 @@ name: java next cleanup retirement parity
 on:
   pull_request:
     paths: ['verification/TwoContinuationConfinedScopeCheck.java', '.github/workflows/java-next-cleanup-retirement.yml', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
-  push:
-    branches: [main]
-    paths: ['verification/TwoContinuationConfinedScopeCheck.java', '.github/workflows/java-next-cleanup-retirement.yml', 'src/main/java/dev/atto/runtime/memory/MultiPoolReservationLedgerV1.java', 'src/main/java/dev/atto/runtime/memory/MultiPoolScopedAllocationV1.java', 'src/main/java/dev/oreslang/runtime/ActorContinuationLedger.java']
   workflow_dispatch:
 permissions:
   contents: read

@@ -2,9 +2,6 @@ name: Oreslang Rust formal models and analyzer
 on:
   pull_request:
     paths: ['tools/oreslang-verify/**', '.github/workflows/formal-and-lint.yml']
-  push:
-    branches: [main]
-    paths: ['tools/oreslang-verify/**', '.github/workflows/formal-and-lint.yml']
   workflow_dispatch:
 permissions:
   contents: read

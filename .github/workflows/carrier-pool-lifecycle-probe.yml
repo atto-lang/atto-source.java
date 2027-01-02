@@ -2,9 +2,6 @@ name: Standalone actual carrier lifecycle probe
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/runtime/CarrierPoolLifecycleProbe.java', '.github/workflows/carrier-pool-lifecycle-probe.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java', 'verification/runtime/CarrierPoolLifecycleProbe.java', '.github/workflows/carrier-pool-lifecycle-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read

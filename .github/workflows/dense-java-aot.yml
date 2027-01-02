@@ -2,9 +2,6 @@ name: Dense Java array AOT
 on:
   pull_request:
     paths: ["array-aot/**",".github/workflows/dense-java-aot.yml"]
-  push:
-    branches: [main]
-    paths: ["array-aot/**",".github/workflows/dense-java-aot.yml"]
   workflow_dispatch:
 permissions:
   contents: read

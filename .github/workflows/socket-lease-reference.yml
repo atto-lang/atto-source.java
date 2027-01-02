@@ -4,11 +4,7 @@ on:
     paths:
       - 'formal/atto-socket-lease-refinement.smt2'
       - '.github/workflows/socket-lease-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/atto-socket-lease-refinement.smt2'
-      - '.github/workflows/socket-lease-reference.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

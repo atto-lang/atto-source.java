@@ -9,13 +9,7 @@ on:
       - 'tests/strict_github_evidence_20261106.test.mjs'
       - 'tests/merge_readiness_probe_20261106.test.mjs'
       - '.github/workflows/source-free-strict-evidence-parser.yml'
-  push:
-    paths:
-      - 'scripts/strict_github_evidence_20261106.mjs'
-      - 'scripts/merge_readiness_probe_20261106.mjs'
-      - 'tests/strict_github_evidence_20261106.test.mjs'
-      - 'tests/merge_readiness_probe_20261106.test.mjs'
-      - '.github/workflows/source-free-strict-evidence-parser.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

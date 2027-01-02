@@ -1,7 +1,7 @@
 name: Rust-only / no Python
 on:
   workflow_call:
-  push:
+  workflow_dispatch:
   pull_request:
 permissions:
   contents: read

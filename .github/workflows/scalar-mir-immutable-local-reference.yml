@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/ScalarMirImmutableLocalReference.mjs'
       - '.github/workflows/scalar-mir-immutable-local-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ScalarMirImmutableLocalReference.mjs'
-      - '.github/workflows/scalar-mir-immutable-local-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

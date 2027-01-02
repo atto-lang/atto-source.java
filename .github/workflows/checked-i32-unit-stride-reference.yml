@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/CheckedI32UnitStrideLoop.smt2'
       - '.github/workflows/checked-i32-unit-stride-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/CheckedI32UnitStrideLoop.smt2'
-      - '.github/workflows/checked-i32-unit-stride-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

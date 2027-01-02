@@ -4,11 +4,7 @@ on:
     paths:
       - 'experiments/VersionedLeftRightProbe.java'
       - '.github/workflows/left-right-conditional-publication.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'experiments/VersionedLeftRightProbe.java'
-      - '.github/workflows/left-right-conditional-publication.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

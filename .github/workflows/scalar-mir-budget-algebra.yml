@@ -2,9 +2,6 @@ name: Scalar MIR budget algebra
 on:
   pull_request:
     paths: ['formal/ScalarMirBudgetAlgebra.smt2', 'src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', '.github/workflows/scalar-mir-budget-algebra.yml']
-  push:
-    branches: [main]
-    paths: ['formal/ScalarMirBudgetAlgebra.smt2', 'src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', '.github/workflows/scalar-mir-budget-algebra.yml']
   workflow_dispatch:
 permissions:
   contents: read

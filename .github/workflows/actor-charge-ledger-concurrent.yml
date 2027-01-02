@@ -5,12 +5,6 @@ on:
       - 'tools/formal-standalone/ActorChargeLedgerConcurrent.java'
       - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
       - '.github/workflows/actor-charge-ledger-concurrent.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tools/formal-standalone/ActorChargeLedgerConcurrent.java'
-      - 'src/main/java/dev/oreslang/runtime/ActorChargeLedger.java'
-      - '.github/workflows/actor-charge-ledger-concurrent.yml'
   workflow_dispatch:
 permissions:
   contents: read

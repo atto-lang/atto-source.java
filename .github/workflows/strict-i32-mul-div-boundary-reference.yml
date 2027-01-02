@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/StrictI32MulDivBoundary.smt2'
       - '.github/workflows/strict-i32-mul-div-boundary-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/StrictI32MulDivBoundary.smt2'
-      - '.github/workflows/strict-i32-mul-div-boundary-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

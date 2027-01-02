@@ -2,9 +2,6 @@ name: Named range finite predicate and dispatch reference
 on:
   pull_request:
     paths: ['ci/formal/named-range-residual-reference.mjs', '.github/workflows/named-range-residual-reference-current.yml']
-  push:
-    branches: [main]
-    paths: ['ci/formal/named-range-residual-reference.mjs', '.github/workflows/named-range-residual-reference-current.yml']
   workflow_dispatch:
 permissions:
   contents: read

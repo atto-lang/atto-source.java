@@ -1,14 +1,6 @@
 name: M10 restricted Atto source actor across two OS processes (JVM)
 on:
-  push:
-    paths:
-      - 'src/m6/AttoM6Runtime.java'
-      - 'src/m10/**'
-      - 'src/compiler/m10/**'
-      - 'tests/m10/**'
-      - 'fixtures/m10/**'
-      - 'ci/m10/**'
-      - '.github/workflows/m10-two-process-proxy-ipc.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'src/m6/AttoM6Runtime.java'

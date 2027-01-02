@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/ScalarMirBudgetCutoffReference.mjs'
       - '.github/workflows/scalar-mir-budget-cutoff-reference.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ScalarMirBudgetCutoffReference.mjs'
-      - '.github/workflows/scalar-mir-budget-cutoff-reference.yml'
   workflow_dispatch:
 permissions:
   contents: read

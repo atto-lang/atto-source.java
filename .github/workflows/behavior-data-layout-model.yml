@@ -8,13 +8,6 @@ on:
       - 'scripts/check_behavior_layout_models.sh'
       - 'src/main/java/dev/oreslang/runtime/OresSymbol.java'
       - '.github/workflows/behavior-data-layout-model.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tools/formal/BehaviorLayoutModel.java'
-      - 'scripts/check_behavior_layout_models.sh'
-      - 'src/main/java/dev/oreslang/runtime/OresSymbol.java'
-      - '.github/workflows/behavior-data-layout-model.yml'
   workflow_dispatch:
 
 permissions:

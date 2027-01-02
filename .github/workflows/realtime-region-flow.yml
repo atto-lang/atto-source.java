@@ -1,10 +1,6 @@
 name: Realtime actor-region flow contract
 on:
-  push:
-    paths:
-      - 'src/main/java/dev/oreslang/compiler/RealtimeRegionFlow.java'
-      - 'src/test/java/dev/oreslang/compiler/RealtimeRegionFlowSelfTest.java'
-      - '.github/workflows/realtime-region-flow.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'src/main/java/dev/oreslang/compiler/RealtimeRegionFlow.java'

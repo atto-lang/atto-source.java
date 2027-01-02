@@ -2,9 +2,7 @@ name: Physical reservation ledger concurrent oracle
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerConcurrentOracle.java','verification/LedgerU64ConcurrentOracle.java','.github/workflows/physical-ledger-concurrent-oracle.yml']
-  push:
-    branches: [main, 'test/physical-ledger-concurrent-oracle-20261203']
-    paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/LedgerConcurrentOracle.java','verification/LedgerU64ConcurrentOracle.java','.github/workflows/physical-ledger-concurrent-oracle.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

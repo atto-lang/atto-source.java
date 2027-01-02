@@ -1,12 +1,7 @@
 name: ML actor autodiff reference
 
 on:
-  push:
-    branches: [main, "feat/**"]
-    paths:
-      - "contracts/ml/v1/autodiff-reference*.mjs"
-      - "docs/ML_ACTOR_AUTODIFF_V0.md"
-      - ".github/workflows/ml-actor-autodiff-reference.yml"
+  workflow_dispatch:
   pull_request:
     paths:
       - "contracts/ml/v1/autodiff-reference*.mjs"

@@ -6,13 +6,6 @@ on:
       - verification/DopPolicyProbe.java
       - scripts/test_dop_policy_parity.py
       - .github/workflows/logical-borrow-policy.yml
-  push:
-    branches: [main]
-    paths:
-      - src/main/java/dev/oreslang/types/DataOrientedBorrowChecker.java
-      - verification/DopPolicyProbe.java
-      - scripts/test_dop_policy_parity.py
-      - .github/workflows/logical-borrow-policy.yml
   workflow_dispatch:
 permissions:
   contents: read

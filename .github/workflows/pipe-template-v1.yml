@@ -6,13 +6,7 @@ on:
       - 'src/test/java/dev/oreslang/parser/**'
       - 'verification/*Pipe*Witness.java'
       - '.github/workflows/pipe-template-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'src/main/java/dev/oreslang/parser/**'
-      - 'src/test/java/dev/oreslang/parser/**'
-      - 'verification/*Pipe*Witness.java'
-      - '.github/workflows/pipe-template-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

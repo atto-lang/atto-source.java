@@ -2,9 +2,7 @@ name: Aggregate escape placement evidence
 on:
   pull_request:
     paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/oreslang/compiler/AggregateLifetimePlacement.java','src/main/java/dev/oreslang/compiler/AggregateCfgLifetimeAdmission.java','src/main/java/dev/oreslang/compiler/AggregateStackLayout.java','tools/formal-standalone/Aggregate*Harness.java','formal/AggregateCfgLifetimeReference.mjs','formal/AggregateEscapeEvidence.smt2','.github/workflows/aggregate-escape-placement.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

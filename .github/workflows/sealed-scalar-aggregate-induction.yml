@@ -4,11 +4,6 @@ on:
     paths:
       - 'formal/SealedScalarAggregateInduction.smt2'
       - '.github/workflows/sealed-scalar-aggregate-induction.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/SealedScalarAggregateInduction.smt2'
-      - '.github/workflows/sealed-scalar-aggregate-induction.yml'
   workflow_dispatch:
 permissions:
   contents: read

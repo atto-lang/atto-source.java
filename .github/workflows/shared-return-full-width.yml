@@ -2,9 +2,7 @@ name: Shared-return full-width host lifetime parity
 on:
   pull_request:
     paths: ['src/main/java/dev/atto/compiler/lifetime/**','verification/SharedReturnLifetimeV1Proof.java','verification/check-shared-return-full-width.sh','.github/workflows/shared-return-full-width.yml']
-  push:
-    branches: [main]
-    paths: ['src/main/java/dev/atto/compiler/lifetime/**','verification/SharedReturnLifetimeV1Proof.java','verification/check-shared-return-full-width.sh','.github/workflows/shared-return-full-width.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 # A newer push to a branch or pull request replaces the older run. Runs on main are kept.

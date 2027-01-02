@@ -7,14 +7,7 @@ on:
       - '.github/private-ci-approved-repositories.txt'
       - '.github/private-ci-carrier-contracts.json'
       - '.github/workflows/java2222-carrier-candidate-hold.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'docs/security/private-ci-java2222-honeypot-candidate-20261029.json'
-      - 'scripts/test-java2222-carrier-candidate-hold.py'
-      - '.github/private-ci-approved-repositories.txt'
-      - '.github/private-ci-carrier-contracts.json'
-      - '.github/workflows/java2222-carrier-candidate-hold.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

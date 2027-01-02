@@ -2,9 +2,6 @@ name: Multiworker carrier STOP model
 on:
   pull_request:
     paths: ['formal/carrier-multiworker-conservation.mjs', '.github/workflows/carrier-multiworker-conservation.yml', 'src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java']
-  push:
-    branches: [main]
-    paths: ['formal/carrier-multiworker-conservation.mjs', '.github/workflows/carrier-multiworker-conservation.yml', 'src/main/java/dev/oreslang/runtime/LocalityCarrierPool.java']
   workflow_dispatch:
 permissions:
   contents: read
