@@ -117,7 +117,7 @@ final class SuspendingFunctionValueTest {
             "susp fnc bad((fnc(int) => int) f): fnc(int) => int { sleep(1); return f; } # return 0; # cannot return an incoming loan",
             "susp fnc bad((fnc(int) => int) f): int { val t = task<int> { return f(1); }; return await t; } # return 0; # cannot capture borrowed",
             "susp fnc bad(Array<int> all): int { val t = task<int> { return all.size; }; return await t; } # return 0; # cannot capture borrowed",
-            "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): Leaf { match o over on Some(b) -> { sleep(1); return b; } on None -> { return new Leaf(0); } end } "
+            "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): Leaf { match take! o over on Some(b) -> { sleep(1); return b; } on None -> { return new Leaf(0); } end } "
                     + "# val Option<Leaf> o = Some(new Leaf(1)); val a = await bad(o); val b = await bad(o); return a.n + b.n; # moved",
             "define pub class Leaf as pub val int n; end susp fnc bad(Option<Leaf> o): int { match o over on Some(b) -> { val t = task<int> { return b.n; }; return await t; } on None -> { return 0; } end } "
                     + "# return 0; # cannot capture borrowed",
