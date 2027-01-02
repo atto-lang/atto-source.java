@@ -36,6 +36,53 @@ final class StaticNominalAotCompilerTest {
             """;
 
     @Test
+    void checkedInterfaceResultKeepsItsWidthAndTransferContract() throws Exception {
+        String source = """
+                define class Cell as pub let int value; end
+                define interface Sink as accept(rebind Cell cell): int; end
+                define class Reader implements Sink as
+                  pub accept(rebind Cell cell): int { return cell.value; }
+                end
+                fnc send(Sink sink, rebind Cell cell): int { return sink.accept(take! cell); }
+                pub fnc main(): int {
+                  let Sink reader = new Reader();
+                  return send(reader, new Cell(42));
+                }
+                """;
+        assertEquals(42L, run("throughInterface", source));
+        var lent = assertThrows(RuntimeException.class,
+                () -> run("lentToInterface", source.replace("accept(take! cell)", "accept(cell)")));
+        assertTrue(lent.getMessage().contains("E_OWNERSHIP"), lent::getMessage);
+    }
+
+    @Test
+    void transferPreservesWritePermissionThroughLocalConstructor() throws Exception {
+        String source = """
+                define class Cell as pub let int value; end
+                define class Box as
+                  val Cell cell;
+                  constructor(rebind Cell cell) { self.cell = take! cell; }
+                  pub get(): int { return self.cell.value; }
+                end
+                fnc wrap(mut Cell kept, mut Cell lent): Box {
+                  set lent.value <- lent.value + 1;
+                  set kept.value <- kept.value + lent.value;
+                  return new Box(take! kept);
+                }
+                pub fnc main(): int {
+                  let mut Cell a = new Cell(20);
+                  let mut Cell b = new Cell(10);
+                  val box = wrap(take! a, borrow! b);
+                  return box.get() + b.value;
+                }
+                """;
+        assertEquals(42L, run("transfer", source));
+        var readOnly = assertThrows(RuntimeException.class,
+                () -> run("readOnly", source.replace("mut Cell kept", "rebind Cell kept")));
+        assertTrue(readOnly.getMessage().contains("E_MUTABILITY"), readOnly::getMessage);
+    }
+
+    @Test
     void inferredReturnedFieldLoanEndsAtLastUse() throws Exception {
         Path entry = Files.writeString(root.resolve("main.atto"), PROGRAM);
         Path output = root.resolve("classes");
