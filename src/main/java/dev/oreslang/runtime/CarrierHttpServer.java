@@ -509,6 +509,20 @@ final class CarrierHttpServer {
 
         boolean wireSubmitted() { return wireSubmitted; }
 
+        boolean canAdmit() {
+            return !connection.closed && !connection.closeRequested && !connection.expired();
+        }
+
+        // Invoked by the carrier reading this frame. Retain its callback
+        // until cancellation or publication of the terminal rejection.
+        void watchAdmission(OresFuture<Void> timer, Runnable expired) {
+            keepTransport();
+            timer.whenCompleteRuntime((ignored, failure) -> {
+                try { if (!timer.isCancelled()) expired.run(); }
+                finally { retireTransport(); }
+            });
+        }
+
         void submit(Runnable work, Runnable denied) { connection.publish(work, denied); }
 
         OresFuture<Void> closeAsync() {

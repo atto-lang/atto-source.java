@@ -55,12 +55,15 @@ public final class CompiledHttpGuest {
     private final OresScheduler root;
     private final NativeHttp http;
     private final Map<String, Registration> actors;
-    private final ArrayBlockingQueue<OutputLine> output = new ArrayBlockingQueue<>(1);
+    // The launcher drains this bounded FIFO. A synchronous helper can enqueue
+    // several records in one turn without ever parking a VM carrier on stdout.
+    private final ArrayBlockingQueue<OutputLine> output = new ArrayBlockingQueue<>(1024);
 
     private CompiledHttpGuest(OresScheduler root, NativeHttp http,
                               SharedCodeImageStore images, List<ActorDescriptor> descriptors) {
         this.root = root;
         this.http = http;
+        http.actorOutput = text -> enqueue(text, null);
         Map<String, Registration> registered = new LinkedHashMap<>();
         for (ActorDescriptor descriptor : descriptors) {
             ActorRuntime.ActorCodeExecutor code = Objects.requireNonNull(
@@ -144,8 +147,9 @@ public final class CompiledHttpGuest {
                         if (line == null) continue;
                         stdout.println(line.text());
                         if (stdout.checkError()) {
+                            if (line.receipt() == null) throw new IllegalStateException("stdout write failed");
                             line.receipt().failFromRuntime(new IllegalStateException("stdout write failed"));
-                        } else {
+                        } else if (line.receipt() != null) {
                             line.receipt().completeFromRuntime(null);
                         }
                     }
@@ -164,7 +168,8 @@ public final class CompiledHttpGuest {
                         scope.cancel("compiled root host interrupted");
                         OutputLine line;
                         while ((line = host.output.poll()) != null)
-                            line.receipt().failFromRuntime(new IllegalStateException("compiled root host closed"));
+                            if (line.receipt() != null)
+                                line.receipt().failFromRuntime(new IllegalStateException("compiled root host closed"));
                         scope.getDone().get(5, TimeUnit.SECONDS);
                     }
                 }
@@ -206,14 +211,71 @@ public final class CompiledHttpGuest {
         return http.handler(registration.code(), registration.descriptor().type(), registration.descriptor().kind());
     }
 
+    /** Emitted for closed, typed nominal layouts. No source evaluation or reflection. */
+    public interface SnapshotValue {
+        Object freeze(Snapshot snapshot, int depth);
+    }
+
+    public static final class Snapshot {
+        private final NativeHttp.Server server;
+        private final java.util.IdentityHashMap<Object, Object> copies = new java.util.IdentityHashMap<>();
+        private int remaining = 65_536;
+
+        private Snapshot(NativeHttp.Server server) { this.server = server; }
+
+        /** Copy the configuration once, before any lane can start. A pending
+         * entry denotes a cycle. Identities of checked HTTP resources survive. */
+        @SuppressWarnings("unchecked")
+        public <T> T freeze(T value, int depth) {
+            if (depth > 64 || --remaining < 0)
+                throw new IllegalArgumentException("HTTP dispatcher snapshot exceeds bounds");
+            if (value instanceof String || value instanceof Boolean || value instanceof Long
+                    || value == server || value instanceof NativeHttp.Handler handler && server.ownsHandler(handler))
+                return value;
+            if (copies.containsKey(value)) {
+                Object copy = copies.get(value);
+                if (copy == null) throw new IllegalArgumentException("cyclic HTTP dispatcher configuration");
+                return (T) copy;
+            }
+            copies.put(value, null);
+            Object copy;
+            if (value instanceof SnapshotValue record) {
+                copy = record.freeze(this, depth);
+            } else if (value instanceof List<?> sequence && sequence.size() <= remaining) {
+                var elements = new ArrayList<>(sequence.size());
+                for (Object item : sequence) elements.add(freeze(item, depth + 1));
+                copy = List.copyOf(elements);
+            } else throw new IllegalArgumentException("unsupported HTTP dispatcher configuration");
+            copies.put(value, copy);
+            return (T) copy;
+        }
+    }
+
+    public <T extends SnapshotValue> OresFuture<Object> serve(NativeHttp.Server server, T target, int lanes,
+            java.util.function.BiFunction<T, NativeHttp.Exchange, OresScheduler.Task<Object>> dispatch) {
+        requireRoot();
+        if (!server.ownedBy(http)) throw new SecurityException("foreign compiled HTTP server");
+        T frozen = new Snapshot(server).freeze(target, 0);
+        return server.serve(lanes, exchange -> root.start(dispatch.apply(frozen, exchange)));
+    }
+
     /** Physically settle the source print on its root future without parking a carrier. */
     public OresFuture<Object> line(String text) {
         requireRoot();
+        OresFuture<Object> receipt = new OresFuture<>(() -> false, () -> { });
+        enqueue(text, receipt);
+        return receipt;
+    }
+
+    public void emit(String text) {
+        requireRoot();
+        enqueue(text, null);
+    }
+
+    private void enqueue(String text, OresFuture<Object> receipt) {
         Objects.requireNonNull(text);
         if (text.length() > 8192) throw new IllegalArgumentException("compiled stdout line exceeds bounded size");
-        OresFuture<Object> receipt = new OresFuture<>(() -> false, () -> { });
         if (!output.offer(new OutputLine(text, receipt)))
-            throw new IllegalStateException("compiled root already has a pending output line");
-        return receipt;
+            throw new IllegalStateException("compiled stdout queue full");
     }
 }

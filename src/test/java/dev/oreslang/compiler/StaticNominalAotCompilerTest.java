@@ -115,6 +115,8 @@ final class StaticNominalAotCompilerTest {
                 }
                 """;
         assertEquals(42L, run("throughInterface", source));
+        assertEquals(42L, run("suspendedThroughInterface", source.replace("pub fnc main(): int {",
+                "pub susp fnc main(): int { await process.sleep_async(1);")));
         var lent = assertThrows(RuntimeException.class,
                 () -> run("lentToInterface", source.replace("accept(take! cell)", "accept(cell)")));
         assertTrue(lent.getMessage().contains("E_OWNERSHIP"), lent::getMessage);

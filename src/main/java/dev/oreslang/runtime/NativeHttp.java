@@ -113,6 +113,17 @@ public final class NativeHttp implements AutoCloseable {
     /** Called with every new worker pool, by the thread that makes it. Must not block. */
     volatile java.util.function.Consumer<Handler> poolOpened;
 
+    volatile java.util.function.Consumer<String> actorOutput;
+
+    /** Only compiled actors running on this VM may publish a record. */
+    public void actorLine(String text) {
+        var sink = actorOutput;
+        if (sink == null || compiledRoot == null || ActorRuntime.currentActorRuntime() != actors()
+                || !ActorRuntime.inActorExecution() || OresScheduler.currentExecutionContext() == null)
+            throw new SecurityException("compiled output requires its authenticated actor scheduler");
+        sink.accept(text);
+    }
+
     private OresVM vm() { return context == null ? compiledVm : context.vm(); }
 
     /**
@@ -1204,7 +1215,7 @@ public final class NativeHttp implements AutoCloseable {
         private final HttpServer transport;
         private final CarrierHttpServer carrier;
         private final OresVM vm;
-        private final Semaphore admission;
+        private final HttpRequestAdmission<WaitingExchange> admission;
         private final HttpResponseBodyOpenGate bodyOpenGate;
         private final Semaphore externalStreamSlots;
         private final int bodyLimit, deadlineMillis;
@@ -1227,7 +1238,7 @@ public final class NativeHttp implements AutoCloseable {
         private final AtomicLong pooledCreated = new AtomicLong(), pooledReused = new AtomicLong();
 
         private Server(InetSocketAddress address, int capacity, int bodyLimit, int deadlineMillis) throws IOException {
-            this.admission = new Semaphore(capacity);
+            this.admission = new HttpRequestAdmission<>(capacity);
             this.bodyLimit = bodyLimit; this.deadlineMillis = deadlineMillis;
             // A timed-out host Supplier can ignore interrupts. Retain its
             // opener slot until it *actually returns*, even after HTTP admission
@@ -1403,16 +1414,94 @@ public final class NativeHttp implements AutoCloseable {
             }
         }
 
+        private final class WaitingExchange {
+            final CarrierHttpServer.Exchange exchange;
+            final HttpRequestAdmission.Window window;
+            final OresFuture<Void> timer;
+
+            WaitingExchange(CarrierHttpServer.Exchange exchange) {
+                this.exchange = exchange;
+                this.window = new HttpRequestAdmission.Window(System.nanoTime(), deadlineMillis);
+                this.timer = afterMillis(window.waitMillis());
+            }
+
+            void expire() {
+                if (admission.expire(this)) rejectBusy(exchange);
+            }
+
+            void admitIfLive(long acquired) {
+                long now = System.nanoTime();
+                if (stopped || !window.canDispatch(acquired, now) || !exchange.canAdmit()) {
+                    releasePermit(false);
+                    rejectBusy(exchange);
+                } else admit(exchange, now - window.start());
+            }
+
+            void resume() {
+                long acquired = System.nanoTime();
+                timer.cancel(false);
+                // This exchange now owns a real permit. Never run new request
+                // handling inline on an actor or a timer callback.
+                exchange.submit(() -> {
+                    long perf = CorePerf.start();
+                    try { admitIfLive(acquired); }
+                    finally { CorePerf.end(CorePerf.HTTP_RECEIVE, perf); }
+                }, () -> {
+                    releasePermit(false);
+                    exchange.close();
+                });
+            }
+        }
+
+        private void rejectBusy(HttpExchange raw) {
+            rejected.incrementAndGet();
+            reject(raw, 503);
+        }
+
         private void receive(HttpExchange raw) {
             long perf = CorePerf.start();
             try {
-            if (!admission.tryAcquire()) { rejected.incrementAndGet(); reject(raw, 503); return; }
+                var decision = admission.request(null);
+                if (decision == HttpRequestAdmission.Decision.ADMIT) { admit(raw, 0); return; }
+                // At most one short wait per flushed owner, never for an
+                // unresponsive handler which has yet to write its response.
+                if (decision == HttpRequestAdmission.Decision.REJECT
+                        || !(raw instanceof CarrierHttpServer.Exchange exchange) || deadlineMillis < 8) {
+                    rejectBusy(raw);
+                    return;
+                }
+                // Bound the wait to a quarter of the request budget, at most
+                // one second. The request clock keeps running during handoff.
+                var queued = new WaitingExchange(exchange);
+                switch (admission.request(queued)) {
+                    case ADMIT -> {
+                        long acquired = System.nanoTime();
+                        queued.timer.cancel(false);
+                        queued.admitIfLive(acquired);
+                    }
+                    case REJECT -> {
+                        queued.timer.cancel(false);
+                        rejectBusy(raw);
+                    }
+                    case WAIT -> exchange.watchAdmission(queued.timer, queued::expire);
+                }
+            } finally {
+                CorePerf.end(CorePerf.HTTP_RECEIVE, perf);
+            }
+        }
+
+        private void releasePermit(boolean countedFlush) {
+            WaitingExchange next = admission.release(countedFlush);
+            if (next != null) next.resume();
+        }
+
+        private void admit(HttpExchange raw, long waitedNanos) {
             State state = null;
             // Once registered, the request owns the permit until State.release.
             boolean registered = false;
             try {
                 validateRequest(raw);
-                state = new State(this, raw);
+                state = new State(this, raw, waitedNanos);
                 OresFuture<Object> next = null;
                 Exchange exchange = null;
                 boolean denied;
@@ -1432,18 +1521,15 @@ public final class NativeHttp implements AutoCloseable {
                         }
                     }
                 }
-                if (denied) { admission.release(); reject(raw, 503); return; }
+                if (denied) { releasePermit(false); reject(raw, 503); return; }
                 publishOutsideMonitor(this, next, exchange);
             } catch (IllegalArgumentException invalid) {
                 int status = invalid instanceof RequestBodyTooLargeException ? 413 : 400;
                 if (registered) state.abort(status);
-                else { admission.release(); reject(raw, status); }
+                else { releasePermit(false); reject(raw, status); }
             } catch (RuntimeException failure) {
                 if (registered) state.abort(500);
-                else { admission.release(); raw.close(); }
-            }
-            } finally {
-                CorePerf.end(CorePerf.HTTP_RECEIVE, perf);
+                else { releasePermit(false); raw.close(); }
             }
         }
         private void validateRequest(HttpExchange raw) {
@@ -1563,6 +1649,10 @@ public final class NativeHttp implements AutoCloseable {
             return waiters;
         }
         private void failAccepts(List<OresFuture<Object>> waiters) {
+            for (WaitingExchange entry : admission.close()) {
+                entry.timer.cancel(false);
+                rejectBusy(entry.exchange);
+            }
             for (OresFuture<Object> waiter : waiters) failOutsideMonitor(this, waiter, new ListenerClosed());
         }
 
@@ -1656,10 +1746,12 @@ public final class NativeHttp implements AutoCloseable {
         volatile InputStream activeResponseInput;
         volatile ExternalStreamLease externalStreamLease;
         boolean transportClosed;
+        boolean countedFlushedOwner;
         String ticket;
         DispatchReceipt dispatchReceipt;
         final String requestId = UUID.randomUUID().toString();
-        final long admittedNanos = System.nanoTime();
+        final long admittedNanos;
+        final long receivedNanos;
         volatile long queuedNanos, acceptReadyNanos;
         final OresFuture<Object> completion = new OresFuture<>(() -> false, () -> { });
         int responseStatus;
@@ -1680,7 +1772,9 @@ public final class NativeHttp implements AutoCloseable {
         boolean unaryDispatch;
         Runnable cancelUnaryHandler;
         OresFuture.RuntimeWaiterRegistration<?> actorDoneWaiter;
-        State(Server server, HttpExchange raw) {
+        State(Server server, HttpExchange raw, long waitedNanos) {
+            admittedNanos = System.nanoTime();
+            receivedNanos = admittedNanos - waitedNanos;
             this.server = server; this.raw = raw; this.path = segments(raw.getRequestURI().getRawPath()); this.owner = hostOwner;
             // Admission already validated raw header count/size. Unknown,
             // malformed or duplicate traceparent is never trusted. The
@@ -1709,7 +1803,7 @@ public final class NativeHttp implements AutoCloseable {
         }
         synchronized void armDeadline(int millis) {
             long perf = CorePerf.start();
-            long delay = TimeUnit.MILLISECONDS.toNanos(millis);
+            long delay = Math.max(1L, TimeUnit.MILLISECONDS.toNanos(millis) - (System.nanoTime() - receivedNanos));
             OresFuture<Void> timer = localTimers != null ? localTimers.afterNanos(delay)
                     : context.vm().nioReadiness().afterNanos(delay);
             deadline = timer;
@@ -1879,9 +1973,9 @@ public final class NativeHttp implements AutoCloseable {
                     poolWorker.pool().answered(this, completedStatus);
                 }
                 if (CorePerf.enabled()) {
-                    CorePerf.elapsed(CorePerf.HTTP_LIFETIME, admittedNanos, System.nanoTime());
+                    CorePerf.elapsed(CorePerf.HTTP_LIFETIME, receivedNanos, System.nanoTime());
                 }
-                server.admission.release();
+                server.releasePermit(countedFlushedOwner);
                 server.completed.incrementAndGet();
                 completion.completeFromRuntime((long) completedStatus);
             }
@@ -2150,7 +2244,7 @@ public final class NativeHttp implements AutoCloseable {
                         () -> draft.streaming()
                                 ? state.server.bodyOpenGate.open(draft, () -> state.terminal,
                                 TimeUnit.MILLISECONDS.toNanos(state.server.deadlineMillis)
-                                        - (System.nanoTime() - state.admittedNanos))
+                                        - (System.nanoTime() - state.receivedNanos))
                                 : draft.openBody(),
                         state::beginHeaders, state::noteHeadersSent);
                 state.finish();
@@ -2287,7 +2381,15 @@ public final class NativeHttp implements AutoCloseable {
                                         if (state.finalFlushAborted && terminalFailure == null)
                                             terminalFailure = new IOException("HTTP final response cancelled before flush");
                                         if (terminalFailure != null) state.responseStatus = 0;
-                                        else state.awaitingFinalFlush = false;
+                                        else {
+                                            state.awaitingFinalFlush = false;
+                                            // Publish before retire(true) can read the next request.
+                                            if (state.ownsActorLifetime && !state.ownedActorExited
+                                                    && !state.transportClosed && !state.countedFlushedOwner) {
+                                                state.server.admission.flushedOwner();
+                                                state.countedFlushedOwner = true;
+                                            }
+                                        }
                                     }
                                 }
                                 if (last && terminalFailure != null) {
