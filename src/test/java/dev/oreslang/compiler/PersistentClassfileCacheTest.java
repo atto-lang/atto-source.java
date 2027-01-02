@@ -135,7 +135,9 @@ public final class PersistentClassfileCacheTest {
             }
         }finally{Files.deleteIfExists(dir.resolve(RealtimePrimitiveCompiler.CLASS_NAME+".class"));Files.delete(dir);}
     }
-    @Test void persistentCompilerClassfile(@TempDir Path root)throws Exception{
+    @Test void persistentCompilerClassfile(@TempDir Path temp)throws Exception{
+        // macOS reaches its temp directory through a symlink, which the cache rejects.
+        Path root=temp.toRealPath();
         byte[] pin=currentPin();
         var cold=build(root,A,true,false,pin);assertArrayEquals(cold,compile(root,A));execute(root,cold,42);
         var cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
@@ -169,7 +171,9 @@ public final class PersistentClassfileCacheTest {
         byte[] record=CompilerCacheLedger.record("tenant/api",2,MASTER);
         return session.compile(source,"tick",1,new RealtimePrimitiveCompiler.Budget(200,3),record,hash(record),MASTER,cold);
     }
-    @Test void restrictedClassfileApi(@TempDir Path root)throws Exception{
+    @Test void restrictedClassfileApi(@TempDir Path temp)throws Exception{
+        // macOS reaches its temp directory through a symlink, which the cache rejects.
+        Path root=temp.toRealPath();
         var session=api(root);var cold=apiBuild(session,A,true);assertFalse(cold.reused());execute(root,cold.bytes(),42);
         assertArrayEquals(compile(root,A),cold.bytes());
         var cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
@@ -184,7 +188,8 @@ public final class PersistentClassfileCacheTest {
         assertFalse(apiBuild(different,B,false).reused());
         System.out.println("JAVA_RESTRICTED_API|guest=42/43|restart|rollback|toolchain-fence");
     }
-    @Test void authenticatedClassfileSnapshotRejectsMalformedPayload(@TempDir Path root)throws Exception {
+    @Test void authenticatedClassfileSnapshotRejectsMalformedPayload(@TempDir Path temp)throws Exception {
+        Path root=temp.toRealPath();
         var session=api(root);
         var cold=apiBuild(session,A,true);
         byte[] exposed=cold.bytes();

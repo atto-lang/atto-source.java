@@ -8,6 +8,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-two-peer-failure-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   two-peer-guest:
     runs-on: ubuntu-24.04
@@ -26,7 +31,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
-          test "$(git hash-object tests/fixtures/actor-two-peer-failure-v1/two-peer-failure-matrix.atto)" = eaac813262ca184930ba124180ed692e21329969
+          test "$(git hash-object tests/fixtures/actor-two-peer-failure-v1/two-peer-failure-matrix.atto)" = e65f26bacceff0d1a918455a54b0eba7d76b2d06
           bash -n scripts/test-actor-two-peer-failure-v1.sh
           printf 'HEAD=%s\nTREE=%s\nSTATUS=NOT_CERTIFIED\n' "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')" > "$RUNNER_TEMP/actor-two-peer-provenance.log"
       - name: Set up GraalVM/JDK 25

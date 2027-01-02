@@ -1,7 +1,7 @@
 define class Box as
   pub let int value = 0;
 end
-fnc change(Box box): void {
+fnc change(borrow Box box): void {
   box.value = 1;
   return;
 }

@@ -23,8 +23,8 @@ final class ExplicitCounterUpdateGuestTest {
             "let x=32; for let i=0; i<10; set i++ { set x++; } return x;",
             "let x=32; for (let i=10; i>0; set --i) { set x++; } return x;",
             "let x=32; for (let i=0; i<10; set i+=2) { set x+=2; } return x;",
-            "let n=0; for (let i=0; i<10; set i++) { if i==2 { continue; } fi if i==5 { break; } fi set n+=10; } return n+2;",
-            "let x=42; for (let i=0; i<0; set i++) { set x=0; } return x;",
+            "let n=0; for (let i=0; i<10; set i++) { if i==2 { continue; } if i==5 { break; } set n+=10; } return n+2;",
+            "let x=42; for (let i=0; i<0; set i++) { set x <- 0; } return x;",
             "let x=40; set! (x=x+2); return x;"
         };
         for (int i=0; i<bodies.length; i++) {

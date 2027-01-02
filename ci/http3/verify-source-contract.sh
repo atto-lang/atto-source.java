@@ -10,9 +10,9 @@ jq -e '.schema == "atto.net.http3.host-abi.v1" and .status == "SPECIFICATION_ONL
 diff -u <(printf '%s\n' stdlib/net/http_policy.atto stdlib/net/quic_varint.atto stdlib/net/http3_frames.atto) <(jq -r '.canonical_source[]' "$contract")
 declare -A pinned=(
   [contracts/http3-host-abi-v1.json]=a6ac1197e13554429ffc64b3f205e1b820b0c49c
-  [stdlib/net/http_policy.atto]=68831fd1022f09ac5a4fd74b29fc34a6dcf9e13a
-  [stdlib/net/quic_varint.atto]=838929f85b66a646fb7b018dd0a882e7fe96a5d5
-  [stdlib/net/http3_frames.atto]=a30d5301be194e91737fa17ac8c17d976619929a
+  [stdlib/net/http_policy.atto]=b1cb2a25c6432517fed59ceb1701c0e6b3114944
+  [stdlib/net/quic_varint.atto]=2cb5167455795b7b2b48627cd8665fdf2649b33a
+  [stdlib/net/http3_frames.atto]=1cd80314707cbbcdb6728db3652b6ae1c525cf44
 )
 for path in "${!pinned[@]}"; do
   [[ -f "$path" && ! -L "$path" ]] || { echo "HTTP3_MISSING=$path" >&2; exit 2; }

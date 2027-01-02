@@ -199,7 +199,7 @@ allocating a managed wrapper per event.
 - Serial actor callbacks remain serial across await. Reactive callbacks
   must enqueue through the actor-owned scheduler/mailbox and never
   silently re-enter an actor that retains an exclusive actor-state lock.
-- Canonical ownership: rt take, rt share, rt borrow, rt mut borrow.
+- Canonical ownership: rt take, share!, rt borrow, rt mut borrow.
   No cross-actor transfer of local Stream handles, subscriber callbacks,
   native borrowed views, or private Task cancellation authority.
 - Effect contracts must distinguish catchable throws, raised failures,

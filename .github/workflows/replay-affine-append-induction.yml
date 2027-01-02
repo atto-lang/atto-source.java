@@ -8,6 +8,11 @@ on:
       - '.github/workflows/replay-affine-append-induction.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: replay-affine-append-induction-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04
@@ -23,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          test "$(git hash-object stdlib/replay_stream.atto)" = 7d8283b3adf2d6970994747e47ec668ba765bf6e
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object formal/ReplayAffineAppendInduction.smt2)" = 038df92af9647854301d4b94e57d6006ff65ee1e
           test "$(git hash-object formal/ReplayAffineAppendReference.mjs)" = fb6f427e387c25f4fd62e6617e8b46a20bcbc98a

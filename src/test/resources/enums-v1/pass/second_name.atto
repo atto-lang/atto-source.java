@@ -1,0 +1,29 @@
+// exit: 15
+// A second name for a lent field is a loan too. Other fields of the object may still change.
+define pub class Box as pub let int value; pub constructor(int value) { self.value = value; } end
+define enum Shape { Empty, One { box: Box } }
+define enum Wrap { W { inner: Shape } }
+define pub class Hold as
+  pub let Shape s = Shape.Empty;
+  pub let int n = 0;
+  pub clear(): void { set self.s <- Shape.Empty; }
+  pub count(): int { return self.n; }
+end
+fnc show(Box b): int { return b.value; }
+fnc inside(Wrap w): int {
+  match w over on W { inner } -> {
+    val k = inner;
+    match k over on One { box } -> { val Box b = box; return show(b); } on _ -> { return 0; } end
+  } end
+}
+pub fnc main(): int {
+  val h = new Hold();
+  set h.s <- Shape.One { box: new Box(8) };
+  let int total = inside(Wrap.W { inner: Shape.One { box: new Box(6) } });
+  match h.s over
+    on One { box } -> { set h.n <- 1; set total <- total + box.value + h.count(); }
+    on _ -> { }
+  end
+  h.clear();
+  match h.s over on Empty -> { return total; } on _ -> { return 0; } end
+}

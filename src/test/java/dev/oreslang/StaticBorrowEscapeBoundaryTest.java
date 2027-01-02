@@ -100,7 +100,7 @@ final class StaticBorrowEscapeBoundaryTest {
                 fnc pass(Option<int> value): Option<int> {
                   return value;
                 }
-                fnc suspendOwned(Option<int> value): void {
+                fnc suspend_owned(Option<int> value): void {
                   rt cooperate;
                   return;
                 }
@@ -219,10 +219,10 @@ final class StaticBorrowEscapeBoundaryTest {
                 """, "rt copy cannot duplicate a borrowed capability");
         rejects("""
                 fnc bad(Option<borrow int> wrapped): void {
-                  rt share wrapped;
+                  share! wrapped;
                   return;
                 }
-                """, "rt share cannot publish a borrowed capability");
+                """, "share! cannot publish a borrowed capability");
     }
 
     @Test

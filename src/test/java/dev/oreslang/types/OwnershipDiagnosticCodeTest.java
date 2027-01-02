@@ -45,17 +45,27 @@ final class OwnershipDiagnosticCodeTest {
                 define class Bar as
                   pub let String foo = "start";
                 end
-                fnc consume(take! Bar b): void {
+                fnc consume(rebind Bar b): void {
                   return;
                 }
                 fnc bad(): void {
                   let Bar b = new Bar();
-                  consume(b);
+                  consume(take! b);
                   stdio.println(b.foo);
                   return;
                 }
                 """);
         assertCode(OwnershipDiagnosticCode.E_MOVED, message, "use of moved value 'b'");
+    }
+
+    @Test
+    void plainOwnerAtWritableFormalRequiresAnExplicitLoan() {
+        String message = reject("""
+                define class Cell as pub let int value = 0; end
+                fnc update(mut Cell cell): void { set cell.value <- 42; return; }
+                pub fnc main(): int { val cell = new Cell(); update(cell); return cell.value; }
+                """);
+        assertCode(OwnershipDiagnosticCode.E_BORROW_MUT_REQUIRED, message, "borrow! cell");
     }
 
     @Test
@@ -69,7 +79,7 @@ final class OwnershipDiagnosticCodeTest {
                   return;
                 }
                 """);
-        assertCode(OwnershipDiagnosticCode.E_MUTABILITY, message, "read-only binding");
+        assertCode(OwnershipDiagnosticCode.E_MUTABILITY, message, "immutable borrow");
     }
 
     @Test

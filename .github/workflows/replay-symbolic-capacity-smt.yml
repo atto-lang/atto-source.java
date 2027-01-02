@@ -9,6 +9,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: replay-symbolic-capacity-smt-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     runs-on: ubuntu-24.04
@@ -28,7 +33,7 @@ jobs:
           git rev-parse HEAD 'HEAD^{tree}'
           test "$(git hash-object formal/ReplayWindowSymbolicCapacity.smt2)" = 63b5015c34897ec5ce469ec215d65132b173ce58
           test "$(git hash-object tools/ci/ReplayWindowSymbolicCapacityCheck.java)" = f72f465625199395daafd6c1bcb4a4790866567c
-          test "$(git hash-object stdlib/replay_stream.atto)" = d223d1ac27c0684214173a8d87429f5aae5484ec
+          test "$(git hash-object stdlib/replay_stream.atto)" = 7d8283b3adf2d6970994747e47ec668ba765bf6e
           test -n "${JAVA_HOME_21_X64:-}"
           export PATH="$JAVA_HOME_21_X64/bin:$PATH"
           java -version

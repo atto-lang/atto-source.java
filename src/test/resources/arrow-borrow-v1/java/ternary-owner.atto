@@ -1,0 +1,6 @@
+define class P as
+  pub let int v = 42;
+end
+pub fnc main(): int {
+  let mut p = new P(); let mut q = new P(); let f = p.v == 1 ? p : q; let g <- f; let h = take! f; return g.v;
+}

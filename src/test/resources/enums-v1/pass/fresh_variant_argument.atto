@@ -1,0 +1,6 @@
+// exit: 3
+// A variant without fields is a new value, so a parameter that keeps it takes it without take!.
+define enum Chain { End, Link { next: Chain } }
+fnc link(mut Chain rest): Chain { return Chain.Link { next: take! rest }; }
+fnc size(Chain c): int { return match c over on End -> 0, on Link { next } -> 1 + size(next) end; }
+pub fnc main(): int { return size(link(link(link(Chain.End)))); }

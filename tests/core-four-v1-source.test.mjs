@@ -7,10 +7,10 @@ import {spawnSync} from 'node:child_process';
 const read=path=>readFileSync(new URL(path,import.meta.url),'utf8');
 const MIN=-(1n<<63n), MAX=(1n<<63n)-1n;
 const MASK=(1n<<64n)-1n, wrap=n=>BigInt.asIntN(64,n);
-const range=read('../core/range.atto');
-const cell=read('../core/cell.atto');
-const num=read('../core/num.atto');
-const contracts=read('../core/contracts.atto');
+const range=read('../library/core/range.atto');
+const cell=read('../library/core/cell.atto');
+const num=read('../library/core/num.atto');
+const contracts=read('../library/core/contracts.atto');
 const manifest=JSON.parse(read('../contracts/core-four-v1.json'));
 function add(a,b) {
   if(b>0n && a>MAX-b) return MIN+(a-(MAX-b)-1n);
@@ -72,11 +72,11 @@ test('borrow admission saturates and never claims compiler-enforced Cell',()=>{
 test('contract failure and range endpoint guards have required source shape',()=>{
   for(const f of ['requires','ensures','invariant'])
     assert.match(contracts,new RegExp('pub fnc '+f+'\\(bool condition, String message\\): void'));
-  assert.match(contracts,/rt fail\(message\)/);
+  assert.match(contracts,/throw! new Error\(message\)/);
   assert.match(range,/current > 9223372036854775807 - step/);
   assert.match(range,/current < -9223372036854775808 \+ step/);
-  assert.match(range,/start <= value && value < end/);
-  assert.match(range,/start <= value && value <= end/);
+  assert.match(range,/start <= value && value < limit/);
+  assert.match(range,/start <= value && value <= limit/);
   assert.match(num,/pub fnc checked_add/);
   assert.match(num,/pub fnc checked_div/);
   assert.match(num,/pub fnc wrapping_mul/);
@@ -120,15 +120,16 @@ test('guest runner fails closed without configured real compiler',()=>{
 
 test('Java packaged Atto core aliases are compiler-owned and guest JUnit suites exist',()=>{
   const registry=read('../src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java');
+  const coreUnits=registry.match(/Layer\.CORE, Set\.of\(([^)]*)\)/)[1];
   const pom=read('../pom.xml');
   const linked=read('../src/main/java/dev/oreslang/runtime/LinkedProgramRunner.java');
   const guest=read('../src/test/java/dev/oreslang/CoreFourGuestTest.java');
   for(const name of ['range','cell','contracts','num'])
-    assert.match(registry,new RegExp('"'+name+'\\.atto"'));
+    assert.ok(coreUnits.includes('"'+name+'"'),name);
   for(const prefix of ['core/','atto.core/','ores.core/'])
     assert.ok(registry.includes('"'+prefix+'"'));
-  assert.ok(pom.includes('<directory>core</directory>'));
-  assert.ok(pom.includes('<targetPath>dev/oreslang/core</targetPath>'));
+  assert.ok(pom.includes('<directory>library</directory>'));
+  assert.ok(pom.includes('<targetPath>dev/oreslang/lib</targetPath>'));
   assert.ok(linked.includes('collectOresCoreImportClosure('));
   assert.ok(guest.includes('importsLinkAndGuestExecutesExactI64Vectors() throws Exception'));
   assert.ok(guest.includes('requiresFalseRemainsTrappableInGuestExecution() throws Exception'));

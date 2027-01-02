@@ -95,7 +95,7 @@ final class NativeTimeStdlibTest {
                   stdio.println(due.expired(rt borrow later).expect("due"));
                   val __b2 = time.instant(10, 1500000000);
                   stdio.println(due.expired(rt borrow __b2).is_err());
-                  let mut timer = time.one_shot(due);
+                  let mut timer = time.one_shot(take! due);
                   stdio.println(timer.poll(rt borrow start).expect("early"));
                   stdio.println(timer.poll(rt borrow later).expect("fire"));
                   stdio.println(timer.poll(rt borrow later).expect("once"));
@@ -177,7 +177,7 @@ final class NativeTimeStdlibTest {
                   stdio.println(clock.advance(rt borrow one).expect("advance").ticks_ns);
                   val __b4 = clock.now();
                   val due = time.deadline_after(rt borrow __b4, rt borrow one).expect("due");
-                  val timer = time.one_shot(due);
+                  val timer = time.one_shot(take! due);
                   val __b5 = time.instant(7, 2);
                   stdio.println(timer.poll(rt borrow __b5).expect("fire"));
                   val repeating = time.interval(time.instant(7, 2), one);
@@ -246,7 +246,7 @@ final class NativeTimeStdlibTest {
                 pub routine main(): void {
                   const clock = time.manual_clock(7, 0);
                   val __b6 = time.nanoseconds(1).expect("one");
-                  clock.advance(rt borrow __b6);
+                  val moved = clock.advance(rt borrow __b6);
                   return;
                 }
                 """,
@@ -256,8 +256,8 @@ final class NativeTimeStdlibTest {
                   val now = time.instant(7, 0);
                   val __b7 = time.nanoseconds(1).expect("one");
                   val due = time.deadline_after(rt borrow now, rt borrow __b7).expect("due");
-                  const timer = time.one_shot(due);
-                  timer.poll(rt borrow now);
+                  const timer = time.one_shot(take! due);
+                  val fired = timer.poll(rt borrow now);
                   return;
                 }
                 """,
@@ -266,7 +266,7 @@ final class NativeTimeStdlibTest {
                 pub routine main(): void {
                   val first = time.instant(7, 0);
                   const repeat = time.interval(first, time.nanoseconds(1).expect("one"));
-                  repeat.cancel();
+                  val cancelled = repeat.cancel();
                   return;
                 }
                 """

@@ -1,0 +1,6 @@
+define class P as
+  pub let int v = 42;
+end
+pub fnc main(): int {
+  let a = 1 < 2; let b <- a; let c = !b; let d <- c; return d ? 0 : 42;
+}

@@ -671,6 +671,40 @@ class AsyncNativeIoTest {
         }
     }
 
+    @Test void requestShutdownUnblocksRegisteredServerSocketAcceptBeforePhysicalJoin()
+            throws Exception {
+        var io = new AsyncNativeIo(1);
+        try (var listener = new ServerSocket(
+                0, 1, InetAddress.getLoopbackAddress())) {
+            io.register(listener);
+            var acceptEntered = new CountDownLatch(1);
+            var acceptExited = new CountDownLatch(1);
+            var accepting = io.submit("server.accept", () -> {
+                try (AsyncNativeIo.IoLoan lease = io.borrow(listener)) {
+                    acceptEntered.countDown();
+                    try {
+                        return listener.accept();
+                    } finally {
+                        acceptExited.countDown();
+                    }
+                }
+            });
+
+            assertTrue(acceptEntered.await(2, TimeUnit.SECONDS));
+            assertFalse(accepting.isDone());
+            io.requestShutdown();
+            assertTrue(acceptExited.await(2, TimeUnit.SECONDS),
+                    "transport wakeup must exit blocking accept without a client");
+            assertInstanceOf(Exception.class,
+                    assertThrows(ExecutionException.class,
+                            () -> accepting.get(2, TimeUnit.SECONDS)).getCause());
+            io.close();
+            assertTrue(listener.isClosed());
+        } finally {
+            io.close();
+        }
+    }
+
     @Test void queuedOperationDiscardIsDistinctFromRunningPhysicalRetirement()
             throws Exception {
         var io = new AsyncNativeIo(3, 1, 2);
@@ -1141,6 +1175,56 @@ class AsyncNativeIoTest {
                 "explicitly disabled diagnostics must not export prior I/O events");
     }
 
+    @Test void fortyIdleLineReadsCannotStarveTheNextGuestConnection() throws Exception {
+        // The legacy pool has 32 workers. Nobody replies until connection 41
+        // sends a marker. A blocking read offloaded to each worker deadlocks.
+        final int idle = 40;
+        try (var listener = java.nio.channels.AsynchronousServerSocketChannel.open()
+                     .bind(new InetSocketAddress("127.0.0.1", 0), idle + 1);
+             var executor = Executors.newSingleThreadExecutor()) {
+            int port = ((InetSocketAddress) listener.getLocalAddress()).getPort();
+            var exchange = executor.submit(() -> {
+                var peers = new java.util.ArrayList<java.nio.channels.AsynchronousSocketChannel>();
+                try {
+                    for (int i = 0; i <= idle; i++) {
+                        peers.add(listener.accept().get(5, TimeUnit.SECONDS));
+                    }
+                    var marker = java.nio.ByteBuffer.allocate(1);
+                    assertEquals(1, peers.getLast().read(marker).get(5, TimeUnit.SECONDS));
+                    assertEquals('!', marker.get(0));
+                    for (int i = 0; i < idle; i++) {
+                        var reply = java.nio.ByteBuffer.wrap(("line-" + i + "\r\n")
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        while (reply.hasRemaining()) peers.get(i).write(reply).get(5, TimeUnit.SECONDS);
+                    }
+                } finally {
+                    // Refuse any queued connects before releasing the held
+                    // reads, so a failed implementation cannot hang teardown.
+                    listener.close();
+                    for (var peer : peers) peer.close();
+                }
+                return null;
+            });
+            var source = new StringBuilder("pub async routine main(): void {\n");
+            for (int i = 0; i < idle; i++) {
+                source.append("val s%d = await network.connect(\"127.0.0.1\", %d);\n".formatted(i, port));
+                source.append("val r%d = s%d.read_line();\n".formatted(i, i));
+            }
+            source.append("val last = await network.connect_blocking(\"127.0.0.1\", %d);\n".formatted(port));
+            source.append("await last.write_text_blocking(\"!\");\nawait last.close_blocking();\n");
+            for (int i = 0; i < idle; i++) {
+                source.append("stdio.println(await r%d);\nawait s%d.close();\n".formatted(i, i));
+            }
+            source.append("return;\n}");
+            String output = run(source.toString(), RuntimePermissions.denyAll().withAllowed(
+                    RuntimePermissions.Permission.NET, "127.0.0.1:" + port), new ByteArrayOutputStream());
+            exchange.get(5, TimeUnit.SECONDS);
+            var lines = output.lines().toList();
+            assertEquals(idle, lines.size());
+            for (int i = 0; i < idle; i++) assertEquals("Some(line-" + i + ")", lines.get(i));
+        }
+    }
+
     @Test void delayedTcpReadReleasesSingleActorCarrierAndSupportsWriteAndEof() throws Exception {
         String previous = System.getProperty("ores.runtime.actor.shared.parallelism");
         System.setProperty("ores.runtime.actor.shared.parallelism", "1");
@@ -1168,7 +1252,7 @@ class AsyncNativeIoTest {
                   receive(ActorMail<String> mail): void { stdio.println("probe"); self.end(); return; }
                 end
                 define actor Reader as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val socket = await network.connect("127.0.0.1", %d);
                     val reading = socket.read_line();
                     self.send("reading");

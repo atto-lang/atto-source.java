@@ -17,24 +17,24 @@ final class ValueMatchExpressionTest {
     @Test
     void valueMatchProducesValueWithoutEscapingCallable() throws Exception {
         String program = """
-            fnc fromValue(Option<int> v): int {
+            fnc from_value(Option<int> v): int {
                 val int result = match v over {
                     on Some(n) { return n + 1; }
                     on None { return 0; }
                 };
                 return result + 100;
             }
-            fnc fromDo(Option<int> v): int {
+            fnc from_do(Option<int> v): int {
                 do match v over {
                     on Some(n) { return n + 1; }
                     on None { return 0; }
                 }
             }
             pub fnc main(): void {
-                stdio.println(fromValue(Some(41)));
-                stdio.println(fromValue(None));
-                stdio.println(fromDo(Some(41)));
-                stdio.println(fromDo(None));
+                stdio.println(from_value(Some(41)));
+                stdio.println(from_value(None));
+                stdio.println(from_do(Some(41)));
+                stdio.println(from_do(None));
                 return;
             }
             """;
@@ -292,4 +292,59 @@ final class ValueMatchExpressionTest {
             """)));
     }
 
+    @Test
+    void armsWithDifferentStringLiteralsGiveAString() throws Exception {
+        String program = """
+            fnc other(): String { return "other"; }
+            fnc name(int level): String {
+                val word = match level over
+                    on 0 -> "low",
+                    on 1 -> "high",
+                    on _ -> other()
+                end;
+                return word;
+            }
+            fnc last(int level): String {
+                let word = match level over on 0 -> other(), on _ -> "last" end;
+                set word <- word + "!";
+                return word;
+            }
+            fnc both(bool loud): String {
+                let word = match loud over on true -> "loud", on false -> "quiet" end;
+                set word <- word + "!";
+                return word;
+            }
+            pub fnc main(): void {
+                stdio.println(name(0) + " " + name(1) + " " + name(2));
+                stdio.println(both(true) + " " + both(false));
+                stdio.println(last(0) + " " + last(1));
+                return;
+            }
+            """;
+        var output = new ByteArrayOutputStream();
+        var guest = Source.newBuilder(OresLanguage.ID, program, "value-match-strings.atto")
+                .mimeType(OresLanguage.MIME_TYPE).build();
+        try (Context ctx = Context.newBuilder(OresLanguage.ID)
+                .allowAllAccess(false).out(output).build()) {
+            ctx.eval(guest);
+        }
+        assertEquals("low high other\nloud! quiet!\nother! last!",
+            output.toString(StandardCharsets.UTF_8).trim().replace("\r", ""));
+    }
+
+    @Test
+    void armsWithAStringAndAnIntAreRefused() {
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+            fnc f(bool x): void {
+                val word = match x over on true -> "one", on false -> 1 end;
+                return;
+            }
+            """)));
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+            fnc f(int x): void {
+                val word = match x over on 0 -> "zero", on 1 -> "one", on _ -> 2 end;
+                return;
+            }
+            """)));
+    }
 }

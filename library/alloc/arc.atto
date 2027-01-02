@@ -3,7 +3,6 @@
 // Real Arc<T> requires compiler-authenticated atomic CAS, deep frozen ownership,
 // exactly-once destructor/drop glue, control-block reclamation and domain checks.
 // Do not expose this mutable ledger as a shared or actor-transportable capability.
-use namespace atto_alloc_arc;
 
 define pub class ArcLedger as
   let mut int strong = 1;
@@ -15,7 +14,7 @@ define pub class ArcLedger as
   // The maximum includes the implicit weak sentinel; reject overflow.
   pub try_clone_strong(mut self)(): bool {
     if self.strong < 1 || self.strong >= 1048576 ||
-       self.pending_drop || self.payload_dropped; do
+       self.pending_drop || self.payload_dropped do
       return false;
     fi
     self.strong = self.strong + 1;
@@ -24,7 +23,7 @@ define pub class ArcLedger as
 
   pub try_downgrade(mut self)(): bool {
     if self.strong < 1 || self.weak >= 1048576 ||
-       self.pending_drop || self.payload_dropped; do
+       self.pending_drop || self.payload_dropped do
       return false;
     fi
     self.weak = self.weak + 1;
@@ -35,7 +34,7 @@ define pub class ArcLedger as
   // they must never resurrect the already-dropped payload.
   pub try_clone_weak(mut self)(): bool {
     if self.weak < 1 || self.weak >= 1048576 ||
-       ((self.strong > 0 || self.pending_drop) && self.weak == 1); do
+       ((self.strong > 0 || self.pending_drop) && self.weak == 1) do
       return false;
     fi
     self.weak = self.weak + 1;
@@ -52,11 +51,11 @@ define pub class ArcLedger as
   // caller MUST execute the payload destructor exactly once, then finish_drop.
   // The implicit weak sentinel holds the control block during destruction.
   pub release_strong(mut self)(): int {
-    if self.strong < 1 || self.pending_drop; do
+    if self.strong < 1 || self.pending_drop do
       return 0;
     fi
     self.strong = self.strong - 1;
-    if self.strong == 0; do
+    if self.strong == 0 do
       self.pending_drop = true;
       return 2;
     fi
@@ -66,7 +65,7 @@ define pub class ArcLedger as
   // Only trusted drop glue may invoke this, after actual payload destruction.
   pub finish_drop(mut self)(): bool {
     if !self.pending_drop || self.strong != 0 ||
-       self.weak < 1 || self.payload_dropped; do
+       self.weak < 1 || self.payload_dropped do
       return false;
     fi
     self.pending_drop = false;
@@ -77,10 +76,10 @@ define pub class ArcLedger as
 
   // Forbid consuming the implicit weak sentinel before payload drop.
   pub release_weak(mut self)(): bool {
-    if self.weak < 1; do
+    if self.weak < 1 do
       return false;
     fi
-    if (self.strong > 0 || self.pending_drop) && self.weak == 1; do
+    if (self.strong > 0 || self.pending_drop) && self.weak == 1 do
       return false;
     fi
     self.weak = self.weak - 1;
@@ -90,14 +89,14 @@ define pub class ArcLedger as
   // Owner-local invariant audit; not a concurrency or atomicity proof.
   pub is_consistent(): bool {
     if self.strong < 0 || self.strong > 1048576 ||
-       self.weak < 0 || self.weak > 1048576; do
+       self.weak < 0 || self.weak > 1048576 do
       return false;
     fi
-    if self.strong > 0; do
+    if self.strong > 0 do
       return self.weak >= 1 && !self.pending_drop &&
              !self.payload_dropped;
     fi
-    if self.pending_drop; do
+    if self.pending_drop do
       return self.weak >= 1 && !self.payload_dropped;
     fi
     return self.payload_dropped;
@@ -106,7 +105,7 @@ define pub class ArcLedger as
   pub strong_count(): int { return self.strong; }
 
   pub external_weak_count(): int {
-    if self.strong > 0 || self.pending_drop; do
+    if self.strong > 0 || self.pending_drop do
       return self.weak - 1;
     fi
     return self.weak;
@@ -129,19 +128,19 @@ pub fnc ledger(): ArcLedger { return new ArcLedger(); }
 pub fnc self_test(): bool {
   let mut ArcLedger counts = new ArcLedger();
   if !counts.try_clone_strong() || !counts.try_downgrade() ||
-     counts.strong_count() != 2 || counts.external_weak_count() != 1; do
+     counts.strong_count() != 2 || counts.external_weak_count() != 1 do
     return false;
   fi
   if counts.release_strong() != 1 || !counts.try_upgrade() ||
-     counts.strong_count() != 2; do
+     counts.strong_count() != 2 do
     return false;
   fi
   if counts.release_strong() != 1 || counts.release_strong() != 2 ||
-     !counts.drop_required() || counts.try_upgrade(); do
+     !counts.drop_required() || counts.try_upgrade() do
     return false;
   fi
   if !counts.release_weak() || counts.try_clone_weak() ||
-     !counts.finish_drop() || counts.finish_drop(); do
+     !counts.finish_drop() || counts.finish_drop() do
     return false;
   fi
   return counts.is_consistent() && counts.is_payload_dropped() &&

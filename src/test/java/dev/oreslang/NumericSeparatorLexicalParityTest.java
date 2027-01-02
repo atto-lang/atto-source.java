@@ -79,7 +79,7 @@ final class NumericSeparatorLexicalParityTest {
 
     @Test
     void actorConfigurationCannotNormalizeMalformedIntegerSeparators() {
-        for (String field : new String[] { "requestConcurrency", "messageConcurrency" }) {
+        for (String field : new String[] { "request_concurrency", "message_concurrency" }) {
             for (String invalid : new String[] { "1_", "1__0", "1___0", "1_-2", "1_ 0", "1_+2" }) {
                 String source = "define http actor Service as "
                         + "int " + field + " = " + invalid + "; end";
@@ -91,7 +91,7 @@ final class NumericSeparatorLexicalParityTest {
         }
         assertDoesNotThrow(() -> Parser.parse(
                 "define http actor Service as "
-                    + "int requestConcurrency = 1_0; "
-                    + "int messageConcurrency = 2_0; end"));
+                    + "int request_concurrency = 1_0; "
+                    + "int message_concurrency = 2_0; end"));
     }
 }

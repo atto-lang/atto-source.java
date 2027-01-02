@@ -64,6 +64,9 @@ final class OrestraNativeSourceIntegrationTest {
 
             Path relative = Path.of(fields[2]);
             assertFalse(relative.isAbsolute(), "absolute mirror path: " + fields[2]);
+            // Provenance records repository paths; compare them mirror-relative.
+            Path located = relative.toAbsolutePath().normalize();
+            if (located.startsWith(MIRROR)) relative = MIRROR.relativize(located);
             Path fixture = MIRROR.resolve(relative).normalize();
             assertTrue(fixture.startsWith(MIRROR), "mirror path escapes root: " + fields[2]);
             assertTrue(Files.isRegularFile(fixture, LinkOption.NOFOLLOW_LINKS),

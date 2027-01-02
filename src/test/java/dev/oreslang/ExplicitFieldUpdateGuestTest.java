@@ -78,7 +78,7 @@ final class ExplicitFieldUpdateGuestTest {
             // postfix and prefix increments on a field
             "let mut Box b = new Box(40); b.bump(); return b.value;",
             // non-scalar (String) field: plain checked reassignment, no copy!! lane
-            "let mut Box b = new Box(0); b.rename(\"answer\"); if b.name eq \"answer\" { return 42; } fi return 1;",
+            "let mut Box b = new Box(0); b.rename(\"answer\"); if b.name eq \"answer\" { return 42; } return 1;",
             // non-literal right-hand side that reads the same field
             "let mut Box b = new Box(20); b.double_plus_two(); return b.value;",
             // nested receiver from a local
@@ -125,7 +125,7 @@ final class ExplicitFieldUpdateGuestTest {
             // a dangling '.' is not a place
             "pub put(mut self Box)(int v): void { set self. <- v; return; }",
             // a legacy bare write to a field is rejected the same way
-            "pub put(mut self Box)(int v): void { value = v; return; }"
+            "pub put(mut self Box)(int v): void { set value <- v; return; }"
         };
         // Nested writes need a writable referent: `set` adds no authority
         // beyond the legacy `a.b.c = v` form.

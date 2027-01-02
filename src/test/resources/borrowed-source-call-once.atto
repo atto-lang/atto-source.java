@@ -9,7 +9,7 @@ fnc borrowed_equal(borrow Cell left, borrow Cell right): bool {
   let int i = 0;
   loop do
     if i >= 1 then break; fi
-    i = i + 1;
+    set i <- i + 1;
   done
   return left.value == right.value;
 }

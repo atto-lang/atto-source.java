@@ -1,0 +1,23 @@
+pub susp fnc run(string place): void {
+  val a = task<int> {
+    stdio.println(place + " task");
+    await process.sleep_async(4);
+    stdio.println(place + " task after a wait");
+    return 1;
+  };
+  val b = task<int> {
+    val c = task<int> { await process.sleep_async(2); stdio.println(place + " nested"); return 2; };
+    val n = await c;
+    stdio.println(place + " outer after nested");
+    return n;
+  };
+  val both = await Future.all([a, b]);
+  stdio.println(place + " after all");
+  task scope {
+    val d = task<void> { await process.sleep_async(2); stdio.println(place + " scope child"); return; };
+  }
+  stdio.println(place + " after scope");
+  do task { await process.sleep_async(1); stdio.println(place + " detached"); };
+  await process.sleep_async(40);
+  return;
+}

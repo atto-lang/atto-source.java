@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-native-storage-standalone-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   storage-jdk25-jni:
     runs-on: ubuntu-24.04

@@ -50,7 +50,7 @@
     },
     {
       "path": "tests/fixtures/core-borrow-v1/fail/suspension.atto",
-      "git_blob_sha": "9b25e1005b9b5436cbb011df7eace1ccab94961f",
+      "git_blob_sha": "5f1b19d39c63b4d2a24006d11c36ef8f3ae9600c",
       "expected": "REJECT_BEFORE_CODEGEN",
       "expected_exit": null,
       "expected_error": "E_LOAN_SUSPEND",

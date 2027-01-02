@@ -4,6 +4,7 @@ import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -16,16 +17,16 @@ final class OwnershipAndClosureTest {
     @Test
     void lexicalClosureEscapesAndRetainsMutableCapturedState() throws Exception {
         String output = run("""
-                fnc makeCounter(): (() => int) {
+                fnc make_counter(): (() => int) {
                   let int count = 0;
                   return || -> {
-                    count = count + 1;
+                    set count <- count + 1;
                     return count;
                   };
                 }
 
                 pub routine main(): void {
-                  val (() =>int) counter = makeCounter();
+                  val (() =>int) counter = make_counter();
                   stdio.stdout.write(counter());
                   stdio.stdout.write(counter());
                   return;
@@ -43,7 +44,7 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc change(Bar b): void {
+                fnc change(mut Bar b): void {
                   b.foo = "foobar";
                   return;
                 }
@@ -61,12 +62,12 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void inferredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
+    void declaredExclusiveLoanRequiresExplicitMutableActual() throws Exception {
         String declarations = """
                 define class ParityCell as
                   pub let int value = 0;
                 end
-                fnc change(ParityCell cell): void {
+                fnc change(mut ParityCell cell): void {
                   cell.value = 42;
                   return;
                 }
@@ -86,7 +87,7 @@ final class OwnershipAndClosureTest {
                 () -> TypeChecker.check(Parser.parse(bare)));
         assertTrue(denied.getMessage().contains("requires an explicit mutable borrow"),
                 denied::getMessage);
-        assertEquals("42", run(bare.replace("change(cell);", "change(rt mut borrow cell);")));
+        assertEquals("42", run(bare.replace("change(cell);", "change(borrow! cell);")));
         String readOnly = declarations + """
                 pub routine main(): void {
                   let ParityCell cell = new ParityCell();
@@ -220,13 +221,13 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void {
+                        fnc consume(rebind Bar b): void {
                           return;
                         }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
-                          consume(b);
+                          consume(take! b);
                           stdio.println(b.foo);
                           return;
                         }
@@ -310,12 +311,12 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(): void {
                           let Bar b = new Bar();
                           val borrow Bar read = rt borrow b;
-                          consume(b);
+                          consume(take! b);
                           stdio.println(read.foo);
                           return;
                         }
@@ -355,14 +356,14 @@ final class OwnershipAndClosureTest {
                   pub let String foo = "start";
                 end
 
-                fnc consume(take! Bar b): void { return; }
+                fnc consume(rebind Bar b): void { return; }
 
                 fnc ok(bool flag): void {
                   let Bar b = new Bar();
                   if flag; do
-                    consume(b);
+                    consume(take! b);
                   else
-                    consume(b);
+                    consume(take! b);
                   fi
                   return;
                 }
@@ -374,14 +375,14 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc consume(take! Bar b): void { return; }
+                        fnc consume(rebind Bar b): void { return; }
 
                         fnc bad(bool flag): void {
                           let Bar b = new Bar();
                           if flag; do
-                            consume(b);
+                            consume(take! b);
                           else
-                            consume(b);
+                            consume(take! b);
                           fi
                           stdio.println(b.foo);
                           return;
@@ -427,7 +428,30 @@ final class OwnershipAndClosureTest {
     }
 
     @Test
-    void nestedExpressionLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+    void lentNestedLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+        for (String outer : List.of("|| : int -> once(|| : int -> box.value)",
+                "|| : int -> { return once(|| : int -> { return box.value; }); }")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
+                    TypeChecker.check(Parser.parse("""
+                            define class Box as
+                              pub val int value = 7;
+                            end
+
+                            fnc once(fnc() => int f): int { return f(); }
+                            fnc bad(): void {
+                              let Box box = new Box();
+                              val (() => int) outer = OUTER;
+                              stdio.println(box.value);
+                              return;
+                            }
+                            """.replace("OUTER", outer))), outer);
+
+            assertTrue(error.getMessage().contains("use of moved value 'box'"), error.getMessage());
+        }
+    }
+
+    @Test
+    void nestedExpressionLambdaCannotTakeWhatARepeatedLambdaKeeps() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
                         define class Box as
@@ -442,11 +466,11 @@ final class OwnershipAndClosureTest {
                         }
                         """)));
 
-        assertTrue(error.getMessage().contains("use of moved value 'box'"));
+        assertTrue(error.getMessage().contains("cannot give away 'box'"), error.getMessage());
     }
 
     @Test
-    void nestedBlockLambdaTransitivelyMovesOuterMoveOnlyCapture() {
+    void nestedBlockLambdaCannotTakeWhatARepeatedLambdaKeeps() {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () ->
                 TypeChecker.check(Parser.parse("""
                         define class Box as
@@ -465,7 +489,7 @@ final class OwnershipAndClosureTest {
                         }
                         """)));
 
-        assertTrue(error.getMessage().contains("use of moved value 'box'"));
+        assertTrue(error.getMessage().contains("cannot give away 'box'"), error.getMessage());
     }
 
     @Test
@@ -509,7 +533,7 @@ final class OwnershipAndClosureTest {
                           pub let String foo = "start";
                         end
 
-                        fnc bad(Bar b): borrow Bar {
+                        fnc bad(rebind Bar b): borrow Bar {
                           return rt borrow b;
                         }
                         """)));

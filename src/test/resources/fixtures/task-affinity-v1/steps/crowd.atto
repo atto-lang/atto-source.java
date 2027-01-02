@@ -1,0 +1,9 @@
+pub susp fnc run(string place): void {
+  task scope {
+    for (const i of 0..200) {
+      do task { await process.sleep_async(Integer.rem(i, 7)); stdio.println(place + " one"); };
+    }
+  }
+  stdio.println(place + " all");
+  return;
+}

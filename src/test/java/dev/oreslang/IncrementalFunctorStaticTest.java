@@ -35,10 +35,11 @@ final class IncrementalFunctorStaticTest {
                 fnc x(): void { return; }
                 """).namespace());
 
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+        // A dotted name is still one flat module, not a nested one.
+        assertEquals("company.payments", Parser.parse("""
                 define module company.payments
                 end
-                """));
+                """).modules().getFirst().name());
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define module outer
@@ -70,8 +71,9 @@ final class IncrementalFunctorStaticTest {
 
         var first = compiler.compile(firstSources);
         assertEquals(4, first.rebuiltUnits().size());
-        assertEquals("mathpkg", first.units().get("math.ores").packageId());
-        assertEquals("app", first.units().get("app.ores").packageId());
+        // A namespace is a language name, never the identity of a package.
+        assertEquals("file:math.ores", first.units().get("math.ores").packageId());
+        assertEquals("file:app.ores", first.units().get("app.ores").packageId());
 
         var second = compiler.compile(firstSources);
         assertEquals(0, second.rebuiltUnits().size());
@@ -140,10 +142,13 @@ final class IncrementalFunctorStaticTest {
                         }
                         """,
                 "consumer.ores", initial.get("consumer.ores"));
-        var actorResult = compiler.compile(actorChanged);
-        assertTrue(actorResult.rebuilt("service.ores"));
-        assertTrue(actorResult.rebuilt("consumer.ores"),
+        // An actor callable is scheduler-dispatched, so the unchanged direct
+        // call in the consumer is now illegal. Reusing the consumer's cached
+        // unit would hide that; the refusal proves it was checked again.
+        IllegalArgumentException stale = assertThrows(IllegalArgumentException.class,
+                () -> compiler.compile(actorChanged),
                 "actor-kind changes dispatch semantics and must invalidate dependents");
+        assertTrue(stale.getMessage().contains("scheduler-dispatched"), stale::getMessage);
     }
 
     @Test
@@ -369,7 +374,7 @@ final class IncrementalFunctorStaticTest {
                 """));
 
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc expressionBody(): int {
+                fnc expression_body(): int {
                   val Fnc<int> x = () -> 1;
                   return x();
                 }

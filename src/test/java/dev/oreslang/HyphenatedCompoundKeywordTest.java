@@ -64,7 +64,7 @@ final class HyphenatedCompoundKeywordTest {
             "define actor A as critical-read peek(): int { return 1; } end",
             "define actor A as critical-write write(): void { return; } end",
             "define actor A as fnc critical-read peek(): int { return 1; } end",
-            "define actor A as method critical-write put(): void { return; } end",
+            "define actor A as mtd critical-write put(): void { return; } end",
             "define class Box as pub critical-read get(): int { return 1; } end",
             "define class Box as pub static fnc critical-write put(): void { return; } end",
             "pub static critical-read fnc nonmember(): int { return 1; }"
@@ -72,7 +72,7 @@ final class HyphenatedCompoundKeywordTest {
         for (String source : unsupported) {
             IllegalArgumentException failure = assertThrows(
                     IllegalArgumentException.class, () -> Parser.parse(source), source);
-            assertTrue(failure.getMessage().contains("reader/writer critical declaration requires"),
+            assertTrue(failure.getMessage().contains("E_CRITICAL_UNSUPPORTED"),
                     failure::getMessage);
         }
 

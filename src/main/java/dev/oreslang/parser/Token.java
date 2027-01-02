@@ -1,7 +1,12 @@
 package dev.oreslang.parser;
 
-public record Token(Type type, String lexeme, int line, int column, char stringQuote) {
-    // Legacy token constructors and synthetic non-string tokens carry no quote provenance.
+public record Token(Type type, String lexeme, int line, int column, char stringQuote,
+                    boolean asciiWhitespaceAfterBang) {
+    // Synthetic tokens have no provenance for immediate source trivia.
+    public Token(Type type, String lexeme, int line, int column, char stringQuote) {
+        this(type, lexeme, line, column, stringQuote, false);
+    }
+
     public Token(Type type, String lexeme, int line, int column) {
         this(type, lexeme, line, column, '\0');
     }

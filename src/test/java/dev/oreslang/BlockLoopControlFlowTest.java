@@ -59,11 +59,11 @@ final class BlockLoopControlFlowTest {
                   for (const item of arr[1, 2, 3, 4]) {
                     if item == 2 {
                       continue;
-                    } fi
+                    }
                     stdio.stdout.write(item);
                     if item == 3 {
                       break;
-                    } fi
+                    }
                   }
                 }
                 """);
@@ -78,7 +78,7 @@ final class BlockLoopControlFlowTest {
                   block {
                     if remaining == 0 {
                       return 7;
-                    } fi
+                    }
                     loop {
                       return countdown(remaining - 1);
                     }
@@ -99,13 +99,13 @@ final class BlockLoopControlFlowTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     if i == 2 {
                       continue;
-                    } fi
+                    }
                     if i == 4 {
                       break;
-                    } fi
+                    }
                     stdio.stdout.write(i);
                   }
                   stdio.stdout.write(process.descriptor.scheduler_safepoints);
@@ -125,8 +125,8 @@ final class BlockLoopControlFlowTest {
                     pub routine main(): void {
                       let i = 0;
                       loop {
-                        i = i + 1;
-                        if i == %d { break; } fi
+                        set i <- i + 1;
+                        if i == %d { break; }
                       }
                       stdio.stdout.write(i);
                       stdio.stdout.write("|");
@@ -201,19 +201,19 @@ final class BlockLoopControlFlowTest {
                 pub routine main(): void {
                   let outer = 0;
                   loop {
-                    outer = outer + 1;
+                    set outer <- outer + 1;
                     let inner = 0;
                     loop {
-                      inner = inner + 1;
+                      set inner <- inner + 1;
                       if inner == 1 {
                         continue;
-                      } fi
+                      }
                       break;
                     }
                     stdio.stdout.write(outer);
                     if outer == 2 {
                       break;
-                    } fi
+                    }
                   }
                 }
                 """);
@@ -226,11 +226,11 @@ final class BlockLoopControlFlowTest {
         String output = run("""
                 pub routine main(): void {
                   let seen = 0;
-                  for (let i = 0; i < 3; i = i + 1) {
+                  for (let i = 0; i < 3; set i <- i + 1) {
                     if i < 2 {
                       continue;
-                    } fi
-                    seen = i;
+                    }
+                    set seen <- i;
                   }
                   stdio.stdout.write(seen);
                 }
@@ -272,11 +272,11 @@ final class BlockLoopControlFlowTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     defer stdio.stdout.write(i);
                     if i == 1 {
                       continue;
-                    } fi
+                    }
                     break;
                   }
                   finish();
@@ -319,7 +319,7 @@ final class BlockLoopControlFlowTest {
                     stdio.stdout.write("b");
                   } else {
                     stdio.stdout.write("c");
-                  } fi
+                  }
                 }
                 """);
         assertEquals("b", braces);
@@ -357,22 +357,22 @@ final class BlockLoopControlFlowTest {
                 pub routine main(): void {
                   let a = 0;
                   while a < 2 do
-                    a = a + 1;
+                    set a <- a + 1;
                     stdio.stdout.write(a);
                   done
 
                   let b = 0;
                   while b < 2 {
-                    b = b + 1;
+                    set b <- b + 1;
                     stdio.stdout.write(b + 2);
                   }
 
                   let c = 0;
                   do {
-                    c = c + 1;
+                    set c <- c + 1;
                     if c == 1 {
                       continue;
-                    } fi
+                    }
                     stdio.stdout.write(c + 4);
                   } while (c < 2);
                 }
@@ -387,22 +387,22 @@ final class BlockLoopControlFlowTest {
                 pub routine main(): void {
                   let n = 0;
                   for {
-                    n = n + 1;
+                    set n <- n + 1;
                     if n == 1 {
                       continue;
-                    } fi
+                    }
                     stdio.stdout.write(n);
                     if n == 3 {
                       break;
-                    } fi
+                    }
                   }
 
                   let m = 0;
                   for do
-                    m = m + 1;
+                    set m <- m + 1;
                     if m == 2 {
                       break;
-                    } fi
+                    }
                   done
                   stdio.stdout.write(m);
                 }

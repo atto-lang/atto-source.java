@@ -7,14 +7,14 @@ pub fnc decode_attempt(int n): DecodeAttempt {
   let int count = 0;
   loop do
     if count >= 1 then break; fi
-    count = count + 1;
+    set count <- count + 1;
   done
   return new DecodeAttempt(n + count);
 }
 
-pub async fnc async_decode(int n): int {
+pub fnc async_decode(int n): Future<int> { return task {
   return n + 1;
-}
+}; }
 
 fnc hidden_decode(int n): DecodeAttempt {
   return new DecodeAttempt(n);

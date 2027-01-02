@@ -71,7 +71,7 @@ final class FunctionGenericSignatureTest {
                 type IntFormatter = Fnc<String(int)>;
                 type FormatterFactory = Fnc<IntFormatter(bool)>;
 
-                fnc makeFormatter(bool enabled): IntFormatter {
+                fnc make_formatter(bool enabled): IntFormatter {
                   return |int value| -> {
                     return enabled ? "on" : "off";
                   };
@@ -79,7 +79,7 @@ final class FunctionGenericSignatureTest {
 
                 fnc use(): FormatterFactory {
                   return |bool enabled| -> {
-                    return makeFormatter(enabled);
+                    return make_formatter(enabled);
                   };
                 }
                 """)));
@@ -88,7 +88,7 @@ final class FunctionGenericSignatureTest {
     @Test
     void signatureFormStillChecksParameterAndResultTypes() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                fnc badResult(): void {
+                fnc bad_result(): void {
                   val Fnc<String(int)> callback = |int value| -> {
                     return value;
                   };
@@ -97,7 +97,7 @@ final class FunctionGenericSignatureTest {
                 """)));
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
-                fnc badParameter(): void {
+                fnc bad_parameter(): void {
                   val Fnc<String(int)> callback = |String value| -> {
                     return value;
                   };

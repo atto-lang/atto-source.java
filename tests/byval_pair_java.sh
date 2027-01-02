@@ -75,7 +75,8 @@ public class Build {
             throw new AssertionError("different lowered code at depth four");
         for (String variant : new String[]{s.replace("byval Point", "Point"),
                 s.replace("byval Point", "byval borrow! Point"),
-                s.replace("): u64", ") -> u64"), s.replace("read_y(p)", "read_y(borrow! p)")}) {
+                s.replace("): u64", ") -> u64"), s.replace("read_y(p)", "read_y(borrow! p)"),
+                s.replace("read_y(p)", "read_y(copy! p)").replace("pick(1, p, p)", "pick(1, copy! p, copy! p)")}) {
             if (variant.equals(s) || !code.equals(ByvalPairSource.compile(variant)))
                 throw new AssertionError("loan equivalence");
         }
@@ -118,6 +119,11 @@ public class Build {
                 s.replace("Cell y;", "Cell x;"), s.replace("p.x.n", "p.x"),
                 s.replace("p.y.n", "p.y.z"), s.replace("byval Point", "mut byval Point"),
                 s.replace("byval Point", "byval mut Point"),
+                s.replace("read_y(p)", "read_y(copy ! p)"),
+                s.replace("read_y(p)", "read_y(copy!! p)"),
+                s.replace("read_y(p)", "read_y(copy! missing)"),
+                s.replace("read_y(p)", "read_y(copy! mut p)"),
+                s.replace("byval Point", "copy! Point"),
                 s.replace("read_y(p)", "read_y(take! p)"),
                 s.replace("read_y(p)", "read_y(share! p)"),
                 s.replace("read_y(p)", "read_y(borrow ! p)"),
@@ -136,6 +142,62 @@ public class Build {
             }
         }
         Files.writeString(Path.of(args[1]), code);
+        String mixed = """
+                define struct Sample as
+                    i64 delta;
+                    u64 count;
+                end
+
+                fnc choose_delta(u64 flag, rebind byval Sample p, Sample q): i64 {
+                    if flag eq 1 do set p <- q; fi
+                    return read_delta(p);
+                }
+
+                fnc read_delta(byval Sample p): i64 { return p.delta; }
+                fnc read_count(byval Sample p): u64 { return p.count; }
+                fnc sum_delta(byval Sample p, Sample q): i64 { return p.delta + q.delta; }
+                fnc product_delta(byval Sample p, Sample q): i64 { return p.delta * q.delta; }
+                """;
+        Files.writeString(Path.of(args[1]).resolveSibling("WideSigned.java"),
+                ByvalPairSource.compile(mixed).replace("class AttoPair", "class WideSigned"));
+        for (String invalid : new String[]{"return p.count;", "return read_count(p);",
+                "return p.delta + p.count;", "return flag;"}) {
+            try {
+                ByvalPairSource.compile(mixed.replace("return read_delta(p);", invalid));
+                throw new AssertionError("accepted signedness mismatch " + invalid);
+            } catch (IllegalArgumentException e) {
+                if (!e.getMessage().contains("E_BYVAL_TYPE")) throw e;
+            }
+        }
+        String narrow = """
+                define struct Reading as
+                    i32 delta;
+                    u32 count;
+                end
+
+                define struct Sample as
+                    Reading reading;
+                    u64 stamp;
+                end
+
+                fnc choose_count(u64 flag, rebind byval Sample p, Sample q): u32 {
+                    if flag eq 1 do set p <- q; fi
+                    return read_count(p);
+                }
+
+                fnc read_count(byval Sample p): u32 { return p.reading.count; }
+                fnc read_delta(byval Sample p): i32 { return p.reading.delta; }
+                fnc read_stamp(byval Sample p): u64 { return p.stamp; }
+                fnc add_delta(byval Sample p, Sample q): i32 { return p.reading.delta + q.reading.delta; }
+                fnc mul_delta(byval Sample p, Sample q): i32 { return p.reading.delta * q.reading.delta; }
+                fnc add_count(byval Sample p, Sample q): u32 { return p.reading.count + q.reading.count; }
+                fnc mul_count(byval Sample p, Sample q): u32 { return p.reading.count * q.reading.count; }
+                fnc stacked(u64 a, u64 b, u64 c, u64 d, u64 e, byval Sample p): u32 {
+                    return read_count(p);
+                }
+                """;
+        Files.writeString(Path.of(args[1]).resolveSibling("Wide32.java"),
+                ByvalPairSource.compile(narrow).replace("class AttoPair", "class Wide32"));
         StringBuilder probes = new StringBuilder("class Widths { static void check() {\n");
         for (int width = 3; width <= 8; width++) {
             StringBuilder fields = new StringBuilder();
@@ -167,6 +229,39 @@ JAVA
 cat > "$tmp/Peer.java" <<'JAVA'
 public class Peer {
     public static void main(String[] args) {
+        if (WideSigned.atto_pair_choose_delta(1,7,0,Long.MIN_VALUE,1) != Long.MIN_VALUE ||
+                WideSigned.atto_pair_choose_delta(4294967297L,-7,0,11,1) != -7 ||
+                WideSigned.atto_pair_read_count(-4,-1) != -1 ||
+                WideSigned.atto_pair_sum_delta(-7,0,3,0) != -4 ||
+                WideSigned.atto_pair_product_delta(-7,0,3,0) != -21)
+            throw new AssertionError("mixed integer layout");
+        try {
+            WideSigned.atto_pair_sum_delta(Long.MAX_VALUE,0,1,0);
+            throw new AssertionError("signed addition wrapped");
+        } catch (ArithmeticException expected) { }
+        try {
+            WideSigned.atto_pair_product_delta(Long.MIN_VALUE,0,-1,0);
+            throw new AssertionError("signed product wrapped");
+        } catch (ArithmeticException expected) { }
+        System.out.println("PASS mixed signed fields, call results and checked overflow");
+        if (Wide32.atto_pair_read_delta(Integer.MIN_VALUE,7,9) != Integer.MIN_VALUE ||
+                Wide32.atto_pair_choose_count(1,2,3,4,-5,-1,6) != -1 ||
+                Wide32.atto_pair_read_stamp(-1,-1,Long.MIN_VALUE) != Long.MIN_VALUE ||
+                Wide32.atto_pair_add_count(0,Integer.MAX_VALUE,0,0,1,0) != Integer.MIN_VALUE ||
+                Wide32.atto_pair_mul_delta(-7,0,0,3,0,0) != -21)
+            throw new AssertionError("mixed width projection or arithmetic");
+        for (int i = 0; i < 4; i++) {
+            try {
+                switch (i) {
+                    case 0 -> Wide32.atto_pair_add_delta(Integer.MAX_VALUE,0,0,1,0,0);
+                    case 1 -> Wide32.atto_pair_mul_delta(Integer.MIN_VALUE,0,0,-1,0,0);
+                    case 2 -> Wide32.atto_pair_add_count(0,-1,0,0,1,0);
+                    case 3 -> Wide32.atto_pair_mul_count(0,-1,0,0,-1,0);
+                }
+                throw new AssertionError("32-bit overflow accepted " + i);
+            } catch (ArithmeticException expected) { }
+        }
+        System.out.println("PASS 32-bit primitive projections and four overflow cases");
         Widths.check();
         System.out.println("PASS 18 nested aggregate calls at widths 3 through 8");
         if (AttoPair.atto_pair_sum(17,23) != 40 ||
@@ -215,6 +310,8 @@ ln -s "$PWD/src/main/java/dev" "$tmp/src/dev"
 javac -proc:none -sourcepath "$tmp/src" -d "$tmp" "$tmp/Build.java"
 java -cp "$tmp" Build tests/byval_pair_java.atto "$tmp/AttoPair.java"
 javac -proc:none -d "$tmp" "$tmp/AttoPair.java" "$tmp/Peer.java" "$tmp"/Wide*.java "$tmp/Widths.java"
+javap -classpath "$tmp" -public -s Wide32 > "$tmp/narrow"
+grep -F -A1 'atto_pair_choose_count(' "$tmp/narrow" | grep -Fq 'descriptor: (JIIJIIJ)I'
 javap -classpath "$tmp" -public -s AttoPair > "$tmp/descriptor"
 test "$(grep -Fc 'descriptor: (JJ)J' "$tmp/descriptor")" = 6
 test "$(grep -Fc 'descriptor: (JJJJJ)J' "$tmp/descriptor")" = 4

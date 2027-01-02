@@ -65,7 +65,7 @@ final class AttoGuardLanguageTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     guard i >= 3 { continue; }
                     stdio.stdout.write(i);
                     break;
@@ -80,7 +80,7 @@ final class AttoGuardLanguageTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     guard i >= 3 else
                       continue;
                     end
@@ -89,7 +89,7 @@ final class AttoGuardLanguageTest {
                   }
                   let j = 0;
                   loop {
-                    j = j + 1;
+                    set j <- j + 1;
                     guard j < 3 else
                       break;
                     end
@@ -275,7 +275,7 @@ final class AttoGuardLanguageTest {
                 fnc choose(int x): int {
                   guard x > 0 else
                     return 0;
-                  fi
+                  }
                   return x;
                 }
                 """);
@@ -375,7 +375,7 @@ final class AttoGuardLanguageTest {
         reject("""
                 fnc choose(int x): int {
                   guard x > 0 {
-                    if x == 0 { return 0; } fi
+                    if x == 0 { return 0; }
                   }
                   return x;
                 }
@@ -383,7 +383,7 @@ final class AttoGuardLanguageTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 fnc choose(int x): int {
                   guard x > 0 {
-                    if x == 0 { return 0; } else { return 1; } fi
+                    if x == 0 { return 0; } else { return 1; }
                   }
                   return x;
                 }

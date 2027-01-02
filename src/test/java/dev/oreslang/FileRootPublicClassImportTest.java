@@ -26,7 +26,7 @@ final class FileRootPublicClassImportTest {
         Path main = temp.resolve("main.ores");
 
         Files.writeString(lib, """
-                pub define class Box as
+                pub define class Crate as
                   val int value;
 
                   pub constructor(int value) {
@@ -40,10 +40,10 @@ final class FileRootPublicClassImportTest {
                 """);
 
         Files.writeString(main, """
-                import class Box from "./box.ores";
+                import class Crate from "./box.ores";
 
                 pub fnc main(): void {
-                  val Box box = new Box(7);
+                  val Crate box = new Crate(7);
                   stdio.stdout.write(box.get());
                   return;
                 }
@@ -93,20 +93,20 @@ final class FileRootPublicClassImportTest {
         Path main = temp.resolve("indexed-main.ores");
 
         Files.writeString(lib, """
-                pub define class Box as
+                pub define class Crate as
                   pub let int value = 7;
                 end
                 """);
 
         Files.writeString(main, """
-                import class Box from "./indexed-box.ores";
+                import class Crate from "./indexed-box.ores";
 
                 fnc key(): string {
                   return "value";
                 }
 
                 pub fnc main(): void {
-                  val Box box = new Box();
+                  val Crate box = new Crate();
                   box[key()] = 9;
                   stdio.stdout.write(box[key()]);
                   return;

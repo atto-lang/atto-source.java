@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: java-compiler-bundle-evidence-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   synthetic-receipt-negatives:
     runs-on: ubuntu-latest
@@ -59,6 +64,11 @@ jobs:
             native-image --version
           } > "$RUNNER_TEMP/java-toolchain-versions.txt" 2>&1
           test -s "$RUNNER_TEMP/java-toolchain-versions.txt"
+      - name: Install the solver that the full suite needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
       - name: Compile and verify the Java/GraalVM source
         shell: bash
         run: |
@@ -71,7 +81,7 @@ jobs:
           bundle="$RUNNER_TEMP/oreslang-java-bundle"
           test ! -e "$bundle"
           mkdir -p "$bundle/lib" "$bundle/native"
-          cp target/oreslang-source-0.1.0-SNAPSHOT.jar "$bundle/oreslang-source.jar"
+          cp target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar "$bundle/oreslang-source.jar"
           cp target/native/liboresthread.so "$bundle/native/liboresthread.so"
           mvn -B -ntp org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies \
             -DincludeScope=runtime -DoutputDirectory="$bundle/lib"

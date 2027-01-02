@@ -7,7 +7,7 @@ not move its owner or grant mutation permission.
 
 Both the type checker and ownership checker must agree that the result is Copy.
 Nominal objects, containers, channels, guards, closures and other capabilities
-retain their existing copy/borrow rules. `rt take` and `rt share` do not turn a
+retain their existing copy/borrow rules. `rt take` and `share!` do not turn a
 borrow into owned data. No pointer punctuation or implicit loan escape is added.
 
 `PrimitiveBorrowCopyTest` executes integer and boolean copies in real guests and

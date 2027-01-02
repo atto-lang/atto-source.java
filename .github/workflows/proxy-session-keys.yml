@@ -6,6 +6,11 @@ on:
     paths: ['src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'tools/formal-standalone/ProxySessionKeysHarness.java', '.github/workflows/proxy-session-keys.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: proxy-session-keys-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   keys:
     runs-on: ubuntu-latest

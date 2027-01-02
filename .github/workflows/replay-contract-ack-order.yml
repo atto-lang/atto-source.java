@@ -20,6 +20,11 @@ on:
       - '.github/workflows/replay-contract-ack-order.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: replay-contract-ack-order-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   replay-contract:
     runs-on: ubuntu-24.04
@@ -41,8 +46,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object stdlib/replay_stream.atto)" = 'd223d1ac27c0684214173a8d87429f5aae5484ec'
-          test "$(git hash-object examples/native-replay-stream-contract.atto)" = '5c5bf54637fa0344b41517b4870c4f612e99fe48'
+          test "$(git hash-object stdlib/replay_stream.atto)" = '7d8283b3adf2d6970994747e47ec668ba765bf6e'
+          test "$(git hash-object examples/native-replay-stream-contract.atto)" = 'b37419cfb5c94bda87eb0bee297c6378a70ca118'
           test "$(git hash-object scripts/run-replay-contract-smoke.sh)" = 'a83d89aab4e6177b188f6dbfb13c5cf51292367c'
           test "$(git hash-object formal/ReplayAckOrder.smt2)" = '65e65999bb4509a694942c3fa8371f02d0caec2f'
           sudo apt-get update -qq
@@ -79,8 +84,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object scripts/run-replay-video-aot-smoke.sh)" = d41e8855c527e96d74a8811d949ff3e94b834476
-          test "$(git hash-object scripts/test-replay-video-aot-diagnostics.sh)" = e3231e1f735122d35fb7960ea14980e2a53486ba
+          test "$(git hash-object scripts/run-replay-video-aot-smoke.sh)" = 33b42a50574d753c268cb24a07bd64a039b387d5
+          test "$(git hash-object scripts/test-replay-video-aot-diagnostics.sh)" = 6518b2f0b290a36cb10789406c460da980b9e334
           test "$(git hash-object scripts/test-replay-video-aot-runner.sh)" = 98d28dd76b91f84177d99324a09dc6d0286ab96e
           native-image --version
           bash scripts/test-replay-video-aot-runner.sh

@@ -1,5 +1,10 @@
 package dev.oreslang.runtime.deploy;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+
 /**
  * Java host port of the portable hot-deploy routing core,
  * atto-common-source {@code stdlib/core/deploy_route.atto}
@@ -27,6 +32,14 @@ public final class AttoDeployRouteV1 {
     public static final int RESOURCE_LIMIT = 8;
     /** Schema-changing candidate has no reverse migrator (v1): promote-all or abort-before-routing. */
     public static final int ROLLBACK_UNAVAILABLE = 9;
+    /** The member may not take new work: stopped, or on a fenced or failed candidate. */
+    public static final int NO_ELIGIBLE_ROUTE = 10;
+    /** The operation ID already belongs to a different request. */
+    public static final int OPERATION_CONFLICT = 11;
+    /** The operation ID was used up and its receipt is gone; it will not run. */
+    public static final int RECEIPT_EXPIRED = 12;
+    /** No record of the operation here, e.g. its ID predates a restart. Inspect before resending. */
+    public static final int OUTCOME_UNKNOWN = 13;
 
     public static final int BUCKETS = 10_000;
 
@@ -43,6 +56,19 @@ public final class AttoDeployRouteV1 {
     /** {@code deploy_bucket_v1}: splitmix64(key XOR salt) mod 10000, both unsigned 64-bit. */
     public static int bucket(long salt, long key) {
         return (int) Long.remainderUnsigned(splitmix64(key ^ salt), BUCKETS);
+    }
+
+    /**
+     * The key of a text: the first 8 bytes of the SHA-256 of its UTF-8 bytes, most
+     * significant first. An {@code int} is its own key.
+     */
+    public static long textKey(String text) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+            return ByteBuffer.wrap(digest).getLong();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     /** {@code deploy_bps_valid}. */

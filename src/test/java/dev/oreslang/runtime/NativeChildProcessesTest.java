@@ -349,8 +349,13 @@ final class NativeChildProcessesTest {
                 }
                 case "sleep" -> Thread.sleep(30_000);
                 case "echo" -> System.out.print(args[1]);
-                case "env" -> System.out.print(
-                        System.getenv().isEmpty() ? "empty" : "inherited");
+                case "env" -> {
+                    // macOS and its Java launcher add these to every process.
+                    var names = new java.util.TreeSet<>(System.getenv().keySet());
+                    names.removeIf(name -> name.equals("__CF_USER_TEXT_ENCODING")
+                            || name.startsWith("JAVA_MAIN_CLASS_"));
+                    System.out.print(names.isEmpty() ? "empty" : "inherited " + names);
+                }
                 case "infinite" -> {
                     byte[] bytes = new byte[8192];
                     java.util.Arrays.fill(bytes, (byte) 'x');

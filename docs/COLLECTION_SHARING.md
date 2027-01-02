@@ -22,8 +22,8 @@ Protected references and guards remain scoped. A lock protects a compound
 operation only when the whole operation executes under that protection.
 Separate contains/get and insert/set calls do not establish one atomic update.
 
-Run `bash scripts/test_collection_sharing.sh` with JDK 21 or newer. The
-dependency-free probe compiles the production frontend and checks trait
+Run `bash scripts/test_collection_sharing.sh` with Maven and the project's JDK.
+The probe runs against the compiled production frontend and checks trait
 composition, scoped READ admission, ordinary collection mutation, explicit
 mutex protection, use after transfer, unsafe sharing, and guard suspension.
 JUnit coverage also lives in TypeAutoTraitsTest and ScopedTaskReadAuthorityV2Test.
@@ -40,7 +40,7 @@ or freeze the original writable allocation. Neither the readonly view nor an
 from the narrowing. A borrowed readonly alias must also fail the separate
 `ThreadSafetyTraits` cross-thread `Send` query.
 
-The frontend probe tests ordinary local readonly reads, denies `rt share`
+The frontend probe tests ordinary local readonly reads, denies `share!`
 of a move-only readonly record, rejects borrowed mutable struct capture by
 an independent Task, and checks that `SharedMutex.new` takes its owned
 collection rather than leaving a second unprotected owner. It also rejects
@@ -57,7 +57,7 @@ A dedicated source fixture also passes a mutable `infer struct` into a
 `structural {value: int}` readonly parameter, reads synchronously, and
 continues mutating the caller-owned struct. Negative companions attempt
 to capture that readonly parameter in an independent Task or publish
-it via `rt share`. The intended failure is the ownership boundary,
+it via `share!`. The intended failure is the ownership boundary,
 not parser rejection.
 
 ## Scoped Task READ requires two independent proofs
@@ -87,7 +87,7 @@ proof, not only changing the static classifier.
 
 ## Exact-head merge verification
 
-Run the **unmodified** branch source with JDK 21 or newer:
+Run the **unmodified** branch source with Maven and the project's JDK:
 
 ```sh
 bash scripts/test_collection_sharing.sh

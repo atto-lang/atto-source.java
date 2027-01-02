@@ -145,6 +145,7 @@ public final class TaskWaterfall {
                 private int nextStage;
                 private boolean started;
                 private boolean ownerReadyObserved;
+                private OresFuture<?> awaitedStage;
 
                 private void detachWaiter() {
                     OresFuture.RuntimeWaiterRegistration<?> previous =
@@ -207,6 +208,7 @@ public final class TaskWaterfall {
                             watcher.detach();
                         }
                     }
+                    awaitedStage = future;
                     return OresScheduler.await(future);
                 }
 
@@ -241,8 +243,11 @@ public final class TaskWaterfall {
                     detachWaiter();
                     if (resume.failure() != null) {
                         Throwable failure = OresFuture.unwrap(resume.failure());
+                        boolean cancelled = awaitedStage.isCancelled();
                         firstFailure.compareAndSet(null,
-                                new StageFailure(nextStage - 1, failure, false));
+                                new StageFailure(nextStage - 1, failure, cancelled));
+                        // This turn can run before the watcher's cancel request lands.
+                        if (cancelled) throw OresScheduler.awaitedCancellation(awaitedStage);
                         if (failure instanceof Exception exception) throw exception;
                         if (failure instanceof Error error) throw error;
                         throw new IllegalStateException(

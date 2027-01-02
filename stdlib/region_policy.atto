@@ -4,9 +4,9 @@
 define module region_policy as
   // Modes: 1=READ, 2=WRITE, 3=DISCARD, 4=REDUCE, 5=ATOMIC.
   pub fnc valid_access(int rows, int fields, int field,
-                       int begin, int end, int mode): bool {
+                       int row_begin, int row_end, int mode): bool {
     return rows >= 0 && fields > 0 && field >= 0 && field < fields &&
-           begin >= 0 && begin <= end && end <= rows &&
+           row_begin >= 0 && row_begin <= row_end && row_end <= rows &&
            mode >= 1 && mode <= 5;
   }
 

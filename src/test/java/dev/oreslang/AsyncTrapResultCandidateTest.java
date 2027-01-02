@@ -24,29 +24,28 @@ final class AsyncTrapResultCandidateTest {
     }
 
     @Test
-    void futureOwnsOneResultForImmediateAwaitedOptionAndExistingResult() throws Exception {
+    void suspendingTrapYieldsOneResultForImmediateAwaitedOptionAndExistingResult() throws Exception {
         String source = """
-                async fnc ready(): int { rt cooperate; return 42; }
-                async trap! fnc immediate(): int { return 42; }
-                trap async fnc later(): int { return await ready(); }
+                susp fnc ready(): int { rt cooperate; return 42; }
+                susp trap! fnc immediate(): int { return 42; }
+                trap async fnc later(): int { return ready(); }
                 async trap fnc maybe(bool present): Option<int> {
-                  val int n = await ready();
+                  val int n = ready();
                   if present then return Some(n); fi
                   return None;
                 }
                 async trap fnc existing(): Result<int, Error> {
-                  return Ok(await ready());
+                  return Ok(ready());
                 }
-                async trap fnc unit(): void { val int n = await ready(); return; }
-                pub fnc main(): void {
-                  val Future<Result<int, Error>> immediate_future = immediate();
-                  val Result<int, Error> a = await immediate_future;
-                  val Future<Result<int, Error>> later_future = later();
+                async trap fnc unit(): void { val int n = ready(); return; }
+                pub susp fnc main(): void {
+                  val Result<int, Error> a = immediate();
+                  val Future<Result<int, Error>> later_future = task { return later(); };
                   val Result<int, Error> b = await later_future;
-                  val Result<Option<int>, Error> c = await maybe(true);
-                  val Result<Option<int>, Error> d = await maybe(false);
-                  val Result<int, Error> e = await existing();
-                  val Result<void, Error> f = await unit();
+                  val Result<Option<int>, Error> c = maybe(true);
+                  val Result<Option<int>, Error> d = maybe(false);
+                  val Result<int, Error> e = existing();
+                  val Result<void, Error> f = unit();
                   stdio.stdout.write(a.unwrap());
                   stdio.stdout.write(":");
                   stdio.stdout.write(b.unwrap());
@@ -71,20 +70,23 @@ final class AsyncTrapResultCandidateTest {
                 define module safely as
                   pub async fnc ready(): int { rt cooperate; return 42; }
                   pub async trap fnc reject_text(): Result<int, String> {
-                    val int n = await ready();
+                    val int n = ready();
                     return Err("original result error");
                   }
                   pub async trap fnc accept(): Result<int, String> {
-                    return Ok(await ready());
+                    return Ok(ready());
                   }
                 end
-                pub fnc main(): void {
-                  val Future<Result<int, String | Error>> failed = safely.reject_text();
+                pub susp fnc main(): void {
+                  val Future<Result<int, String | Error>> failed = task { return safely.reject_text(); };
                   val Result<int, String | Error> bad = await failed;
-                  val Result<int, String | Error> good = await safely.accept();
+                  val Result<int, String | Error> good = safely.accept();
                   stdio.stdout.write(bad.is_err());
                   stdio.stdout.write(":");
-                  stdio.stdout.write(bad.unwrap_err());
+                  match bad over
+                    on Err(failure) -> { stdio.stdout.write(failure); }
+                    on Ok(value) -> { stdio.stdout.write("unexpected"); }
+                  end
                   stdio.stdout.write(":");
                   stdio.stdout.write(good.unwrap());
                   return;
@@ -99,19 +101,19 @@ final class AsyncTrapResultCandidateTest {
     }
 
     @Test
-    void bothWrongFutureShapesAreRejected() {
+    void aSuspendingTrapCallIsAResultAndNothingElse() {
         String source = """
                 async trap fnc later(): int { return 42; }
-                pub fnc main(): void {
-                  val Future<Result<int, Error>> f = later();
+                pub susp fnc main(): void {
+                  val Result<int, Error> f = later();
                   return;
                 }
                 """;
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
-        for (String wrong : new String[]{"Future<Option<int>>", "Result<Future<int>, Error>"}) {
+        for (String wrong : new String[]{"int", "Option<int>", "Future<Result<int, Error>>", "Result<Future<int>, Error>"}) {
             assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(
-                            source.replace("Future<Result<int, Error>>", wrong))));
+                            source.replace("Result<int, Error>", wrong))));
         }
     }
 
@@ -120,12 +122,12 @@ final class AsyncTrapResultCandidateTest {
         String source = """
                 async fnc ready(): int { rt cooperate; return 42; }
                 async trap fnc later(): int {
-                  val int n = await ready();
+                  val int n = ready();
                   val Option<int> absent = None;
                   return absent.expect("async-candidate-panic-sentinel");
                 }
-                pub fnc main(): void {
-                  val Result<int, Error> r = await later();
+                pub susp fnc main(): void {
+                  val Result<int, Error> r = later();
                   stdio.stdout.write("unreachable");
                   return;
                 }

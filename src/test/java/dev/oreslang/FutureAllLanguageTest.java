@@ -16,15 +16,15 @@ final class FutureAllLanguageTest {
     @Test
     void awaitFutureAllRunsIndependentAsyncCallsAndPreservesOrder() throws Exception {
         String program = """
-                async fnc left(): int {
+                fnc left(): Future<int> { return task {
                   return 20;
-                }
+                }; }
 
-                async fnc right(): int {
+                fnc right(): Future<int> { return task {
                   return 22;
-                }
+                }; }
 
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val values = await Future.all([left(), right()]);
                   stdio.stdout.write(values[0]);
                   stdio.stdout.write(":");
@@ -39,8 +39,8 @@ final class FutureAllLanguageTest {
     @Test
     void raceReturnsAValueThroughTheLanguageAwaitBoundary() throws Exception {
         assertEquals("7", run("""
-                async fnc value(): int { return 7; }
-                pub routine main(): void {
+                fnc value(): Future<int> { return task { return 7; }; }
+                pub susp routine main(): void {
                   stdio.stdout.write(await Future.race(arr[value()]));
                   return;
                 }

@@ -95,7 +95,7 @@ parameters. The common-source contract adds negative `.atto` fixtures for
 annotation loss and duplicate slots.
 
 **Execution status:** Exact PR-head GitHub Actions job
-[AOT class proxy exact-head guest gate](https://github.com/ores-truffle-oreslang/oreslang-source.java/actions/workflows/aot-class-proxy-exact-head.yml)
+"AOT class proxy exact-head guest gate" (since removed; `.github/workflows/fast-ci.yml` runs its tests)
 ran into runner admission failure (`steps=null`) at
 `cdf765fca6ecd0057ecae9e12298623ee591e374`. No compiled guest
 test or standalone Native Image success is claimed. Revalidate the subsequent

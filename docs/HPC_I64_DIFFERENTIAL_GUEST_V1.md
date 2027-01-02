@@ -18,7 +18,7 @@ Execute after installing the repository's supported GraalVM/JDK dependencies:
 mvn -B -ntp -Dtest=AttoHpcTileGuestTest -DfailIfNoTests=true test
 ```
 
-The dedicated `.github/workflows/hpc-graal-reduction-v1.yml` workflow pins the PR head SHA and asserts the resource blob before running JUnit, retaining surefire artifacts.
+`.github/workflows/fast-ci.yml` runs this JUnit test as part of the full test suite.
 
 LLVM's native companion intentionally uses a *different* execution route: dynamic host C ABI calls to compiler-generated `tile_reduce8` at both O0/O2. Java's injected literals guarantee guest evaluation but do not prove a parameterized native ABI, parallel execution, cancellation or speedup. A source-only conformance test (PR #704) establishes fixture identities but never claims backend execution. All three gates must report nonzero executed steps and independent review before merging.
 

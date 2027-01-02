@@ -1,0 +1,42 @@
+// Suspending lambdas: what they keep stays usable across a wait.
+define pub class Box as
+  pub let mut int n;
+  pub constructor(int n) { self.n = n; }
+  pub get(): int { return self.n; }
+  pub grow(mut self)(): void { set self.n = self.n + 1; return; }
+end
+define pub class Job as
+  let (susp fnc(int) => int) work;
+  pub constructor(rebind (susp fnc(int) => int) work) { self.work = take! work; }
+  pub susp fnc go(int n): int { return await self.work(n); }
+end
+susp fnc slow(int n): int { sleep(1); return n + 1; }
+susp fnc run((susp fnc(int) => int) f): int { return await f(1) + await f(2); }
+fnc wrap(rebind (susp fnc(int) => int) f): susp fnc(int) => int { return susp |int n| : int -> { return 10 * await f(n); }; }
+fnc counter(rebind mut Box b): susp fnc() => int {
+  let mut int calls = 0;
+  return susp || : int -> { set calls <- calls + 1; sleep(1); b.grow(); return b.get() * 100 + calls; };
+}
+pub susp fnc main(): int {
+  // A lambda that is only lent borrows `seven`, also while it waits.
+  stdio.println(await run(susp |int n| -> await slow(n * 10)));
+  stdio.println(await run(slow));
+  val seven = new Box(7);
+
+  // One that stays owns what it uses.
+  val w = wrap(slow); stdio.println(await w(4));
+  val ww = wrap(take! w); stdio.println(await ww(4));
+  val c = counter(new Box(0)); val d = counter(new Box(5));
+  stdio.println(await c()); stdio.println(await c()); stdio.println(await d());
+  val job = new Job(susp |int n| : int -> { sleep(1); return seven.get() * n; });
+  stdio.println(await job.go(5));
+
+  // It starts tasks, fails and can be called again after that.
+  val twice = susp |int n| : int -> { val t = task { return n * 2; }; return await t; };
+  stdio.println(await twice(21));
+  val small = susp |int n| : int -> { sleep(1); if n > 1 do throw! new Error("big"); fi return n; };
+  try { stdio.println(await small(1)); stdio.println(await small(2)); } catch (e) { stdio.println(e.message); }
+  val say = susp |string s| -> { sleep(1); stdio.println(s); };
+  await say("done");
+  return await small(0);
+}

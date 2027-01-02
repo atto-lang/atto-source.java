@@ -50,7 +50,7 @@ final class OreslangSyntaxMatrixTest {
         new Sample("actor/shared", "shared actor Counter { let count=0; pub fnc read():int{return self.count;} }"),
         new Sample("actor/plain", "actor Counter { let count=0; pub fnc read():int{return self.count;} }"),
         new Sample("actor/final-field", "actor Counter { final epoch:int=1; pub fnc read():int{return self.epoch;} }"),
-        new Sample("binding/const-val-let", "fnc f():void{const n=1; val x=2; let y=3; y=y+n;return;}"),
+        new Sample("binding/const-val-let", "fnc f():void{const n=1; val x=2; let y=3; set y <- y+n;return;}"),
         new Sample("binding/type-first", "fnc f():void{const int n=1;return;}"),
         new Sample("binding/type-last", "fnc f():void{const n:int=1;return;}"),
         new Sample("binding/infer-struct", "fnc f():void{const T row=infer<T> struct{id:\"x\"};return;}"),
@@ -102,9 +102,9 @@ final class OreslangSyntaxMatrixTest {
         new Sample("readonly nested", "fnc f():string{const T row=infer<T> struct{nested:infer struct{id:\"x\"}};return row.nested.id;}"),
         new Sample("math", "fnc f():int{return (2+3)*4;}"),
         new Sample("ternary", "fnc f(bool cond):int{return cond?1:2;}"),
-        new Sample("let reassignment", "fnc f():int{let n=1;n=n+1;return n;}"),
+        new Sample("let reassignment", "fnc f():int{let n=1;set n <- n+1;return n;}"),
         new Sample("underscore destructure", "fnc f():int{[_,const v]=(1,2);return v;}"),
-        new Sample("shared actor", "shared actor Counter {let balance=1; pub fnc value():int{return self.balance;}}")
+        new Sample("shared actor", "define shared serial actor Counter {let balance=1; pub fnc value():int{return self.handle_state(critical-read |s| -> s.balance);}}")
     );
     private static final List<Sample> TYPE_BAD = List.of(
         new Sample("readonly", "fnc bad():void{const T row=infer<T> struct{id:\"x\"};row.id=\"bad\";return;}"),
@@ -112,7 +112,7 @@ final class OreslangSyntaxMatrixTest {
         new Sample("tuple negative", "fnc bad():int{const T row=infer<T> tuple (\"x\",2);return row[-1];}"),
         new Sample("tuple position", "fnc bad():string{const T row=infer<T> tuple (\"x\",2);return row[1];}"),
         new Sample("tuple arity", "fnc bad():void{const T row=infer<T> tuple (\"x\",2);const T other=tuple (\"x\",2,3);return;}"),
-        new Sample("val reassign", "fnc bad():void{val x=1;x=2;return;}"),
+        new Sample("val reassign", "fnc bad():void{val x=1;set x <- 2;return;}"),
         new Sample("null", "fnc bad():void{val n=null;return;}")
     );
     @TestFactory Stream<DynamicTest> parserAdmitsSupportedForms() {

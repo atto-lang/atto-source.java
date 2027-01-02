@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class ExplicitStructDefiniteInitializationTest {
     @Test
@@ -59,13 +60,16 @@ final class ExplicitStructDefiniteInitializationTest {
                 }
                 """)));
 
-        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc ok(bool choose): bool {
+        // Both arms initialize the field, but a value conditional has no effect.
+        IllegalArgumentException effect = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                fnc effect(bool choose): bool {
                   const mut point = struct{foo: string, ready: bool}{foo: "before"};
                   const ignored = choose ? (point.ready = true) : (point.ready = false);
                   return point.ready;
                 }
                 """)));
+        assertTrue(effect.getMessage().contains("E_IF_EFFECT"), effect::getMessage);
     }
     @Test
     void lambdaBodyCannotEstablishInitializationUntilItRuns() {

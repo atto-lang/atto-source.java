@@ -154,8 +154,8 @@ final class ExplicitLambdaReturnContractTest {
                 "return;",
                 "stdio.println(1);",
                 // A single returning branch does not satisfy an int callable.
-                "if true { return 42; } fi",
-                "if true { return \"wrong\"; } fi"
+                "if true { return 42; }",
+                "if true { return \"wrong\"; }"
         }) {
             String guest = "fnc f(): void { const fnc bad = || -> int { "
                     + body + " }; return; }";
@@ -169,7 +169,7 @@ final class ExplicitLambdaReturnContractTest {
         for (String body : new String[] {
                 "return 42;",
                 // Nested returns cannot escape the void result contract.
-                "if true { return 42; } fi"
+                "if true { return 42; }"
         }) {
             String guest = "fnc f(): void { const fnc bad = || -> void { "
                     + body + " }; return; }";
@@ -195,7 +195,7 @@ final class ExplicitLambdaReturnContractTest {
     void inferredMultiStatementDeferMustNotHideValueReturningCleanup() {
         for (String body : new String[] {
                 "stdio.println(1); return 42;",
-                "if true { return 42; } fi"
+                "if true { return 42; }"
         }) {
             String guest = "fnc f(): void { defer || -> { " + body
                     + " }; return; }";

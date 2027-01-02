@@ -1,6 +1,66 @@
 # Inverted classes and columnar DOP — stage-one contract (2026-10-18)
 
-Status: **proposed language syntax; native reference storage implemented separately**. Neither Java/Truffle nor LLVM source compilers currently accept executable `define inverted class` programs. This is a normative staging contract and must not be cited as a complete compiler feature.
+Status (2027-01-01): **`define inverted class`, `define inverted struct` and `InvertedArray<T>` run on this backend**; the section "What runs today" says exactly what. The rest of this document is the staging contract from 2026-10-18. It describes more than is implemented: handles, `columns`, `to_aos()` and everything under P1 and P2 do not exist here.
+
+## What runs today
+
+```text
+define inverted class Particle as
+    pub float x;
+    float vx;
+
+    constructor(float x, float vx) {
+        self.x = x;
+        self.vx = vx;
+    }
+
+    pub move(float dt): void {
+        self.x = self.x + self.vx * dt;
+    }
+end
+
+const mut ps = new InvertedArray<Particle>();
+ps.push(new Particle(1.0, 3.0));
+ps[0].move(0.5);
+for (const mut p of ps) {
+    p.move(0.5);
+}
+```
+
+- A class is written and used as an ordinary class. In an `InvertedArray<T>` its objects are stored as one column per field: `long[]`, `double[]`, `boolean[]`, or `Object[]` for strings and enums. `new T(...)` outside an array is still an ordinary object.
+- Columns hold `int`, `float`, `bool`, `string` and enums without payloads. Other field types give `E_INVERTED_FIELD`.
+- The array has `size`, `push`, `add`, `set`, `pop`, `reserve`, `erase_swap(i)`, `snapshot(i)`, `rows[i]` and `InvertedArray<T>.with_capacity(n)`. `get` gives `E_INVERTED_ESCAPE`, because a stored row has no object of its own; `snapshot(i)` copies one out.
+- A loop lends each row. A row that is used after rows were removed, replaced or moved gives `E_INVERTED_ROW`.
+- An ordinary class of the same file may be used with `InvertedArray<T>` too. Within one file a class has one kind of array: `Array<T>` of an inverted class gives `E_INVERTED_COLLECTION`.
+- Parents, `abstract` and actors are refused (`E_INVERTED_PARENT`, `E_INVERTED_SYNTAX`, `E_INVERTED_ACTOR`). An actor can hold an object with an `InvertedArray` in its state.
+- `push` and `add` also take the field values of a new row, as in `ps.push(1, 2)`, when the class has no constructor or the element is a struct.
+
+### Structs and impl blocks
+
+```text
+define inverted struct Point as
+    let x: int;
+    let y: int;
+end
+
+impl Point as
+    pub mtd total(): int { return self.x + self.y; }
+    pub mtd shift(int by): void { self.x = self.x + by; return; }
+end
+
+const mut ps = new InvertedArray<Point>();
+ps.push(Point{y: 2, x: 1});
+ps.push(3, 4);
+ps[0].shift(10);
+```
+
+- A literal gives every field once, in any order, and its values are computed in the order in which they are written. `new Point(...)` and a missing, unknown or repeated field give `E_STRUCT`.
+- The file that declares a struct uses all its fields. Another file uses only `pub` fields, so it can write a literal only if every field is `pub`. Such a literal needs the struct imported by name: `import struct Point from "./lib.atto";`. Structs with the earlier rules cannot be imported, and two of them with the same fields are still interchangeable.
+- `impl Owner as ... end` adds `mtd` methods to a class or struct of the same file, before or after it, in one or more blocks. The block of a generic class repeats its type parameters: `impl Pair<T, U> as`. Anything else gives `E_IMPL`.
+- A struct that is inverted, used with `InvertedArray`, has an `impl` block or `implements`, or has a field with `pub`, `let` or `val`, is checked as a class that only has fields: a field without `let` cannot be assigned, and a field that owns something cannot be moved out alone. Other structs keep their earlier rules, where a writable struct has writable fields.
+- Generic structs are refused.
+
+Tests: `NominalStructTest`, `InvertedClassGuestTest`, `InvertedRowsTest` and `InvertedAggregateAdmissionTest`.
 
 Related: [Java DOP issue #211](https://github.com/ores-truffle-oreslang/oreslang-source.java/issues/211), existing native `DopLayout.hpp` (AoS/SoA/AoSoA) and `DopKernelIR.hpp` (typed CPU + generated GPU kernels).
 
@@ -8,7 +68,7 @@ Related: [Java DOP issue #211](https://github.com/ores-truffle-oreslang/oreslang
 
 Logical row API does **not** imply a row-wise physical object. `inverted class` declares a **nominal, class-like row API whose owning collection defaults to SoA**. It does not silently change `Array<Foo>` layout, allocate one JVM/OS heap object per row, provide pointer-stable physical addresses, or give automatic vectorization/GPU execution.
 
-## Surface syntax — not yet executable
+## Surface syntax of the full contract — handles and `columns` are not yet executable
 
 ```oreslang
 define inverted class Particle as
@@ -55,7 +115,7 @@ A column view is zero-copy and tied to its owning store; compiler-enforced, none
 
 A region/task privilege planner should eventually express `reads`, `writes`, `discards` and `reduces(op)`; unsound unknown aliases must serialize or be rejected. `critical` waiting must park the Oreslang task instead of blocking an actor/main/CONTROL scheduler carrier thread.
 
-Each mutable collection has exactly one **owner domain**, which may be an ordinary stack/heap allocation, a structured Task scope, an actor-local arena, or an explicitly authorized shared domain. **Neither `InvertedArray<T>` nor columnar DOP requires an actor.** Disjoint borrowed columns or proven row partitions can be processed by ordinary `nb` Tasks while the owning world/collection remains live. Immutable `Arc<T>`-style shared buffers support zero-payload-copy clones; `rt share` never creates mutable cross-actor pointers. Hot reload and teardown must revoke row handles and loans before reclaiming owning arenas; generations are also scoped to the store identity.
+Each mutable collection has exactly one **owner domain**, which may be an ordinary stack/heap allocation, a structured Task scope, an actor-local arena, or an explicitly authorized shared domain. **Neither `InvertedArray<T>` nor columnar DOP requires an actor.** Disjoint borrowed columns or proven row partitions can be processed by ordinary `nb` Tasks while the owning world/collection remains live. Immutable `Arc<T>`-style shared buffers support zero-payload-copy clones; `share!` never creates mutable cross-actor pointers. Hot reload and teardown must revoke row handles and loans before reclaiming owning arenas; generations are also scoped to the store identity.
 
 ## DOP extensions / ordered roll-out
 

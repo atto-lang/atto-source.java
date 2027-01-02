@@ -1,0 +1,53 @@
+// flags: --threads 4
+// order: joined 1 | not joined | void done | trapped 3 | branch 6 | last 9 | plain 5
+// The ways in which a handle can be used up.
+define class Box as
+  pub val int n;
+end
+fnc work(int n): int { if n > 100 do throw! new Error("too much"); fi return n; }
+fnc nothing(int n): void { return; }
+fnc open(rebind Box box): Box { return new Box(box.n + 1); }
+susp fnc in_try(int n): int {
+  let handle = thread.create(work, 1).run();
+  try {
+    val a = work(n);
+    val b = await handle.join();
+    stdio.println("joined " + to_string(b));
+  } catch (e) {
+    // The handle went with the exception.
+    stdio.println("not joined");
+  }
+  return 0;
+}
+susp fnc either(bool first): int {
+  let handle = thread.create(work, 6).run();
+  if first do return await handle.join(); fi
+  val value = await handle.join();
+  return value + 1;
+}
+susp fnc ends_loop(): int {
+  let handle = thread.create(open, new Box(8)).run();
+  loop {
+    val box = await handle.join();
+    stdio.println("last " + to_string(box.n));
+    break;
+  }
+  return 0;
+}
+pub susp fnc main(): int {
+  val a = await in_try(1);
+  val b = await in_try(101);
+  let quiet = thread.create(nothing, 1).run();
+  await quiet.join();
+  stdio.println("void done");
+  val started = trap! thread.create(work, 3).run();
+  match started over
+    on Ok(handle) -> { stdio.println("trapped " + to_string(await handle.join())); }
+    on Err(failure) -> { stdio.println(failure.message); }
+  end
+  stdio.println("branch " + to_string(await either(true)));
+  val c = await ends_loop();
+  let plain = (trap! thread.create(work, 5).run()).unwrap();
+  stdio.println("plain " + to_string(await plain.join()));
+  return 42;
+}

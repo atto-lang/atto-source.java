@@ -4,6 +4,11 @@ on:
     paths: ['src/main/java/dev/atto/runtime/memory/PhysicalReservationLedgerV1.java','verification/PhysicalLedgerIssuedHistory.java','verification/PhysicalReservationLedgerV1Proof.java','verification/DualReservationLedgerProof.java','verification/PhysicalLedgerU64BoundariesV1.java','verification/PhysicalLedgerFinalGenerationV1.java','.github/workflows/physical-reservation-ledger-v1.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: physical-reservation-ledger-v1-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   ledger:
     runs-on: ubuntu-latest

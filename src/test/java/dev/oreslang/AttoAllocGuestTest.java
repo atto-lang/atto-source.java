@@ -25,10 +25,8 @@ final class AttoAllocGuestTest {
         for (String name : new String[]{"allocator", "set", "drop", "arc", "pool", "weak"}) {
             String canonical = "atto.alloc/" + name;
             String source = CoreLibrarySources.attoAllocSource(canonical);
-            assertTrue(source.contains("use namespace atto_alloc_" + name + ";"), canonical);
             assertFalse(source.contains("pub define"), "canonical declaration order is define pub: " + canonical);
             var parsed = Parser.parse(source);
-            assertEquals("atto_alloc_" + name, parsed.namespace(), canonical);
             assertTrue(parsed.modules().stream().anyMatch(module ->
                     module.declarations().stream().anyMatch(declaration ->
                             declaration instanceof dev.oreslang.ast.Ast.FunctionDecl function
@@ -158,7 +156,6 @@ final class AttoAllocGuestTest {
     void reservationLedgerPublicFunctionMustExistInRealGuestSource() throws Exception {
         var source = CoreLibrarySources.attoAllocSource("atto.alloc/allocator");
         var parsed = Parser.parse(source);
-        assertEquals("atto_alloc_allocator", parsed.namespace());
         assertTrue(parsed.modules().stream().anyMatch(module ->
                 module.declarations().stream().anyMatch(declaration ->
                         declaration instanceof dev.oreslang.ast.Ast.FunctionDecl function

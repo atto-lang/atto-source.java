@@ -48,13 +48,13 @@ final class ChannelFlowOperatorTest {
         // Capacity 0: every write suspends until a reader arrives, and every
         // read suspends until a writer arrives.
         assertEquals("41|42|43|44", run("""
-                async fnc produce(Channel<int> data): void {
+                fnc produce(Channel<int> data): Future<void> { return task {
                   data << 41;
                   data << 42;
                   writech data, 43;
                   data << 44;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(0);
@@ -79,7 +79,7 @@ final class ChannelFlowOperatorTest {
     @Test
     void aWriterSuspendedOnAFullChannelResumesWhenAReaderDrainsIt() throws Exception {
         assertEquals("false|1|2|3", run("""
-                async fnc produce(Channel<int> data, Channel<bool> ready): void {
+                fnc produce(Channel<int> data, Channel<bool> ready): Future<void> { return task {
                   data << 1;
                   val TryWriteResult<int> outcome = try writech data, 99;
                   val bool admitted = match<bool> outcome over
@@ -91,7 +91,7 @@ final class ChannelFlowOperatorTest {
                   data << 2;
                   data << 3;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> data = Channel.new<int>(1);
@@ -117,21 +117,23 @@ final class ChannelFlowOperatorTest {
     @Test
     void theShorthandWorksInsideAnActorReceiveOnAFieldChannel() throws Exception {
         assertEquals("10|20|30|", run("""
-                define actor Relay as
+                define serial actor Relay as
                   let Channel<int> feed;
                   let int last;
 
                   on_start(): void {
-                    self.feed = Channel.new<int>(4);
-                    self.last = 0;
+                    val fresh = Channel.new<int>(4);
+                    self.handle_state(critical-write |s| -> { s.feed = fresh; });
+                    self.handle_state(critical-write |s| -> { s.last = 0; });
                     return;
                   }
 
                   receive(ActorMail<int> mail): void {
-                    self.feed << mail.value * 10;
-                    self.feed >> val got;
-                    self.last = got;
-                    stdio.stdout.write(self.last);
+                    val feed = self.handle_state(critical-read |s| -> s.feed);
+                    feed << mail.value * 10;
+                    feed >> val got;
+                    self.handle_state(critical-write |s| -> { s.last = got; });
+                    stdio.stdout.write(self.handle_state(critical-read |s| -> s.last));
                     stdio.stdout.write("|");
                     if mail.value == 3 then
                       self.end();

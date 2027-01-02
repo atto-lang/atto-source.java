@@ -52,9 +52,9 @@ final class ProjectedMethodReceiverLoanTest {
     }
     @Test void indexedReceiverBlocksContainerMove() {
         var parsed = Parser.parse(TYPES + """
-            fnc consumeItems(List<Item> items): int { return 0; }
+            fnc consume_items(List<Item> items): int { return 0; }
             fnc bad(List<Item> mut items): int {
-              return items[0].read(consumeItems(rt take items));
+              return items[0].read(consume_items(rt take items));
             }
             """);
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
@@ -138,11 +138,21 @@ final class ProjectedMethodReceiverLoanTest {
     @Test void unknownReturnedLoanCannotMoveAnOwnedField() {
         var parsed = Parser.parse(TYPES + """
             fnc identity(borrow Holder holder):borrow Holder { return holder; }
-            fnc consumeItem(Item item):int { return item.value; }
-            fnc bad(borrow Holder holder):int { return consumeItem(identity(holder).item); }
+            fnc consume_item(rebind Item item):int { return item.value; }
+            fnc bad(borrow Holder holder):int { return consume_item(take! identity(holder).item); }
             """);
         var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
-        assertTrue(failure.getMessage().contains("unknown lifetime provenance"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("E_MOVE_UNPROVEN"), failure.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(parsed));
+    }
+    @Test void unresolvedProjectedReadRequiresAStableOwner() {
+        var parsed = Parser.parse(TYPES + """
+            fnc identity(borrow Holder holder):borrow Holder { return holder; }
+            fnc consume_item(Item item):int { return item.value; }
+            fnc bad(borrow Holder holder):int { return consume_item(identity(holder).item); }
+            """);
+        var failure = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(parsed));
+        assertTrue(failure.getMessage().contains("E_BORROW_AMBIGUOUS"), failure.getMessage());
         assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(parsed));
     }
     @Test void unknownReturnedLoanCannotBeIndexed() {

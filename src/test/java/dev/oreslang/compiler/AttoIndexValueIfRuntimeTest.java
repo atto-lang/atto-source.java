@@ -24,7 +24,7 @@ class AttoIndexValueIfRuntimeTest {
             }
         assertEquals(36,cases);
         for(boolean cond:new boolean[]{false,true}) {
-            String src="pub fnc main():int{return if "+cond+" then 42 else 42/0 fi;}";
+            String src="pub fnc main():int{return if "+cond+" then 42 else Integer.div_trunc(42, 0) fi;}";
             assertTrue(AttoIndexCfgV1.emit(src,"logical").contains("\"op\":\"CheckedDivide\""));
             try(Context context=Context.newBuilder("ores").allowAllAccess(false).build()) {
                 Source guest=Source.newBuilder("ores",src,"lazy.atto").build();

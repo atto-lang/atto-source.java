@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Legacy explicit-async source lane only; strict Atto and full AOT remain gated. */
+/** `trap` on a suspending function, in both spellings; strict Atto and full AOT remain gated. */
 @Timeout(45)
 final class AsyncTrapResultForwardPortTest {
     private static long run(String guest) throws Exception {
@@ -24,18 +24,17 @@ final class AsyncTrapResultForwardPortTest {
         }
     }
 
-    @Test void noAwaitAndAwaitBothSettleFutureOfResult() throws Exception {
+    @Test void suspendedAndImmediateCallsBothYieldAResult() throws Exception {
         for (String spelling : new String[] { "trap", "trap!" }) {
             assertEquals(42L, run("""
                     async %1$s fnc ready(): int { return 20; }
                     async %1$s fnc later(): int {
-                      val Result<int, Error> first = await ready();
+                      val Result<int, Error> first = ready();
                       return first.unwrap() + 2;
                     }
-                    pub fnc main(): int {
-                      val Future<Result<int, Error>> a = ready();
-                      val Future<Result<int, Error>> b = later();
-                      val Result<int, Error> av = await a;
+                    pub susp fnc main(): int {
+                      val Future<Result<int, Error>> b = task { return later(); };
+                      val Result<int, Error> av = ready();
                       val Result<int, Error> bv = await b;
                       return av.unwrap() + bv.unwrap();
                     }
@@ -47,9 +46,9 @@ final class AsyncTrapResultForwardPortTest {
         assertEquals(42L, run("""
                 async trap fnc absent(): Option<int> { return None; }
                 async trap! fnc forward(): Result<int, String> { return Err("original"); }
-                pub fnc main(): int {
-                  val Result<Option<int>, Error> missing = await absent();
-                  val Result<int, Error | String> failed = await forward();
+                pub susp fnc main(): int {
+                  val Result<Option<int>, Error> missing = absent();
+                  val Result<int, Error | String> failed = forward();
                   if missing.is_ok() then
                     if missing.unwrap().is_none() then
                       if failed.is_err() then return 42; fi
@@ -71,13 +70,13 @@ final class AsyncTrapResultForwardPortTest {
                   return animal as Dog;
                 }
                 async trap! fnc after(): Dog {
-                  val n = await ready();
+                  val n = ready();
                   val Animal animal = new Cat();
                   return animal as Dog;
                 }
-                pub fnc main(): int {
-                  val Result<Dog, Error> first = await before();
-                  val Result<Dog, Error> second = await after();
+                pub susp fnc main(): int {
+                  val Result<Dog, Error> first = before();
+                  val Result<Dog, Error> second = after();
                   if first.is_err() then
                     if second.is_err() then return 42; fi
                   fi
@@ -87,16 +86,14 @@ final class AsyncTrapResultForwardPortTest {
     }
 
     @Test void rejectWrongWrapperAndRetainUnimplementedProfiles() {
-        for (String wrong : new String[] { "Result<Future<int>, Error>", "Future<Option<int>>" }) {
+        for (String wrong : new String[] { "Result<Future<int>, Error>", "Future<Result<int, Error>>", "int" }) {
             assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck("""
                     async trap fnc ready(): int { return 1; }
-                    pub fnc main(): void { val %s result = ready(); return; }
+                    pub susp fnc main(): void { val %s result = ready(); return; }
                     """.formatted(wrong)));
         }
         assertThrows(IllegalArgumentException.class, () -> Parser.parse(
                 "generator trap fnc values(): int { yield 1; }"));
-        assertThrows(IllegalArgumentException.class, () -> Parser.parse(
-                "suspends trap fnc later(): int { return 1; }"));
     }
 
     @Test void panicAfterAwaitEscapesAndRunsDeferExactlyOnce() throws Exception {
@@ -104,12 +101,12 @@ final class AsyncTrapResultForwardPortTest {
                 async fnc ready(): int { return 1; }
                 async trap! fnc panics(): int {
                   defer stdio.stdout.write("cleanup");
-                  val n = await ready();
+                  val n = ready();
                   val Option<int> missing = None;
                   return missing.expect("async-panic-sentinel");
                 }
                 pub async fnc main(): void {
-                  val Result<int, Error> ignored = await panics();
+                  val Result<int, Error> ignored = panics();
                   stdio.stdout.write("unreachable");
                   return;
                 }
@@ -131,12 +128,12 @@ final class AsyncTrapResultForwardPortTest {
                 async fnc ready(): int { rt cooperate; return 1; }
                 async trap! fnc fails(): int {
                   defer stdio.stdout.write("cleanup|");
-                  val n = await ready();
+                  val n = ready();
                   val Option<int> missing = None;
                   return missing.unwrap();
                 }
                 pub async fnc main(): void {
-                  val Result<int, Error> result = await fails();
+                  val Result<int, Error> result = fails();
                   stdio.stdout.write(result.is_err());
                   return;
                 }

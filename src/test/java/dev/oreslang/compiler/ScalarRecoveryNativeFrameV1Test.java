@@ -69,7 +69,8 @@ final class ScalarRecoveryNativeFrameV1Test {
                     "-fstack-protector-strong","-fstack-usage","-c","guest.c","-o","guest.o"));
             String symbols=run(dir,List.of("nm","-u","guest.o"));
             for(String l:symbols.lines().filter(x->!x.isBlank()).toList())
-                assertEquals("U __stack_chk_fail",l.strip(),symbols);
+                // Mach-O adds an underscore; arm64 reads the canary through a global.
+                assertTrue(l.strip().matches("(U )?_{2,3}stack_chk_(fail|guard)"),symbols);
             var lines=Files.readString(dir.resolve("guest.su")).lines()
                     .filter(l->l.contains("atto_recover_guest_")).toList();
             assertEquals(16,lines.size());
@@ -80,9 +81,12 @@ final class ScalarRecoveryNativeFrameV1Test {
                 int bytes=Integer.parseInt(f[f.length-2]);
                 assertTrue(bytes>=0&&bytes<=512,l);
             }
-            run(dir,List.of(cc,"-std=c11",opt,"-Wall","-Wextra","-Werror","-pedantic",
-                    "-fsanitize=address,undefined","-fno-sanitize-recover=all","-fno-pie","-no-pie",
+            var sanitized=new java.util.ArrayList<>(List.of(cc,"-std=c11",opt,"-Wall","-Wextra","-Werror","-pedantic",
+                    "-fsanitize=address,undefined","-fno-sanitize-recover=all",
                     "guest.c","driver.c","-o","guest"));
+                // Darwin executables are always position independent.
+                if(!System.getProperty("os.name").startsWith("Mac"))sanitized.addAll(List.of("-fno-pie","-no-pie"));
+                run(dir,sanitized);
             assertEquals("NATIVE_RECOVER_SOURCE_PASS outcomes=16\n",run(dir,List.of("./guest")));
             cases+=16;
         }

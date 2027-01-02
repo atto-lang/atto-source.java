@@ -15,8 +15,10 @@ import java.util.concurrent.TimeoutException;
  *   <li>Explicit guest {@code catch} may recover denied operations and timeouts,
  *       without consuming panic, scheduler cancellation or host failures.</li>
  *   <li>Logical stack exhaustion ({@link LogicalStackOverflowException}) is
- *       panic-class: neither boundary consumes it, defers still run, and the
- *       owning actor or Task fails under supervision.</li>
+ *       panic-class: neither boundary consumes it, and the owning actor or
+ *       Task fails under supervision.</li>
+ *   <li>A panic runs {@code defer} and {@code finally} outside an actor and
+ *       skips them inside one; see {@link #isPanic}.</li>
  * </ul>
  *
  * <p>Wrapped and suppressed failures are inspected with bounded, identity-based
@@ -35,6 +37,20 @@ public final class TrapFailurePolicy {
     public static boolean isGuestCatchable(
             Throwable failure, Class<? extends Throwable> panicType) {
         return permits(failure, panicType, true);
+    }
+
+    /**
+     * Whether the primary failure is panic-class: a guest panic or stack
+     * exhaustion. Nothing else counts, even if trap refuses it. Arithmetic
+     * and bounds failures are ordinary errors in atto-spec, so their cleanup
+     * runs even where this runtime still reports them as raw JVM exceptions.
+     */
+    public static boolean isPanic(Throwable failure, Class<? extends Throwable> panicType) {
+        Throwable primary = OresFuture.unwrap(failure);
+        return panicType.isInstance(primary)
+                || primary instanceof LogicalStackOverflowException
+                || primary instanceof GuestFinally.CleanupPanic
+                || primary instanceof StackOverflowError;
     }
 
     private static boolean permits(

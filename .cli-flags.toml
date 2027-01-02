@@ -34,3 +34,17 @@ aliases = ["actor-carriers-max"]
 type = "string"
 default = "auto"
 help = "CPU budget actor pools are sized from (1-1024, or auto = effective CPUs). Carriers still start lazily."
+
+[flags.isolated-actors]
+env = "ATTO_ISOLATED_ACTORS"
+aliases = ["isolated-actors"]
+type = "int"
+default = "64"
+help = "How many isolated actors may live at once (0-1024). Each has a pool of its own with one thread."
+
+[flags.threads]
+env = "ATTO_THREADS"
+aliases = ["threads"]
+type = "int"
+default = "0"
+help = "How many threads of thread.create the program may run at once (0-1024). Each is an operating system thread of its own."

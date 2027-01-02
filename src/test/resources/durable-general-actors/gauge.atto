@@ -1,0 +1,30 @@
+// A saved actor that keeps enums: one without payloads, and one with an int, a
+// String, a bool and another enum. The checks derive the other versions from it.
+define enum Unit { Meter, Foot }
+define enum Level { Low, High { by: int, unit: Unit }, Named { text: String, loud: bool } }
+
+define actor Gauge as
+  let Unit unit = Unit.Meter;
+  let Level level = Level.Low;
+
+  receive(ActorMail<String> mail): void using state.read, state.write {
+    val word = mail.value;
+    val before = self.handle_state(critical-read |s| -> s.level);
+    val past = match before over
+      on Level.Low -> 0,
+      on Level.High { by, unit } -> by,
+      on Level.Named { text, loud } -> if loud then 100 else 200 fi
+    end;
+    val next = if word eq "up" then Level.High { by: past + 1, unit: Unit.Foot } else Level.Named { text: word, loud: true } fi;
+    self.handle_state(critical-write |s| -> { s.level = next; s.unit = Unit.Foot; });
+    self.send(past);
+    val after = self.handle_state(critical-read |s| -> s.level);
+    do match after over
+      on Level.Low -> { self.send("low"); }
+      on Level.High { by, unit } -> { self.send("high"); }
+      on Level.Named { text, loud } -> { self.send(text); }
+    end
+  }
+end
+
+pub fnc main(): int { return 0; }

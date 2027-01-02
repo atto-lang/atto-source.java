@@ -31,7 +31,7 @@ the evaluator; only the runtime's lifecycle lane invokes the hook.
 - For an initialized source actor on cooperative self-stop or external
   `ActorRef.stop()`: close/clear pending mailbox registrations, preserve the
   current admitted turn, execute `tear_down` at most once on the actor lane,
-  execute a registered `endWithCleanup` final synchronous callback, then
+  execute a registered `end_with_cleanup` final synchronous callback, then
   retire actor state and settle `done` after the physical turn exits.
 - An external stop while no actor turn is active schedules a private teardown
   turn; user mail remains sealed. `tear_down` cannot inherit the last
@@ -135,7 +135,7 @@ accepting source `async tear_down`, the implementation must:
    callbacks have actually quiesced (or are safely fenced). A deadline is
    not physical memory-safety evidence.
 5. Preserve the original terminal cause; attempt each trusted close once;
-   allow `endWithCleanup` only under remaining guest authority; publish
+   allow `end_with_cleanup` only under remaining guest authority; publish
    `done` only after runtime finalization and actual `TurnExecutor` exit.
 
 Until all five are wired and tested with the native resource registry,

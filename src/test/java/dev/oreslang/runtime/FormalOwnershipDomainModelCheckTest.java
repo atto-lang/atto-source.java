@@ -378,7 +378,7 @@ final class FormalOwnershipDomainModelCheckTest {
             case SHARE -> {
                 assertEquals(SourceOwnership.SHARED, state.sourceOwnership());
                 assertEquals(state.sourceDomain(), state.resultDomain(),
-                        "rt share changes ownership, not allocation domain");
+                        "share! changes ownership, not allocation domain");
                 assertEquals(state.sourceIdentity(), state.resultIdentity());
                 assertEquals(0, state.freshAllocations());
                 assertEquals(0, state.promotions());

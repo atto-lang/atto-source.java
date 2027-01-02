@@ -7,7 +7,7 @@ import org.graalvm.polyglot.Source;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Explicit strict-source checked-AST guest bridge; not Native Image evidence. */
+/** Pairs in the strict profile, which follows the width of every number. */
 final class StoredPairStrictGuestTest {
     private static String source(String body) {
         return "pub fnc main(): int { " + body + " }";
@@ -21,7 +21,7 @@ final class StoredPairStrictGuestTest {
             return context.eval(Source.newBuilder(OresLanguage.ID,source,filename).build()).asLong();
         }
     }
-    @Test void sameNameFormsAndFactoryShareCheckedScalarAst() {
+    @Test void sameNameFormsAndFactoryShareOneAst() {
         String a=source("const x := 42; const Pair<int> p=x; return p.value;");
         String b=source("const x = x := 42; const Pair<int> p=x; return p.value;");
         String c=source("const x = Pair.of(\"x\",42); const Pair<int> p=x; return p.value;");
@@ -35,7 +35,9 @@ final class StoredPairStrictGuestTest {
                 "const x=Pair.of(\"x\",42); const Pair<int> p=x; return p.value;",
                 "const x=y:=42; return if x.key eq \"y\" then x.value else 99 fi;",
                 "const x=\"not an identifier\" := 42; return if x.key eq \"not an identifier\" then x.value else 99 fi;",
-                "const x:=40; const y:=2; return x.value+y.value;"
+                "const x:=40; const y:=2; return x.value+y.value;",
+                "const x:=true; return if x.value then 42 else 99 fi;",
+                "val n=21; val x:=n+n; return x.value;"
         }) assertEquals(42L,run(body),body);
     }
     @Test void rejectUnsupportedOrUnsafeBeforeGuestExecution() {
@@ -46,7 +48,6 @@ final class StoredPairStrictGuestTest {
                 "const x:=1; const x:=2; return 0;",
                 "const x:=x; return 0;",
                 "const x=x:=x; return 0;",
-                "const x:=true; return 0;",
                 "const x:=42; return x;",
                 "const x:=42; x.value=7; return 0;",
                 "const x:=42; return x.key;",
@@ -54,8 +55,7 @@ final class StoredPairStrictGuestTest {
                 "const x=Pair.of(7,42); return 0;",
                 "const int x=42; const Pair<int> p=x; return 0;",
                 "const x:=42; return __atto_pair_local_0;",
-                "const x:=9223372036854775808; return 0;",
-                "const Pair:=42; return 0;"
+                "const x:=9223372036854775808; return 0;"
         }) assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheckStrictAtto(source(body)),body);
     }

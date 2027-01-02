@@ -148,7 +148,7 @@ final class SelectSourceFlowSafetyTest {
                 pub fnc count(): int {
                   let int passes = 0;
                   loop {
-                    passes = passes + 1;
+                    set passes <- passes + 1;
                     do select {
                       default: {
                         rt cooperate;
@@ -175,13 +175,13 @@ final class SelectSourceFlowSafetyTest {
     void pendingDoSelectReceivesDelayedProducerAndReturnsFromAsyncCallable()
             throws Exception {
         String source = """
-                async fnc delayedSend(Channel<int> output): void {
+                fnc delayed_send(Channel<int> output): Future<void> { return task {
                   rt cooperate;
                   rt cooperate;
                   writech output, 19;
                   return;
-                }
-                async fnc receiveOnce(Channel<int> input): int {
+                }; }
+                fnc receive_once(Channel<int> input): Future<int> { return task {
                   do select {
                     case readch input: val number {
                       defer stdio.stdout.write("arm:");
@@ -189,11 +189,11 @@ final class SelectSourceFlowSafetyTest {
                     }
                   }
                   return -1;
-                }
+                }; }
                 pub async fnc main(): void {
                   val Channel<int> pipe = Channel.new<int>(0);
-                  val Future<void> sender = delayedSend(pipe);
-                  stdio.stdout.write(await receiveOnce(pipe));
+                  val Future<void> sender = delayed_send(pipe);
+                  stdio.stdout.write(await receive_once(pipe));
                   await sender;
                   return;
                 }

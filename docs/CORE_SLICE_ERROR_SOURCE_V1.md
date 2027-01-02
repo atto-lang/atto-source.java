@@ -17,6 +17,10 @@ no runtime scheduler, and snake_case exported functions.
 
 ## core/slice
 
+The common part comes from atto-common-source (`stdlib/core/slice.atto`). Java adds the
+signed-index, endpoint, stride and `get_copy` functions in
+`vendor/atto-stdlib/extensions/core/slice.atto.inc`. The result is `library/core/slice.atto`.
+
 - `normalize_index(index,length) -> int`: signed negative indexing, `-1` for
   invalid inputs; the returned nonnegative index is safe to use only with the
   **same live backing storage** after compiler-enforced owner/lifetime checks.

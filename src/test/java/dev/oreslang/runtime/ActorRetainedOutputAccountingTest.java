@@ -165,6 +165,60 @@ final class ActorRetainedOutputAccountingTest {
     }
 
     @Test
+    void removedActorStillOwnsAdmissionAndRuntimeCloseUntilDoneNotificationReturns() throws Exception {
+        var runtime = new ActorRuntime(IsolatePolicy.developer(), 1);
+        var ref = runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> { });
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var closeEntered = new CountDownLatch(1);
+        var closeReturned = new CountDownLatch(1);
+        var stopFailure = new AtomicReference<Throwable>();
+        var closeFailure = new AtomicReference<Throwable>();
+        ref.done().whenCompleteRuntime((ignored, failure) -> {
+            entered.countDown();
+            boolean interrupted = false;
+            for (;;) {
+                try { release.await(); break; }
+                catch (InterruptedException retry) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        });
+        Thread stopper = Thread.ofPlatform().start(() -> {
+            try { ref.stop(); }
+            catch (Throwable failure) { stopFailure.set(failure); }
+        });
+        Thread closer = null;
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS));
+            assertEquals(0, runtime.actorCount(), "live directory retired before DONE notification");
+            assertFalse(ref.awaitTermination(0, TimeUnit.NANOSECONDS));
+            assertThrows(IllegalStateException.class,
+                    () -> runtime.<String>spawnSharedTrusted(factory -> (message, turn) -> { }),
+                    "terminal notification still owns the sole admission slot");
+            closer = Thread.ofPlatform().start(() -> {
+                closeEntered.countDown();
+                try { runtime.close(); }
+                catch (Throwable failure) { closeFailure.set(failure); }
+                finally { closeReturned.countDown(); }
+            });
+            assertTrue(closeEntered.await(10, TimeUnit.SECONDS));
+            assertFalse(closeReturned.await(150, TimeUnit.MILLISECONDS),
+                    "close must join the removed actor's in-flight notification");
+        } finally {
+            release.countDown();
+            stopper.join(10_000);
+            if (closer != null) closer.join(10_000);
+            runtime.close();
+        }
+        assertFalse(stopper.isAlive());
+        assertNotNull(closer);
+        assertFalse(closer.isAlive());
+        assertNull(stopFailure.get());
+        assertNull(closeFailure.get());
+        assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+    }
+
+    @Test
     void physicalRetirementWaitsForWinningDoneNotificationToReturn() throws Exception {
         try (var runtime = new ActorRuntime()) {
             var ref = runtime.<String>spawnSharedTrusted(factory -> (message, turn) ->

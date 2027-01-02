@@ -33,7 +33,7 @@ final class ContinuationCarrierGuestTest {
     void tasksRendezvousOverChannelsAcrossAwaitsAndShifts() throws Exception {
         String program = """
                 suspends fnc produce(Channel<int> ch, int count, int tag): int {
-                  for (let i = 0; i < count; i = i + 1) {
+                  for (let i = 0; i < count; set i <- i + 1) {
                     await (nb writech ch, (tag <<< 16) + i);
                     rt cooperate;
                   }
@@ -42,9 +42,9 @@ final class ContinuationCarrierGuestTest {
 
                 suspends fnc consume(Channel<int> ch, int count): int {
                   let int sum = 0;
-                  for (let i = 0; i < count; i = i + 1) {
+                  for (let i = 0; i < count; set i <- i + 1) {
                     val int packed = await (nb readch ch);
-                    sum = sum + (packed >>> 16) + (packed & 65535);
+                    set sum <- sum + (packed >>> 16) + (packed & 65535);
                   }
                   return sum;
                 }
@@ -96,23 +96,25 @@ final class ContinuationCarrierGuestTest {
     @RepeatedTest(5)
     void actorsAwaitChannelsInsideReceiveAndReplyInOrder() throws Exception {
         String program = """
-                define actor Doubler as
+                define serial actor Doubler as
                   let Channel<int> feed;
                   let int seen;
 
                   on_start(): void {
-                    self.feed = Channel.new<int>(4);
-                    self.seen = 0;
+                    val fresh = Channel.new<int>(4);
+                    self.handle_state(critical-write |s| -> { s.feed = fresh; });
+                    self.handle_state(critical-write |s| -> { s.seen = 0; });
                     return;
                   }
 
-                  receive(ActorMail<int> mail): void {
-                    writech self.feed, mail.value <<< 1;
-                    val int doubled = await (nb readch self.feed);
+                  susp receive(ActorMail<int> mail): void {
+                    val feed = self.handle_state(critical-read |s| -> s.feed);
+                    writech feed, mail.value <<< 1;
+                    val int doubled = await (nb readch feed);
                     // Actor state written after the suspension: the resumed turn
                     // still owns the actor, possibly on a different carrier.
-                    self.seen = self.seen + 1;
-                    val int turn = self.seen;
+                    self.handle_state(critical-write |s| -> { s.seen = s.seen + 1; });
+                    val int turn = self.handle_state(critical-read |s| -> s.seen);
                     self.send((doubled >>> 1) + turn * 1000);
                     if turn == 5 then
                       self.end();
@@ -126,19 +128,19 @@ final class ContinuationCarrierGuestTest {
                   val right = spawn Doubler();
                   await left.get_ready();
                   await right.get_ready();
-                  for (let i = 1; i <= 5; i = i + 1) {
+                  for (let i = 1; i <= 5; set i <- i + 1) {
                     left.send(i);
                     right.send(i * 10);
                   }
                   let int total = 0;
-                  for (let i = 1; i <= 5; i = i + 1) {
+                  for (let i = 1; i <= 5; set i <- i + 1) {
                     // ActorOutput payload types are not inferred at the use site, so
                     // bind the output first and give the payload an explicit type.
                     val leftOut = (await left.outputs.next()).value.unwrap();
                     val rightOut = (await right.outputs.next()).value.unwrap();
                     val int fromLeft = leftOut.value;
                     val int fromRight = rightOut.value;
-                    total = total + fromLeft + fromRight;
+                    set total <- total + fromLeft + fromRight;
                   }
                   await left.get_done();
                   await right.get_done();
@@ -163,11 +165,11 @@ final class ContinuationCarrierGuestTest {
 
                 pub suspends fnc main(): void {
                   let int total = 0;
-                  for (let round = 0; round < 10; round = round + 1) {
+                  for (let round = 0; round < 10; set round <- round + 1) {
                     let Future<int> a = task { return step(round * 3); };
                     let Future<int> b = task { return step(round * 3 + 1); };
                     let Future<int> c = task { return step(round * 3 + 2); };
-                    total = total + (await a) + (await b) + (await c);
+                    set total <- total + (await a) + (await b) + (await c);
                   }
                   stdio.stdout.write(total);
                   return;

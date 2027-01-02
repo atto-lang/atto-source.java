@@ -50,7 +50,7 @@ public final class ClosedRecurPlan {
         if (e instanceof Ast.BinaryExpr binary) {
             Op x=operand(binary.left(),names,depth+1), y=operand(binary.right(),names,depth+1);
             if (x.predicate || y.predicate) throw invalid();
-            Code c=switch(binary.operator()) {
+            Code c=switch(binary.valueOperator()) {
                 case "+" -> Code.ADD; case "-" -> Code.SUB; case "*" -> Code.MUL;
                 case "eq" -> Code.EQ; case "neq" -> Code.NE;
                 case "<" -> Code.LT; case "<=" -> Code.LE; case ">" -> Code.GT; case ">=" -> Code.GE;

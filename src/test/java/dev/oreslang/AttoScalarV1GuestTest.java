@@ -42,8 +42,8 @@ final class AttoScalarV1GuestTest {
         new Fixture("checked-add-overflow", "negative", "eed3113842125b1d2a295a11e3cc01a5c1e3da00"),
         new Fixture("checked-sub-overflow", "negative", "3f80e2eff35147984b040eb0a0215b439d20d09b"),
         new Fixture("checked-mul-overflow", "negative", "e608942c7e84fddb6ad7ca119a4a11d88aa9434b"),
-        new Fixture("type-first-reassignment", "negative", "b118f53e68565dcb9e6acd58deb8ee47dca67606"),
-        new Fixture("typed-const-reassignment", "negative", "784ebd47a50211e6f00cb732cc74319ed1e58fac"),
+        new Fixture("type-first-reassignment", "negative", "b3fd88c54a84b7b24383f08e44acbb26b54af312"),
+        new Fixture("typed-const-reassignment", "negative", "c2260a4afa1788fccd1717597522d239c16f4e64"),
         new Fixture("eager-unused-overflow", "negative", "ff0c520f2bc2efcc3daf032eb61fddc8f0c91d48"),
         new Fixture("removed-modulo", "negative", "45d5794870e93074d9b11b90833a849e96aaa4c1"),
         new Fixture("removed-caret", "negative", "6889c7e83c8d94b906fbfe78723caee9580da6aa"),
@@ -85,7 +85,7 @@ final class AttoScalarV1GuestTest {
     @Test
     void allNineteenExactSourcesAndManifestArePinnedWithoutGuestClaims() throws Exception {
         Path m=reviewed("contracts/atto-scalar-v1/cases.json");
-        assertEquals("b4f981517b28259f478aac1f005fb9dea6ff009b",
+        assertEquals("4959e0cea34a49fa5fda694dae86b87434113a7c",
                 gitBlob(Files.readAllBytes(m)), "noncanonical common-source inventory");
         assertEquals(19,CASES.length);
         long positives=Stream.of(CASES).filter(c->c.kind().equals("positive")).count();

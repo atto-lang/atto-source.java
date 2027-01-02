@@ -7,12 +7,52 @@ on:
       - 'verification/CheckedI32IntervalDomainReplay.java'
       - 'formal/CheckedI32IntervalDomain.smt2'
       - 'formal/CheckedI32IntervalMonotonicity.smt2'
+      - 'verification/CheckedI32IntervalReplay.java'
+      - 'verification/CheckedI32PredicateFlowReplay.java'
+      - 'verification/CheckedI32ArithmeticBoundsReplay.java'
+      - 'verification/CheckedI32DivisionBoundsReplay.java'
+      - 'verification/CheckedI32ReassociationValidatorReplay.java'
+      - 'verification/CheckedI32MultiplyRewriteValidatorReplay.java'
+      - 'verification/CheckedI32RewriteLedgerReplay.java'
+      - 'verification/CheckedI32ScalarRewriteReplay.java'
+      - 'verification/CheckedI32ShiftOpcodeReplay.java'
+      - 'verification/CheckedI32ShiftClassfileReplay.java'
+      - 'verification/CheckedI32ScaleLedgerReplay.java'
+      - 'formal/checked-i32-scale-ledger.smt2'
+      - 'src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java'
+      - 'formal/checked-i32-shift-audit-contract.smt2'
+      - 'formal/checked-i32-scalar-strength-reduction.smt2'
+      - 'formal/checked-i32-strength-reduction-intervals.smt2'
+      - 'formal/checked-i32-strength-reduction-exact-guard.smt2'
+      - 'formal/checked-i32-signed-scale-exact-guard.smt2'
+      - 'formal/checked-i64-signed-scale-exact-guard.smt2'
+      - 'formal/checked-i32-rewrite-context-ledger.smt2'
+      - 'formal/checked-i32-multiply-rewrite-validator.smt2'
+      - 'formal/checked-i32-rewrite-interval-validator.smt2'
+      - 'formal/checked-i32-division-monotonicity.smt2'
+      - 'formal/checked-i32-reassociation-validation.smt2'
+      - 'verification/CheckedI32ArithmeticBoundaryReplay.java'
+      - 'formal/CheckedI32ArithmeticTransfer.smt2'
+      - 'formal/checked-i32-widened-interval-arithmetic.smt2'
+      - 'formal/checked-i32-multiply-endpoints.smt2'
+      - 'formal/checked-i32-div-rem.smt2'
+      - 'formal/checked-i32-multiply-machine.smt2'
+      - 'formal/CheckedI32PredicateWitnessComposition.smt2'
+      - 'verification/CheckedI32IntervalCompositionReplay.java'
+      - 'formal/CheckedI32IntervalLattice.smt2'
+      - 'formal/CheckedI32JoinLattice.smt2'
+      - 'formal/CheckedI32WideningRank.smt2'
       - 'formal/CheckedI32NegativeLiteralBounds.smt2'
       - 'formal/CheckedI32SharedGuardProfile.smt2'
       - 'formal/CheckedI32IntervalReachability.smt2'
       - '.github/workflows/checked-i32-negative-literal-bounds.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: checked-i32-negative-literal-bounds-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   host-reference:
     runs-on: ubuntu-24.04
@@ -39,6 +79,114 @@ jobs:
           javac -d "$RUNNER_TEMP/literal-bounds" src/main/java/dev/oreslang/compiler/CheckedI32LiteralBounds.java verification/CheckedI32LiteralBoundsReplay.java
           java -cp "$RUNNER_TEMP/literal-bounds" dev.oreslang.compiler.CheckedI32LiteralBoundsReplay | tee "$RUNNER_TEMP/bounds.log"
           grep -Fx 'CHECKED_I32_LITERAL_BOUNDS_HOST_PASS cases=65814' "$RUNNER_TEMP/bounds.log"
+      - name: Differential interval replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32Interval.java)" = b497fcd490b37588df5d995b97fe3f0fcd96b06e
+          test "$(git hash-object verification/CheckedI32IntervalReplay.java)" = b36b1260dff34798ab3b6ea77b2c957b77c075cc
+          test "$(git hash-object verification/CheckedI32IntervalCompositionReplay.java)" = d18204f52b93a6a8f9bd64784ac711dd81035a31
+          javac -d "$RUNNER_TEMP/interval" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java verification/CheckedI32IntervalReplay.java verification/CheckedI32IntervalCompositionReplay.java
+          java -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalReplay | tee "$RUNNER_TEMP/interval.log"
+          grep -Fx 'CHECKED_I32_INTERVAL_PASS transfers=314160 joins=314721 boundary_transfers=112' "$RUNNER_TEMP/interval.log"
+          for mode in default interpreted; do
+            opts=()
+            if [ "$mode" = interpreted ]; then opts=(-Xint); fi
+            java "${opts[@]}" -cp "$RUNNER_TEMP/interval" dev.oreslang.compiler.CheckedI32IntervalCompositionReplay | tee "$RUNNER_TEMP/composition-$mode.log"
+            grep -Fx 'I32_COMPOSITION_PASS refinements=248768 joins=110032 compositions=497536 exact_hulls=19136' "$RUNNER_TEMP/composition-$mode.log"
+          done
+      - name: Differential predicate composition replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32PredicateFlow.java)" = 67aac56e075417df647380ef361d845c37a46d60
+          test "$(git hash-object verification/CheckedI32PredicateFlowReplay.java)" = 35c53910c851e6264a07d79348ada8328acdbf05
+          javac -d "$RUNNER_TEMP/predicate" src/main/java/dev/oreslang/compiler/CheckedI32Interval.java src/main/java/dev/oreslang/compiler/CheckedI32PredicateFlow.java verification/CheckedI32PredicateFlowReplay.java
+          java -cp "$RUNNER_TEMP/predicate" dev.oreslang.compiler.CheckedI32PredicateFlowReplay | tee "$RUNNER_TEMP/predicate.log"
+          grep -Fx 'CHECKED_I32_PREDICATE_FLOW_PASS cases=784080 witnesses=1437480 bottom=300440' "$RUNNER_TEMP/predicate.log"
+      - name: Widened arithmetic bounds differential replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java)" = 13fd6b0f0e1fab30bdb6098b2306daac63ac1455
+          test "$(git hash-object verification/CheckedI32ArithmeticBoundsReplay.java)" = f071b75e711fcaf3803982a98c78440907c6d4ed
+          javac -d "$RUNNER_TEMP/arithmetic" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundsReplay.java
+          java -cp "$RUNNER_TEMP/arithmetic" dev.oreslang.compiler.CheckedI32ArithmeticBoundsReplay | tee "$RUNNER_TEMP/arithmetic.log"
+          grep -Fx 'CHECKED_I32_ARITHMETIC_PASS small=70227 wide=150000 negations=50153' "$RUNNER_TEMP/arithmetic.log"
+      - name: Exhaustive boundary interval pair replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java)" = 13fd6b0f0e1fab30bdb6098b2306daac63ac1455
+          test "$(git hash-object verification/CheckedI32ArithmeticBoundaryReplay.java)" = cd720195621f01a0c11a0ff58ef358f03b80e294
+          javac -d "$RUNNER_TEMP/arithmetic-boundary" src/main/java/dev/oreslang/compiler/CheckedI32ArithmeticBounds.java verification/CheckedI32ArithmeticBoundaryReplay.java
+          java -cp "$RUNNER_TEMP/arithmetic-boundary" dev.oreslang.compiler.CheckedI32ArithmeticBoundaryReplay | tee "$RUNNER_TEMP/arithmetic-boundary.log"
+          grep -Fx 'CHECKED_I32_ARITHMETIC_BOUNDARY_PASS interval_pairs=4356 transfers=13134 witnesses=245388 negatives=4' "$RUNNER_TEMP/arithmetic-boundary.log"
+      - name: Differential division bound replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32DivisionBounds.java)" = f31a1358f7695c6e1b37d63cd433c134f90d88e6
+          test "$(git hash-object verification/CheckedI32DivisionBoundsReplay.java)" = 82356378d4cf7caca85e9412568678945bfb72d6
+          javac -d "$RUNNER_TEMP/division" src/main/java/dev/oreslang/compiler/CheckedI32DivisionBounds.java verification/CheckedI32DivisionBoundsReplay.java
+          java -cp "$RUNNER_TEMP/division" dev.oreslang.compiler.CheckedI32DivisionBoundsReplay | tee "$RUNNER_TEMP/division.log"
+          grep -Fx 'CHECKED_I32_DIVISION_BOUNDS_PASS admitted=50700 denied=54925 edge_admitted=1925 edge_denied=2431 witnesses=2148430' "$RUNNER_TEMP/division.log"
+      - name: Execute checked reassociation validator
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java)" = 88d7775df139ae3c7c4eed425c5bf33723050be6
+          test "$(git hash-object verification/CheckedI32ReassociationValidatorReplay.java)" = 90e1fc8bae5c9c8e9de599df1db96b12bdba43fd
+          javac -d "$RUNNER_TEMP/rewrite-validator" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java verification/CheckedI32ReassociationValidatorReplay.java
+          java -cp "$RUNNER_TEMP/rewrite-validator" dev.oreslang.compiler.CheckedI32ReassociationValidatorReplay | tee "$RUNNER_TEMP/rewrite-validator.log"
+          grep -Fx 'CHECKED_I32_REWRITE_PASS candidates=72295 proven=26343 retained=45952 witnesses=626635 controls=4' "$RUNNER_TEMP/rewrite-validator.log"
+      - name: Execute checked multiplication rewrite validator
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java)" = baefe53683a667c2331b827017f090b755b1b63d
+          test "$(git hash-object verification/CheckedI32MultiplyRewriteValidatorReplay.java)" = 3af4feec8a42d00a46817cb11d26fcb2799c86f7
+          javac -d "$RUNNER_TEMP/multiply-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java verification/CheckedI32MultiplyRewriteValidatorReplay.java
+          java -cp "$RUNNER_TEMP/multiply-rewrite" dev.oreslang.compiler.CheckedI32MultiplyRewriteValidatorReplay | tee "$RUNNER_TEMP/multiply-rewrite.log"
+          grep -Fx 'CHECKED_I32_MULTIPLY_REWRITE_PASS candidates=74149 proven=22648 retained=51501 witnesses=994901 controls=7' "$RUNNER_TEMP/multiply-rewrite.log"
+      - name: Execute all-context rewrite ledger replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java)" = 347ccbce454ce905cff75b9b168ec4b7cb0b5138
+          test "$(git hash-object verification/CheckedI32RewriteLedgerReplay.java)" = a513b4425cf1d840a6fd920e96c2c3d788020472
+          javac -d "$RUNNER_TEMP/rewrite-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ReassociationValidator.java src/main/java/dev/oreslang/compiler/CheckedI32MultiplyRewriteValidator.java src/main/java/dev/oreslang/compiler/CheckedI32RewriteLedger.java verification/CheckedI32RewriteLedgerReplay.java
+          java -cp "$RUNNER_TEMP/rewrite-ledger" dev.oreslang.compiler.CheckedI32RewriteLedgerReplay | tee "$RUNNER_TEMP/rewrite-ledger.log"
+          grep -Fx 'CHECKED_I32_REWRITE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/rewrite-ledger.log"
+      - name: Execute checked scalar rewrite replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java)" = cf47965904c1ce8bd730044f9580ab8e5940676f
+          test "$(git hash-object verification/CheckedI32ScalarRewriteReplay.java)" = ae2ba24e4fee78beb11008124eb651ffc6c707c9
+          javac -d "$RUNNER_TEMP/scalar-rewrite" src/main/java/dev/oreslang/compiler/CheckedI32ScalarRewrite.java verification/CheckedI32ScalarRewriteReplay.java
+          java -cp "$RUNNER_TEMP/scalar-rewrite" dev.oreslang.compiler.CheckedI32ScalarRewriteReplay | tee "$RUNNER_TEMP/scalar-rewrite.log"
+          grep -Fx 'CHECKED_I32_SCALAR_REWRITE_PASS folds=347283 intervals=71111 accepted=19009 witnesses=193789 controls=11' "$RUNNER_TEMP/scalar-rewrite.log"
+      - name: Execute checked shift opcode shape replay
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java)" = 1d49ce8e9486e8999d394a36974e67750bebbd53
+          test "$(git hash-object verification/CheckedI32ShiftOpcodeReplay.java)" = bed595cec0f7248962c3ae6293c1ddccab54c0e5
+          javac -d "$RUNNER_TEMP/shift-audit" src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java verification/CheckedI32ShiftOpcodeReplay.java
+          java -cp "$RUNNER_TEMP/shift-audit" dev.oreslang.compiler.CheckedI32ShiftOpcodeReplay | tee "$RUNNER_TEMP/shift-audit.log"
+          grep -Fx 'CHECKED_I32_SHIFT_OPCODE_PASS shapes=131584 accepted=30 witnesses=150 controls=6' "$RUNNER_TEMP/shift-audit.log"
+      - name: Standalone exact classfile auditor and JVM reference execution
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java)" = ebd307c153e8a25f829243b75badd01f70b45426
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java)" = 1d49ce8e9486e8999d394a36974e67750bebbd53
+          test "$(git hash-object verification/CheckedI32ShiftClassfileReplay.java)" = fe8e3342c4ad907f68b4017338baa679b41bc597
+          grep -F 'public static final String CLASS_NAME = "RtPrimitiveModule";' src/main/java/dev/oreslang/compiler/RealtimePrimitiveCompiler.java
+          mkdir -p "$RUNNER_TEMP/standalone-shift"
+          printf '%s\n' 'package dev.oreslang.compiler;' 'final class RealtimePrimitiveCompiler { static final String CLASS_NAME = "RtPrimitiveModule"; }' > "$RUNNER_TEMP/standalone-shift/RealtimePrimitiveCompiler.java"
+          javac -d "$RUNNER_TEMP/standalone-shift/classes" "$RUNNER_TEMP/standalone-shift/RealtimePrimitiveCompiler.java" src/main/java/dev/oreslang/compiler/RealtimeClassfileAudit.java src/main/java/dev/oreslang/compiler/CheckedI32ShiftOpcode.java verification/CheckedI32ShiftClassfileReplay.java
+          java -cp "$RUNNER_TEMP/standalone-shift/classes" dev.oreslang.compiler.CheckedI32ShiftClassfileReplay | tee "$RUNNER_TEMP/shift-classfile-standalone.log"
+          grep -Fx 'CHECKED_I32_SHIFT_CLASSFILE_PASS methods=30 witnesses=150 candidate_denials=7 default_denials=8 legacy=1' "$RUNNER_TEMP/shift-classfile-standalone.log"
+          echo STANDALONE_AUDITOR_WITH_CLASS_NAME_STUB_NOT_ATTO_COMPILER
+      - name: Execute context-sensitive scale ledger
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/CheckedI32ScaleLedger.java)" = ae63d69d6ad33dbd6920eda387ee34d07d043932
+          test "$(git hash-object verification/CheckedI32ScaleLedgerReplay.java)" = 09f186d33105d72883d76579b949e621df75bddb
+          javac -d "$RUNNER_TEMP/scale-ledger" src/main/java/dev/oreslang/compiler/CheckedI32ScaleLedger.java verification/CheckedI32ScaleLedgerReplay.java
+          java -cp "$RUNNER_TEMP/scale-ledger" dev.oreslang.compiler.CheckedI32ScaleLedgerReplay | tee "$RUNNER_TEMP/scale-ledger.log"
+          grep -Fx 'CHECKED_I32_SCALE_LEDGER_PASS histories=46656 observations=279936 controls=2' "$RUNNER_TEMP/scale-ledger.log"
       - name: Replay mathematical contract
         run: |
           set -euo pipefail
@@ -55,12 +203,25 @@ jobs:
           timeout 60s z3 formal/CheckedI32IntervalReachability.smt2 > "$RUNNER_TEMP/reachability.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/reachability.log"
           test "$(git hash-object formal/CheckedI32IntervalDomain.smt2)" = 98e64dae78c5279659c588677d1cd26f30f90058
-          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/interval-domain.log"
-          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/interval-domain.log"
+          timeout 60s z3 formal/CheckedI32IntervalDomain.smt2 > "$RUNNER_TEMP/domain.log" 2> "$RUNNER_TEMP/domain.err"
+          test ! -s "$RUNNER_TEMP/domain.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/domain.log"
           test "$(git hash-object formal/CheckedI32IntervalMonotonicity.smt2)" = 83072da3e393e43b5d0805b5c4ba37ce078d7717
           timeout 60s z3 formal/CheckedI32IntervalMonotonicity.smt2 > "$RUNNER_TEMP/monotonicity.log" 2> "$RUNNER_TEMP/monotonicity.err"
           test ! -s "$RUNNER_TEMP/monotonicity.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/monotonicity.log"
+          test "$(git hash-object formal/CheckedI32IntervalLattice.smt2)" = ae7ef92782527d98b28d6168362be40a73ac1e70
+          timeout 60s z3 formal/CheckedI32IntervalLattice.smt2 > "$RUNNER_TEMP/lattice.log" 2> "$RUNNER_TEMP/lattice.err"
+          test ! -s "$RUNNER_TEMP/lattice.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/lattice.log"
+          test "$(git hash-object formal/CheckedI32JoinLattice.smt2)" = c512a1a952d2105f0339964feee0537831db07bb
+          timeout 60s z3 formal/CheckedI32JoinLattice.smt2 > "$RUNNER_TEMP/join-lattice.log" 2> "$RUNNER_TEMP/join-lattice.err"
+          test ! -s "$RUNNER_TEMP/join-lattice.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/join-lattice.log"
+          test "$(git hash-object formal/CheckedI32WideningRank.smt2)" = 3c08ee3495433ea864bb73f77a5db8642a1d96ae
+          timeout 60s z3 formal/CheckedI32WideningRank.smt2 > "$RUNNER_TEMP/widening-rank.log" 2> "$RUNNER_TEMP/widening-rank.err"
+          test ! -s "$RUNNER_TEMP/widening-rank.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/widening-rank.log"
           git diff --exit-code HEAD --
       - name: Execute bottom-aware interval domain differential replay
         run: |
@@ -71,4 +232,66 @@ jobs:
           java -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | tee "$RUNNER_TEMP/interval-domain-replay.log"
           grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352' "$RUNNER_TEMP/interval-domain-replay.log"
           java -Xint -cp "$RUNNER_TEMP/interval-domain" dev.oreslang.compiler.CheckedI32IntervalDomainReplay | grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352'
+          test "$(git hash-object formal/CheckedI32PredicateWitnessComposition.smt2)" = b32ecf0dd18167a526f4df49d056a45b842db69b
+          timeout 60s z3 formal/CheckedI32PredicateWitnessComposition.smt2 > "$RUNNER_TEMP/predicate-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/predicate-proof.log"
+          test "$(git hash-object formal/CheckedI32ArithmeticTransfer.smt2)" = 13941bc7e62c09186f2efe9a906d00be3a4fa49a
+          timeout 60s z3 formal/CheckedI32ArithmeticTransfer.smt2 > "$RUNNER_TEMP/arithmetic-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/arithmetic-proof.log"
+          test "$(git hash-object formal/checked-i32-widened-interval-arithmetic.smt2)" = d1fc755f8d412ce3c78addb463bdfc9361cdf239
+          timeout 60s z3 formal/checked-i32-widened-interval-arithmetic.smt2 > "$RUNNER_TEMP/widened-interval.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/widened-interval.log"
+          test "$(git hash-object formal/checked-i32-multiply-endpoints.smt2)" = 7e2b972577a9b7078693ae6854c1a9f9e900ccf5
+          timeout 60s z3 formal/checked-i32-multiply-endpoints.smt2 > "$RUNNER_TEMP/checked-i32-multiply-endpoints.smt2.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-endpoints.smt2.log"
+          test "$(git hash-object formal/checked-i32-div-rem.smt2)" = 4c541a2f648a08ba8f8c2e376f4c5859128bf88e
+          timeout 60s z3 formal/checked-i32-div-rem.smt2 > "$RUNNER_TEMP/checked-i32-div-rem.smt2.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/checked-i32-div-rem.smt2.log"
+          test "$(git hash-object formal/checked-i32-multiply-machine.smt2)" = 0156444a55b1d1bd217a3ab495db135126fcad59
+          timeout 60s z3 formal/checked-i32-multiply-machine.smt2 > "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
+          printf '%s\n' unsat unsat unsat sat | diff - "$RUNNER_TEMP/checked-i32-multiply-machine.smt2.log"
+          test "$(git hash-object formal/checked-i32-division-monotonicity.smt2)" = 8d7e5969dd9db3acd180f95a9ea33c70ab6e8079
+          timeout 60s z3 formal/checked-i32-division-monotonicity.smt2 > "$RUNNER_TEMP/division-monotonicity.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/division-monotonicity.log"
+          test "$(git hash-object formal/checked-i32-reassociation-validation.smt2)" = c345cf4f939ea0291393682094c748ffbb59765a
+          timeout 60s z3 formal/checked-i32-reassociation-validation.smt2 > "$RUNNER_TEMP/reassociation.log"
+          printf '%s\n' unsat unsat sat sat | diff - "$RUNNER_TEMP/reassociation.log"
+          test "$(git hash-object formal/checked-i32-rewrite-interval-validator.smt2)" = 29f977f7384ec66ea0742ba3084852f436ef644d
+          timeout 60s z3 formal/checked-i32-rewrite-interval-validator.smt2 > "$RUNNER_TEMP/rewrite-interval.log"
+          printf '%s\n' unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/rewrite-interval.log"
+          test "$(git hash-object formal/checked-i32-multiply-rewrite-validator.smt2)" = 88e63b915bff63f92c5ac7658011ffb3c6321e7b
+          timeout 60s z3 formal/checked-i32-multiply-rewrite-validator.smt2 > "$RUNNER_TEMP/multiply-rewrite-proof.log"
+          printf '%s\n' unsat unsat sat sat sat | diff - "$RUNNER_TEMP/multiply-rewrite-proof.log"
+          test "$(git hash-object formal/checked-i32-rewrite-context-ledger.smt2)" = 269c7a32c994fb839a9b54f7a5fa8572ce1bca04
+          timeout 60s z3 formal/checked-i32-rewrite-context-ledger.smt2 > "$RUNNER_TEMP/rewrite-ledger-proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/rewrite-ledger-proof.log"
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/scalar-shift-proof.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scalar-shift-proof.log"
+          test "$(git hash-object formal/checked-i32-shift-audit-contract.smt2)" = ac7f509cd0539a3a271ca7ca5c0c430fc0f0e27e
+          timeout 60s z3 formal/checked-i32-shift-audit-contract.smt2 > "$RUNNER_TEMP/shift-audit-proof.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/shift-audit-proof.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          timeout 60s z3 formal/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
+          test "$(git hash-object formal/checked-i32-scale-ledger.smt2)" = 7c5ae46c0fd27a7ae96ff92c8a1d49770a158911
+          timeout 60s z3 formal/checked-i32-scale-ledger.smt2 > "$RUNNER_TEMP/scale-ledger-proof.log" 2> "$RUNNER_TEMP/scale-ledger-proof.err"
+          test ! -s "$RUNNER_TEMP/scale-ledger-proof.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/scale-ledger-proof.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 formal/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 formal/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
           git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

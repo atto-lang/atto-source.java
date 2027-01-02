@@ -16,8 +16,9 @@ import java.util.Set;
  * <p>Integration note: ActorCell now tracks this permit across source DATA
  * receive suspension, completion and physical retirement, but its existing
  * single-writer carrier gate still limits all physical guest execution to one
- * turn at a time. The independent method/parallel receive runtime requires
- * per-invocation stacks, continuation ownership, and proven critical loans.
+ * turn at a time. Compiler-proven stateless or sealed-state actors can retain
+ * a bounded number of independently suspended DATA receives and resume each
+ * under its own mail identity. Parallel physical actor turns remain gated.
  */
 public final class ActorReceiveAdmission implements AutoCloseable {
     private final long incarnation;

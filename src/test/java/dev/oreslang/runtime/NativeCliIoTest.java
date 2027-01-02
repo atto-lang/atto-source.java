@@ -56,7 +56,7 @@ final class NativeCliIoTest {
         IsolatePolicy policy = IsolatePolicy.developer()
                 .withCapabilities(IsolatePolicy.Capability.FILESYSTEM_READ);
         String source = """
-            pub routine main(): void {
+            pub susp routine main(): void {
               val names = await fs.list_dir_blocking("%s");
               stdio.println(names.get(0));
               stdio.println(names.get(1));
@@ -78,7 +78,7 @@ final class NativeCliIoTest {
         assertTrue(logged.contains("b.ores"));
         assertTrue(logged.contains("true"));
         String rejected = """
-            pub routine main(): void {
+            pub susp routine main(): void {
               val children = await fs.list_dir_blocking("%s");
               return;
             }
@@ -107,7 +107,7 @@ final class NativeCliIoTest {
         Path target = root.resolve("rpc.ores");
         Path output = root.resolve("program.ores");
         String program = """
-            pub routine main(): void {
+            pub susp routine main(): void {
               await fs.write_text_atomic_blocking("%s", "first");
               await fs.write_text_atomic_blocking("%s", "second");
               return;
@@ -127,7 +127,7 @@ final class NativeCliIoTest {
         Path symlink = root.resolve("outside-link.ores");
         Files.createSymbolicLink(symlink, outside.resolve("outside-link.ores"));
         Files.writeString(output, """
-            pub routine main(): void {
+            pub susp routine main(): void {
               await fs.write_text_atomic_blocking("%s", "forbidden");
               return;
             }
@@ -140,7 +140,7 @@ final class NativeCliIoTest {
         Path ancestor = root.resolve("escape-dir");
         Files.createSymbolicLink(ancestor, outside);
         Files.writeString(output, """
-            pub routine main(): void {
+            pub susp routine main(): void {
               await fs.write_text_atomic_blocking("%s", "forbidden");
               return;
             }
@@ -170,7 +170,7 @@ final class NativeCliIoTest {
         // Metadata for an absent nested entry is harmless and deterministic;
         // a dangling final symlink remains visible for explicit rejection.
         String source = """
-            pub routine main(): void {
+            pub susp routine main(): void {
               stdio.println(await fs.is_dir_blocking("%s"));
               stdio.println(await fs.is_symlink_blocking("%s"));
               stdio.println(await fs.is_symlink_blocking("%s"));
@@ -190,7 +190,7 @@ final class NativeCliIoTest {
         for (Path forbidden : java.util.List.of(
                 broken.resolve("child.ores"), escape.resolve("secret.ores"))) {
             Files.writeString(sourceFile, """
-                pub routine main(): void {
+                pub susp routine main(): void {
                   stdio.println(await fs.is_dir_blocking("%s"));
                   return;
                 }
@@ -212,7 +212,7 @@ final class NativeCliIoTest {
         Files.createSymbolicLink(escape, outside);
         Path sourceFile = root.resolve("program.ores");
         Files.writeString(sourceFile, """
-            pub routine main(): void {
+            pub susp routine main(): void {
               stdio.println(await fs.is_dir_blocking("%s"));
               return;
             }

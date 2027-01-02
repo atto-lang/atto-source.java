@@ -25,6 +25,7 @@ frame, so proper tail calls do not consume logical frames.
 | Segment quota | 1024 frames (`ores.stack.segmentFrames`) | One receive invocation, or the implicit root on a carrier | Same overflow depth on every carrier (rule 5) |
 | Carrier ceiling | `(stack - min(1 MiB, stack/4)) / 8 KiB` frames | Sum of all segments on one carrier thread | The host JVM stack never overflows first (rule 1) |
 | Unwind reserve | 64 frames | A poisoned segment while it unwinds | `defer` cleanup can still call functions (rule 2) |
+| Actor frame arena | 262,144 frames and 16 MiB | All tasks of one actor | A source call that may wait is a task with a 64-byte frame. Frames in use count against the actor's heap limit, and the heap-frame quota (`ores.stack.heapFrames`, 16,384) stops one call chain first. |
 
 - `ActorRuntime` opens a fresh segment around every receive dispatch. Its quota
   does not depend on how deep the carrier already is.

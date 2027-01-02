@@ -1,9 +1,22 @@
 name: OresLLM ownership grammar (Graal/JVM compiler)
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/oresllm-ownership-grammar.yml
+      - src/test/java/dev/oreslang/OresLlmExplicitOwnershipSyntaxTest.java
+      - src/test/java/dev/oreslang/SharedScalarFiftySourceTest.java
+  schedule:
+    - cron: 45 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: oresllm-ownership-grammar-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   graal-jvm-ownership:
     runs-on: ubuntu-24.04

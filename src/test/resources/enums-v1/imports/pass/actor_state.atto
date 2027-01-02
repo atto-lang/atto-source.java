@@ -1,0 +1,13 @@
+// exit: 42
+// says: green
+import namespace base from "../shapes/lib.atto";
+define actor Keeper receives base.Color as
+  let base.Color last = base.Color.Red;
+  receive(ActorMail<base.Color> mail): void using state.read, state.write {
+    val next = mail.value;
+    self.handle_state(critical-write |s| -> { s.last = next; });
+    val now = self.handle_state(critical-read |s| -> s.last);
+    stdio.println(now eq base.Color.Green ? "green" : "red");
+  }
+end
+pub susp fnc main(): int { val keeper = await spawn Keeper(); keeper.send(base.Color.Green); await process.sleep_async(50); return 42; }

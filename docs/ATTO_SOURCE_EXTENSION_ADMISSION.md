@@ -58,6 +58,6 @@ Regressions cover both a dangling `.atto` symlink and a directory named `.atto` 
 
 ## Reconciled canonical AttoLang manifest admission
 
-The nearest `.atto.pkg.toml` or legacy `.oreslangc.cfg.toml` controls the source project; two manifests in the same directory are ambiguous and are rejected. Unreadable manifest metadata cannot silently fall through to a different project. This merge preserves current main's canonical `.atto` suffix precedence, mixed-source interop gates, stronger imported-class ownership resolution, and null-safe pattern/condition evaluation.
+The nearest [project manifest](PROJECT_MANIFEST.md) controls the source project; two manifests in the same directory are ambiguous and are rejected, except that `.atto.pkg.toml` wins over an app, CLI or daemon next to it. Unreadable manifest metadata cannot silently fall through to a different project. This merge preserves current main's canonical `.atto` suffix precedence, mixed-source interop gates, stronger imported-class ownership resolution, and null-safe pattern/condition evaluation.
 
 The older pinned `SecureDirectoryStream` source-reader experiment is NOT silently substituted for current main's root-owned alias portability policy. Its stronger race-fencing claim needs distinct portability/security review and executed native tests before promotion. Java full-source tests are not executed while private Actions runner admission is blocked.

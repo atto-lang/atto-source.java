@@ -45,6 +45,8 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
           cache: maven
+      - name: Install the Z3 solver that TypedScalarSmtTest runs
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Verify collection sharing and scoped READ rules
         run: bash scripts/test_collection_sharing.sh
       - name: Verify compiler/runtime tests

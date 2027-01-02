@@ -5,8 +5,9 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Experimental persistence port for future durable actors. No implementation is
- * installed by ActorRuntime yet. Storage drivers must provide atomic fencing,
+ * Experimental persistence port for durable actors, used by
+ * {@link AttoDurableKeyedActorsV1}. ActorRuntime itself installs no
+ * implementation. Storage drivers must provide atomic fencing,
  * inbox consumption, state CAS and outbox creation in ONE transaction.
  * Events and durable timers are deliberately outside this v0 API until their
  * typed payload and cancellation semantics are specified.
@@ -81,10 +82,20 @@ public interface DurableActorStore {
      * A turn is already computed under an actor-wide execution lease.
      * The store must reject old epochs, incompatible expected version,
      * and previously consumed delivery IDs.
+     *
+     * @param convertedFrom the code generation of the stored snapshot if this
+     *     turn replaces it with one of another, else null. A store that does not
+     *     support that must refuse the turn.
      */
     record Turn(Address address, long epoch, long expectedStateVersion,
                 String consumedDeliveryId, Snapshot nextSnapshot,
-                List<Outbound> outgoing) {
+                List<Outbound> outgoing, String convertedFrom) {
+        /** A turn that keeps the stored snapshot's code generation. */
+        public Turn(Address address, long epoch, long expectedStateVersion, String consumedDeliveryId,
+                    Snapshot nextSnapshot, List<Outbound> outgoing) {
+            this(address, epoch, expectedStateVersion, consumedDeliveryId, nextSnapshot, outgoing, null);
+        }
+
         public Turn {
             Objects.requireNonNull(address, "address");
             if (epoch <= 0 || expectedStateVersion < 0 || expectedStateVersion == Long.MAX_VALUE) {
@@ -105,6 +116,15 @@ public interface DurableActorStore {
             }
         }
     }
+
+    /** How many actors were saved by one code generation, and the state of one of them. */
+    record SavedStates(String codeGeneration, long actors, byte[] sample) { }
+
+    /**
+     * How many messages that wait to run start with the same payload byte, and
+     * the greatest of their payloads, compared as unsigned bytes.
+     */
+    record WaitingMessages(long messages, byte[] greatest) { }
 
     /**
      * A leased, revision-specific request to wake an actor placement.
@@ -152,6 +172,84 @@ public interface DurableActorStore {
      */
     default boolean releaseActivationWake(WakeClaim claim) {
         throw new UnsupportedOperationException("durable activation wake claims are not supported");
+    }
+
+    /** Whether the actor was ever provisioned here. A read or decode failure throws; it is not "no". */
+    default boolean exists(Address address) {
+        throw new UnsupportedOperationException("durable actor lookup is not supported");
+    }
+
+    /** The stored actors with this address prefix, by code generation. Only reads. */
+    default List<SavedStates> savedStates(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** The unconsumed messages of the actors with this address prefix, by first payload byte. Only reads. */
+    default List<WaitingMessages> waitingMessages(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** What waits for all actors with one address prefix: messages to run, and outputs to deliver. */
+    record Backlog(long messages, long outputs) { }
+
+    /** Only reads. */
+    default Backlog backlog(String tenantId, String workflowId, String runId) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** Up to {@code limit} node IDs after {@code after}, in order, that another code generation saved. Only reads. */
+    default List<String> savedByOthers(String tenantId, String workflowId, String runId, String codeGeneration,
+                                       String after, int limit) {
+        throw new UnsupportedOperationException("durable actor summaries are not supported");
+    }
+
+    /** A pass over old messages: it goes on after one message number, up to the last one. */
+    record ReceiptPass(long after, long last) { }
+
+    /**
+     * Note the time, in Unix milliseconds, and begin a pass over the messages accepted until
+     * {@code acceptedUntil}. Their age is only known between two notes. Null if this store
+     * keeps receipts for ever.
+     */
+    default ReceiptPass beginReceiptPass(long now, long acceptedUntil) {
+        return null;
+    }
+
+    /**
+     * Look at the next {@code limit} messages. Remove the receipts of those that have run and whose
+     * outputs were acknowledged, with these outputs. Outputs are found by the intent IDs
+     * {@code {delivery ID}/...}. Returns the rest of the pass, or null at its end.
+     */
+    default ReceiptPass forgetReceipts(String tenantId, String workflowId, String runId, ReceiptPass pass, int limit) {
+        return null;
+    }
+
+    /**
+     * Replace the state by the same state in another code generation, without
+     * consuming a message. Like commitTurn, it requires the epoch, and that the
+     * stored state has the version before {@code next} and the generation
+     * {@code convertedFrom}.
+     */
+    default void convert(Address address, long epoch, Snapshot next, String convertedFrom) {
+        throw new UnsupportedOperationException("durable state conversion is not supported");
+    }
+
+    /**
+     * Keep what a code generation's state looks like, for a later version that
+     * converts it. No change if it is already there.
+     */
+    default void describeState(String codeGeneration, String descriptor) {
+        throw new UnsupportedOperationException("durable state descriptions are not supported");
+    }
+
+    /** What {@link #describeState} kept, or null. */
+    default String stateDescription(String codeGeneration) {
+        throw new UnsupportedOperationException("durable state descriptions are not supported");
+    }
+
+    /** Provision an actor with its initial state. False, and no change, if it already exists. */
+    default boolean bootstrap(Address address, Snapshot initial) {
+        throw new UnsupportedOperationException("durable actor provisioning is not supported");
     }
 
     /** Atomically increments a persisted activation epoch before admitting guest work. */

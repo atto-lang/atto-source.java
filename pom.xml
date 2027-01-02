@@ -17,6 +17,7 @@
     <junit.version>5.11.4</junit.version>
     <tomlj.version>1.1.1</tomlj.version>
     <sqlite.jdbc.version>3.53.4.0</sqlite.jdbc.version>
+    <postgresql.jdbc.version>42.7.4</postgresql.jdbc.version>
     <jackson.core.version>2.22.4</jackson.core.version>
     <!-- Override with -Pnative-size to favor executable size over throughput. -->
     <native.image.optimization>-O2</native.image.optimization>
@@ -65,6 +66,11 @@
     </dependency>
     <dependency>
       <groupId>org.graalvm.sdk</groupId>
+      <artifactId>jniutils</artifactId>
+      <version>${graalvm.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.graalvm.sdk</groupId>
       <artifactId>nativebridge</artifactId>
       <version>${graalvm.version}</version>
       <scope>runtime</scope>
@@ -73,6 +79,12 @@
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <version>${junit.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <version>${postgresql.jdbc.version}</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -105,19 +117,29 @@
           <include>box.atto</include>
           <include>vec.atto</include>
           <include>string.atto</include>
-          <include>budget_growth_v2.atto</include>
         </includes>
       </resource>
       <!-- Spin pure scalar units use the closed layered registry. -->
       <resource>
         <directory>stdlib/core</directory>
         <targetPath>dev/oreslang/lib/core</targetPath>
-        <includes><include>utf8_width_v1.atto</include></includes>
+        <includes>
+          <include>utf8_width_v1.atto</include>
+          <include>budget_growth_v2.atto</include>
+          <include>html_text_width_v1.atto</include>
+        </includes>
+      </resource>
+      <!-- The original text of every shared file, and the lock that lists them.
+           Programs import these files by their names in atto-common-source. -->
+      <resource>
+        <directory>vendor/atto-stdlib/upstream/stdlib</directory>
+        <targetPath>dev/oreslang/shared</targetPath>
+        <includes><include>**/*.atto</include></includes>
       </resource>
       <resource>
-        <directory>stdlib/std</directory>
-        <targetPath>dev/oreslang/lib/std</targetPath>
-        <includes><include>html_text_width_v1.atto</include></includes>
+        <directory>vendor/atto-stdlib</directory>
+        <targetPath>dev/oreslang/shared</targetPath>
+        <includes><include>lock.json</include></includes>
       </resource>
       <!-- The alloc tier has a separate closed, compiler-owned registry. -->
       <resource>
@@ -227,7 +249,7 @@
                 <configuration>
                   <executable>${env.JAVA_HOME}/bin/native-image</executable>
                   <classpathScope>runtime</classpathScope>
-                  <commandlineArgs>${native.image.optimization} ${native.image.reference.args} -p %classpath --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=hybrid --shared --features=com.oracle.svm.truffle.PolyglotIsolateGuestFeature -H:APIFunctionPrefix=truffle_isolate_ -H:+CopyLanguageResources -H:+UnlockExperimentalVMOptions -H:-InitializeVM -H:-UnlockExperimentalVMOptions -Dgraalvm.locatorDisabled=true -o ${project.build.directory}/oresvm</commandlineArgs>
+                  <commandlineArgs>${native.image.optimization} ${native.image.reference.args} -p %classpath --initialize-at-build-time=dev.oreslang.runtime.NativeBuildMode '--initialize-at-run-time=dev.oreslang.runtime.TraceParent$RuntimeEntropy,dev.oreslang.runtime.MonotonicTimerDriver$Holder' -Dores.native.build-mode=hybrid -Datto.native.isolate=true --shared --features=com.oracle.svm.truffle.PolyglotIsolateGuestFeature -H:APIFunctionPrefix=truffle_isolate_ -H:+CopyLanguageResources -H:+UnlockExperimentalVMOptions -H:-InitializeVM -H:-UnlockExperimentalVMOptions -Dgraalvm.locatorDisabled=true -o ${project.build.directory}/oresvm</commandlineArgs>
                 </configuration>
               </execution>
             </executions>

@@ -119,28 +119,15 @@ final class RoutineAndLoopTest {
     @Test
     void ternaryIsLazyBooleanOnlyAndRightAssociative() throws Exception {
         String output = run("""
-                fnc condition(): bool {
-                  stdio.stdout.write("C");
-                  return true;
-                }
-
-                fnc when_true(): int {
-                  stdio.stdout.write("T");
-                  return 4;
-                }
-
-                fnc when_false(): int {
-                  stdio.stdout.write("F");
-                  return 9;
-                }
+                fnc fails(int zero): int { return Integer.rem(9, zero); }
 
                 pub routine main(): void {
-                  stdio.stdout.write(condition() ? when_true() : when_false());
+                  stdio.stdout.write(true ? 4 : fails(0));
                   stdio.stdout.write(false ? 1 : true ? 2 : 3);
                   return;
                 }
                 """);
-        assertEquals("CT42", output);
+        assertEquals("42", output);
 
         IllegalArgumentException nonBoolean = assertThrows(
                 IllegalArgumentException.class,
@@ -211,27 +198,34 @@ final class RoutineAndLoopTest {
     void forOfInjectsSchedulerSafepoints() throws Exception {
         String output = run("""
                 pub routine main(): void {
-                  for (const item of arr[1, 2, 3]) {
-                    stdio.stdout.write(item);
+                  let mut int total = 0;
+                  for (const item of arr[%s]) {
+                    set total <- total + item;
                   }
+                  stdio.stdout.write(total);
+                  stdio.stdout.write(":");
                   stdio.stdout.write(process.descriptor.scheduler_safepoints)
                 }
-                """);
-        assertTrue(output.startsWith("123"));
-        assertTrue(output.endsWith("3"));
+                """.formatted("1, ".repeat(299) + "1"));
+        // Safepoints are batched across backedges, so use a loop longer than
+        // one batch and require progress instead of one safepoint per turn.
+        assertTrue(output.matches("300:[1-9][0-9]*"), output);
     }
 
     @Test
     void conventionalForLoopAlsoInjectsSafepoints() throws Exception {
         String output = run("""
                 pub routine main(): void {
-                  for (let i = 0; i < 3; i = i + 1) {
-                    stdio.stdout.write(i);
+                  let mut int total = 0;
+                  for (let i = 0; i < 300; set i <- i + 1) {
+                    set total <- total + 1;
                   }
+                  stdio.stdout.write(total);
+                  stdio.stdout.write(":");
                   stdio.stdout.write(process.descriptor.scheduler_safepoints)
                 }
                 """);
-        assertEquals("0123", output);
+        assertTrue(output.matches("300:[1-9][0-9]*"), output);
     }
 
     @Test
@@ -248,16 +242,16 @@ final class RoutineAndLoopTest {
                     stdio.stdout.write(item);
                   done
 
-                  for (let i = 0; i < 2; i = i + 1) do
+                  for (let i = 0; i < 2; set i <- i + 1) do
                     stdio.stdout.write(i);
                   done
 
                   let n = 0;
                   loop do
-                    n = n + 1;
+                    set n <- n + 1;
                     if n == 2 {
                       break;
-                    } fi
+                    }
                   done
 
                   stdio.stdout.write(n);
@@ -314,7 +308,7 @@ final class RoutineAndLoopTest {
                   done
 
                   for let item of arr[3, 4] do
-                    item = item + 10;
+                    set item <- item + 10;
                     stdio.stdout.write(item);
                   done
                   return;
@@ -352,7 +346,7 @@ final class RoutineAndLoopTest {
                 () -> TypeChecker.check(Parser.parse("""
                         pub routine main(): void {
                           for const item of arr[1, 2] do
-                            item = item + 1;
+                            set item <- item + 1;
                           done
                           return;
                         }
@@ -475,7 +469,7 @@ final class RoutineAndLoopTest {
                   done
 
                   for const [_, let value] of arr[(9, 3), (8, 4)] {
-                    value = value + 1;
+                    set value <- value + 1;
                     stdio.stdout.write(value);
                   }
                   return;

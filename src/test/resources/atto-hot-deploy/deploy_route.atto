@@ -7,7 +7,7 @@
 // [0, 2^32). All intermediate products use 16-bit limbs, so checked signed
 // i64 arithmetic never overflows and no wrapping operator is needed. Only
 // the subset every backend compiles is used: no `|`, no variable shift
-// counts or divisors, `if ... then ... fi` guards, and no statements after a guarded
+// counts or divisors, `if ... do ... fi` guards, and no statements after a guarded
 // return (verified on LLVM, Cranelift and Java/Truffle).
 //
 // bucket(salt, key) = splitmix64(key XOR salt) mod 10000
@@ -64,35 +64,35 @@ fnc u64_add_lo(int al, int bl) -> int {
 // admits (atto-source.rs / Wasm reject a variable divisor outright).
 // (l >> s) and (h << (32 - s)) occupy disjoint bits, so + equals OR.
 fnc u64_xorshr30_hi(int h) -> int {
-  return h ^^ (h / 1073741824);
+  return h ^^ Integer.div_trunc(h, 1073741824);
 }
 
 fnc u64_xorshr30_lo(int h, int l) -> int {
-  return l ^^ (((l / 1073741824) + (h * 4)) & 4294967295);
+  return l ^^ ((Integer.div_trunc(l, 1073741824) + (h * 4)) & 4294967295);
 }
 
 fnc u64_xorshr27_hi(int h) -> int {
-  return h ^^ (h / 134217728);
+  return h ^^ Integer.div_trunc(h, 134217728);
 }
 
 fnc u64_xorshr27_lo(int h, int l) -> int {
-  return l ^^ (((l / 134217728) + (h * 32)) & 4294967295);
+  return l ^^ ((Integer.div_trunc(l, 134217728) + (h * 32)) & 4294967295);
 }
 
 fnc u64_xorshr31_hi(int h) -> int {
-  return h ^^ (h / 2147483648);
+  return h ^^ Integer.div_trunc(h, 2147483648);
 }
 
 fnc u64_xorshr31_lo(int h, int l) -> int {
-  return l ^^ (((l / 2147483648) + (h * 2)) & 4294967295);
+  return l ^^ ((Integer.div_trunc(l, 2147483648) + (h * 2)) & 4294967295);
 }
 
 // (h:l) mod 10000, using 2^32 mod 10000. Literal divisors only.
 fnc u64_mod_10000(int h, int l) -> int {
-  val two32 = 4294967296 - (4294967296 / 10000) * 10000;
-  val hm = h - (h / 10000) * 10000;
+  val two32 = 4294967296 - Integer.div_trunc(4294967296, 10000) * 10000;
+  val hm = h - Integer.div_trunc(h, 10000) * 10000;
   val sum = hm * two32 + l;
-  return sum - (sum / 10000) * 10000;
+  return sum - Integer.div_trunc(sum, 10000) * 10000;
 }
 
 fnc splitmix_bucket(int salt_hi, int salt_lo, int key_hi, int key_lo) -> int {
@@ -120,7 +120,7 @@ fnc splitmix_bucket(int salt_hi, int salt_lo, int key_hi, int key_lo) -> int {
 // Returns the bucket in [0, 10000), or -1 when a half is out of range.
 pub fnc deploy_bucket_v1(int salt_hi, int salt_lo, int key_hi, int key_lo) -> int {
   if half_valid(salt_hi) == false || half_valid(salt_lo) == false
-     || half_valid(key_hi) == false || half_valid(key_lo) == false then
+     || half_valid(key_hi) == false || half_valid(key_lo) == false do
     return -1;
   fi
   return splitmix_bucket(salt_hi, salt_lo, key_hi, key_lo);
@@ -139,7 +139,7 @@ pub fnc deploy_routes_to_candidate(int bucket, int bps) -> bool {
 // Code / routing generations start at 1, strictly increase and never wrap.
 // Returns the next generation, or -1 when exhausted or invalid.
 pub fnc deploy_generation_next(int generation) -> int {
-  if generation < 1 || generation >= 9223372036854775806 then
+  if generation < 1 || generation >= 9223372036854775806 do
     return -1;
   fi
   return generation + 1;

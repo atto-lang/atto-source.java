@@ -656,6 +656,27 @@ final class ProjectManifestImportTest {
     }
 
     @Test
+    void canonicalExtensionlessImportRejectsLegacyOnlyThenExecutesCanonicalGuest() throws Exception {
+        Path app = temp.resolve("canonical-extensionless-import");
+        Files.createDirectories(app);
+        Path main = app.resolve("main.atto");
+        Files.writeString(app.resolve("helper.ores"), "pub fnc marker(): string { return \"legacy\"; }");
+        Files.writeString(main, """
+                import fnc marker from "./helper";
+                pub fnc main(): void {
+                  stdio.println(marker());
+                  return;
+                }
+                """);
+        assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(main));
+        Files.writeString(app.resolve("helper.atto"), "pub fnc marker(): string { return \"canonical\"; }");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        LinkedProgramRunner.run(main, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
+                Set.of(), Map.of(), out, new ByteArrayOutputStream());
+        assertEquals("canonical", out.toString(StandardCharsets.UTF_8).strip());
+    }
+
+    @Test
     void attoManifestBareImportsLinkAndExecuteAsGuest() throws Exception {
         Path project = temp.resolve("atto-manifest-execution");
         Path src = project.resolve("src");

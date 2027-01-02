@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class EqualityIdentityOperatorTest {
     @Test
-    void equalityAndIdentityWordsAreReservedOperatorsAndAliasesNormalize() {
+    void equalityAndIdentityOperatorsStayDistinctThroughParsing() {
         var tokens = new Lexer("eq neq is").scan();
         assertEquals(Token.Type.EQ, tokens.get(0).type());
         assertEquals(Token.Type.NEQ, tokens.get(1).type());
@@ -48,8 +48,8 @@ final class EqualityIdentityOperatorTest {
         assertEquals("eq", binary("left eq right").operator());
         assertEquals("neq", binary("left neq right").operator());
         assertEquals("neq", binary("left !eq right").operator());
-        assertEquals("eq", binary("left == right").operator());
-        assertEquals("neq", binary("left != right").operator());
+        assertEquals("==", binary("left == right").operator());
+        assertEquals("!=", binary("left != right").operator());
         assertEquals("is", binary("left is right").operator());
 
         Ast.Expr negated = new Parser(new Lexer("!(left eq right)").scan()).parseExpression();
@@ -74,10 +74,17 @@ final class EqualityIdentityOperatorTest {
     }
 
     @Test
-    void assignmentInsideCallArgumentRemainsAssignmentNotNamedArgument() {
-        Ast.Expr expression = new Parser(new Lexer("callStuff(foo = \"bar\")").scan()).parseExpression();
-        Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class, expression);
+    void equalsInACallArgumentIsALabelAndOnlyAGroupedOneAssigns() {
+        // atto-spec chapter 27: f(x = 2) and f(x: 2) bind the same parameter.
+        Ast.CallExpr call = assertInstanceOf(Ast.CallExpr.class,
+                new Parser(new Lexer("callStuff(foo = \"bar\")").scan()).parseExpression());
         assertEquals(1, call.arguments().size());
+        Ast.NamedArgExpr named = assertInstanceOf(Ast.NamedArgExpr.class, call.arguments().getFirst());
+        assertEquals("foo", named.name());
+        assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, named.value()).value());
+
+        call = assertInstanceOf(Ast.CallExpr.class,
+                new Parser(new Lexer("callStuff((foo = \"bar\"))").scan()).parseExpression());
         Ast.AssignExpr assignment = assertInstanceOf(Ast.AssignExpr.class, call.arguments().getFirst());
         assertEquals("foo", assertInstanceOf(Ast.NameExpr.class, assignment.target()).name());
         assertEquals("bar", assertInstanceOf(Ast.LiteralExpr.class, assignment.value()).value());
@@ -100,7 +107,7 @@ final class EqualityIdentityOperatorTest {
                   fi
                 }
 
-                fnc matchClassify(Animal animal): int {
+                fnc match_classify(Animal animal): int {
                   match first animal
                     is Dog dog -> { return 1; }
                     else -> { return 0; }
@@ -164,7 +171,7 @@ final class EqualityIdentityOperatorTest {
                 """;
 
         assertEquals(
-                List.of("true", "false", "true", "false", "true", "true", "false"),
+                List.of("true", "true", "true", "false", "true", "true", "false"),
                 run(program, "identity.ores"));
     }
 

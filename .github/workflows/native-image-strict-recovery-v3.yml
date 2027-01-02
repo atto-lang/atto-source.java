@@ -1,10 +1,22 @@
 name: Java Native Image host strict recovery v3
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
-    paths: ['src/main/java/**','pom.xml','tools/ci/NativeRecoveryV3Probe.java','.github/workflows/native-image-strict-recovery-v3.yml']
+    paths:
+      - pom.xml
+      - tools/ci/NativeRecoveryV3Probe.java
+      - .github/workflows/native-image-strict-recovery-v3.yml
+  schedule:
+    - cron: 15 8 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: native-image-strict-recovery-v3-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -14,22 +26,17 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Install GraalVM innovation release matching Truffle 25.3.4.1
+      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
+        with:
+          version: '25.3'
+          java-version: '25'
+          distribution: graalvm
+          cache: maven
+      - name: Verify JDK and Native Image match Truffle
         run: |
           set -euo pipefail
-          url=https://gds.oracle.com/download/graal/25i3/archive/graalvm-jdk-25i3-25.0.4.1_linux-x64_bin.tar.gz
-          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.tar.gz" "$url"
-          curl --fail --location --retry 2 --output "$RUNNER_TEMP/graal.sha256" "$url.sha256"
-          digest=$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/graal.sha256")
-          [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]]
-          printf '%s  %s\n' "$digest" "$RUNNER_TEMP/graal.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/graal"
-          tar -xzf "$RUNNER_TEMP/graal.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/graal"
-          "$RUNNER_TEMP/graal/bin/java" -version
-          "$RUNNER_TEMP/graal/bin/native-image" --version
-          "$RUNNER_TEMP/graal/bin/java" -version 2>&1 | grep -F '25.0.4.1'
-          echo "JAVA_HOME=$RUNNER_TEMP/graal" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/graal/bin" >> "$GITHUB_PATH"
+          java -version 2>&1 | grep -F '25.0.4.1'
+          native-image --version | grep -F 'Oracle GraalVM 25.3.4.1'
       - name: Build actual Native Image host and execute full-width unchanged corpus
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -54,10 +61,10 @@ jobs:
           file "$RUNNER_TEMP/recovery-probe" | grep -F ELF
           sha256sum "$RUNNER_TEMP/recovery-probe"
           git init -q "$RUNNER_TEMP/corpus"
-          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git 9b092f4281961405e9e1a872f73b35101ca471c8
+          git -C "$RUNNER_TEMP/corpus" -c credential.helper= fetch --depth=1 https://github.com/atto-lang/atto-platform-conformance.git d48261082e95f1ca21c3a60913ea5e42bb24fe8f
           git -C "$RUNNER_TEMP/corpus" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
-          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD)" = d48261082e95f1ca21c3a60913ea5e42bb24fe8f
+          test "$(git -C "$RUNNER_TEMP/corpus" rev-parse HEAD^{tree})" = ef484f733fddd2d6395c36fe94877b29487c3a79
           "$RUNNER_TEMP/recovery-probe" "$RUNNER_TEMP/corpus/fixtures/nested-typed-recovery/v3" | tee "$RUNNER_TEMP/native.log"
           grep -Fx 'JAVA_NATIVE_IMAGE_RECOVERY_PASS values=8 divide_zero=2 denied=4 host_aot=true guest_aot=NOT_ESTABLISHED' "$RUNNER_TEMP/native.log"
           git diff --exit-code HEAD --

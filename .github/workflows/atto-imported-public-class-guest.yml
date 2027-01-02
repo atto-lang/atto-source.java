@@ -1,20 +1,34 @@
 # Source-owning repository only: no cross-org private-source mirror.
 # A zero-step Actions failure is runner admission, NOT guest test evidence.
 name: AttoLang imported class guest regression (Java)
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
+  push:
+    branches:
+      - feat/atto-source-admission-20261102
+    paths:
+      - .github/workflows/atto-imported-public-class-guest.yml
+      - scripts/ci/AttoGuestReceiptVerifier.java
+      - src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java
+      - src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java
   pull_request:
     paths:
-      - 'src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java'
-      - 'src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java'
-      - 'scripts/ci/AttoGuestReceiptVerifier.java'
-      - 'src/test/resources/atto/canonical-v1/**'
-      - 'src/main/java/**'
-      - '.github/workflows/atto-imported-public-class-guest.yml'
-  push:
-    branches: ['feat/atto-source-admission-20261102']
+      - src/test/java/dev/oreslang/AttoImportedModuleClassGuestTest.java
+      - src/test/java/dev/oreslang/AttoCanonicalFixtureGuestTest.java
+      - scripts/ci/AttoGuestReceiptVerifier.java
+      - src/test/resources/atto/canonical-v1/**
+      - .github/workflows/atto-imported-public-class-guest.yml
+  schedule:
+    - cron: 50 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-imported-public-class-guest-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   imported-class-guest:
     runs-on: ubuntu-24.04
@@ -38,7 +52,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/atto-receipt-gate"
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/atto-receipt-gate" scripts/ci/AttoGuestReceiptVerifier.java
           java -cp "$RUNNER_TEMP/atto-receipt-gate" AttoGuestReceiptVerifier --self-test
-      - name: Execute eight real .atto fixture and imported-class guest cases
+      - name: Execute eleven real .atto fixture and imported-class guest cases
         shell: bash
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -48,7 +62,7 @@ jobs:
           echo "JAVA_ATTO_IMPORTED_CLASS_HEAD=$EXPECTED_HEAD"
           mvn -B -ntp -Dtest=AttoCanonicalFixtureGuestTest,AttoImportedModuleClassGuestTest -DfailIfNoTests=true test
           java -cp "$RUNNER_TEMP/atto-receipt-gate" AttoGuestReceiptVerifier "$EXPECTED_HEAD" target/surefire-reports
-          echo "JAVA_ATTO_CANONICAL_LINKED_GUEST_PASS head=$EXPECTED_HEAD cases=8"
+          echo "JAVA_ATTO_CANONICAL_LINKED_GUEST_PASS head=$EXPECTED_HEAD cases=11"
       - name: Preserve JUnit evidence on failure or success
         if: always()
         uses: actions/upload-artifact@v4

@@ -1,0 +1,8 @@
+// expect: untrusted code cannot start threads
+import fnc spin from "../lib/work.atto";
+define untrusted actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    let value = await thread.create(spin, 1).run().join();
+  }
+end
+pub susp fnc main(): int { return 0; }

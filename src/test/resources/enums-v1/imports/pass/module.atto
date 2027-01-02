@@ -1,0 +1,9 @@
+// exit: 144
+import module a.b from "../shapes/modules.atto";
+fnc mine(a.b.Poll<int> p): int { return match p over on a.b.Poll.Ready { value } -> value * 2, on Pending -> 7 end; }
+pub fnc main(): int {
+  val p = a.b.Poll<int>.Ready { value: 4 };
+  val a.b.Poll<int> q = a.b.Poll.Pending;
+  val h = new a.b.Holder(a.b.Poll.Ready { value: 30 });
+  return mine(p) + mine(q) + a.b.got(a.b.make(100)) + a.b.got(q) + h.get();
+}

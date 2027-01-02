@@ -30,7 +30,7 @@ define module text as
     if !identifier_start(points.get(0)); do
       return false;
     fi
-    for (let int index = 1; index < count; index = index + 1) {
+    for (let int index = 1; index < count; set index <- index + 1) {
       if !identifier_continue(points.get(index)); do
         return false;
       fi
@@ -53,7 +53,7 @@ define module text as
         if !identifier_start(points.get(1)); do
           return false;
         fi
-        for (let int index = 2; index < count - 1; index = index + 1) {
+        for (let int index = 2; index < count - 1; set index <- index + 1) {
           if !identifier_continue(points.get(index)); do
             return false;
           fi
@@ -62,7 +62,7 @@ define module text as
       fi
     fi
 
-    for (let int index = 0; index < count; index = index + 1) {
+    for (let int index = 0; index < count; set index <- index + 1) {
       val int scalar = points.get(index);
       if !(identifier_continue(scalar) || scalar == 45); do
         return false;

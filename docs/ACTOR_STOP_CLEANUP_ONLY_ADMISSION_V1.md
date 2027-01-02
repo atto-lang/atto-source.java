@@ -83,7 +83,7 @@ in the focused exact-head matrix, for Java and GraalVM-native carrier options.
   parser/lowering parity. Typed `raise`/`recover` is also pending.
 - Define STOP cleanup wall/fuel budgets and failure reporting without ever
   treating a timeout/quarantine as a successful cleanup receipt.
-- Resolve actor `self.endWithCleanup` ordering relative to suspended
+- Resolve actor `self.end_with_cleanup` ordering relative to suspended
   SourceTask lexical cleanup in guest conformance tests.
 - Do not use cross-organization private source Git-tree mirroring without
   independent security approval and a protected destination allowlist.

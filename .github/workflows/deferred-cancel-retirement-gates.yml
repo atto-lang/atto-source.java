@@ -9,6 +9,11 @@ on:
       - '.github/workflows/deferred-cancel-retirement-gates.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: deferred-cancel-retirement-gates-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   qualification:
     runs-on: ubuntu-24.04

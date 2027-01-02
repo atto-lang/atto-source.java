@@ -41,7 +41,7 @@ final class ImportSelectorSyntaxTest {
                 import * as package from './dep';
                 import module Service from './dep';
                 import actor Worker from './dep';
-                import class Box from './dep';
+                import class Crate from './dep';
                 import fnc make from './dep';
                 import interface Api from './dep';
                 import trait Retryable from './dep';
@@ -80,7 +80,7 @@ final class ImportSelectorSyntaxTest {
                   pub fnc value(): int { return 2; }
                 }
 
-                pub define class Box as
+                pub define class Crate as
                 end
 
                 pub interface Api {
@@ -98,7 +98,7 @@ final class ImportSelectorSyntaxTest {
         Files.writeString(main, """
                 import module Service from './models';
                 import actor Worker from './models';
-                import class Box from './models';
+                import class Crate from './models';
                 import interface Api from './models';
                 import type Identifier from './models';
                 import types ExtraApi, OtherIdentifier from './models';
@@ -116,14 +116,14 @@ final class ImportSelectorSyntaxTest {
 
         Files.writeString(child, """
                 define module Models as
-                  pub define class Box as
+                  pub define class Crate as
                     pub let int value = 7;
                   end
                 end
                 """);
 
         Files.writeString(main, """
-                import class Box from './models';
+                import class Crate from './models';
 
                 pub routine main(): void { return; }
                 """);
@@ -137,7 +137,7 @@ final class ImportSelectorSyntaxTest {
         Path main = temp.resolve("main.ores");
 
         Files.writeString(child, """
-                pub define class Box as
+                pub define class Crate as
                   pub let int value = 7;
 
                   pub constructor() {
@@ -147,10 +147,10 @@ final class ImportSelectorSyntaxTest {
                 """);
 
         Files.writeString(main, """
-                import class Box from './models';
+                import class Crate from './models';
 
                 pub routine main(): void {
-                  val Box box = new Box();
+                  val Crate box = new Crate();
                   stdio.println(box.value);
                   return;
                 }
@@ -167,7 +167,7 @@ final class ImportSelectorSyntaxTest {
                   pub fnc value(): int { return 1; }
                 }
 
-                define class Box as
+                define class Crate as
                 end
                 """);
 
@@ -179,7 +179,7 @@ final class ImportSelectorSyntaxTest {
 
         Path classAsActor = temp.resolve("class-as-actor.ores");
         Files.writeString(classAsActor, """
-                import actor Box from './actors';
+                import actor Crate from './actors';
                 pub routine main(): void { return; }
                 """);
 

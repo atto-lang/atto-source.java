@@ -46,7 +46,7 @@ verify_blob() {
 }
 verify_blob 0f53db094ed9794b271b341aa889cb51656b4812 "$pinned/src/otel.ores"
 verify_blob 6480413e7a6f8b6bef1a8a279f777f8293dc9937 "$pinned/tests/smoke.ores"
-verify_blob 7d72f983cf09ede66ea8a62c2e17e60f7b03f6ba "$pinned/tests/span-finish-admission-retry.ores"
+verify_blob 176a2b21f4f747aee47860c8bc292e9aadef22d5 "$pinned/tests/span-finish-admission-retry.ores"
 verify_blob 55fbd9508b735d0248c80339234cd82eb533275a "$pinned/tools/telemetry-check/Cargo.toml"
 verify_blob cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45 "$pinned/tools/telemetry-check/Cargo.lock"
 verify_blob baee942bd7860cd327d34b6c4ab78c03f21cd0ba "$pinned/tools/telemetry-check/src/main.rs"
@@ -58,9 +58,9 @@ oracle="$pinned/tools/telemetry-check/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/otel/async/rust-build}"
 if [[ "$mode" == jvm ]]; then
   test -s target/classpath.txt && test ! -L target/classpath.txt
-  test -s target/oreslang-source-0.1.0-SNAPSHOT.jar
-  test ! -L target/oreslang-source-0.1.0-SNAPSHOT.jar
-  compiler_jar_sha="$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)"
+  test -s target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
+  test ! -L target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
+  compiler_jar_sha="$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)"
   classpath_sha="$(sha256sum target/classpath.txt | cut -d' ' -f1)"
   classes_sha="$(otel_guardrails_class_digest target/classes)"
   deps_sha="$(otel_guardrails_classpath_digest target/classpath.txt)"
@@ -112,7 +112,7 @@ for fixture in smoke span-finish-admission-retry; do
   } > "$case_out/receipt.txt"
 done
 if [[ "$mode" == jvm ]]; then
-  test "$compiler_jar_sha" = "$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)"
+  test "$compiler_jar_sha" = "$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)"
   test "$classpath_sha" = "$(sha256sum target/classpath.txt | cut -d' ' -f1)"
   test "$classes_sha" = "$(otel_guardrails_class_digest target/classes)"
   test "$deps_sha" = "$(otel_guardrails_classpath_digest target/classpath.txt)"

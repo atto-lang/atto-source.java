@@ -39,8 +39,13 @@ final class DbWalReplayV1 {
                 return new Report(offset, records, lastSeq, lastOp, true);
             }
             readAt(file, buffer, offset, 0, 26);
-            validateHeaderPrefix(bytes, 26, tenant,
-                    generation, lastSeq, lastOp);
+            // With a whole header available, a foreign owner is an authority
+            // failure, not corruption. Check the shape against the stored owner
+            // here and let requireMatching decide after the checksum is known.
+            int storedTenant = u32(bytes, 6), storedGeneration = u32(bytes, 10);
+            boolean owned = storedTenant == tenant && storedGeneration == generation;
+            validateHeaderPrefix(bytes, 26, storedTenant,
+                    storedGeneration, lastSeq, lastOp);
             if ((bytes[0] & 255) != 79 || (bytes[1] & 255) != 68
                     || (bytes[2] & 255) != 66 || (bytes[3] & 255) != 49
                     || (bytes[4] & 255) != 1
@@ -51,6 +56,8 @@ final class DbWalReplayV1 {
                     || ((bytes[5] & 255) == 2 && value != 0))
                 throw new IOException("invalid WAL recovery header length");
             int length = 26 + key + value + 4;
+            if (length > remaining && !owned)
+                throw new IOException("WAL identity prefix mismatch in torn tail");
             if (length > remaining)
                 return new Report(offset, records, lastSeq, lastOp, true);
             readAt(file, buffer, offset, 26, length);

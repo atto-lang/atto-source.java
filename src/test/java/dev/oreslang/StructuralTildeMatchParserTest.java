@@ -65,7 +65,6 @@ final class StructuralTildeMatchParserTest {
                     on ~ {id: string, active: bool} as a -> {
                       const id = a.id;
                     }
-                    on _ -> {}
                   end
                   return;
                 }
@@ -76,12 +75,11 @@ final class StructuralTildeMatchParserTest {
                     on ~ {id: string, active: bool} as a -> {
                       const id = a.id;
                     }
-                    on _ -> {}
                   end
                   return;
                 }
 
-                fnc check_class(Account account): void {
+                fnc check_class(rebind Account account): void {
                   match account over
                     on ~ {id: string, active: bool} as a -> {
                       const id = a.id;

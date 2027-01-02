@@ -12,6 +12,7 @@ package dev.oreslang.runtime;
  * {@link TrapFailurePolicy}); recovery belongs to the supervisor.</p>
  */
 public final class LogicalStackOverflowException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
     private final String owner;
     private final int depth;
     private final int quota;

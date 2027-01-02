@@ -41,7 +41,7 @@ final class CopyPolicyCompilerTest {
                 define class Connection as
                   pub val int id = 7;
                 end
-                fnc bad(Connection connection): Connection {
+                fnc bad(rebind Connection connection): Connection {
                   return rt copy connection;
                 }
                 """;
@@ -93,7 +93,7 @@ final class CopyPolicyCompilerTest {
                   @WarnOnCopy
                   pub val int version = 1;
                 end
-                fnc copyVersion(Config config): int {
+                fnc copy_version(Config config): int {
                   return rt copy config.version;
                 }
                 """;
@@ -170,7 +170,7 @@ final class CopyPolicyCompilerTest {
     void legacyShareCannotBypassNoCopyFieldPolicy() {
         String source = HEADER + """
                 fnc bad(Vault vault): int {
-                  return rt share vault.token;
+                  return share! vault.token;
                 }
                 """;
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
@@ -185,7 +185,7 @@ final class CopyPolicyCompilerTest {
                   @WarnOnCopy
                   pub val int version = 1;
                 end
-                fnc readVersion(Config config): int {
+                fnc read_version(Config config): int {
                   return config.version;
                 }
                 """;
@@ -214,7 +214,7 @@ final class CopyPolicyCompilerTest {
                 define class Connection as
                   pub val int id = 7;
                 end
-                fnc transfer(Connection connection): Connection {
+                fnc transfer(rebind Connection connection): Connection {
                   return rt take connection;
                 }
                 """;
@@ -228,7 +228,7 @@ final class CopyPolicyCompilerTest {
                 define class Connection as
                   pub val int id = 7;
                 end
-                fnc bad(Connection connection): int {
+                fnc bad(rebind Connection connection): int {
                   val Connection moved = rt take connection;
                   return connection.id;
                 }
@@ -402,15 +402,15 @@ final class CopyPolicyCompilerTest {
                 define class Holder as
                   pub val Resource resource = new Resource();
                 end
-                fnc consume(take! Resource resource): void { return; }
+                fnc consume(rebind Resource resource): void { return; }
                 fnc bad(Holder holder): void {
-                  consume(holder.resource);
+                  consume(take! holder.resource);
                   return;
                 }
                 """;
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(source));
-        assertTrue(failure.getMessage().contains("E_BORROW"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("E_MUTABILITY"), failure.getMessage());
     }
 
     @Test

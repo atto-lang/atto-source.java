@@ -29,6 +29,7 @@ final class ClosedBufferedStdioSourceTest {
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                 .out(out).err(err).build();
              var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
             assertEquals(42, context.eval(source).asInt());
@@ -113,6 +114,7 @@ final class ClosedBufferedStdioSourceTest {
                 var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
                         .mimeType(OresLanguage.MIME_TYPE).build();
                 try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                         .out(gated).err(diagnostic).build();
                      var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
                     return context.eval(source).asInt();
@@ -150,6 +152,7 @@ final class ClosedBufferedStdioSourceTest {
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                 .out(out).err(err).build()) {
             try (var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
                 assertEquals(1, context.eval(source).asInt());
@@ -163,7 +166,8 @@ final class ClosedBufferedStdioSourceTest {
 
         var cached = Source.newBuilder(OresLanguage.ID, text, id).cached(true)
                 .mimeType(OresLanguage.MIME_TYPE).build();
-        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build();
+        try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false").build();
              var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
             var denied = assertThrows(RuntimeException.class, () -> context.eval(cached));
             assertTrue(denied.getMessage().contains("requires uncached source"), denied.getMessage());
@@ -189,6 +193,7 @@ final class ClosedBufferedStdioSourceTest {
         var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
                 .mimeType(OresLanguage.MIME_TYPE).build();
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                 .out(out).build();
              var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
             assertEquals(42, context.eval(source).asInt());
@@ -225,6 +230,7 @@ final class ClosedBufferedStdioSourceTest {
         var source = Source.newBuilder(OresLanguage.ID, text, id).cached(false)
                 .mimeType(OresLanguage.MIME_TYPE).build();
         try (Context context = Context.newBuilder(OresLanguage.ID).allowAllAccess(false)
+                .option("engine.WarnInterpreterOnly", "false")
                 .out(out).err(err).build();
              var lease = OresLanguage.openClosedBufferedStdio(id, text)) {
             assertEquals(7, context.eval(source).asInt());

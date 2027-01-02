@@ -38,16 +38,16 @@ final class StrictAttoLinkedGraphTest {
     }
 
     @Test
-    void importedUnitMustAlsoPassStrictLexerEvenIfNeverExecuted() {
+    void importedUnitMustAlsoPassStrictChecksEvenIfNeverExecuted() {
         var files = new LinkedHashMap<>(graph());
         files.put("src/helper.atto", """
-                pub fnc answer(): bool { return 7 == 7; }
+                pub fnc answer(): bool { return 7 eq 7.0; }
                 """);
         SourceUnitDiagnosticException error = assertThrows(
                 SourceUnitDiagnosticException.class,
                 () -> new IncrementalCompiler().compileStrictAtto(files));
         assertEquals("src/helper.atto", error.unitId());
-        assertTrue(error.detail().contains("ATTO_STRICT_INVALID_EQUALITY_TOKEN"),
+        assertTrue(error.detail().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
                 error::getMessage);
     }
 
@@ -100,7 +100,7 @@ final class StrictAttoLinkedGraphTest {
                         pub fnc main(): bool { return 7 neq 8; }
                         """,
                 "src/helper.atto", """
-                        pub fnc answer(): bool { return 7 != 8; }
+                        pub fnc answer(): bool { return 7 neq 8.0; }
                         """);
         var resolver = Map.of("src/use.atto",
                 Map.of("package.helper", "src/helper.atto"));
@@ -108,7 +108,7 @@ final class StrictAttoLinkedGraphTest {
                 SourceUnitDiagnosticException.class,
                 () -> new IncrementalCompiler().compileStrictAtto(files, resolver));
         assertEquals("src/helper.atto", error.unitId());
-        assertTrue(error.detail().contains("ATTO_STRICT_INVALID_EQUALITY_TOKEN"),
+        assertTrue(error.detail().contains("ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES"),
                 error::getMessage);
     }
 
@@ -171,7 +171,7 @@ final class StrictAttoLinkedGraphTest {
     @Test
     void strictCacheCanNeverReuseLegacyAcceptedSource() {
         var files = Map.of("src/main.atto",
-                "pub fnc main(): bool { return 7 == 7; }");
+                "pub fnc main(): bool { return 7 eq 7.0; }");
         var compiler = new IncrementalCompiler();
         assertEquals(1, compiler.compile(files).rebuiltUnits().size());
         assertThrows(SourceUnitDiagnosticException.class,

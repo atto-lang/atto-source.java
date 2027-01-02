@@ -30,8 +30,10 @@ public final class AttoCohortRoutingV1 {
     private long stableImage;
     private long candidateImage;
     private long candidateBps;
-    /** Candidate changes the state schema (stage_migrating); no reverse migrator in v1. */
+    /** Candidate changes the state schema (stage_migrating). */
     private boolean candidateMigrates;
+    /** ... and has a {@code downgrade to} block that leads back to the stable schema. */
+    private boolean candidateReturns;
     private long epoch = 1;
 
     private AttoCohortRoutingV1(long stable) { this.stableImage = stable; }
@@ -43,6 +45,7 @@ public final class AttoCohortRoutingV1 {
     public synchronized long stable() { return stableImage; }
     public synchronized long candidate() { return candidateImage; }
     public synchronized boolean candidateMigrates() { return candidateMigrates; }
+    public synchronized boolean candidateReturns() { return candidateReturns; }
 
     /** Image a member with this bucket runs right now. */
     public synchronized long memberImage(long bucket) {
@@ -59,6 +62,7 @@ public final class AttoCohortRoutingV1 {
         if (image < 1 || image == stableImage || !compatible) return INCOMPATIBLE;
         candidateImage = image;
         candidateMigrates = false;
+        candidateReturns = false;
         return OK;
     }
 
@@ -69,10 +73,16 @@ public final class AttoCohortRoutingV1 {
      * abort-before-routing: see {@link #setTraffic}.
      */
     public synchronized int stageMigrating(long image, boolean compatible, boolean derivable) {
+        return stageMigrating(image, compatible, derivable, false);
+    }
+
+    /** As above; with {@code returns}, partial traffic and rollback are allowed as for a code-only change. */
+    public synchronized int stageMigrating(long image, boolean compatible, boolean derivable, boolean returns) {
         if (candidateImage != 0) return BUSY;
         if (image < 1 || image == stableImage || !compatible || !derivable) return INCOMPATIBLE;
         candidateImage = image;
         candidateMigrates = true;
+        candidateReturns = returns;
         return OK;
     }
 
@@ -82,7 +92,7 @@ public final class AttoCohortRoutingV1 {
         if (bps > 0 && candidateImage == 0) return NO_CANDIDATE;
         long next = AttoDeployRouteV1.generationNext(epoch);
         if (next < 0) return RESOURCE_LIMIT;
-        if (candidateMigrates && ((bps != 0 && bps != AttoDeployRouteV1.BUCKETS) || bps < candidateBps)) {
+        if (candidateMigrates && !candidateReturns && ((bps != 0 && bps != AttoDeployRouteV1.BUCKETS) || bps < candidateBps)) {
             return ROLLBACK_UNAVAILABLE;
         }
         candidateBps = bps;
@@ -100,6 +110,7 @@ public final class AttoCohortRoutingV1 {
         stableImage = candidateImage;
         candidateImage = 0;
         candidateMigrates = false;
+        candidateReturns = false;
         candidateBps = 0;
         epoch = next;
         return OK;
@@ -114,6 +125,7 @@ public final class AttoCohortRoutingV1 {
         if (next < 0) return RESOURCE_LIMIT;
         candidateImage = 0;
         candidateMigrates = false;
+        candidateReturns = false;
         epoch = next;
         return OK;
     }

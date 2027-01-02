@@ -1,20 +1,29 @@
 name: Linked Native Image host admission
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/verify-linked-native-host-admission.sh
+      - pom.xml
+      - .github/workflows/linked-native-host-admission.yml
   pull_request:
     paths:
-      - 'scripts/verify-linked-native-host-admission.sh'
-      - 'src/main/java/**'
-      - 'pom.xml'
-      - '.github/workflows/linked-native-host-admission.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'scripts/verify-linked-native-host-admission.sh'
-      - 'src/main/java/**'
-      - 'pom.xml'
-      - '.github/workflows/linked-native-host-admission.yml'
+      - scripts/verify-linked-native-host-admission.sh
+      - pom.xml
+      - .github/workflows/linked-native-host-admission.yml
+  schedule:
+    - cron: 0 8 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: linked-native-host-admission-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   native-host:
     runs-on: ubuntu-24.04

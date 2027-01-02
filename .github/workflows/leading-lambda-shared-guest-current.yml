@@ -1,15 +1,26 @@
 name: Current leading lambda shared guest gate
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/java/**'
-      - 'src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java'
-      - 'src/test/java/dev/oreslang/NestedScalarClosureGuestTest.java'
-      - 'src/test/java/dev/oreslang/LeadingLambda*Test.java'
-      - '.github/workflows/leading-lambda-shared-guest-current.yml'
-      - 'pom.xml'
+      - src/test/java/dev/oreslang/LeadingLambdaSharedGuestIT.java
+      - src/test/java/dev/oreslang/NestedScalarClosureGuestTest.java
+      - src/test/java/dev/oreslang/LeadingLambda*Test.java
+      - .github/workflows/leading-lambda-shared-guest-current.yml
+      - pom.xml
+      - formal/LeadingLambdaResultContract.mjs
+      - formal/ResultClauseComposition.mjs
+  schedule:
+    - cron: 55 7 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: leading-lambda-shared-guest-current-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   exact-head:
     runs-on: ubuntu-24.04
@@ -17,11 +28,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify exact source
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
@@ -71,7 +82,7 @@ jobs:
           node formal/ResultClauseComposition.mjs
       - name: Confirm exact source after tests
         env:
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"

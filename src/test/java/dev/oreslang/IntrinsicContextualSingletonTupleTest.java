@@ -44,10 +44,13 @@ final class IntrinsicContextualSingletonTupleTest {
     @Test void projectionWidthRequiresImmutableLiteralEvidenceNotErasedAnnotation() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(program(
                 "const [int] t=(42); val int x=t[0];")));
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(program(
+                "const [i32] t=(42); val i32 x=t[0];")));
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckStrictAtto(program(
+                "let [int] t=(42,); val int x=t[0];")));
         for (String body : new String[]{
                 "const [int] t=(42); val i32 x=t[0];",
-                "const [i32] t=(42); val i32 x=t[0];",
-                "let [int] t=(42,); val int x=t[0];"
+                "let [int] t=(42,); val i32 x=t[0];"
         }) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> OresCompiler.parseAndTypeCheckStrictAtto(program(body)),body);

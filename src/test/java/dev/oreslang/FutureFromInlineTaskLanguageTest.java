@@ -19,7 +19,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void inlineTaskRunsOnceAndCanBeAwaitedThroughAnObservation() throws Exception {
         assertEquals("42", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   let Future<int> result = Future.from_task(
                     task {
                       return 42;
@@ -34,7 +34,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void canonicalConstFutureStringInlineTaskSurfaceIsAccepted() throws Exception {
         assertEquals("result", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   const Future<String> f = Future.from_task(
                     task {
                       return "result";
@@ -50,7 +50,7 @@ final class FutureFromInlineTaskLanguageTest {
     @Test
     void compilerKeepsExactTaskPayloadAndVoidResultType() throws Exception {
         assertEquals("ok", run("""
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   let Future<void> finished = Future.from_task(
                     task {
                       stdio.stdout.write("ok");
@@ -67,7 +67,7 @@ final class FutureFromInlineTaskLanguageTest {
     void absentContextNeverGuessesValueProducingTaskType() {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                    pub fnc main(): void {
+                    pub susp fnc main(): void {
                       let unsupported = Future.from_task(task { return 42; });
                       return;
                     }
@@ -79,7 +79,7 @@ final class FutureFromInlineTaskLanguageTest {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
                     async fnc number(): int { return 42; }
-                    pub fnc main(): void {
+                    pub susp fnc main(): void {
                       let Future<int> f = number();
                       let Future<int> invalid = Future.from_task(f);
                       return;
@@ -91,14 +91,14 @@ final class FutureFromInlineTaskLanguageTest {
     void wrongArityAndCompetingNewConstructorRemainRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                    pub fnc main(): void {
+                    pub susp fnc main(): void {
                       let Future<int> bad = Future.from_task();
                       return;
                     }
                     """));
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                    pub fnc main(): void {
+                    pub susp fnc main(): void {
                       let Future<int> bad = Future.new(task { return 42; });
                       return;
                     }
@@ -109,7 +109,7 @@ final class FutureFromInlineTaskLanguageTest {
     void staticResultTypeMustMatchTheTaskValue() {
         assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck("""
-                    pub fnc main(): void {
+                    pub susp fnc main(): void {
                       let Future<int> wrong = Future.from_task(
                         task { return "not an int"; }
                       );

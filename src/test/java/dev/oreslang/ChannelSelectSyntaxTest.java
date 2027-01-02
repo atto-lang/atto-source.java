@@ -140,7 +140,7 @@ final class ChannelSelectSyntaxTest {
                   return;
                 }
 
-                actor fnc consumeLater(): void {
+                actor fnc consume_later(): void {
                   val Channel<int> input = Channel.new<int>(1);
                   do nb select random {
                     case readch input: const value {
@@ -527,10 +527,8 @@ final class ChannelSelectSyntaxTest {
                         }
                         """)));
 
-        assertTrue(
-                moved.getMessage().contains("moved value")
-                        || moved.getMessage().contains("cannot use moved"),
-                moved::getMessage);
+        // The arm runs later, so it would take `owned` from a callback that can run again.
+        assertTrue(moved.getMessage().contains("cannot give away 'owned'"), moved::getMessage);
     }
 
     @Test

@@ -13,15 +13,15 @@ final class TenantIsolateManagerTest {
     }
 
     private static final String TWO_ACTORS = """
-            define actor Counter as
+            define serial actor Counter as
               let int count;
               on_start(): void {
-                self.count = 0;
+                self.handle_state(critical-write |s| -> { s.count = 0; });
                 return;
               }
               receive(ActorMail<String> mail): void {
-                self.count = self.count + 1;
-                self.send(self.count);
+                self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
+                self.send(self.handle_state(critical-read |s| -> s.count));
                 self.end();
                 return;
               }

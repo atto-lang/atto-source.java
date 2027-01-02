@@ -1,0 +1,16 @@
+// exit: 42
+// says: 7
+// The state and the messages of an actor may be an enum of a module.
+define module paint as
+  define pub enum Color { Red, Mixed { amount: int } }
+end
+define actor Brush receives paint.Color as
+  let paint.Color last = paint.Color.Red;
+  receive(ActorMail<paint.Color> mail): void using state.read, state.write {
+    val next = mail.value;
+    self.handle_state(critical-write |s| -> { s.last = next; });
+    val now = self.handle_state(critical-read |s| -> s.last);
+    stdio.println(match now over on Red -> 1, on paint.Color.Mixed { amount } -> amount end);
+  }
+end
+pub susp fnc main(): int { val brush = await spawn Brush(); brush.send(paint.Color.Mixed { amount: 7 }); await process.sleep_async(50); return 42; }

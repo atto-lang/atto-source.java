@@ -31,6 +31,7 @@ public final class CheckedLinkedImportAdmission {
         if (!AttoCheckedI64Profile.select(root.sourceText(), root.unitId())
                 || root.program().imports().stream().noneMatch(imported ->
                     !CoreLibrarySources.isCompilerOwnedAttoImport(imported.path())
+                    && !imported.path().startsWith("java:")
                     && !imported.path().endsWith(".atto"))) return null;
 
         // Admit only a complete transitive graph of native, checked .atto units.
@@ -53,6 +54,8 @@ public final class CheckedLinkedImportAdmission {
             var edges = resolutions.getOrDefault(id, Map.of());
             var resolved = new HashSet<String>();
             for (var imported : compiled.program().imports()) {
+                // Host classes are not Atto units; interop policy governs them.
+                if (imported.path().startsWith("java:")) continue;
                 String target = edges.get(imported.path());
                 if (target == null || !compiled.dependencies().contains(target)) throw denied(id);
                 resolved.add(target);

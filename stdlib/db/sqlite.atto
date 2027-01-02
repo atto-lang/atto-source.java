@@ -1,0 +1,49 @@
+// Opaque host SQLite ABI. The JVM binds only the registered linked unit.
+// These fail-closed declarations never grant filesystem permissions.
+define pub module sqlite as
+  pub define class DbError as
+    pub val int code;
+    pub val String message;
+  end
+
+  @NoCopy
+  pub define class Connection as
+    val SqliteNativeHandle handle;
+    constructor(rebind SqliteNativeHandle handle) { self.handle = take! handle; }
+    pub prepare(mut self)(String sql): Result<Statement, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+    pub close(mut self)(): Result<bool, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+  end
+
+  @NoCopy
+  pub define class Statement as
+    val SqliteNativeHandle handle;
+    constructor(rebind SqliteNativeHandle handle) { self.handle = take! handle; }
+    pub bind_text(mut self)(int index, String text): Result<bool, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+    pub step(mut self)(): Result<bool, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+    pub column_text(int column): Result<String, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+    pub close(mut self)(): Result<bool, DbError> {
+      throw! new Error("SQLite runtime unavailable");
+      return Err(new DbError(21, "SQLite runtime unavailable"));
+    }
+  end
+
+  pub fnc open_readonly(String path): Result<Connection, DbError> {
+    throw! new Error("SQLite runtime unavailable");
+    return Err(new DbError(21, "SQLite runtime unavailable"));
+  }
+end

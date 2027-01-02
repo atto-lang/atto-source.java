@@ -54,7 +54,7 @@ final class SelectArmControlBoundaryTest {
                 pub fnc main(): void {
                   let int iterations = 0;
                   loop {
-                    iterations = iterations + 1;
+                    set iterations <- iterations + 1;
                     do select {
                       default: {
                         if iterations < 3; then

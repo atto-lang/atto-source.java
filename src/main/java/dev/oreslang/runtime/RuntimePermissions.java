@@ -235,6 +235,33 @@ public final class RuntimePermissions {
         }
     }
 
+    private static final boolean MAC = System.getProperty("os.name", "").startsWith("Mac");
+
+    /**
+     * Whether a file may be reached by its plain name beneath a folder. Both have no links
+     * in them, which the caller makes sure of when it opens the file. A denied path errs on
+     * the side of denying, as the file system may not tell apart what a comparison does.
+     */
+    boolean allowsFileBeneath(Permission permission, String folder, String name) {
+        Rule rule = rules.get(permission);
+        if (rule == null || rule.denyAll() || !safeScope(name)) return false;
+        String start = folder.endsWith("/") ? folder : folder + "/";
+        String path = start + name;
+        for (String denied : rule.denied()) {
+            boolean covers = path.regionMatches(true, 0, denied, 0, denied.length())
+                    && (path.length() == denied.length() || denied.endsWith("/") || path.charAt(denied.length()) == '/');
+            // macOS finds a file under other spellings of its name.
+            boolean unclear = MAC && (!isAscii(name)
+                    || denied.regionMatches(true, 0, start, 0, start.length()) && !isAscii(denied.substring(start.length())));
+            if (covers || unclear) return false;
+        }
+        return rule.allowAll() || matchesLexicalPath(path, rule.allowed());
+    }
+
+    private static boolean isAscii(String text) {
+        return text.chars().allMatch(letter -> letter < 128);
+    }
+
     private static boolean matchesLexicalPath(String resource, Set<String> scopes) {
         for (String scope : scopes) {
             if (resource.equals(scope)) return true;
@@ -361,7 +388,7 @@ public final class RuntimePermissions {
             // of silently crossing the IPv4/IPv6 permission boundary.
             if (!literal.contains(":") || !literal.matches("[0-9a-f:.]+")) return null;
             try {
-                java.net.InetAddress address = java.net.InetAddress.getByName(literal);
+                java.net.InetAddress address = java.net.InetAddress.ofLiteral(literal);
                 if (!(address instanceof java.net.Inet6Address)) return null;
                 byte[] bytes = address.getAddress();
                 StringBuilder canonical = new StringBuilder("[");
@@ -371,7 +398,7 @@ public final class RuntimePermissions {
                             ((bytes[i] & 0xff) << 8) | (bytes[i + 1] & 0xff)));
                 }
                 host = canonical.append(']').toString();
-            } catch (java.net.UnknownHostException invalid) {
+            } catch (IllegalArgumentException invalid) {
                 return null;
             }
             if (closing + 1 < text.length()) {

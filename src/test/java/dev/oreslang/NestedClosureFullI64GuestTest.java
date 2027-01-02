@@ -26,10 +26,22 @@ final class NestedClosureFullI64GuestTest {
     @BeforeAll static void openEngine() { engine=Engine.newBuilder().build(); }
     @AfterAll static void closeEngine() { if(engine!=null)engine.close(); }
 
+    /** Rows from atto-platform-conformance's generator, vendored byte for byte. */
+    private static List<String> sharedCorpus() throws Exception {
+        String emit="import {nestedCases,sourceFor} from './contracts/nested-closure-checked-v1/corpus.mjs';"
+                +"for(const row of nestedCases())for(const profile of ['direct-angle','direct-bullet'])"
+                +"console.log([row.id+'-'+profile,row.expected.outcome==='trap'?'trap':row.expected.value,"
+                +"sourceFor(row,profile)].join('\\t'));";
+        Process node=new ProcessBuilder("node","--input-type=module","-e",emit)
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        String out=new String(node.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0,node.waitFor(),"shared corpus generator failed");
+        return out.lines().toList();
+    }
+
     @TestFactory Stream<DynamicTest> fullWidthSharedMatrix() throws Exception {
         String corpus=System.getProperty("atto.nested.closure.corpus");
-        assertNotNull(corpus,"exact pinned shared corpus required");
-        List<String> rows=Files.readAllLines(Path.of(corpus));
+        List<String> rows=corpus!=null?Files.readAllLines(Path.of(corpus)):sharedCorpus();
         List<DynamicTest> tests=new ArrayList<>();
         int values=0,traps=0;
         String[] names={"add","sub","mul"}, symbols={"+","-","*"};

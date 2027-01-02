@@ -143,14 +143,17 @@ final class OwnershipBangAliasesTest {
                 "share! ", "mut borrow! copy! ", "!"}) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> source(prefix.repeat(200) + "foo"), prefix);
-            assertTrue(error.getMessage().contains("unary expression nesting exceeds 128"),
+            // Chains of several tokens per level may reach the shared expression budget first.
+            assertTrue(error.getMessage().contains("unary expression nesting exceeds 128")
+                            || error.getMessage().contains("expression nesting exceeds parser budget"),
                     prefix + ": " + error.getMessage());
         }
         // The same boundary applies to legacy spelling, rather than allowing
         // an attacker to avoid the guard with a mixture of aliases.
         IllegalArgumentException legacy = assertThrows(IllegalArgumentException.class,
                 () -> source("rt take ".repeat(200) + "foo"));
-        assertTrue(legacy.getMessage().contains("unary expression nesting exceeds 128"));
+        assertTrue(legacy.getMessage().contains("unary expression nesting exceeds 128")
+                || legacy.getMessage().contains("expression nesting exceeds parser budget"), legacy.getMessage());
     }
 
     @Test
@@ -281,8 +284,8 @@ final class OwnershipBangAliasesTest {
                 RuntimeException error = assertThrows(RuntimeException.class,
                         () -> OresCompiler.parseAndTypeCheck(source.formatted(spelling)),
                         spelling);
-                assertTrue(error.getMessage().contains("move-only")
-                                || error.getMessage().contains("non-Copy"),
+                String expected = operation.equals("share") ? "E_SHARE_ALIAS" : "E_COPY_SHALLOW_ALIAS";
+                assertTrue(error.getMessage().contains(expected),
                         spelling + ": " + error.getMessage());
             }
         }

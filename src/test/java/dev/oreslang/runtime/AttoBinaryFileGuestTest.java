@@ -49,7 +49,7 @@ final class AttoBinaryFileGuestTest {
     @Test
     void appendReadSyncTruncateAndReopen(@TempDir Path dir) throws Exception {
         String source = program(dir, """
-                pub async fnc writer(BinaryFile f): int {
+                pub async fnc writer(mut BinaryFile f): int {
                   val at = await f.append_async(Bytes.from_string("third"));
                   await f.sync_async();
                   await f.close_async();
@@ -68,7 +68,7 @@ final class AttoBinaryFileGuestTest {
                   stdio.println((await f.read_at_async(50, 10)).size());
                   await f.truncate_async(5);
                   stdio.println(await f.size_async());
-                  stdio.println(await writer(f));
+                  stdio.println(await writer(take! f));
                   val again = await fs.open_binary_async("__PATH__");
                   stdio.println((await again.read_at_async(0, 64)).to_utf8().unwrap());
                   await again.close_async();

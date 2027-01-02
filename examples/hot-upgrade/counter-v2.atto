@@ -1,16 +1,16 @@
 // Actual AttoLang guest source: complete v2 actor run, not an actor hot-swap.
-define actor Counter as
+define serial actor Counter as
   let int count;
 
   on_start(): void {
-    self.count = 0;
+    self.handle_state(critical-write |s| -> { s.count = 0; });
     return;
   }
 
   receive(ActorMail<String> mail): void {
     if mail.value == "add"; do
-      self.count = self.count + 2;
-      self.send(self.count);
+      self.handle_state(critical-write |s| -> { s.count = s.count + 2; });
+      self.send(self.handle_state(critical-read |s| -> s.count));
     elif mail.value == "stop"; do
       self.end();
     fi

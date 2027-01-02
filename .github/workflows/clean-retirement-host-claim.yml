@@ -1,9 +1,21 @@
 name: Clean actor retirement host claim
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
+    paths:
+      - .github/workflows/clean-retirement-host-claim.yml
+      - src/test/java/dev/oreslang/runtime/ActorCleanRetirementClaimTest.java
+  schedule:
+    - cron: 35 6 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: clean-retirement-host-claim-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   focused:
     runs-on: ubuntu-latest

@@ -1,0 +1,7 @@
+define class Parcel as
+  pub let int value = 42;
+end
+fnc stop(int n): void { if n > 0 do throw new Error("stop"); fi }
+pub fnc main(): int {
+  let mut b = new Parcel(); let mut a <- b; if b.value == 42 do set a <- new Parcel(); else set a <- new Parcel(); fi a.value = 7; b.value = 1; return a.value + b.value;
+}

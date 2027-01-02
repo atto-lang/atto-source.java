@@ -207,7 +207,7 @@ final class SelectOverEndSyntaxTest {
     @Test
     void overEndAwaitArmUsesTheExistingFutureSelectRuntime() throws Exception {
         String source = """
-                async fnc compute(): int { return 14; }
+                fnc compute(): Future<int> { return task { return 14; }; }
 
                 pub routine main(): void {
                   val Channel<int> empty = Channel.new<int>(1);
@@ -264,7 +264,7 @@ final class SelectOverEndSyntaxTest {
                 pub fnc count(): int {
                   let int passes = 0;
                   loop {
-                    passes = passes + 1;
+                    set passes <- passes + 1;
                     do select over
                       default: {
                         rt cooperate;

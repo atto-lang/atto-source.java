@@ -1,0 +1,6 @@
+define class Parcel as
+  pub let int value = 42;
+end
+pub fnc main(): int {
+  let mut b = new Parcel(); let mut a <- b; if a.value == 42 do b.value = 1; fi return a.value;
+}

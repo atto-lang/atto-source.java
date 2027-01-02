@@ -15,10 +15,13 @@ equality immediately after creation:
 | --- | --- |
 | `src/otel.ores` | `0f53db094ed9794b271b341aa889cb51656b4812` |
 | `tests/smoke.ores` | `6480413e7a6f8b6bef1a8a279f777f8293dc9937` |
-| `tests/span-finish-admission-retry.ores` | `7d72f983cf09ede66ea8a62c2e17e60f7b03f6ba` |
+| `tests/span-finish-admission-retry.ores` | `176a2b21f4f747aee47860c8bc292e9aadef22d5` |
 | `tools/telemetry-check/src/main.rs` | `baee942bd7860cd327d34b6c4ab78c03f21cd0ba` |
 | `tools/telemetry-check/Cargo.toml` | `55fbd9508b735d0248c80339234cd82eb533275a` |
 | `tools/telemetry-check/Cargo.lock` | `cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45` |
+
+`tests/span-finish-admission-retry.ores` differs from PR #5 in three lines since 2 January 2027:
+`panic` needs an `Error` value now, so the text is wrapped in `new Error(...)`.
 
 `verification/otel/async/execute-async-otel-guest.sh` rechecks all
 six source blobs, the exact checkout SHA, clean non-build sources, guest
@@ -38,8 +41,9 @@ Source code in OTel PR #5 was fixed to set `ended=true` only after
 successful async queue admission. Admission is **not** physical durability;
 a writer can still fail after enqueuing.
 
-The `guardrails.sh` helper is identical to Java OTel PR #2876's SHA
-`f0ff0cd1c8068f44603bef556381a56f4835fd19`.
+The `guardrails.sh` helper was copied from Java OTel PR #2876, SHA
+`75cf2d5c58af6e80f59a60c8dc94d7122b6d50cb`. It now also prints the error
+output of a guest that fails.
 The location-adapted Bash negative suite
 `test-guardrails.sh` Git blob is
 `5a4b551986033ec8b33042db404d95a594654e9b`.
@@ -101,7 +105,7 @@ followed by a second-fixture or final compiler artifact hash failure.
 `verification/otel/async/test-guardrails.sh` negative suite on exactly these
 GitHub blob IDs:
 
-- `guardrails.sh`: `f0ff0cd1c8068f44603bef556381a56f4835fd19`
+- `guardrails.sh`: `75cf2d5c58af6e80f59a60c8dc94d7122b6d50cb`
 - `test-guardrails.sh`: `5a4b551986033ec8b33042db404d95a594654e9b`
 - `execute-async-otel-guest.sh`: `d43965ad1cc8838f14d84aa00bac41797a45ef3d`
 

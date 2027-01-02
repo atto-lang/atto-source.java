@@ -74,11 +74,11 @@ final class CallerTrapThreeBackendV1Test {
     }
 
     @Test
-    void anOptionValueIsOrdinaryDataInsideOk() throws Exception {
+    void aKeptOptionIsOrdinaryDataInsideOk() throws Exception {
         Outcome actual = execute("""
                 fnc missing(): Option<int> { return None; }
                 pub fnc main(): int {
-                  val Result<Option<int>, Error> nested = trap missing();
+                  val Result<Option<int>, Error> nested = trap!? missing();
                   if nested.is_ok() then
                     if nested.unwrap().is_none() then return 13; fi
                   fi
@@ -113,7 +113,7 @@ final class CallerTrapThreeBackendV1Test {
                 end
                 define class Cat extends Animal as
                 end
-                fnc as_dog(Animal value): Dog { return value as Dog; }
+                fnc as_dog(rebind Animal value): Dog { return value as Dog; }
                 pub fnc main(): int {
                   val Result<Dog, Error> outcome = trap as_dog(new Cat());
                   if outcome.is_err() then return 9; fi
@@ -128,13 +128,13 @@ final class CallerTrapThreeBackendV1Test {
         String source = """
                 pub fnc main(): int {
                   val Option<int> missing = None;
-                  val Result<int, Error> ignored = trap missing.unwrap();
+                  val Result<int, Error> ignored = trap missing.expect("missing panic");
                   return 0;
                 }
                 """;
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(source));
         PolyglotException failure = assertThrows(PolyglotException.class, () -> execute(source));
-        assertTrue(failure.getMessage().contains("Option::unwrap"));
+        assertTrue(failure.getMessage().contains("missing panic"));
     }
 
     @Test

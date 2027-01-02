@@ -12,8 +12,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Regression tests for two interpreter hot paths:
  *
- * - The per-statement live mutex-guard scan is skipped when no guard is
- *   live. Before that, holding a large Vector made every loop quadratic.
+ * - The per-statement live mutex-guard scan is skipped when this program
+ *   cannot hold a live guard. Before that, holding a large Vector made every
+ *   loop quadratic, even if only some other program held a guard.
  * - Class-hierarchy walks (field and method lookup) use identity visited
  *   sets, not hash sets of record-typed class declarations.
  *
@@ -64,7 +65,7 @@ final class InterpreterHotPathRegressionTest {
                     val d = new Deep();
                     let int total = 0;
                     for let i = 0; i < 3; i++ do
-                      total = total + d.base_value + d.left_value + d.right_value
+                      set total <- total + d.base_value + d.left_value + d.right_value
                         + d.own_value + d.deep_value;
                     done
                     stdio.println(total);
@@ -96,7 +97,7 @@ final class InterpreterHotPathRegressionTest {
                       val lock_guard = mutex.lock();
                       let float s = 0.0;
                       for let i = 0; i < big.size; i++ do
-                        s = s + big[i];
+                        set s <- s + big[i];
                       done
                       lock_guard.value = lock_guard.value + 1;
                     done
@@ -111,12 +112,18 @@ final class InterpreterHotPathRegressionTest {
     }
 
     @Test
-    void largeVectorLoopsStayLinearWhenNoGuardIsLive() {
-        // One leaked guard anywhere in the process turns the scan back on, so
-        // this bound only means something when none is live.
-        org.junit.jupiter.api.Assumptions.assumeTrue(
-                dev.oreslang.runtime.OresMutex.liveGuardCount() == 0,
-                "a guard leaked by another test keeps the full scan enabled");
+    void largeVectorLoopsStayLinearWhileAnotherProgramHoldsAGuard() {
+        // The live count is process-wide. This used to be skipped whenever an
+        // earlier test had leaked a guard, which was every full CI run.
+        var foreign = dev.oreslang.runtime.OresMutex.local(new Object()).lock();
+        try {
+            largeVectorLoopsStayLinear();
+        } finally {
+            foreign.release();
+        }
+    }
+
+    private static void largeVectorLoopsStayLinear() {
         // 300k appends, writes and reads. Linear: a few seconds. With the old
         // per-statement deep scan this was quadratic (several minutes).
         String out = assertTimeoutPreemptively(Duration.ofSeconds(90), () -> run("big-vector.ores", """
@@ -131,7 +138,7 @@ final class InterpreterHotPathRegressionTest {
                     done
                     let float s = 0.0;
                     for let i = 0; i < big.size; i++ do
-                      s = s + big[i];
+                      set s <- s + big[i];
                     done
                     stdio.println(s);
                     return;

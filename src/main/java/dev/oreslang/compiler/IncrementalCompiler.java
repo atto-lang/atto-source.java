@@ -6,6 +6,7 @@ import dev.oreslang.imports.ImportRules;
 import dev.oreslang.parser.Parser;
 import dev.oreslang.types.TypeChecker;
 import dev.oreslang.types.OwnershipChecker;
+import dev.oreslang.types.RuntimeParkingLoanGraph;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -87,8 +88,7 @@ public final class IncrementalCompiler {
     // itself). The expanded AST is used for graph linking and ABI indexing.
     // Both are immutable source-derived facts, never checked/borrow-authority.
     private record ParsedUnit(
-            String sourceDigest, String abiDigest,
-            Ast.Program rawProgram, Ast.Program program) { }
+            String sourceDigest, Ast.Program rawProgram, Ast.Program program) { }
 
     public synchronized BuildResult compile(Map<String, String> sources) {
         return compile(sources, Map.of());
@@ -140,6 +140,44 @@ public final class IncrementalCompiler {
             Map<String, Map<String, String>> importResolutions,
             boolean strictAtto,
             PackageLayout layout) {
+        return compileWithProfile(sources, importResolutions, strictAtto, layout, null);
+    }
+
+    /** Fresh, source-linked runtime build. Keep executable parking evidence
+     * out of the ordinary incremental cache and artifact compiler. */
+    public static BuildResult compileLinkedSuspendingStdio(
+            Map<String, String> sources, Map<String, Map<String, String>> importResolutions,
+            boolean strictAtto, PackageLayout layout, String entry) {
+        String normalized = normalizeUnitId(entry);
+        if (!normalized.endsWith(".atto"))
+            throw new IllegalArgumentException("linked buffered stdio needs a canonical .atto entry");
+        return new IncrementalCompiler().compileWithProfile(sources, importResolutions, strictAtto, layout, normalized);
+    }
+
+    /**
+     * Fresh offline source-only build. A graph with no nominal inheritance
+     * admits exact method return provenance unavailable to open-world callers.
+     * The offline lowerer must still verify every reachable operation.
+     */
+    public static BuildResult compileStrictAttoForStaticAot(
+            Map<String, String> sources, Map<String, Map<String, String>> importResolutions,
+            PackageLayout layout) {
+        return new IncrementalCompiler().compileWithProfile(sources, importResolutions, true, layout, null, true);
+    }
+
+    private BuildResult compileWithProfile(
+            Map<String, String> sources,
+            Map<String, Map<String, String>> importResolutions,
+            boolean strictAtto,
+            PackageLayout layout, String bufferedStdioEntry) {
+        return compileWithProfile(sources, importResolutions, strictAtto, layout, bufferedStdioEntry, false);
+    }
+
+    private BuildResult compileWithProfile(
+            Map<String, String> sources,
+            Map<String, Map<String, String>> importResolutions,
+            boolean strictAtto,
+            PackageLayout layout, String bufferedStdioEntry, boolean staticAot) {
         if (layout == null) throw new IllegalArgumentException("package layout cannot be null");
         if (sources == null) throw new IllegalArgumentException("sources cannot be null");
         if (importResolutions == null) throw new IllegalArgumentException("import resolutions cannot be null");
@@ -206,13 +244,17 @@ public final class IncrementalCompiler {
                 } catch (IllegalArgumentException invalid) {
                     throw new SourceUnitDiagnosticException(id, "", "", invalid);
                 }
-                unit = new ParsedUnit(
-                        sourceDigest, abiDigest(expandedProgram), rawProgram, expandedProgram);
+                unit = new ParsedUnit(sourceDigest, rawProgram, expandedProgram);
                 reparsed.add(id);
             }
             stagedParsed.put(id, unit);
             parsed.put(id, unit.program());
-            abiHashes.put(id, unit.abiDigest());
+        }
+        if (BuiltInPairs.usedInAny(parsed)) {
+            stagedParsed.replaceAll((id, unit) -> BuiltInPairs.usedIn(unit.program()) ? unit
+                    : new ParsedUnit(unit.sourceDigest(), BuiltInPairs.declaredIn(unit.rawProgram()),
+                            BuiltInPairs.declaredIn(unit.program())));
+            stagedParsed.forEach((id, unit) -> parsed.put(id, unit.program()));
         }
 
         // Revalidate the complete current package snapshot before any cache
@@ -244,6 +286,17 @@ public final class IncrementalCompiler {
             }
         }
         ImportGraph.validateLinkedImports(parsed, normalizedImportResolutions);
+        if (staticAot && parsed.values().stream().flatMap(program -> program.imports().stream())
+                .anyMatch(imported -> ImportRules.isJavaPath(imported.path()))) {
+            throw new IllegalArgumentException("ATTO_STATIC_SOURCE_GRAPH: Java host imports are unsupported");
+        }
+        // This is a fresh complete inventory, after annotation expansion.
+        // Without inheritance every statically resolved concrete nominal slot
+        // has an exact implementation. Do not reuse this proof in ordinary
+        // incremental, hot-reload, or host-interoperable builds.
+        boolean closedAotNominals = staticAot && parsed.values().stream().noneMatch(program ->
+                program.modules().stream().flatMap(module -> module.declarations().stream())
+                        .anyMatch(declaration -> declaration instanceof Ast.ClassDecl c && !c.parents().isEmpty()));
         Map<String, Set<String>> dependencies =
                 ImportGraph.resolveDependencies(parsed, normalized.keySet(), normalizedImportResolutions);
         List<List<String>> initializationGroups = ImportGraph.initializationGroups(dependencies);
@@ -271,6 +324,56 @@ public final class IncrementalCompiler {
             resolvedBindings.put(id, List.copyOf(targets));
         }
 
+        // The same spelling can denote a different class after an import
+        // changes. Resolve nominal identities before classifying read loans.
+        Set<Ast.Param> readSlots = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        Map<Ast.Param, Ast.Param> origins = new java.util.IdentityHashMap<>();
+        Set<Ast.MethodDecl> writers = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        Map<Ast.MethodDecl, Ast.MethodDecl> methodOrigins = new java.util.IdentityHashMap<>();
+        Map<String, OwnershipChecker.MethodExports> exportsById = new LinkedHashMap<>();
+        Map<String, Map<String, Ast.ModuleDecl>> modulesById = new LinkedHashMap<>();
+        Map<String, LinkedClasses> linkedById = new LinkedHashMap<>();
+        for (var entry : parsed.entrySet()) {
+            String id = entry.getKey();
+            var linked = linkedPublicClasses(id, entry.getValue(), parsed, normalizedImportResolutions,
+                    origins, methodOrigins);
+            linkedById.put(id, linked);
+            Map<String, Ast.ModuleDecl> modules;
+            Map<String, Ast.InterfaceDecl> interfaces;
+            try {
+                modules = linkedImportedModules(id, entry.getValue(), parsed, normalizedImportResolutions, origins);
+                interfaces = linkedInterfaces(id, entry.getValue(), parsed, normalizedImportResolutions);
+                modulesById.put(id, modules);
+            } catch (IllegalArgumentException invalid) {
+                modules = Map.of(); // the check below reports it with its source unit
+                interfaces = Map.of();
+            }
+            exportsById.put(id, new OwnershipChecker.MethodExports(
+                    entry.getValue(), linked.ownershipClasses(), modules, interfaces));
+        }
+        // A method may write its object through a class from another unit, in any import order.
+        boolean settled;
+        int known;
+        do {
+            known = writers.size();
+            for (var exports : exportsById.values()) exports.addWriters(writers);
+            methodOrigins.forEach((linked, original) -> {
+                if (writers.contains(original)) writers.add(linked);
+                else if (writers.contains(linked)) writers.add(original); // its override is in the importer
+            });
+        } while (writers.size() != known);
+        // Likewise, a function may pass its array on to a reader in another unit.
+        do {
+            settled = true;
+            for (var exports : exportsById.values()) {
+                if (exports.addReads(readSlots)) settled = false;
+            }
+            origins.forEach((linked, original) -> {
+                if (readSlots.contains(original)) readSlots.add(linked);
+            });
+        } while (!settled);
+        exportsById.keySet().forEach(id -> abiHashes.put(id, abiDigest(parsed.get(id), readSlots, writers)));
+
         LinkedHashSet<String> dirty = new LinkedHashSet<>();
         LinkedHashSet<String> abiChanged = new LinkedHashSet<>();
         for (String id : normalized.keySet()) {
@@ -287,6 +390,8 @@ public final class IncrementalCompiler {
                 // Binding changes may alter exposed identities even when the
                 // raw public declaration text is unchanged.
                 abiChanged.add(id);
+                // An override in another file can change how this file's own calls check.
+                dirty.add(id);
             }
         }
 
@@ -319,33 +424,43 @@ public final class IncrementalCompiler {
             }
 
             Ast.Program checked;
-            LinkedClasses linked = linkedPublicClasses(
-                    id, parsed.get(id), parsed, normalizedImportResolutions);
-            LinkedHashMap<String, Ast.InterfaceDecl> contracts = new LinkedHashMap<>(
-                    linkedImportedContracts(id, parsed.get(id), parsed, normalizedImportResolutions));
-            for (Map.Entry<String, Ast.InterfaceDecl> trait : linkedImportedTraits(
-                    id, parsed.get(id), parsed, normalizedImportResolutions).entrySet()) {
-                Ast.InterfaceDecl previous = contracts.putIfAbsent(
-                        trait.getKey(), trait.getValue());
-                if (previous != null && previous != trait.getValue()) {
-                    throw new IllegalArgumentException(
-                            "ambiguous imported contract/trait nominal name '" + trait.getKey() + "'");
-                }
-            }
+            TypeChecker.BufferedStdioParkingProof stdioProof = null;
+            TypeChecker.RequestEffectFacts requestEffects = null;
+            var crossFile = new OwnershipChecker.CrossFileLoans();
+            LinkedClasses linked = linkedById.get(id);
+            Map<String, Ast.InterfaceDecl> contracts =
+                    linkedInterfaces(id, parsed.get(id), parsed, normalizedImportResolutions);
             try {
+                var linkedModules = linkedImportedModules(id, parsed.get(id), parsed,
+                        normalizedImportResolutions);
+                var linkedFunctions = linkedImportedFunctions(id, parsed.get(id), parsed,
+                        normalizedImportResolutions, readSlots);
                 TypeChecker.TypeCheckResult analysis =
                         TypeChecker.checkTypesWithLinkedMetadataWithDiagnostics(
-                                stagedParsed.get(id).rawProgram(),
-                                linked.classes(), linked.aliases(), contracts,
-                                linkedImportedModules(id, parsed.get(id), parsed,
-                                        normalizedImportResolutions),
-                                linkedImportedFunctions(id, parsed.get(id), parsed,
-                                        normalizedImportResolutions),
-                                strictAtto, dev.oreslang.runtime.AttoCheckedI64Profile.select(normalized.get(id), id));
+                                withImportedEnums(stagedParsed.get(id).rawProgram(), linkedModules),
+                                linked.classes(), linked.aliases(), contracts, linkedModules,
+                                linkedFunctions, strictAtto,
+                                dev.oreslang.runtime.AttoCheckedI64Profile.select(normalized.get(id), id),
+                                id.equals(bufferedStdioEntry), true, closedAotNominals, id);
                 checked = analysis.program();
-                OwnershipChecker.checkWithImportedClasses(
-                        checked, linked.ownershipClasses(), analysis.shortInferredAliases(),
-                        linkedImportedModules(id, parsed.get(id), parsed, normalizedImportResolutions));
+                requestEffects = analysis.requestEffects();
+                var exportedModes = OwnershipChecker.exportedMethodModes(parsed.get(id), readSlots);
+                var ownWriters = OwnershipChecker.writerKeys(parsed.get(id), writers);
+                // The same parameter objects as in readSlots.
+                var linkedOwnershipModules = modulesById.getOrDefault(id, linkedModules);
+                if (analysis.typedStdioSites() != null) {
+                    if (dependencies.values().stream().anyMatch(deps -> deps.contains(id)))
+                        throw new IllegalArgumentException(
+                                "STDOUT_RUNTIME_PARK_LOWERING_UNVERIFIED: another unit imports the suspended stdio entry");
+                    stdioProof = OwnershipChecker.checkLinkedBufferedStdio(analysis,
+                            linked.ownershipClasses(), linkedOwnershipModules, linkedFunctions,
+                            contracts, readSlots, writers, ownWriters, exportedModes);
+                } else {
+                    OwnershipChecker.checkWithImportedClasses(
+                            checked, linked.ownershipClasses(), analysis.shortInferredAliases(),
+                            linkedOwnershipModules, linkedFunctions,
+                            contracts, readSlots, writers, ownWriters, exportedModes, crossFile);
+                }
             } catch (IllegalArgumentException invalid) {
                 Ast.Program sourceProgram = parsed.get(id);
                 String moduleName = sourceProgram.modules().size() == 1
@@ -361,10 +476,16 @@ public final class IncrementalCompiler {
                     abiHashes.get(id),
                     dependencies.get(id),
                     normalized.get(id),
-                    checked);
+                    checked,
+                    stdioProof,
+                    requestEffects,
+                    crossFile.calls(),
+                    crossFile.parking());
             next.put(id, unit);
             rebuilt.add(id);
         }
+
+        SourceRequestEffectVerifier.verify(next, normalizedImportResolutions);
 
         // Publish syntax, imported bindings and checked units together ONLY
         // after all graph validation, type/ownership checks have succeeded.
@@ -399,6 +520,67 @@ public final class IncrementalCompiler {
     private static Map<String, Ast.ModuleDecl> linkedImportedModules(
             String id, Ast.Program program, Map<String, Ast.Program> parsed,
             Map<String, Map<String, String>> importResolutions) {
+        return linkedImportedModules(id, program, parsed, importResolutions, new java.util.IdentityHashMap<>());
+    }
+
+    private static Ast.ModuleDecl withDeclarations(Ast.ModuleDecl module, List<Ast.Decl> declarations) {
+        return new Ast.ModuleDecl(module.name(), module.annotations(), module.contracts(),
+                declarations, module.visibility());
+    }
+
+    /**
+     * The public enums of the imported files, as declarations of this one under the
+     * names that it uses. So {@code lib.Poll.Ready} is found like a variant of its own.
+     */
+    private static Ast.Program withImportedEnums(Ast.Program program, Map<String, Ast.ModuleDecl> linkedModules) {
+        List<Ast.Decl> imported = new ArrayList<>();
+        for (Ast.ModuleDecl module : linkedModules.values()) {
+            for (Ast.Decl declaration : module.declarations()) {
+                if (declaration instanceof Ast.EnumDecl enumeration && enumeration.origin() != null
+                        && enumeration.visibility() == Ast.Visibility.PUBLIC) imported.add(enumeration);
+            }
+        }
+        if (imported.isEmpty()) return program;
+        List<Ast.ModuleDecl> modules = new ArrayList<>(program.modules());
+        int root = 0;
+        while (root < modules.size() && !modules.get(root).name().equals(Parser.ROOT_MODULE)) root++;
+        if (root == modules.size()) {
+            modules.add(new Ast.ModuleDecl(Parser.ROOT_MODULE, List.of(), List.of(), imported, Ast.Visibility.PRIVATE));
+        } else {
+            List<Ast.Decl> declarations = new ArrayList<>(modules.get(root).declarations());
+            declarations.addAll(imported);
+            modules.set(root, withDeclarations(modules.get(root), declarations));
+        }
+        return new Ast.Program(program.namespace(), program.imports(), modules, program.exports());
+    }
+
+    /** {@code Color} for an enum {@code paint.Color} of a module. */
+    private static String simpleName(Ast.EnumDecl enumeration) {
+        return enumeration.name().substring(enumeration.name().lastIndexOf('.') + 1);
+    }
+
+    /** Qualifies a module under its alias, and records which parameter each function parameter came from. */
+    private static Ast.ModuleDecl qualifyLinkedModule(
+            String alias, String unitId, Ast.ModuleDecl module, Map<Ast.Param, Ast.Param> origins,
+            String pair) {
+        Ast.ModuleDecl qualified = ForeignModuleQualifier.qualify(alias, module, pair);
+        qualified = withDeclarations(qualified, qualified.declarations().stream()
+                .map(each -> each instanceof Ast.EnumDecl enumeration
+                        ? enumeration.importedAs(alias + "." + simpleName(enumeration),
+                                new Ast.EnumOrigin(unitId, enumeration.name())) : each).toList());
+        for (int i = 0; i < module.declarations().size(); i++) {
+            if (!(module.declarations().get(i) instanceof Ast.FunctionDecl original)) continue;
+            var linked = (Ast.FunctionDecl) qualified.declarations().get(i);
+            for (int j = 0; j < original.parameters().size(); j++) {
+                origins.put(linked.parameters().get(j), original.parameters().get(j));
+            }
+        }
+        return qualified;
+    }
+
+    private static Map<String, Ast.ModuleDecl> linkedImportedModules(
+            String id, Ast.Program program, Map<String, Ast.Program> parsed,
+            Map<String, Map<String, String>> importResolutions, Map<Ast.Param, Ast.Param> origins) {
         LinkedHashMap<String, Ast.ModuleDecl> result = new LinkedHashMap<>();
         for (Ast.ImportDecl imported : program.imports()) {
             if (imported.wildcard() && imported.namespace() != null
@@ -420,9 +602,22 @@ public final class IncrementalCompiler {
                             + "' is private and is not exported through 'import * as "
                             + imported.namespace() + "'");
                 }
+                java.util.Set<String> privateEnums = new java.util.HashSet<>();
                 for (Ast.ModuleDecl module : target.modules()) {
-                    if (!module.name().equals(Parser.ROOT_MODULE) || onlyPrelude(module)) continue;
-                    Ast.ModuleDecl qualified = ForeignModuleQualifier.qualify(imported.namespace(), module);
+                    for (Ast.Decl declaration : module.declarations()) {
+                        if (declaration instanceof Ast.EnumDecl enumeration
+                                && enumeration.visibility() != Ast.Visibility.PUBLIC) privateEnums.add(enumeration.name());
+                    }
+                }
+                String hidden = ImportedMemberScan.firstReference(program, imported.namespace(), privateEnums);
+                if (hidden != null) {
+                    throw new IllegalArgumentException("enum '" + hidden + "' in '" + imported.path()
+                            + "' is private; declare it with pub to use it as " + imported.namespace() + "." + hidden);
+                }
+                for (Ast.ModuleDecl module : Reexports.publicRoot(targetId, parsed, importResolutions)) {
+                    if (onlyPrelude(module)) continue;
+                    Ast.ModuleDecl qualified = qualifyLinkedModule(imported.namespace(), targetId, module, origins,
+                            BuiltInPairs.renamed(program, target));
                     if (result.putIfAbsent(imported.namespace(), new Ast.ModuleDecl(imported.namespace(),
                             qualified.annotations(), qualified.contracts(), qualified.declarations(),
                             Ast.Visibility.PUBLIC)) != null) {
@@ -443,7 +638,14 @@ public final class IncrementalCompiler {
                 for (Ast.ModuleDecl module : target.modules()) {
                     if (module.name().equals(name)) {
                         String alias = dev.oreslang.imports.ImportRules.localName(imported, name);
-                        if (result.putIfAbsent(alias, ForeignModuleQualifier.qualify(alias, module)) != null) {
+                        String hidden = ImportedMemberScan.firstReference(
+                                program, alias, ImportedMemberScan.privateEnums(module));
+                        if (hidden != null) {
+                            throw new IllegalArgumentException("module '" + name + "' does not export '" + hidden
+                                    + "'; it is private to that module");
+                        }
+                        if (result.putIfAbsent(alias, qualifyLinkedModule(alias, targetId, module, origins,
+                                BuiltInPairs.renamed(program, target))) != null) {
                             throw new IllegalArgumentException(
                                     "duplicate imported module binding '" + alias + "'");
                         }
@@ -457,7 +659,7 @@ public final class IncrementalCompiler {
     /** Declarations behind explicit `import fnc f from ...` bindings, by local name. */
     private static Map<String, Ast.FunctionDecl> linkedImportedFunctions(
             String id, Ast.Program program, Map<String, Ast.Program> parsed,
-            Map<String, Map<String, String>> importResolutions) {
+            Map<String, Map<String, String>> importResolutions, Set<Ast.Param> readSlots) {
         LinkedHashMap<String, Ast.FunctionDecl> result = new LinkedHashMap<>();
         for (Ast.ImportDecl imported : program.imports()) {
             if (imported.kind() != Ast.ImportKind.FUNCTION || imported.wildcard()) continue;
@@ -468,6 +670,7 @@ public final class IncrementalCompiler {
             for (String name : imported.names()) {
                 Ast.FunctionDecl match = null;
                 int matches = 0;
+                Ast.Program owner = target;
                 for (Ast.ModuleDecl module : target.modules()) {
                     for (Ast.Decl declaration : module.declarations()) {
                         if (declaration instanceof Ast.FunctionDecl fn
@@ -478,8 +681,22 @@ public final class IncrementalCompiler {
                         }
                     }
                 }
+                if (matches == 0 && Reexports.find(targetId, Ast.ImportKind.FUNCTION, name, parsed,
+                        importResolutions) instanceof Reexports.Origin origin
+                        && origin.declaration() instanceof Ast.FunctionDecl fn) {
+                    match = fn;
+                    matches = 1;
+                    owner = parsed.get(origin.unitId());
+                }
                 // Overloads stay opaque; ImportGraph already rejects ambiguity.
-                if (matches == 1) result.putIfAbsent(ImportRules.localName(imported, name), match);
+                if (matches == 1) {
+                    var linked = (Ast.FunctionDecl) ForeignModuleQualifier.withPair(
+                            match, BuiltInPairs.renamed(program, owner));
+                    for (int i = 0; i < match.parameters().size(); i++) {
+                        if (readSlots.contains(match.parameters().get(i))) readSlots.add(linked.parameters().get(i));
+                    }
+                    result.putIfAbsent(ImportRules.localName(imported, name), linked);
+                }
             }
         }
         return result;
@@ -490,11 +707,35 @@ public final class IncrementalCompiler {
             Map<String, Map<String, Ast.TypeAliasDecl>> aliases,
             Map<String, Ast.ClassDecl> ownershipClasses) { }
 
+    private static Ast.ClassDecl qualifyLinkedClass(String alias, Ast.ModuleDecl module,
+            Ast.ClassDecl original, Map<Ast.Param, Ast.Param> origins,
+            Map<Ast.MethodDecl, Ast.MethodDecl> methodOrigins, String pair) {
+        // Qualifying sibling types may rebuild method parameters. Map each
+        // slot by declaration identity and index, never by short type name.
+        return keepOrigins(original, ForeignModuleQualifier.qualify(alias, module, original, pair), origins, methodOrigins);
+    }
+
+    private static Ast.ClassDecl keepOrigins(Ast.ClassDecl original, Ast.ClassDecl linked,
+            Map<Ast.Param, Ast.Param> origins, Map<Ast.MethodDecl, Ast.MethodDecl> methodOrigins) {
+        if (linked != original) {
+            for (int i = 0; i < original.methods().size(); i++) {
+                var method = original.methods().get(i);
+                var rewritten = linked.methods().get(i);
+                methodOrigins.put(rewritten, method);
+                for (int j = 0; j < method.parameters().size(); j++) {
+                    origins.put(rewritten.parameters().get(j), method.parameters().get(j));
+                }
+            }
+        }
+        return linked;
+    }
+
     private static LinkedClasses linkedPublicClasses(
             String unitId,
             Ast.Program importer,
             Map<String, Ast.Program> parsed,
-            Map<String, Map<String, String>> importResolutions) {
+            Map<String, Map<String, String>> importResolutions, Map<Ast.Param, Ast.Param> origins,
+            Map<Ast.MethodDecl, Ast.MethodDecl> methodOrigins) {
         LinkedHashMap<String, Ast.ClassDecl> linked = new LinkedHashMap<>();
         LinkedHashMap<String, Map<String, Ast.TypeAliasDecl>> aliases = new LinkedHashMap<>();
         LinkedHashMap<String, Ast.ClassDecl> ownershipClasses = new LinkedHashMap<>();
@@ -509,15 +750,15 @@ public final class IncrementalCompiler {
                         unitId, imported, parsed.keySet(), importResolutions);
                 Ast.Program source = sourceId == null ? null : parsed.get(sourceId);
                 if (source == null) continue;
-                for (Ast.ModuleDecl module : source.modules()) {
-                    if (!module.name().equals(Parser.ROOT_MODULE)) continue;
+                for (Ast.ModuleDecl module : Reexports.publicRoot(sourceId, parsed, importResolutions)) {
                     for (Ast.Decl declaration : module.declarations()) {
                         if (declaration instanceof Ast.ClassDecl klass
                                 && klass.visibility() == Ast.Visibility.PUBLIC
                                 && klass.actorKind() == Ast.ActorKind.NONE) {
                             String qualified = imported.namespace() + "." + klass.name();
                             Ast.ClassDecl linkedClass =
-                                    ForeignModuleQualifier.qualify(imported.namespace(), module, klass);
+                                    qualifyLinkedClass(imported.namespace(), module, klass, origins, methodOrigins,
+                                            BuiltInPairs.renamed(importer, source));
                             if (ownershipClasses.putIfAbsent(qualified, linkedClass) != null
                                     || linked.putIfAbsent(qualified, linkedClass) != null) {
                                 throw new IllegalArgumentException(
@@ -529,7 +770,8 @@ public final class IncrementalCompiler {
                 }
                 continue;
             }
-            if (imported.wildcard() || (imported.kind() != Ast.ImportKind.CLASS
+            if (ImportRules.isReexport(imported)) continue; // adds nothing to this file's scope
+            if (imported.wildcard() || (!imported.kind().isClass()
                     && imported.kind() != Ast.ImportKind.ACTOR
                     && imported.kind() != Ast.ImportKind.MODULE)) continue;
             String sourceId = ImportGraph.resolveImportUnitId(
@@ -541,8 +783,8 @@ public final class IncrementalCompiler {
             }
             if (imported.kind() == Ast.ImportKind.MODULE) {
                 // The validated import graph establishes source-unit identity.
-                // Link public non-actor layouts only under the explicit module
-                // qualifier; never expose a short class name or a sibling module.
+                // Link public ordinary classes and actor declarations under the
+                // exact explicit module qualifier; no short-name export.
                 for (String moduleName : imported.names()) {
                     Ast.ModuleDecl selected = null;
                     for (Ast.ModuleDecl module : source.modules()) {
@@ -570,13 +812,13 @@ public final class IncrementalCompiler {
                     }
                     for (Ast.Decl declaration : selected.declarations()) {
                         if (declaration instanceof Ast.ClassDecl klass
-                                && klass.visibility() == Ast.Visibility.PUBLIC
-                                && klass.actorKind() == Ast.ActorKind.NONE) {
+                                && klass.visibility() == Ast.Visibility.PUBLIC) {
                             String qualified = prefix + klass.name();
                             // Signatures name sibling module classes by short
                             // name; the importer only reaches them as alias.X.
                             Ast.ClassDecl linkedClass =
-                                    ForeignModuleQualifier.qualify(moduleAlias, selected, klass);
+                                    qualifyLinkedClass(moduleAlias, selected, klass, origins, methodOrigins,
+                                            BuiltInPairs.renamed(importer, source));
                             if (ownershipClasses.putIfAbsent(qualified, linkedClass) != null
                                     || linked.putIfAbsent(qualified, linkedClass) != null) {
                                 throw new IllegalArgumentException(
@@ -591,7 +833,9 @@ public final class IncrementalCompiler {
             for (String name : imported.names()) {
                 Ast.ClassDecl resolved = null;
                 Map<String, Ast.TypeAliasDecl> classAliases = Map.of();
-                for (Ast.ModuleDecl module : source.modules()) {
+                Reexports.Origin origin = ImportGraph.exportedMatches(source, imported.kind(), name) > 0 ? null
+                        : Reexports.find(sourceId, imported.kind(), name, parsed, importResolutions);
+                for (Ast.ModuleDecl module : origin == null ? source.modules() : List.of(origin.module())) {
                     // Visibility of an inner class is not a substitute for
                     // visibility of its owning module.
                     if (!module.name().equals(Parser.ROOT_MODULE)
@@ -604,7 +848,8 @@ public final class IncrementalCompiler {
                                 throw new IllegalArgumentException(
                                         "ambiguous linked public class '" + name + "'");
                             }
-                            resolved = klass;
+                            resolved = dev.oreslang.ast.SealedActorState.lower(klass,
+                                    dev.oreslang.ast.SealedActorState.classNames(source));
                             LinkedHashMap<String, Ast.TypeAliasDecl> moduleAliases = new LinkedHashMap<>();
                             for (Ast.Decl companion : module.declarations()) {
                                 if (companion instanceof Ast.TypeAliasDecl alias
@@ -616,6 +861,11 @@ public final class IncrementalCompiler {
                             classAliases = Map.copyOf(moduleAliases);
                         }
                     }
+                }
+                if (resolved != null) {
+                    resolved = keepOrigins(resolved, (Ast.ClassDecl) ForeignModuleQualifier.withPair(
+                            resolved, BuiltInPairs.renamed(importer,
+                                    origin == null ? source : parsed.get(origin.unitId()))), origins, methodOrigins);
                 }
                 if (resolved == null || linked.putIfAbsent(name, resolved) != null) {
                     throw new IllegalArgumentException(
@@ -645,6 +895,24 @@ public final class IncrementalCompiler {
         legacyLayout = PackageLayout.NONE;
         strictLayout = PackageLayout.NONE;
         observation = published;
+    }
+
+    /** Contracts, interfaces and traits that a unit imports by name, keyed by local name. */
+    private static Map<String, Ast.InterfaceDecl> linkedInterfaces(
+            String unitId,
+            Ast.Program program,
+            Map<String, Ast.Program> programs,
+            Map<String, Map<String, String>> importResolutions) {
+        LinkedHashMap<String, Ast.InterfaceDecl> result = new LinkedHashMap<>(
+                linkedImportedContracts(unitId, program, programs, importResolutions));
+        linkedImportedTraits(unitId, program, programs, importResolutions).forEach((name, trait) -> {
+            Ast.InterfaceDecl previous = result.putIfAbsent(name, trait);
+            if (previous != null && previous != trait) {
+                throw new IllegalArgumentException(
+                        "ambiguous imported contract/trait nominal name '" + name + "'");
+            }
+        });
+        return result;
     }
 
     /**
@@ -813,7 +1081,7 @@ public final class IncrementalCompiler {
             "int", "uint", "float", "decimal", "complex", "bool", "String", "void",
             "Object", "List", "Map", "Tuple", "FixedArray", "Option", "Result", "Future",
             "Iterator", "AsyncIterator", "IteratorResult", "Generator", "AsyncGenerator",
-            "Channel", "SelectCase", "SelectSet", "SelectResult", "Fnc");
+            "Channel", "SelectCase", "SelectSet", "SelectResult", "Fnc", "Sendable");
 
     private static void validatePortableImportedContract(
             Ast.InterfaceDecl contract,
@@ -866,9 +1134,15 @@ public final class IncrementalCompiler {
         }
     }
 
-    private static String abiDigest(Ast.Program program) {
-        StringBuilder abi = new StringBuilder("ores-abi-v4\n");
+    private static String abiDigest(
+            Ast.Program program, Set<Ast.Param> readSlots, Set<Ast.MethodDecl> writers) {
+        StringBuilder abi = new StringBuilder("ores-abi-v5\n");
         abi.append("namespace=").append(program.namespace() == null ? "" : program.namespace()).append('\n');
+
+        program.imports().stream().filter(ImportRules::isReexport)
+                .map(use -> "reexport " + use.kind() + ' ' + use.namespace() + '=' + use.names()
+                        + " from " + use.path() + '\n')
+                .sorted().forEach(abi::append);
 
         for (Ast.ModuleDecl module : program.modules()) {
             abi.append("module ").append(module.name())
@@ -890,7 +1164,7 @@ public final class IncrementalCompiler {
             List<String> declarations = new ArrayList<>();
             for (Ast.Decl decl : module.declarations()) {
                 StringBuilder exported = new StringBuilder();
-                appendAbi(exported, decl);
+                appendAbi(exported, decl, readSlots, writers);
                 if (!exported.isEmpty()) declarations.add(exported.toString());
             }
             declarations.stream().sorted().forEach(abi::append);
@@ -898,7 +1172,8 @@ public final class IncrementalCompiler {
         return digest(abi.toString());
     }
 
-    private static void appendAbi(StringBuilder abi, Ast.Decl decl) {
+    private static void appendAbi(
+            StringBuilder abi, Ast.Decl decl, Set<Ast.Param> readSlots, Set<Ast.MethodDecl> writers) {
         if (decl instanceof Ast.FunctionDecl fn) {
             if (fn.visibility() != Ast.Visibility.PUBLIC) return;
             abi.append(fn.actorKind()).append(' ');
@@ -911,6 +1186,9 @@ public final class IncrementalCompiler {
             abi.append(fn.kind()).append(" pub ").append(fn.name());
             appendGenericSpecs(abi, fn.genericSpecs());
             appendParams(abi, fn.parameters());
+            for (int i = 0; i < fn.parameters().size(); i++) {
+                if (readSlots.contains(fn.parameters().get(i))) abi.append(" read-loan#").append(i);
+            }
             abi.append("=>").append(typeRef(fn.returnType()));
             appendEffects(abi, fn.effects());
             appendAnnotations(abi, fn.annotations());
@@ -924,7 +1202,8 @@ public final class IncrementalCompiler {
                     .append(" concurrency=").append(klass.actorConcurrency().transport())
                     .append('/').append(klass.actorConcurrency().requestConcurrency())
                     .append('/').append(klass.actorConcurrency().messageConcurrency())
-                    .append('/').append(klass.actorConcurrency().serialReceive());
+                    .append('/').append(klass.actorConcurrency().serialReceive())
+                    .append('/').append(klass.actorConcurrency().unaryHttp());
             appendAnnotations(abi, klass.annotations());
             appendGenerics(abi, klass.genericParameters());
             abi.append(" extends ");
@@ -942,14 +1221,16 @@ public final class IncrementalCompiler {
                                 : typeRef(contract.receives()))
                         .append(" sends=")
                         .append(contract.sends() == null ? "<undeclared>"
-                                : typeRef(contract.sends()))
-                        .append('\n');
+                                : typeRef(contract.sends()));
+                if (contract.emits() != null)
+                    abi.append(" emits=").append(typeRef(contract.emits()));
+                abi.append('\n');
                 Ast.ActorConcurrency policy = klass.actorConcurrency();
                 abi.append(" actor-policy=")
                         .append(policy.transport()).append(':')
                         .append(policy.requestConcurrency()).append(':')
                         .append(policy.messageConcurrency()).append(':')
-                        .append(policy.serialReceive()).append('\n');
+                        .append(policy.serialReceive()).append(':').append(policy.unaryHttp()).append('\n');
                 for (Ast.ProtectedStateField state : klass.sealedStateFields()) {
                     abi.append(" sealed-state=")
                             .append(state.name()).append(':')
@@ -1004,7 +1285,7 @@ public final class IncrementalCompiler {
             List<String> methodEntries = new ArrayList<>();
             for (Ast.MethodDecl method : klass.methods()) {
                 if (method.visibility() != Ast.Visibility.PUBLIC) continue;
-                methodEntries.add(classMethodAbi(method));
+                methodEntries.add(classMethodAbi(method, readSlots, writers));
             }
             methodEntries.stream().sorted().forEach(abi::append);
             return;
@@ -1065,7 +1346,8 @@ public final class IncrementalCompiler {
         }
     }
 
-    private static String classMethodAbi(Ast.MethodDecl method) {
+    private static String classMethodAbi(
+            Ast.MethodDecl method, Set<Ast.Param> readSlots, Set<Ast.MethodDecl> writers) {
         StringBuilder out = new StringBuilder();
         if (method.async()) out.append("async ");
         if (method.structural()) out.append("structural ");
@@ -1073,11 +1355,15 @@ public final class IncrementalCompiler {
                 .append(" abstract=").append(method.isAbstract())
                 .append(" critical=").append(method.critical())
                 .append(" receiver=").append(typeRef(method.explicitReceiverType()));
+        if (writers.contains(method)) out.append(" writes-self");
         out.append(method.isStatic() ? " static-fnc " : " method ")
                 .append(method.name())
                 .append("#arity").append(method.arity());
         appendGenerics(out, method.genericParameters());
         appendParams(out, method.parameters());
+        for (int i = 0; i < method.parameters().size(); i++) {
+            if (readSlots.contains(method.parameters().get(i))) out.append(" read-loan#").append(i);
+        }
         out.append("=>").append(typeRef(method.returnType()));
         appendEffects(out, method.effects());
         appendAnnotations(out, method.annotations());
@@ -1088,6 +1374,7 @@ public final class IncrementalCompiler {
     private static String interfaceFunctionAbi(Ast.InterfaceFunctionDecl fn) {
         StringBuilder out = new StringBuilder();
         if (fn.structural()) out.append("structural ");
+        if (fn.mutableReceiver()) out.append("mut-self ");
         out.append(" iface-fnc ").append(fn.name())
                 .append("#arity").append(fn.parameters().size());
         appendGenerics(out, fn.genericParameters());
@@ -1098,12 +1385,13 @@ public final class IncrementalCompiler {
         return out.toString();
     }
 
-    /** Generic defaults are public source-ABI, even when execution is erased. */
+    /** Generic defaults and bounds are public source-ABI, even when execution is erased. */
     private static void appendGenericSpecs(
             StringBuilder abi, List<Ast.GenericParameter> specs) {
         abi.append('<');
         for (Ast.GenericParameter spec : specs) {
             abi.append(spec.name());
+            if (spec.bound() != null) abi.append(':').append(spec.bound());
             if (spec.defaultType() != null) {
                 abi.append('=').append(typeRef(spec.defaultType()));
             }
@@ -1124,8 +1412,13 @@ public final class IncrementalCompiler {
             if (param.structural()) abi.append("structural ");
             abi.append(typeRef(param.type()));
             if (param.mutable()) abi.append(" mut");
+            if (param.consuming()) abi.append(" take!");
+            // Decides whether a caller may write `take!`, so callers must be checked again.
+            if (param.receives() != null) abi.append(' ').append(param.receives());
             // Named arguments make source parameter names observable API.
             appendLengthPrefixed(abi, param.name());
+            // A caller that leaves the argument out has this value compiled into it.
+            if (param.defaultValue() != null) appendLengthPrefixed(abi.append(" default "), param.defaultValue().toString());
             abi.append(',');
         }
         abi.append(')');
@@ -1268,9 +1561,31 @@ public final class IncrementalCompiler {
             String abiDigest,
             Set<String> dependencies,
             String sourceText,
-            Ast.Program program) {
+            Ast.Program program,
+            TypeChecker.BufferedStdioParkingProof bufferedStdioProof,
+            TypeChecker.RequestEffectFacts requestEffects,
+            List<OwnershipChecker.ImportedCallUnderLoan> importedCallsUnderLoan,
+            RuntimeParkingLoanGraph waitingCalls) {
+        public CompiledUnit(String unitId, String packageId, String namespace, String sourceDigest,
+                            String abiDigest, Set<String> dependencies, String sourceText,
+                            Ast.Program program, TypeChecker.BufferedStdioParkingProof proof) {
+            this(unitId, packageId, namespace, sourceDigest, abiDigest, dependencies, sourceText, program, proof, null, List.of(), null);
+        }
+        public CompiledUnit(String unitId, String packageId, String namespace, String sourceDigest,
+                            String abiDigest, Set<String> dependencies, String sourceText,
+                            Ast.Program program) {
+            this(unitId, packageId, namespace, sourceDigest, abiDigest, dependencies,
+                    sourceText, program, null);
+        }
+
         public CompiledUnit {
             dependencies = Set.copyOf(dependencies);
+            importedCallsUnderLoan = List.copyOf(importedCallsUnderLoan);
+            if (requestEffects != null && !requestEffects.belongsTo(program))
+                throw new IllegalArgumentException("request effect proof does not bind this checked unit");
+            if (bufferedStdioProof != null && (!bufferedStdioProof.closedExecutable()
+                    || bufferedStdioProof.program() != program))
+                throw new IllegalArgumentException("buffered stdio proof does not bind this checked unit");
         }
     }
 

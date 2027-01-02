@@ -43,8 +43,11 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     private final ThreadPoolExecutor workers;
     private final ThreadPoolExecutor controlWorkers;
+    /** One thread, so files are read and written in the order of the requests. */
+    private final ThreadPoolExecutor fileWorker;
     private final Set<Operation<?>> pending = new HashSet<>();
     private final Set<Operation<?>> controls = new HashSet<>();
+    private final Set<Operation<?>> files = new HashSet<>();
     private final Set<AutoCloseable> resources =
             java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Identity, not equals/hashCode: each registered native handle is unique. */
@@ -60,7 +63,7 @@ public final class AsyncNativeIo implements AutoCloseable {
 
     synchronized void bindActorPhysicalReceipts(ActorRuntime runtime) {
         Objects.requireNonNull(runtime);
-        if (closed || physicalReceiptRuntime != null || !pending.isEmpty() || !controls.isEmpty())
+        if (closed || physicalReceiptRuntime != null || !operationsRetiredLocked())
             throw new IllegalStateException("native receipt runtime already active");
         physicalReceiptRuntime = runtime;
     }
@@ -80,6 +83,7 @@ public final class AsyncNativeIo implements AutoCloseable {
     private final ThreadLocal<Boolean> executingWorker =
             ThreadLocal.withInitial(() -> false);
     private final int capacity;
+    private int pendingTcp;
     private volatile boolean closed;
     private boolean resourcesRetired;
     /** Guarded by shutdownLock; resource.close() may itself call this.close(). */
@@ -172,6 +176,36 @@ public final class AsyncNativeIo implements AutoCloseable {
                 state.generation, generation, actorId));
     }
 
+    /** NIO callbacks hold the same incarnation and resource fences as worker I/O.
+     * Release only after the kernel callback and terminal notifications drain. */
+    Runnable borrowTcp(java.nio.channels.AsynchronousSocketChannel channel) {
+        ActorRuntime runtime = physicalReceiptRuntime;
+        Consumer<Throwable> receipt = runtime != null && ActorRuntime.currentActorRuntime() == runtime
+                ? runtime.enrollCurrentNativePhysicalOperation() : null;
+        final IoLoan loan;
+        try {
+            synchronized (this) {
+                if (pendingTcp >= capacity) throw new RejectedExecutionException("TCP admission capacity exhausted");
+                loan = borrow(channel);
+                pendingTcp++;
+            }
+        } catch (RuntimeException | Error denied) {
+            finishActorReceipt(receipt);
+            throw denied;
+        }
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (!released.compareAndSet(false, true)) {
+                throw new IllegalStateException("duplicate TCP completion receipt");
+            }
+            synchronized (this) { pendingTcp--; }
+            try { loan.close(); }
+            finally { finishActorReceipt(receipt); }
+        };
+    }
+
+    int peakDataWorkers() { return workers.getLargestPoolSize(); }
+
     int outstandingActorOperations(ActorRuntime.ActorId id) {
         // Called under ActorCell.lifecycleLock. NEVER acquire the AsyncNativeIo
         // monitor here: rejected Futures can deliver host callbacks while the
@@ -245,6 +279,21 @@ public final class AsyncNativeIo implements AutoCloseable {
                 TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(CONTROL_CAPACITY),
                 Thread.ofVirtual().name("ores-native-io-control-", 0).factory(),
                 new ThreadPoolExecutor.AbortPolicy());
+        // A call into the kernel holds its thread, so this is not a virtual one.
+        fileWorker = new ThreadPoolExecutor(1, 1, 1L, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>(),
+                Thread.ofPlatform().daemon().name("atto-files").factory(),
+                new ThreadPoolExecutor.AbortPolicy());
+        fileWorker.allowCoreThreadTimeOut(true);
+    }
+
+    private boolean operationsRetiredLocked() {
+        return pending.isEmpty() && controls.isEmpty() && files.isEmpty();
+    }
+
+    /** The caller has checked the permission. Each waiting task has at most one of these. */
+    <T> OresFuture<T> submitFile(String operation, Callable<T> work) {
+        return admit(operation, work, files, Integer.MAX_VALUE, fileWorker, null, null);
     }
 
     public <T> OresFuture<T> submit(OresContext context,
@@ -319,7 +368,7 @@ public final class AsyncNativeIo implements AutoCloseable {
         Consumer<Throwable> physicalReceipt = null;
         // Actor lifecycle monitor must never be acquired under the I/O monitor.
         ActorRuntime runtime = physicalReceiptRuntime;
-        if (admitted == pending && runtime != null && ActorRuntime.currentActorRuntime() == runtime) {
+        if (admitted != controls && runtime != null && ActorRuntime.currentActorRuntime() == runtime) {
             try { physicalReceipt = runtime.enrollCurrentNativePhysicalOperation(); }
             catch (RuntimeException denied) { rejected = denied; }
         }
@@ -546,7 +595,7 @@ public final class AsyncNativeIo implements AutoCloseable {
     private void retireDeferredUnregisterLocked() {
         // Existing socket close/unregister may race another active read.
         // Keep the resource strongly reachable until every context loan ends.
-        if (pending.isEmpty() && controls.isEmpty()) {
+        if (operationsRetiredLocked()) {
             deferredUnregister.removeIf(resource -> {
                 ResourceLeaseState state = resourceLoans.get(resource);
                 return state == null || state.active == 0;
@@ -591,6 +640,16 @@ public final class AsyncNativeIo implements AutoCloseable {
                 currentOwnerActor()));
     }
 
+    /**
+     * Did registration transfer physical resource ownership to this context?
+     * A shutdown racing registration can retain the resource for the deferred
+     * post-join sweep, but a fully retired context rejects without taking it.
+     * Callers must close a rejected resource only when this is false.
+     */
+    synchronized boolean ownsResource(AutoCloseable resource) {
+        return resourceLoans.containsKey(Objects.requireNonNull(resource));
+    }
+
     synchronized void unregister(AutoCloseable resource) {
         ResourceLeaseState state = resourceLoans.get(resource);
         if (state == null || state.unregistered) return;
@@ -620,6 +679,12 @@ public final class AsyncNativeIo implements AutoCloseable {
         if (callbackFailure != null) recordIncomplete(callbackFailure);
     }
 
+    /** Closing one of these ends an operation that is still waiting on it. */
+    private static boolean isBlockingTransport(AutoCloseable resource) {
+        return resource instanceof java.net.Socket || resource instanceof java.net.ServerSocket
+                || resource instanceof java.nio.channels.AsynchronousSocketChannel;
+    }
+
     /**
      * Phase one: seal admissions and revoke transport handles to unblock
      * outstanding reads. A Socket.close() here is ONLY a wakeup request; no
@@ -632,26 +697,30 @@ public final class AsyncNativeIo implements AutoCloseable {
     void requestShutdown() {
         synchronized (shutdownLock) {
             final boolean first;
-            final List<java.net.Socket> sockets = new ArrayList<>();
+            final Set<AutoCloseable> transportWakeups =
+                    java.util.Collections.newSetFromMap(new IdentityHashMap<>());
             synchronized (this) {
                 first = !closed;
                 closed = true;
                 if (first) {
                     for (AutoCloseable resource : resources) {
-                        if (resource instanceof java.net.Socket socket) sockets.add(socket);
+                        if (isBlockingTransport(resource)) transportWakeups.add(resource);
                     }
                     for (AutoCloseable resource : deferredUnregister) {
-                        if (resource instanceof java.net.Socket socket) sockets.add(socket);
+                        if (isBlockingTransport(resource)) transportWakeups.add(resource);
                     }
                 }
             }
             if (!first) return;
             reportDiscarded(workers.shutdownNow());
             reportDiscarded(controlWorkers.shutdownNow());
-            for (java.net.Socket socket : sockets) {
+            reportDiscarded(fileWorker.shutdownNow());
+            for (AutoCloseable transport : transportWakeups) {
                 try {
-                    socket.close(); // unblock only; physical loans still own state
-                } catch (java.io.IOException wakeFailure) {
+                    // Wake blocking read/accept only. Resource loans and the
+                    // post-join sweep remain the physical retirement proof.
+                    transport.close();
+                } catch (Exception wakeFailure) {
                     recordIncomplete(wakeFailure);
                 }
             }
@@ -685,20 +754,22 @@ public final class AsyncNativeIo implements AutoCloseable {
                 boolean dataDone = workers.awaitTermination(wait, TimeUnit.NANOSECONDS);
                 wait = Math.max(0L, deadline - System.nanoTime());
                 boolean controlDone = controlWorkers.awaitTermination(wait, TimeUnit.NANOSECONDS);
-                if (dataDone && controlDone) {
+                wait = Math.max(0L, deadline - System.nanoTime());
+                boolean filesDone = fileWorker.awaitTermination(wait, TimeUnit.NANOSECONDS);
+                if (dataDone && controlDone && filesDone) {
                     synchronized (this) {
                         // shutdownNow() may have produced bounded independent
                         // never-started notification tasks. Those also own
                         // physical callback receipts until their last terminal
                         // subscriber has returned. Wait only to the deadline.
-                        while ((!pending.isEmpty() || !controls.isEmpty()
+                        while ((!operationsRetiredLocked()
                                 || resourceLoans.values().stream().anyMatch(x -> x.active != 0))
                                 && incompleteReceipt == null) {
                             wait = deadline - System.nanoTime();
                             if (wait <= 0) break;
                             TimeUnit.NANOSECONDS.timedWait(this, wait);
                         }
-                        joined = pending.isEmpty() && controls.isEmpty()
+                        joined = operationsRetiredLocked()
                                 && resourceLoans.values().stream().noneMatch(x -> x.active != 0)
                                 && incompleteReceipt == null;
                     }

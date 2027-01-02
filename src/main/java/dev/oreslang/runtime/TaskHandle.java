@@ -136,11 +136,62 @@ public final class TaskHandle<T> {
                 && context.token().isCancelled();
     }
 
+    /**
+     * Runtime-only: run {@code hook} once if the CURRENT tracked Task (the one
+     * whose turn is executing on this thread) is cancelled. This observes the
+     * caller's cancellation; it grants no authority over the caller. Returns
+     * null when no tracked Task owns this turn (untracked or root work), in
+     * which case there is no parent cancellation to propagate.
+     */
+    static AutoCloseable onCurrentTaskCancellation(Runnable hook) {
+        Objects.requireNonNull(hook, "hook");
+        CancellationContext context = CURRENT_CANCELLATION.get();
+        if (context == null || context.taskDomain() != OresScheduler.currentTaskDomain()) {
+            return null;
+        }
+        return context.token().onRevoke(hook);
+    }
+
     /** Compiler/host safepoint only: never call while holding guest locks. */
     static void checkCurrentCancellationCheckpoint() {
         if (!currentCancellationRequested()) return;
         CancellationContext context = CURRENT_CANCELLATION.get();
         throw new CancelledAtResume(context.token(), context.taskDomain());
+    }
+
+    /**
+     * Which task started this one, and when. A caller uses it to tell a task
+     * that its call started from one that the call only passed on.
+     */
+    private record Start(Object task, long order) { }
+
+    private static final java.util.concurrent.atomic.AtomicLong STARTS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private volatile Start start;
+
+    /** A point in time to compare later starts with. */
+    public static long startMark() {
+        return STARTS.get();
+    }
+
+    /** Called by the task that starts this one. */
+    public void recordStart() {
+        start = new Start(OresScheduler.currentTaskDomain(), STARTS.incrementAndGet());
+    }
+
+    /** The current task, or a call that it has waited for, started this task after {@code mark}. */
+    public boolean startedHereSince(long mark) {
+        Start known = start;
+        return known != null && known.task() != null && known.order() > mark
+                && known.task() == OresScheduler.currentTaskDomain();
+    }
+
+    /** A call has returned this task: what the callee started now counts as started by its caller. */
+    public void handStartToCurrentTask(Object callee) {
+        Start known = start;
+        if (known != null && callee != null && known.task() == callee) {
+            start = new Start(OresScheduler.currentTaskDomain(), known.order());
+        }
     }
 
     private final TaskCancellation cancellation;
@@ -278,7 +329,10 @@ public final class TaskHandle<T> {
         // checkpoint: the scheduler injects one authenticated cancellation
         // resume so the task unwinds itself, and cleanup turns run normally.
         boolean cleanupAware = task instanceof OresScheduler.CleanupAwareTask<?>;
-        boolean cleanupTurn = OresScheduler.cancellationCleanupTurn();
+        // A cleanup that the task's own code came to goes on to its end, also
+        // after a cancellation. The scheduler cancels the task at its next wait.
+        boolean cleanupTurn = OresScheduler.cancellationCleanupTurn()
+                || task instanceof OresScheduler.CleanupAwareTask<?> source && source.cleanupRunning();
         boolean deferToScheduler = false;
         synchronized (resumeBoundaryLock) {
             if (cancellation.isCancelled() && !cleanupTurn) {
@@ -435,13 +489,9 @@ public final class TaskHandle<T> {
             // Preserve the CleanupAwareTask marker: the scheduler only
             // injects authenticated unwind resumes into cleanup-aware tasks.
             OresScheduler.Task<T> bounded =
-                    task instanceof OresScheduler.CleanupAwareTask<?>
-                            ? new OresScheduler.CleanupAwareTask<T>() {
-                                @Override public OresScheduler.Step<T> resume(
-                                        OresScheduler.Resume resume) throws Exception {
-                                    return handle.resumeAtCancellationBoundary(resume, task);
-                                }
-                            }
+                    task instanceof OresScheduler.CleanupAwareTask<?> cleanup
+                            ? OresScheduler.CleanupAwareTask.around(cleanup,
+                                    resume -> handle.resumeAtCancellationBoundary(resume, task))
                             : resume -> handle.resumeAtCancellationBoundary(resume, task);
             source = scheduler.start(bounded, handle::onQuiescent);
         } catch (RuntimeException | Error failure) {

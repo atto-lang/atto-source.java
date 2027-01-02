@@ -429,7 +429,7 @@ final class NamedInferredTypeTest {
                   copy.nested.id = "changed";
                   return;
                 }
-                """, "readonly");
+                """, "read-only binding 'copy'");
     }
 
     @Test

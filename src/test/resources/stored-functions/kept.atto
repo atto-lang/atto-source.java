@@ -1,0 +1,64 @@
+// A function can be kept wherever an object can
+// (atto-spec decisions/2027-01-01-stored-function-values.md).
+
+define pub class Button as
+    let (fnc(int) => int) on_press;
+    pub constructor(rebind (fnc(int) => int) on_press) { self.on_press = take! on_press; }
+    pub fnc press(int times): int { return self.on_press(times); }
+    pub fnc replace(rebind (fnc(int) => int) next): void { set self.on_press <- take! next; return; }
+end
+
+define pub class Box<T> as
+    let T value;
+    pub constructor(rebind T value) { self.value = take! value; }
+    pub fnc peek(): Borrow<T> { return self.value; }
+end
+
+define pub class Shelf as
+    let int size;
+    pub constructor(int size) { self.size = size; }
+    pub fnc count(int n): int { return self.size + n; }
+end
+
+fnc twice(int n): int { return n * 2; }
+fnc same(rebind (fnc(int) => int) f): (fnc(int) => int) { return f; }
+fnc compose(rebind (fnc(int) => int) f, rebind (fnc(int) => int) g): (fnc(int) => int) { return |int n| -> g(f(n)); }
+
+pub fnc main(): int {
+    val int step = 3;
+
+    // In a field: a declared function, a lambda, and one that replaces another.
+    val Button a = new Button(twice);
+    stdio.println(a.press(10));
+    a.replace(|int n| -> n + step);
+    stdio.println(a.press(10));
+
+    // In an array.
+    let mut Array<fnc(int) => int> steps = new Array<fnc(int) => int>();
+    steps.add(twice);
+    steps.add(|int n| -> n + step);
+    stdio.println(steps.get(0)(10) + steps.get(1)(20));
+
+    // As a type argument.
+    val b = new Box<fnc(int) => int>(|int n| -> n + step);
+    stdio.println(b.peek()(40));
+
+    // In an Option.
+    val Option<fnc(int) => int> maybe = Some(|int n| -> n + step);
+    match maybe over
+      on Some(g) -> { stdio.println(g(39)); }
+      on None -> { stdio.println(0); }
+    end
+
+    // In another function, together with an object.
+    val Shelf shelf = new Shelf(40);
+    val (fnc(int) => int) inner = |int n| -> shelf.count(n);
+    val Button c = new Button(|int n| -> inner(n) * 2);
+    stdio.println(c.press(2));
+
+    // A `rebind` parameter receives the function, so it may be kept or returned.
+    val h = compose(|int n| -> n + 1, twice);
+    val k = same(|int n| -> n);
+    stdio.println(k(h(20)));
+    return 0;
+}

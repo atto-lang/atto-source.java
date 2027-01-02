@@ -1,16 +1,24 @@
 name: AttoLang precompiled Java host import Native Image proof
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/main/java/**'
-      - 'src/test/java/dev/oreslang/JavaPrecompiledHostImportAotPolicyTest.java'
-      - 'src/test/java/dev/oreslang/runtime/SafeHostMemberManifestTest.java'
-      - 'examples/interop/precompiled-java-long.atto'
-      - 'pom.xml'
-      - '.github/workflows/atto-precompiled-java-native-import.yml'
+      - src/test/java/dev/oreslang/JavaPrecompiledHostImportAotPolicyTest.java
+      - src/test/java/dev/oreslang/runtime/SafeHostMemberManifestTest.java
+      - examples/interop/precompiled-java-long.atto
+      - pom.xml
+      - .github/workflows/atto-precompiled-java-native-import.yml
+  schedule:
+    - cron: 55 5 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-precompiled-java-native-import-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   precompiled-jdk-interop-aot:
     runs-on: ubuntu-24.04
@@ -22,10 +30,12 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Provision pinned GraalVM JDK25 toolchain
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        # setup-java installs GraalVM 25.0, which cannot build an image with Truffle 25.3.
+        uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173
         with:
-          distribution: graalvm
+          version: '25.3'
           java-version: '25'
+          distribution: graalvm
       - name: Bind evidence to exact pristine source HEAD before any build
         shell: bash
         env:

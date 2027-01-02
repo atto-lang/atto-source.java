@@ -295,6 +295,7 @@ public final class ChannelRuntime {
         private final List<ReadChannel<Long>> channels;
         private final int quorum;
         private final OresFuture<Void> future;
+        private final OresScheduler owner = OresScheduler.current();
         private boolean attached;
         private boolean decided;
 
@@ -345,7 +346,12 @@ public final class ChannelRuntime {
             } finally { COORDINATOR.unlock(); }
             if (failure != null) future.failFromRuntime(failure);
             else if (ready) future.completeFromRuntime(null);
+            else if (owner != null && owner.isClosed()) retireWithOwner();
             return future;
+        }
+
+        private void retireWithOwner() {
+            if (cancelAdmission()) future.failFromRuntime(ownerClosed());
         }
 
         void detachLocked() {
@@ -400,11 +406,11 @@ public final class ChannelRuntime {
     }
 
     /**
-     * Compiler-owned selection retirement receipt. Unlike isDone(), this
+     * Compiler-owned selection or mapped read/write retirement receipt. Unlike isDone(), this
      * completes only after notification and cancellation cleanup has drained.
      * No guest callback runs on the settling producer thread.
      */
-    public static OresFuture<Void> selectionDrained(OresFuture<SelectResult> selection) {
+    public static OresFuture<Void> selectionDrained(OresFuture<?> selection) {
         Objects.requireNonNull(selection, "selection");
         OresFuture<Void> receipt = new OresFuture<>(() -> false, () -> {});
         selection.whenNotificationsDrainedRuntime(() -> {
@@ -743,6 +749,19 @@ public final class ChannelRuntime {
             return Optional.of(value);
         }
 
+        /** The position of the last queued value of an actor mailbox that matches, from 1; 0 if none does. */
+        int lastQueued(java.util.function.Predicate<? super T> matches) {
+            if (!runtimePrivateMailbox) throw new IllegalStateException("only an actor mailbox can be inspected");
+            synchronized (runtimeMailboxLock) {
+                int position = 0, last = 0;
+                for (T value : buffer) {
+                    position++;
+                    if (matches.test(value)) last = position;
+                }
+                return last;
+            }
+        }
+
         /** Runtime-only drain of committed mailbox values, including after close. */
         boolean drainOne(java.util.function.Consumer<? super T> consumer) {
             Objects.requireNonNull(consumer, "consumer");
@@ -913,6 +932,7 @@ public final class ChannelRuntime {
             // A single write has no Future arms to attach. Do not set deferredCommit:
             // that immediate-only receipt belongs to the synchronous probe path.
             registration.commitStart(false, publication.completions);
+            publication.completions.add(registration::cancelIfOwnerClosed);
             return mapSelection(registration.future, ignored -> null);
         }
 
@@ -1653,6 +1673,8 @@ public final class ChannelRuntime {
         private boolean decided;
         private boolean registered;
         private DeferredCommit deferredCommit;
+        /** Scheduler whose turn started this operation; null for host callers. */
+        private final OresScheduler owner = OresScheduler.current();
         /** Registrations that can still return after a selection was committed. */
         private int attachingFutureWaiters;
         /** Completion publication is held until in-flight listener attachments detach. */
@@ -1682,6 +1704,22 @@ public final class ChannelRuntime {
             this.future = new OresFuture<>(
                     this::cancelAdmission,
                     () -> { });
+        }
+
+        /** A turn still running during its scheduler's close may register after the sweep. */
+        private void cancelIfOwnerClosed() {
+            if (owner != null && owner.isClosed()) retireWithOwner();
+        }
+
+        /**
+         * Withdraw the operation and settle it as a CancellationException failure.
+         * Not future.cancel(): mapSelection leaves its outer Future to whoever
+         * cancelled that one, so it would stay pending.
+         */
+        private void retireWithOwner() {
+            if (cancelAdmission()) {
+                publishAfterAttachment(() -> future.failFromRuntime(ownerClosed()));
+            }
         }
 
         private boolean cancelAdmission() {
@@ -1769,6 +1807,7 @@ public final class ChannelRuntime {
                 if (!immediateOnly) {
                     final Throwable primary = publicationFailure;
                     runAfterPreservingFailure(primary, this::attachFutureWaiters);
+                    cancelIfOwnerClosed();
                 }
             }
         }
@@ -1898,6 +1937,55 @@ public final class ChannelRuntime {
         return false;
     }
 
+    /**
+     * Cancel every pending channel operation started by a turn of a scheduler
+     * that has closed. Nothing can resume its waiting tasks, while the shared
+     * admission quota would otherwise stay charged for the process lifetime.
+     * The scheduler is already marked closed, so a later registration cancels itself.
+     */
+    static void cancelOwnedBy(OresScheduler closed) {
+        ArrayList<Runnable> pending = new ArrayList<>();
+        COORDINATOR.lock();
+        try {
+            for (SelectRegistration selection : ACTIVE) {
+                if (selection.owner == closed) pending.add(selection::retireWithOwner);
+            }
+            for (QuorumReadiness readiness : QUORUM_READINESS) {
+                if (readiness.owner == closed) pending.add(readiness::retireWithOwner);
+            }
+        } finally {
+            COORDINATOR.unlock();
+        }
+        // Settlement publishes to subscribers, so never under COORDINATOR,
+        // and one failing subscriber must not strand the rest.
+        Throwable failure = null;
+        for (Runnable retire : pending) {
+            try {
+                retire.run();
+            } catch (RuntimeException | Error thrown) {
+                if (failure == null) failure = thrown;
+                else if (failure != thrown) failure.addSuppressed(thrown);
+            }
+        }
+        if (failure instanceof Error fatal) throw fatal;
+        if (failure != null) throw (RuntimeException) failure;
+    }
+
+    private static java.util.concurrent.CancellationException ownerClosed() {
+        return new java.util.concurrent.CancellationException(
+                "channel operation retired: its scheduler closed");
+    }
+
+    /** Charged select arms across the process. */
+    static int activeArmRegistrationsForTesting() {
+        COORDINATOR.lock();
+        try {
+            return activeArmRegistrations;
+        } finally {
+            COORDINATOR.unlock();
+        }
+    }
+
     private static void registerLocked(SelectRegistration selection) {
         if (selection.decided || selection.registered) return;
 
@@ -1978,6 +2066,13 @@ public final class ChannelRuntime {
                     Object settled = awaiting.future().runtimeSelectReadyStateOrNull();
                     if (settled == null) continue;
                     Throwable failure = OresFuture.runtimeTerminalFailure(settled);
+                    try {
+                        if (awaiting.future().isSourceTaskPrincipal())
+                            throw new IllegalStateException("E_TASK_CONTROL_TARGET: select requires TaskFuture.get_ready() receipt");
+                        awaiting.future().claimSourceResultObservation();
+                    } catch (IllegalStateException invalidReceipt) {
+                        failure = invalidReceipt;
+                    }
                     if (failure != null) {
                         commitFailureLocked(chosen, failure, completions);
                     } else {

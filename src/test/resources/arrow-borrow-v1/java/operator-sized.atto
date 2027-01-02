@@ -1,0 +1,6 @@
+define class P as
+  pub let int v = 42;
+end
+pub fnc main(): int {
+  let mut i8 a = 3; let b <- a; let i8 c <- b; return c == a ? 42 : 0;
+}

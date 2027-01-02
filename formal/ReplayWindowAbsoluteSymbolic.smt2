@@ -7,12 +7,21 @@
 (declare-const d Int)
 (assert (and (<= 1 c) (<= c 2097152) (<= 0 n) (<= 0 d)
              (<= d (* 2 c)) (<= (+ n d) 2147483647)))
-(define-fun z () Int (+ (mod n c) d))
+; n = q*c + r with 0 <= r < c defines r = n mod c. Naming q and r keeps the
+; products linear in one monomial, so older solvers decide the query at once.
+(declare-const q Int)
+(declare-const r Int)
+(assert (and (= n (+ (* q c) r)) (<= 0 r) (< r c)))
+(define-fun z () Int (+ r d))
 (define-fun fold () Int
   (ite (< z c) z (ite (< z (* 2 c)) (- z c) (- z (* 2 c)))))
-; Direct absolute remainder equivalence for every admitted capacity.
+; fold differs from n+d by a multiple of c for every admitted capacity. With the
+; range check below, uniqueness of the remainder gives fold = (n+d) mod c.
+(define-fun multiple () Int (- (+ n d) fold))
 (push)
-(assert (distinct fold (mod (+ n d) c)))
+(assert (and (distinct multiple (* q c))
+             (distinct multiple (* (+ q 1) c))
+             (distinct multiple (* (+ q 2) c))))
 (check-sat)
 (pop)
 ; Range is independently checked, not assumed.

@@ -21,8 +21,8 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void flatMapChainsOneAsyncStageUnderCanonicalSnakeCaseSpelling() throws Exception {
         String program = """
-                pub async fnc seed(): int { return 21; }
-                pub async fnc double_it(int number): int { return number * 2; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
+                pub fnc double_it(int number): Future<int> { return task { return number * 2; }; }
 
                 pub suspends fnc main(): void {
                     val Future<int> result = seed().flat_map(|int number| -> {
@@ -39,8 +39,8 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void mapKeepsNestedFutureAndFlattenRemovesExactlyOneLayer() throws Exception {
         String program = """
-                pub async fnc seed(): int { return 21; }
-                pub async fnc double_it(int number): int { return number * 2; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
+                pub fnc double_it(int number): Future<int> { return task { return number * 2; }; }
 
                 pub suspends fnc main(): void {
                     val Future<Future<int>> nested = seed().map(|int number| -> {
@@ -58,7 +58,7 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void flatMapRejectsNonFutureCallbackResultAtTypeCheck() {
         String program = """
-                pub async fnc seed(): int { return 21; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
                 pub fnc main(): void {
                     val Future<int> invalid = seed().flat_map(|int number| -> {
                         return number * 2;
@@ -75,7 +75,7 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void flatMapDoesNotAcceptWrongCallbackInputType() {
         String program = """
-                pub async fnc seed(): int { return 21; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
                 pub fnc main(): void {
                     val Future<int> invalid = seed().flat_map(|string text| -> {
                         return seed();
@@ -91,8 +91,8 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void flatMapDoesNotRecursivelyUnwrapNestedCallbackFutures() throws Exception {
         String program = """
-                pub async fnc seed(): int { return 21; }
-                pub async fnc double_it(int number): int { return number * 2; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
+                pub fnc double_it(int number): Future<int> { return task { return number * 2; }; }
 
                 pub suspends fnc main(): void {
                     val Future<Future<int>> nested = seed().flat_map(|int number| -> {
@@ -113,8 +113,8 @@ final class FutureSnakeCaseChainingTest {
     @Test
     void flatMapCannotAssignAnUnflattenedNestedResultToScalarFuture() {
         String program = """
-                pub async fnc seed(): int { return 21; }
-                pub async fnc double_it(int number): int { return number * 2; }
+                pub fnc seed(): Future<int> { return task { return 21; }; }
+                pub fnc double_it(int number): Future<int> { return task { return number * 2; }; }
 
                 pub fnc main(): void {
                     val Future<int> invalid = seed().flat_map(|int number| -> {

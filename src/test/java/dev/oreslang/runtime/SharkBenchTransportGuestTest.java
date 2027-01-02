@@ -82,7 +82,7 @@ final class SharkBenchTransportGuestTest {
             Path source = root.resolve("sharkbench-transport.atto");
             Files.writeString(source, """
                 define actor TransportWorker as
-                  receive(ActorMail<String> mail): void {
+                  susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     val response = await http.request(
                       "GET", "http://127.0.0.1:%d/element.json",
@@ -97,7 +97,7 @@ final class SharkBenchTransportGuestTest {
                       while true {
                         val chunk = await body.read_chunk(8192);
                         if chunk.size == 0; then break; fi
-                        count = count + chunk.size;
+                        set count <- count + chunk.size;
                         if count > 131072; then break; fi
                       }
                       await body.close();
@@ -116,7 +116,7 @@ final class SharkBenchTransportGuestTest {
                   val server = http.listen("127.0.0.1", 0, 8, 1024, 5000);
                   val handler = http.handler("TransportWorker");
                   stdio.println(server.port);
-                  for (let int i = 0; i < 3; i = i + 1) {
+                  for (let int i = 0; i < 3; set i <- i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
                     handler.dispatch(rt mut borrow request);

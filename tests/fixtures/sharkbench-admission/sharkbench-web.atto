@@ -4,7 +4,7 @@ import class Json from "alloc/json";
 import class JsonValue from "alloc/json";
 
 define actor SharkBenchWorker as
-  receive(ActorMail<String> mail): void {
+  susp receive(ActorMail<String> mail): void {
     val exchange = http.claim(mail.value);
     if exchange.method != "GET"; then
       await exchange.respond(405, "text/plain", "GET required");
@@ -40,11 +40,11 @@ define actor SharkBenchWorker as
     let bool symbol_valid = codes.size >= 1 && codes.size <= 3;
     if symbol_valid; then
       if codes.get(0) < 65 || codes.get(0) > 90; then
-        symbol_valid = false;
+        set symbol_valid <- false;
       fi
-      for (let int i = 1; i < codes.size; i = i + 1) {
+      for (let int i = 1; i < codes.size; set i <- i + 1) {
         if codes.get(i) < 97 || codes.get(i) > 122; then
-          symbol_valid = false;
+          set symbol_valid <- false;
           break;
         fi
       }
@@ -57,7 +57,7 @@ define actor SharkBenchWorker as
 
     let string upstream = "http://127.0.0.1:5002/element.json";
     if route == "/api/v1/periodic-table/shells"; then
-      upstream = "http://127.0.0.1:5002/shells.json";
+      set upstream <- "http://127.0.0.1:5002/shells.json";
     fi
     try {
       val response = await http.request("GET", upstream,
@@ -74,10 +74,10 @@ define actor SharkBenchWorker as
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0; then break; fi
             if chunk.size > 131072 - bytes.size; then
-              oversized = true;
+              set oversized <- true;
               break;
             fi
-            for (let int i = 0; i < chunk.size; i = i + 1) {
+            for (let int i = 0; i < chunk.size; set i <- i + 1) {
               bytes.add(chunk.get(i));
             }
           }
@@ -126,10 +126,10 @@ define actor SharkBenchWorker as
                 if item.is_none(); then break; fi
                 val JsonValue shell = item.unwrap();
                 if shell.as_int().is_none(); then
-                  valid = false;
+                  set valid <- false;
                   break;
                 fi
-                index = index + 1;
+                set index <- index + 1;
               }
               if index == 0 || !valid || (index == 32 && !selected.at(32).is_none()); then
                 await exchange.respond(502, "text/plain", "invalid shell array");

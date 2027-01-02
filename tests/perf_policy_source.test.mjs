@@ -12,11 +12,11 @@ test('pure source contains the five required independently owned core functions'
 test('core admission has no runtime clocks, imports, heap, I/O or eval',()=>{
  assert.doesNotMatch(executable,/process\.|stdio\.|import |malloc|new Array|\bnew\b|eval\(|spawn|await |thread/);
 });
-test('sampling guards zero divisor before multiplication and never uses reserved percent',()=>{
+test('sampling guards zero divisor before the remainder and never uses reserved percent',()=>{
  const sample=body('perf_should_sample','perf_duration_ns');
  assert.match(sample,/every_n < 1 \|\| every_n > 65536/);
- assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('sample_key / every_n'));
- assert.match(sample,/\(sample_key \/ every_n\) \* every_n == sample_key/);
+ assert.ok(sample.indexOf('every_n < 1')<sample.indexOf('Integer.rem'));
+ assert.match(sample,/Integer\.rem\(sample_key, every_n > 0 \? every_n : 1\) == 0/);
  assert.doesNotMatch(sample,/%/);
 });
 test('finite owner capacity and disabled path are checked before occupation',()=>{

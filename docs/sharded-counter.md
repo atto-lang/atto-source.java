@@ -1,18 +1,30 @@
-# Java binding for shared sharded counters
+# Java compilation of shared sharded counters
 
-Use the [shared API and example](https://github.com/atto-lang/atto-common-source/blob/0bd29045bf9d2c2991a7c3ce70371750358e11af/docs/SHARDED_COUNTER.md). The Java compiler resolves `atto.std/sharded_counter` and its `atto.core/counter_math` dependency from the packaged sources pinned in `vendor/atto-stdlib/lock.json`. Run the [task example](../tests/atto_libraries/std_sharded_counter.atto) with the Java launcher. It prints `0|8042|3.75`.
+The [shared Atto contract](https://github.com/atto-lang/atto-common-source/blob/117434497c7410db6d7dd420029e76ea0de691b3/docs/SHARDED_COUNTER.md)
+owns width validation, wrapping arithmetic and reduction. The compiler resolves
+both modules from the pinned library. Every run of the compiled guest uses
+only the JDK, the generated methods and the atomic cell storage.
 
-Use `new_u64(width)` or `automatic_u64()` for a `ShardedCounter<u64>`.
-Call `counter.add(1u64)` with a typed delta and `value_u64(counter)` to
-read the unsigned sum. The [guest test](../tests/atto_libraries/std_sharded_counter_u64.atto) covers wraparound
-and concurrent updates while shrinking.
+With a JDK 25 build and the compiler plus its dependencies on `$CP`, use
 
-Java keeps `u64` distinct from signed `int`. A declared `u64` binding,
-parameter or return can use a nonnegative contextual integer literal. Pass a
-typed value to `add`, including the suffix on literal deltas. Signed and
-unsigned variables cannot be mixed implicitly. Use `wrapping_add` for
-explicit modulo addition in ordinary guest code.
+```sh
+java -cp "$CP" dev.oreslang.compiler.CounterAotCli tests/atto_libraries/std_sharded_counter_growth.atto growth.jar
+java -jar growth.jar
+native-image --no-fallback -jar growth.jar -o growth
+./growth
+```
 
-Construction and each invocation require `SHARED_MEMORY`. Task capture shares the same handle within an Atto context. Actor mailbox transport is rejected. Java selects the active shard by executing JVM thread ID modulo active width. Threads may share a cell or migrate between CPUs. The no-argument handle constructor uses the JVM's available processor count at construction, capped at 4096. Resize is explicit.
+Both commands running the program print `7|7|18|8`. The compiler rejects an
+existing output path. It accepts a closed graph with a public, parameterless
+void main importing the standard counter module, its core dependency, and
+the operations exercised by the [guest corpus](../tests/atto_libraries).
+The separate entry point is experimental. Unsupported constructs fail at
+build time. Use typed `u64` literals for unsigned deltas.
 
-The JVM provides padded atomic cells, thread selection and stable layout publication. Direct handle methods remain available for existing programs. The shared module performs reduction through `retained_shards()` and `load_shard(index)`. Invalid indices fail before narrowing to a JVM array index.
+The worker pool uses up to the JVM processor count capped at 4096. Each
+worker has a stable slot. The main thread shares slot zero. Explicit resize
+changes the modulus and keeps old cells alive. An in-progress reduction may
+see updates from different instants. Await every task before using the final
+sum. The storage also supports the existing hosted adapter until the backend
+split is complete. Truffle execution is tested in
+[atto-source.graal](https://github.com/atto-lang/atto-source.graal).

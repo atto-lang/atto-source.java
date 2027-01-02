@@ -198,14 +198,15 @@ final class OptionResultSemanticsTest {
                 define class Box as
                 end
 
-                fnc consume(Option<Box> value): void {
+                fnc consume(rebind Option<Box> value): void {
+                  val kept = take! value;
                   return;
                 }
 
                 fnc bad(): void {
                   val Option<Box> value = None;
-                  consume(value);
-                  consume(value);
+                  consume(take! value);
+                  consume(take! value);
                   return;
                 }
                 """)));

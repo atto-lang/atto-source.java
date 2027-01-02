@@ -191,11 +191,11 @@ final class ActorDeclarationLexicalBoundaryTest {
     @Test
     void ordinaryClassNonlexicalLambdaRetainsSameFileAmbientVisibility() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc globalHelper(): int { return 4; }
+                fnc global_helper(): int { return 4; }
 
                 define class Worker as
                   pub callback(): (() => int) {
-                    return nlex || -> { return globalHelper(); };
+                    return nlex || -> { return global_helper(); };
                   }
                 end
                 """)));
@@ -307,10 +307,8 @@ final class ActorDeclarationLexicalBoundaryTest {
 
 
     @Test
-    void actorLexicalBoundarySurvivesNonlexicalLambda() {
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorLambdaMayCallAFunctionOfItsFile() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 4; }
 
                         define actor Worker as
@@ -319,7 +317,6 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("actor 'Worker'"), failure.getMessage());
     }
 
     @Test
@@ -540,7 +537,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                         end
                         """)));
         assertTrue(
-                overloadedEnd.getMessage().contains("use self.endWithCleanup"),
+                overloadedEnd.getMessage().contains("use self.end_with_cleanup"),
                 overloadedEnd.getMessage());
 
         IllegalArgumentException missingCleanup = assertThrows(
@@ -548,7 +545,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
                           receive(ActorMail<String> mail): void {
-                            self.endWithCleanup();
+                            self.end_with_cleanup();
                             return;
                           }
                         end
@@ -560,7 +557,7 @@ final class ActorDeclarationLexicalBoundaryTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define actor Worker as
                   receive(ActorMail<String> mail): void {
-                    self.endWithCleanup(|| -> { return; });
+                    self.end_with_cleanup(|| -> { return; });
                     return;
                   }
                 end
@@ -570,7 +567,7 @@ final class ActorDeclarationLexicalBoundaryTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define actor Worker as
-                          pub endWithCleanup(): void { return; }
+                          pub end_with_cleanup(): void { return; }
                           receive(ActorMail<String> mail): void { return; }
                         end
                         """)));
@@ -645,29 +642,27 @@ final class ActorDeclarationLexicalBoundaryTest {
     @Test
     void ordinaryClassAndModuleCanReadTheirNormalSameFileLexicalEnvironment() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
-                fnc rootHelper(): int { return 5; }
+                fnc root_helper(): int { return 5; }
 
                 define module services as
-                  fnc localHelper(): int { return rootHelper(); }
+                  fnc local_helper(): int { return root_helper(); }
 
                   define class Worker as
                     pub calculate(): int {
-                      return localHelper() + rootHelper();
+                      return local_helper() + root_helper();
                     }
                   end
 
                   pub fnc run(): int {
-                    return rootHelper();
+                    return root_helper();
                   }
                 end
                 """)));
     }
 
     @Test
-    void actorInsideModuleCannotReadItsContainingModuleCallableImplicitly() {
-        IllegalArgumentException failure = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorInsideModuleMayCallAFunctionOfThatModule() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         define module services as
                           fnc helper(): int { return 7; }
 
@@ -678,16 +673,12 @@ final class ActorDeclarationLexicalBoundaryTest {
                           end
                         end
                         """)));
-        assertTrue(failure.getMessage().contains("actor 'Worker'"),
-                failure.getMessage());
     }
 
 
     @Test
-    void actorBoundaryAlsoAppliesToFieldInitializersAndStaticFunctions() {
-        IllegalArgumentException fieldInitializer = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+    void actorFieldInitializersAndStaticFunctionsMayCallFunctionsOfTheFile() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 7; }
 
                         define actor Worker as
@@ -699,12 +690,8 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(fieldInitializer.getMessage().contains("actor 'Worker'"),
-                fieldInitializer.getMessage());
 
-        IllegalArgumentException staticFunction = assertThrows(
-                IllegalArgumentException.class,
-                () -> TypeChecker.check(Parser.parse("""
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                         fnc helper(): int { return 7; }
 
                         define actor Worker as
@@ -713,8 +700,6 @@ final class ActorDeclarationLexicalBoundaryTest {
                           }
                         end
                         """)));
-        assertTrue(staticFunction.getMessage().contains("actor 'Worker'"),
-                staticFunction.getMessage());
     }
 
     @Test

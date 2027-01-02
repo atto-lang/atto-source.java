@@ -22,14 +22,14 @@ pub routine main(): void {
 
   let result = json.parse("{\"ok\":true}");
   if result.is_err(); do
-    rt fail("invalid JSON");
+    throw! new Error("invalid JSON");
   fi
 
   let mut Array<int> body = new Array<int>();
   body.add(1);
   let encoded = zorde.encode_frame(12, 1, body);
   if encoded.is_err(); do
-    rt fail("invalid frame");
+    throw! new Error("invalid frame");
   fi
   return;
 }

@@ -7,12 +7,12 @@ define module cooperation_policy as
     return prior + 1;
   }
 
-  // Java polls at every 64th completed backedge or after the 512th.
-  // Division/multiplication avoids source-language remainder/bitwise ops.
+  // Java polls at every 128th completed backedge, also past the 512 cap.
+  // int / int is fractional, so the exact remainder intrinsic is required:
+  // (n / 128) * 128 == n would hold for every n.
   pub fnc needs_poll(int completed): bool {
     if completed < 1; do return false; fi
-    if completed >= 512; do return true; fi
-    return (completed / 64) * 64 == completed;
+    return Integer.rem(completed, 128) == 0;
   }
 
   // elapsed_ns is a host-sampled monotonic delta, NOT a guest clock.

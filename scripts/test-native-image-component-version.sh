@@ -11,11 +11,14 @@ POM
 cat > "$tmp/bin/native-image" <<'STUB'
 #!/usr/bin/env bash
 mode="${MOCK_MODE:-valid}"
+edition="Oracle GraalVM"
 jdk=25.0.4.1
 runtime=25.3.4.1+1.1
 substrate=25.3.4.1+1.1
 case "$mode" in
   valid) ;;
+  community) edition="GraalVM CE" ;;
+  community-wrong-runtime) edition="GraalVM CE"; runtime=25.3.4.10+1.1 ;;
   wrong-runtime) runtime=25.3.4.10+1.1 ;;
   wrong-substrate) substrate=25.3.4.10+1.1 ;;
   wrong-jdk-major) jdk=26.0.4.1 ;;
@@ -27,19 +30,21 @@ case "$mode" in
   *) echo "unknown test mode: $mode" >&2; exit 3 ;;
 esac
 printf 'native-image %s 2026-08-18\n' "$jdk"
-printf 'GraalVM Runtime Environment Oracle GraalVM %s (build %s)\n' "$runtime" "$jdk"
+printf 'GraalVM Runtime Environment %s %s (build %s)\n' "$edition" "$runtime" "$jdk"
 if [[ "$mode" == duplicate-runtime ]]; then
-  printf 'GraalVM Runtime Environment Oracle GraalVM %s (build %s)\n' "$runtime" "$jdk"
+  printf 'GraalVM Runtime Environment %s %s (build %s)\n' "$edition" "$runtime" "$jdk"
 fi
 if [[ -n "$substrate" ]]; then
-  printf 'Substrate VM Oracle GraalVM %s (build %s)\n' "$substrate" "$jdk"
+  printf 'Substrate VM %s %s (build %s)\n' "$edition" "$substrate" "$jdk"
 fi
 STUB
 chmod +x "$tmp/bin/native-image"
-PATH="$tmp/bin:$PATH" MOCK_MODE=valid bash "$root/verify-native-image-component-version.sh" "$tmp/pom.xml"
+for mode in valid community; do
+  PATH="$tmp/bin:$PATH" MOCK_MODE="$mode" bash "$root/verify-native-image-component-version.sh" "$tmp/pom.xml"
+done
 
 negative=0
-for mode in wrong-runtime wrong-substrate wrong-jdk-major missing-substrate duplicate-runtime legacy-only; do
+for mode in wrong-runtime community-wrong-runtime wrong-substrate wrong-jdk-major missing-substrate duplicate-runtime legacy-only; do
   if PATH="$tmp/bin:$PATH" MOCK_MODE="$mode" \
       bash "$root/verify-native-image-component-version.sh" "$tmp/pom.xml"; then
     echo "native-image version gate accepted invalid $mode" >&2
@@ -56,4 +61,4 @@ if PATH="$tmp/bin:$PATH" MOCK_MODE=valid \
   exit 1
 fi
 negative=$((negative + 1))
-echo "native-image exact component version self-test: PASS (1 positive, $negative negative)"
+echo "native-image exact component version self-test: PASS (2 positive, $negative negative)"

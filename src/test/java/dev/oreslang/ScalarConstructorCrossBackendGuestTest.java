@@ -27,7 +27,7 @@ final class ScalarConstructorCrossBackendGuestTest {
         for (String constructor : new String[]{
                 "constructor(int x) { return; self.a = x; }",
                 "constructor(int x) { self.a = self.a; }",
-                "constructor(int x) { if true { self.a = x; } fi }",
+                "constructor(int x) { if true { self.a = x; } }",
                 ""}) {
             String source = "define class Ticket as pub final int a; " + constructor
                     + " end pub fnc main(): int { return 42; }";

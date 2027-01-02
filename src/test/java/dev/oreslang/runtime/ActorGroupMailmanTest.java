@@ -79,6 +79,9 @@ final class ActorGroupMailmanTest {
             ActorRuntime.ActorGroupJoinCapability join = group.joinCapability();
 
             int messages = 96;
+            var control = new AtomicReference<OresScheduler>();
+            vm.executeControl(() -> control.set(OresScheduler.requireCurrent())).get(5, TimeUnit.SECONDS);
+            assertTrue(control.get() != vm.rootScheduler(), "CONTROL is independent of the root scheduler");
             CountDownLatch joined = new CountDownLatch(2);
             CountDownLatch delivered = new CountDownLatch(messages);
             AtomicInteger active = new AtomicInteger();
@@ -100,10 +103,11 @@ final class ActorGroupMailmanTest {
                                 null,
                                 new AssertionError("Mailman execution marker is missing"));
                     }
-                    if (OresScheduler.current() != vm.rootScheduler()) {
+                    // CONTROL has its own lane; it never borrows the guest root scheduler.
+                    if (OresScheduler.current() != control.get()) {
                         callbackFailure.compareAndSet(
                                 null,
-                                new AssertionError("Mailman did not execute on VM root scheduler"));
+                                new AssertionError("Mailman did not execute on the VM CONTROL scheduler"));
                     }
                     carrierNames.add(Thread.currentThread().getName());
                     sequences.add(mail.sequence());

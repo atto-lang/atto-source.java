@@ -8,7 +8,7 @@ define module app
     done
     let int checksum = 0;
     for let index = 0; index < values.size; index++ do
-      checksum = checksum + values[index];
+      set checksum <- checksum + values[index];
     done
     stdio.println(checksum);
     return;

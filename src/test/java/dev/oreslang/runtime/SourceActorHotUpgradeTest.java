@@ -16,7 +16,7 @@ import java.util.function.BooleanSupplier;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * In-place hot upgrade of a compiled source actor (ActorUpgrade.sourceCheckpoint):
+ * In-place hot upgrade of a compiled source actor (ActorUpgrade.source_checkpoint):
  * generation N checkpoints its own state on the actor's turn, generation N+1
  * restores it, and executor, code image and state are published together.
  */
@@ -151,7 +151,7 @@ final class SourceActorHotUpgradeTest {
             await(() -> f.log().contains("v1:2=2"), "generation N mail");
 
             ActorUpgrade.Result result =
-                    ref.upgrade(ActorUpgrade.sourceCheckpoint(f.v2())).get(5, TimeUnit.SECONDS);
+                    ref.upgrade(ActorUpgrade.source_checkpoint(f.v2())).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.COMMITTED, result.outcome());
             assertFalse(result.heapMigrated());
             assertSame(f.v2().codeImage(), f.runtime().codeImageFor(ref).orElseThrow());
@@ -174,7 +174,7 @@ final class SourceActorHotUpgradeTest {
             ref.send(1L);
             assertTrue(entered.await(5, TimeUnit.SECONDS));
 
-            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(ActorUpgrade.sourceCheckpoint(f.v2()));
+            OresFuture<ActorUpgrade.Result> upgrade = ref.upgrade(ActorUpgrade.source_checkpoint(f.v2()));
             ref.send(2L);
             ref.send(3L);
             f.v1().releaseReceive.countDown();
@@ -195,7 +195,7 @@ final class SourceActorHotUpgradeTest {
             f.v2().failRestore = true;
 
             ActorUpgrade.Result result =
-                    ref.upgrade(ActorUpgrade.sourceCheckpoint(f.v2())).get(5, TimeUnit.SECONDS);
+                    ref.upgrade(ActorUpgrade.source_checkpoint(f.v2())).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_MIGRATION_FAILED, result.outcome());
             assertEquals(IllegalStateException.class.getName(), result.failureType());
             assertSame(f.v1().codeImage(), f.runtime().codeImageFor(ref).orElseThrow());
@@ -211,7 +211,7 @@ final class SourceActorHotUpgradeTest {
             ActorRuntime.ActorRef<Object> ref = f.spawn();
             f.v1().checkpointBytes = ActorRuntime.MAX_SOURCE_CHECKPOINT_BYTES + 1;
             ActorUpgrade.Result result =
-                    ref.upgrade(ActorUpgrade.sourceCheckpoint(f.v2())).get(5, TimeUnit.SECONDS);
+                    ref.upgrade(ActorUpgrade.source_checkpoint(f.v2())).get(5, TimeUnit.SECONDS);
             assertEquals(Outcome.ROLLED_BACK_MIGRATION_FAILED, result.outcome());
             assertFalse(f.log().contains("v2:restore"));
             assertSame(f.v1().codeImage(), f.runtime().codeImageFor(ref).orElseThrow());
@@ -231,7 +231,7 @@ final class SourceActorHotUpgradeTest {
                 f.v2().abi = c[2];
                 f.v2().control = c[3];
                 IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
-                        () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(f.v2())));
+                        () -> ref.upgrade(ActorUpgrade.source_checkpoint(f.v2())));
                 assertTrue(refused.getMessage().contains(c[0]), refused::getMessage);
             }
             assertFalse(f.log().contains("v1:snapshot"), "nothing was frozen or checkpointed");
@@ -245,15 +245,15 @@ final class SourceActorHotUpgradeTest {
         try (Fixture f = Fixture.create()) {
             ActorRuntime.ActorRef<Object> source = f.spawn();
             assertThrows(IllegalArgumentException.class, () -> source.upgrade(
-                    ActorUpgrade.<Object>sameSchema((previous, context) -> previous)));
+                    ActorUpgrade.<Object>same_schema((previous, context) -> previous)));
             assertThrows(IllegalArgumentException.class,
-                    () -> source.upgrade(ActorUpgrade.sourceCheckpoint(f.v1())),
+                    () -> source.upgrade(ActorUpgrade.source_checkpoint(f.v1())),
                     "the installed executor is not a candidate");
 
             ActorRuntime.ActorRef<Object> host = f.runtime().<Object>spawnSharedTrusted(
                     context -> (message, turn) -> { });
             assertThrows(IllegalArgumentException.class,
-                    () -> host.upgrade(ActorUpgrade.sourceCheckpoint(f.v2())));
+                    () -> host.upgrade(ActorUpgrade.source_checkpoint(f.v2())));
         }
     }
 
@@ -278,7 +278,7 @@ final class SourceActorHotUpgradeTest {
             Counter candidate = new Counter(store.publish("app/next.atto", program), "next", 1,
                     new CopyOnWriteArrayList<>());
             assertThrows(UnsupportedOperationException.class,
-                    () -> ref.upgrade(ActorUpgrade.sourceCheckpoint(candidate)));
+                    () -> ref.upgrade(ActorUpgrade.source_checkpoint(candidate)));
         }
     }
 }

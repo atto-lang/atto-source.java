@@ -9,6 +9,11 @@ on:
     types: [checks_requested]
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: timer-drain-publication-reference-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   reference:
     runs-on: ubuntu-24.04
@@ -27,7 +32,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/TimerDrainPublicationReference.mjs)" = 859caca568fa46ddd67418b5c871245de7192fc9
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresTimers.java)" = 62037d4b6d71db180b1876333e18db09f66ab18e
+          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresTimers.java)" = 98441c5672b3f3f978ad085f5cb4c5abe804e4cd
           node --version
           timeout 60s node formal/TimerDrainPublicationReference.mjs | tee "$RUNNER_TEMP/timer-drain-reference.txt"
           grep -Fx 'TIMER_DRAIN_REFERENCE_PASS states=38320 transitions=210134 violations=0 mutants=2' "$RUNNER_TEMP/timer-drain-reference.txt"

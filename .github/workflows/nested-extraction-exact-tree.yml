@@ -1,15 +1,17 @@
 name: Nested Option/Future exact-tree conformance
 
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'pom.xml'
-      - 'tools/run-nested-extraction-exact-tree.sh'
-      - 'tools/test-run-nested-extraction-exact-tree.sh'
-      - 'tools/verify-exact-source-tree.sh'
-      - 'tools/test-verify-exact-source-tree.sh'
-      - '.github/workflows/nested-extraction-exact-tree.yml'
+      - pom.xml
+      - tools/run-nested-extraction-exact-tree.sh
+      - tools/test-run-nested-extraction-exact-tree.sh
+      - tools/verify-exact-source-tree.sh
+      - tools/test-verify-exact-source-tree.sh
+      - .github/workflows/nested-extraction-exact-tree.yml
+  schedule:
+    - cron: 30 8 * * *
   workflow_dispatch:
 
 permissions:
@@ -110,6 +112,11 @@ jobs:
           distribution: 'graalvm'
           github-token: ${{ github.token }}
           cache: maven
+      - name: Install the solver that the full suite needs
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3
       - name: Full Maven verification on the same exact source tree
         run: bash tools/run-nested-extraction-exact-tree.sh "${{ steps.tree.outputs.sha }}" . full
       - name: Hash actual full-suite JUnit XML reports

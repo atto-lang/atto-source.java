@@ -192,14 +192,13 @@ final class AttoCartPhysicalActivationGuestTest {
                 AtomicReference<CompiledCartTurn> firstGuest = new AtomicReference<>();
                 AtomicLong firstLastOutput = new AtomicLong(-1);
                 assertEquals(1L, group.reserveNextVirtualActorGeneration(logical));
-                ActorRuntime.ActorRef<Long> first = group.spawnWorker(
-                        ActorRuntime.ActorKind.SHARED,
+                // An actor turn may not open or close a guest VM, so the host compiles the
+                // guest first; every cart_step call still runs inside the actor.
+                var firstCart = new CompiledCartTurn(source);
+                firstGuest.set(firstCart);
+                ActorRuntime.ActorRef<Long> first = group.manageWorker(runtime.spawnSharedTrusted(
                         IsolatePolicy.developer(),
-                        actorContext -> {
-                            var guest = new CompiledCartTurn(source);
-                            firstGuest.set(guest);
-                            return (delta, ctx) -> firstLastOutput.set(guest.apply(delta));
-                        });
+                        actorContext -> (delta, ctx) -> firstLastOutput.set(firstCart.apply(delta))));
                 first.getReady().get(5, TimeUnit.SECONDS);
                 group.bindVirtualActorIdentity(first, logical, 1L);
                 first.send(2L);
@@ -221,13 +220,11 @@ final class AttoCartPhysicalActivationGuestTest {
                 AtomicReference<CompiledCartTurn> secondGuest = new AtomicReference<>();
                 AtomicLong secondLastOutput = new AtomicLong(-1);
                 assertEquals(2L, group.reserveNextVirtualActorGeneration(logical));
-                ActorRuntime.ActorRef<Long> second = group.spawnWorker(
-                        ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(),
-                        actorContext -> {
-                            var guest = new CompiledCartTurn(source);
-                            secondGuest.set(guest);
-                            return (delta, ctx) -> secondLastOutput.set(guest.apply(delta));
-                        });
+                var secondCart = new CompiledCartTurn(source);
+                secondGuest.set(secondCart);
+                ActorRuntime.ActorRef<Long> second = group.manageWorker(runtime.spawnSharedTrusted(
+                        IsolatePolicy.developer(),
+                        actorContext -> (delta, ctx) -> secondLastOutput.set(secondCart.apply(delta))));
                 second.getReady().get(5, TimeUnit.SECONDS);
                 group.bindVirtualActorIdentity(second, logical, 2L);
                 assertNotEquals(first.id(), second.id(), "physical worker identity must change");
@@ -292,14 +289,12 @@ final class AttoCartPhysicalActivationGuestTest {
             AtomicReference<CompiledCartTurn> ownedGuest = new AtomicReference<>();
             AtomicLong lastSuccessful = new AtomicLong(-1L);
             assertEquals(1L, group.reserveNextVirtualActorGeneration(identity));
-            ActorRuntime.ActorRef<Long> physical = group.spawnWorker(
-                    ActorRuntime.ActorKind.SHARED, IsolatePolicy.developer(),
-                    actorContext -> {
-                        var guest = new CompiledCartTurn(source);
-                        ownedGuest.set(guest);
-                        return (Long delta, ActorRuntime.ActorContext<Long> ctx) ->
-                                lastSuccessful.set(guest.apply(delta));
-                    });
+            var cart = new CompiledCartTurn(source);
+            ownedGuest.set(cart);
+            ActorRuntime.ActorRef<Long> physical = group.manageWorker(runtime.spawnSharedTrusted(
+                    IsolatePolicy.developer(),
+                    actorContext -> (Long delta, ActorRuntime.ActorContext<Long> ctx) ->
+                            lastSuccessful.set(cart.apply(delta))));
             physical.getReady().get(5, TimeUnit.SECONDS);
             group.bindVirtualActorIdentity(physical, identity, 1L);
             physical.send(Long.MAX_VALUE);

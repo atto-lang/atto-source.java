@@ -92,8 +92,15 @@ final class RecursiveRecordParserTest {
         reject("{foo := 1 bar := 2}", "fields require commas");
         reject("{foo = 1\nbar := 2}", "fields require commas");
         reject("{foo : 1\nbar := 2}", "fields require commas");
-        for (String s : new String[] {"(foo := 1)", "(foo := 1, bar := 2)", "(foo := (bar = 1), baz := 2)", "{foo : = 1}", "(foo := 1\nbar = 2)"})
+        for (String s : new String[] {"{foo : = 1}", "(foo := 1\nbar = 2)"})
             assertThrows(IllegalArgumentException.class, () -> parse(s), s);
+    }
+    /** Without a record field beside it, `name := value` in parentheses is a pair (pair-literals-and-bindings-v3). */
+    @Test void parenthesizedPairsAreGroupsAndTuples() {
+        assertEquals(parse("foo := 1"), parse("(foo := 1)"));
+        assertEquals(parse("(\"x\" := 42)"), parse("(x := 42)"));
+        assertEquals(parse("((foo := 1), (bar := 2))"), parse("(foo := 1, bar := 2)"));
+        assertNotEquals(parse("(foo = 1)"), parse("(foo := 1)"));
     }
     @Test void parenthesizedQuotedLabelsAcceptBothSeparators() {
         assertEquals(parse("(\"x\": 42)"), parse("(\"x\" = 42)"));
@@ -104,7 +111,6 @@ final class RecursiveRecordParserTest {
         reject("(\"first name\": 42)", "E_RECORD_LABEL");
         reject("('x': 42)", "E_RECORD_LABEL");
         reject("(\"x\": y = 42)", "E_RECORD_FIELD");
-        assertThrows(IllegalArgumentException.class, () -> parse("(\"x\" := 42)"));
         assertThrows(IllegalArgumentException.class, () -> parse("{\"x\": 42}"));
     }
 

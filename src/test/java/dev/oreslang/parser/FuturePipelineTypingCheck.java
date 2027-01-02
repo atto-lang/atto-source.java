@@ -23,35 +23,35 @@ public final class FuturePipelineTypingCheck {
             throw new AssertionError("typing erased pipeline provenance");
 
         TypeChecker.check(Parser.parse("""
-                async fnc source(): int { return 21; }
+                fnc source(): Future<int> { return task { return 21; }; }
                 fnc observe(Future<int> pending): int { return 1; }
                 fnc main(): int { return observe(source()); }
                 """));
 
         rejected("""
-                async fnc source(): int { return 21; }
+                fnc source(): Future<int> { return task { return 21; }; }
                 fnc save(int value): int { return value + 1; }
-                fnc main(): void {
+                susp fnc main(): void {
                   val Result<int, Error> result = trap await (source() |> save());
                   return;
                 }
                 """, "argument 1 has type Named[name=Future", "but expected INT");
 
         TypeChecker.check(Parser.parse("""
-                async fnc source(): int { return 21; }
-                fnc main(): void {
+                fnc source(): Future<int> { return task { return 21; }; }
+                susp fnc main(): void {
                   val Result<int, Error> result = trap await (source());
                   return;
                 }
                 """));
 
         rejected("""
-                async fnc source(): int { return 21; }
-                fnc main(): void {
+                fnc source(): Future<int> { return task { return 21; }; }
+                susp fnc main(): void {
                   val Result<int, Error> result = await trap (source());
                   return;
                 }
-                """, "await requires Future<T> or ActorRef<T>", "name=Result");
+                """, "trap expression cannot wrap Future<T>");
     }
 
     private static void rejected(String source, String... diagnosticFragments) {

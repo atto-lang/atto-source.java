@@ -92,7 +92,8 @@ final class DynamicPropertyAccessRuntimeFailureTest {
                 fnc selector(): string { return "missing"; }
 
                 pub fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     val string key = selector();
                     point[key] = 9;
                     return;
@@ -125,7 +126,8 @@ final class DynamicPropertyAccessRuntimeFailureTest {
                 fnc selector(): string { return "missing"; }
 
                 pub fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     val string key = selector();
                     val int value = point[key];
                     stdio.println(value);
@@ -187,7 +189,7 @@ final class DynamicPropertyAccessRuntimeFailureTest {
                 define class Parent as
                     pub let int id = 1;
 
-                    pub fnc write(string key, int value): int {
+                    pub fnc write(mut self, string key, int value): int {
                         self[key] = value;
                         return self.id;
                     }

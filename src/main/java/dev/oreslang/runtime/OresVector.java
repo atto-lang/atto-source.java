@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Bounded storage for the built-in Oreslang Vector[T] in the interpreter.
@@ -23,6 +24,9 @@ public final class OresVector extends ArrayList<Object> {
 
     private final int maxCapacity;
     private int reservedCapacity;
+    // Active map/filter/reduce reads of this vector; growth and element writes
+    // are refused until they end, exactly as for the other guest sequences.
+    private final AtomicInteger readLoans = new AtomicInteger();
 
     public OresVector(int maxCapacity, int inlineCapacity) {
         super(0);
@@ -60,7 +64,25 @@ public final class OresVector extends ArrayList<Object> {
         reserve(requiredCapacity);
     }
 
+    public void acquireRead() {
+        readLoans.incrementAndGet();
+    }
+
+    public void releaseRead() {
+        if (readLoans.getAndUpdate(count -> Math.max(0, count - 1)) <= 0) {
+            throw new IllegalStateException("unbalanced collection read loan");
+        }
+    }
+
+    private void requireNoReadLoan() {
+        if (readLoans.get() != 0) {
+            throw new IllegalStateException(
+                    "collection mutation during map/filter/reduce read loan is forbidden");
+        }
+    }
+
     private void admitAdditional(int additional) {
+        requireNoReadLoan();
         if (additional < 0 || (long) size() + additional > maxCapacity) {
             throw new IllegalArgumentException("Vector growth exceeds max_capacity=" + maxCapacity);
         }
@@ -108,6 +130,30 @@ public final class OresVector extends ArrayList<Object> {
         boolean changed = super.addAll(index, Arrays.asList(snapshot));
         if (changed) recordGrowth();
         return changed;
+    }
+
+    @Override
+    public Object set(int index, Object value) {
+        requireNoReadLoan();
+        return super.set(index, value);
+    }
+
+    @Override
+    public Object remove(int index) {
+        requireNoReadLoan();
+        return super.remove(index);
+    }
+
+    @Override
+    public boolean remove(Object value) {
+        requireNoReadLoan();
+        return super.remove(value);
+    }
+
+    @Override
+    public void clear() {
+        requireNoReadLoan();
+        super.clear();
     }
 
     public void push(Object value) {

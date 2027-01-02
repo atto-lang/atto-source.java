@@ -1,5 +1,5 @@
 // Shared legacy channel and typed Future syntax are tested together on this integration.
-async fnc compute(): int { return 4; }
+fnc compute(): Future<int> { return task { return 4; }; }
 pub routine main(): void {
   val Channel<int> pending = Channel.new<int>(1);
   val Future<int> ready = compute();

@@ -16,7 +16,7 @@ final class DynamicSelectOptionLanguageTest {
     @Test
     void blockingAndNonblockingDynamicSelectUseOptionResults() throws Exception {
         String program = """
-                pub fnc main(): void {
+                pub susp fnc main(): void {
                   val Channel<int> first = Channel.new<int>(1);
                   writech first, 7;
                   val SelectSet blocking_cases =

@@ -227,7 +227,7 @@ final class VirtualActorCurrentMainDirectoryTest {
                 var logical = directory.resolve("Cart", "private");
                 CountDownLatch attempted = new CountDownLatch(1);
                 AtomicReference<Throwable> error = new AtomicReference<>();
-                var guest = group.spawnWorker(ActorRuntime.ActorKind.SHARED,
+                var guest = group.manageWorker(runtime.spawnSharedTrusted(
                         IsolatePolicy.developer(), factory -> (message, context) -> {
                             try {
                                 directory.inspect(grant, session, logical);
@@ -236,7 +236,7 @@ final class VirtualActorCurrentMainDirectoryTest {
                             } finally {
                                 attempted.countDown();
                             }
-                        });
+                        }));
                 guest.getReady().get(5, TimeUnit.SECONDS);
                 guest.send("probe");
                 assertTrue(attempted.await(5, TimeUnit.SECONDS));

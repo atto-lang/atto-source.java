@@ -83,6 +83,36 @@ final class DenoteTypeTest {
     }
 
     @Test
+    void unresolvedNamesAreRefusedInsideCompoundAliases() {
+        for (String source : new String[] {
+                "type X = NonexistentType;",
+                "denote type X = int | NonexistentType;",
+                "denote type X = Option<NonexistentType>;",
+                "denote type X = {field: NonexistentType};",
+                "denote type X<T> = [T, U];",
+                "denote type X = missing.Thing;"
+        }) {
+            var error = assertThrows(IllegalArgumentException.class, () -> check(source), source);
+            assertTrue(error.getMessage().contains("references an unresolved type"), error.getMessage());
+        }
+        assertDoesNotThrow(() -> check("""
+                denote type Failure = Error;
+                denote type Reply = Option<Row> | string;
+                class Row as
+                end
+                """));
+    }
+
+    @Test
+    void integerLiteralUnionIsNotSilentlyWidenedToInt() {
+        var error = assertThrows(IllegalArgumentException.class, () -> check("""
+                denote type Dice = 5 | 6 | 7;
+                fnc roll(): Dice { return 8; }
+                """));
+        assertTrue(error.getMessage().contains("E_UNSUPPORTED: integer literal type"), error.getMessage());
+    }
+
+    @Test
     void contextualKeywordDoesNotRenameFunctionOrBinding() {
         assertDoesNotThrow(() -> check("""
                 fnc denote(int n): int { return n; }

@@ -29,6 +29,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class AsyncRuntime implements AutoCloseable {
     private static final long CLOSE_WAIT_MILLIS = 500L;
+    private static final long CANCELLED_TURN_WAIT_NANOS = TimeUnit.SECONDS.toNanos(10);
     private static final ThreadLocal<Boolean> ASYNC_CARRIER =
             ThreadLocal.withInitial(() -> Boolean.FALSE);
 
@@ -215,6 +216,24 @@ public final class AsyncRuntime implements AutoCloseable {
     OresFuture<Void> taskExitReceipt(OresFuture<?> task) {
         TaskExit exit = taskExits.get(Objects.requireNonNull(task, "task"));
         return exit == null ? OresFuture.completed(null) : exit.physicalExit;
+    }
+
+    /**
+     * Wait for cancelled guest turns to leave the guest. Cancellation settles
+     * a Future at once, but its carrier (for example the producer of a closed
+     * generator) is still inside the Truffle context until it unwinds, and a
+     * context cannot close under another active thread. Turns that were not
+     * cancelled are not waited for. The bound only covers a guest that ignores
+     * its cancellation; Context.close then reports it.
+     */
+    void awaitCancelledTurns() throws InterruptedException {
+        long deadline = System.nanoTime() + CANCELLED_TURN_WAIT_NANOS;
+        for (TaskExit exit : taskExits.values()) {
+            OresFuture<?> completion = exit.completion;
+            if (completion == null || !completion.isCancelled()
+                    || exit.thread == Thread.currentThread()) continue;
+            if (!exit.exited.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return;
+        }
     }
 
     private <T> void runTask(Task<T> task, OresFuture<T> completion) {

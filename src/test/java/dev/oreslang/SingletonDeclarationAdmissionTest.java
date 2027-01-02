@@ -22,7 +22,7 @@ final class SingletonDeclarationAdmissionTest {
             IllegalArgumentException error = reject(source);
             assertTrue(error.getMessage().contains("ORES-SINGLETON-UNSUPPORTED"),
                     error.getMessage());
-            assertTrue(error.getMessage().contains("five-backend guest execution parity"),
+            assertTrue(error.getMessage().contains("guest execution parity"),
                     error.getMessage());
         }
     }

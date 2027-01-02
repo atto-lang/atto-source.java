@@ -1,0 +1,88 @@
+// exit: 0
+// One copy per set of type arguments, which are written, expected or read off the fields.
+// Each case answers with a number; the exit status is the first wrong case.
+define enum Color as Red, Green end
+define enum Poll<T> as
+  Ready { value: T }
+  Pending
+end
+define enum Either<L, R> { Left { value: L }, Right { value: R } }
+define enum Count<T> as Some: T, None end
+define enum Step<T> { Go { next: Poll<T>, by: T }, Halt }
+define enum Key<K: Eq> { Of { key: K }, Any }
+define enum Tag<T> { A, B }
+define enum Mark<K: Eq> { On, Off }
+define pub class Box<T> as
+  pub val T value;
+  pub constructor(T value) { self.value = value; }
+end
+fnc or_else<T>(Poll<T> poll, T other): T {
+  return match poll over on Ready { value } -> value, on Pending -> other end;
+}
+fnc ready<T>(T value): Poll<T> { return Poll.Ready { value: value }; }
+fnc pending<T>(): Poll<T> { return Poll.Pending; }
+fnc swap<L, R>(Either<L, R> it): Either<R, L> {
+  return match<Either<R, L>> it over
+    on Left { value } -> Either.Right { value: value },
+    on Right { value } -> Either.Left { value: value }
+  end;
+}
+fnc number(Poll<int> poll): int { return or_else(poll, 0); }
+fnc same<T: Eq>(T a, T b): bool { return a eq b; }
+fnc case_1(): int { return number(Poll<int>.Ready { value: 7 }); }
+fnc case_2(): int { return number(Poll<int>.Pending); }
+fnc case_3(): int { return or_else(Poll<String>.Ready { value: "a" }, "b") eq "a" ? 1 : 0; }
+fnc case_4(): int { let Poll<int> p = Poll.Pending; return or_else(p, 3); }
+fnc case_5(): int { let Poll<bool> p = Poll.Ready { value: true }; return or_else(p, false) ? 4 : 0; }
+fnc case_6(): int { return number(Poll.Ready { value: 5 }); }
+fnc case_7(): int { return number(1 > 2 ? Poll.Pending : Poll.Ready { value: 6 }); }
+fnc case_8(): int { val p = Poll.Ready { value: 8 }; return number(p); }
+fnc case_9(): int { return or_else(Poll.Ready { value: 2 }, 9); }
+fnc case_10(): int { return or_else(Poll.Pending, 9); }
+fnc case_11(): int { return or_else(ready(ready(4)), Poll.Pending) eq Poll<int>.Ready { value: 4 } ? 1 : 0; }
+fnc case_12(): int { return or_else(pending<int>(), 2); }
+fnc case_13(): int { let Either<int, bool> e = Either.Left { value: 3 };
+             return match swap(e) over on Left { value } -> 0, on Right { value } -> value end; }
+fnc case_14(): int { val c = Count.Some(6); return match c over on Some(n) -> n, on None -> 0 end; }
+fnc case_15(): int { val s = Step.Go { next: Poll.Pending, by: 2 };
+             return match s over on Go { next, by } -> or_else(next, by + 1), on Halt -> 0 end; }
+fnc case_16(): int { let Poll<Color> p = Poll.Ready { value: Color.Green };
+             return or_else(p, Color.Red) eq Color.Green ? 1 : 0; }
+fnc case_17(): int { val b = new Box<Poll<int>>(Poll.Ready { value: 5 }); return number(b.value); }
+fnc case_18(): int { let Option<Poll<int>> o = Some(Poll.Ready { value: 5 }); return match o over on Some(p) -> number(p), on None -> 0 end; }
+fnc case_19(): int { val p = Poll<int>.Ready { value: 2 };
+             return match p over on Poll.Ready as r -> r.value, on Poll.Pending -> 0 end; }
+fnc case_20(): int { val p = Poll<int>.Pending;
+             return match 1 over on 1 when p eq Poll<int>.Pending -> 1, on _ -> 2 end; }
+fnc case_21(): int { return same(Poll<int>.Ready { value: 1 }, Poll<int>.Ready { value: 1 }) ? 1 : 0; }
+fnc case_22(): int { return Poll<int>.Ready { value: 1 } eq Poll<int>.Pending ? 1 : 0; }
+fnc case_23(): int { val k = Key.Of { key: "a" }; return k eq Key<String>.Any ? 0 : 1; }
+fnc case_24(): int { let Tag<int> t = Tag.B; return match t over on A -> 0, on B -> 1 end; }
+fnc case_25(): int { val Box<int> Poll = new Box<int>(4); return Poll.value; }
+pub fnc main(): int {
+  if case_1() != 7 do return 1; fi
+  if case_2() != 0 do return 2; fi
+  if case_3() != 1 do return 3; fi
+  if case_4() != 3 do return 4; fi
+  if case_5() != 4 do return 5; fi
+  if case_6() != 5 do return 6; fi
+  if case_7() != 6 do return 7; fi
+  if case_8() != 8 do return 8; fi
+  if case_9() != 2 do return 9; fi
+  if case_10() != 9 do return 10; fi
+  if case_11() != 1 do return 11; fi
+  if case_12() != 2 do return 12; fi
+  if case_13() != 3 do return 13; fi
+  if case_14() != 6 do return 14; fi
+  if case_15() != 3 do return 15; fi
+  if case_16() != 1 do return 16; fi
+  if case_17() != 5 do return 17; fi
+  if case_18() != 5 do return 18; fi
+  if case_19() != 2 do return 19; fi
+  if case_20() != 1 do return 20; fi
+  if case_21() != 1 do return 21; fi
+  if case_22() != 0 do return 22; fi
+  if case_23() != 1 do return 23; fi
+  if case_24() != 1 do return 24; fi
+  if case_25() != 4 do return 25; fi
+  return 0; }

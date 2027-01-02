@@ -40,9 +40,9 @@ final class LocalMutableStateBoundaryTest {
         accepts("""
                 pub async fnc main(): void {
                   let int count = 1;
-                  count = count + 1;
+                  set count <- count + 1;
                   rt cooperate;
-                  count = count + 1;
+                  set count <- count + 1;
                   return;
                 }
                 """);
@@ -99,7 +99,7 @@ final class LocalMutableStateBoundaryTest {
                 fnc invalid(): void {
                   let int count = 1;
                   const view = rt borrow count;
-                  count = 2;
+                  set count <- 2;
                   return;
                 }
                 """, "borrow");
@@ -168,9 +168,9 @@ final class LocalMutableStateBoundaryTest {
         rejects(COUNTER + """
                 pub async fnc main(): void {
                   const mutex = Mutex.new(new Counter());
-                  const guard = mutex.lock();
+                  const held = mutex.lock();
                   rt cooperate;
-                  guard.release();
+                  held.release();
                   return;
                 }
                 """, "MutexGuard");
@@ -181,9 +181,9 @@ final class LocalMutableStateBoundaryTest {
         accepts(COUNTER + """
                 pub async fnc main(): void {
                   const mutex = Mutex.new(new Counter());
-                  const guard = mutex.lock();
-                  guard.value = 7;
-                  guard.release();
+                  const held = mutex.lock();
+                  held.value = 7;
+                  held.release();
                   rt cooperate;
                   return;
                 }
@@ -201,9 +201,9 @@ final class LocalMutableStateBoundaryTest {
                       let int count = 1;
                       let mut Counter state = new Counter();
                       state.value = 7;
-                      count = count + 1;
+                      set count <- count + 1;
                       rt cooperate;
-                      count = count + 1;
+                      set count <- count + 1;
                       state.value = state.value + 2;
                       stdio.stdout.write(count);
                       stdio.stdout.write("|");

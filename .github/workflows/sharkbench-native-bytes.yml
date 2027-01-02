@@ -1,13 +1,21 @@
 name: SharkBench native Bytes candidate admission
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
 on:
   pull_request:
     paths:
-      - 'src/**'
-      - 'tests/fixtures/sharkbench-admission/**'
-      - '.github/workflows/sharkbench-native-bytes.yml'
+      - tests/fixtures/sharkbench-admission/**
+      - .github/workflows/sharkbench-native-bytes.yml
+  schedule:
+    - cron: 45 9 * * *
   workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: sharkbench-native-bytes-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   variant:
     strategy:

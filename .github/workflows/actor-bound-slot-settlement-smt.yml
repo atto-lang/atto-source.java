@@ -8,6 +8,11 @@ on:
       - 'src/test/java/dev/oreslang/runtime/ActorBoundSlotSettlementTest.java'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: actor-bound-slot-settlement-smt-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04

@@ -69,26 +69,14 @@ final class ImmutableDefaultScalarLocalTest {
         }) rejected(body);
     }
 
-    @Test void runtimeHelperInitializerNeedsValOrUntypedConst()
+    @Test void runtimeHelperInitializerWorksForEveryReadonlyBinding()
             throws Exception {
-        // Spec #49 / decision 2026-11-16: a type-first or typed scalar const
-        // must be compile-time evaluable, so a runtime helper result needs a
-        // runtime binding. Untyped const stays a readonly binding (stage one).
+        // Typed scalar const locals admit a checked runtime initializer.
+        // All runtime forms must actually execute the real helper in Graal.
         for (String declaration : new String[] {
                 "int computed = increment(41);",
                 "const int computed = increment(41);",
-                "const computed: int = increment(41);"
-        }) {
-            String source = "fnc increment(int p): int { return p + 1; } "
-                    + "pub fnc main(): void { " + declaration
-                    + " stdio.println(computed); return; }";
-            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                    () -> TypeChecker.check(Parser.parse(source)), declaration);
-            assertTrue(error.getMessage().contains("E_NON_CONST_INITIALIZER"),
-                    declaration + ": " + error.getMessage());
-        }
-        // All runtime forms must actually execute the real helper in Graal.
-        for (String declaration : new String[] {
+                "const computed: int = increment(41);",
                 "val int computed = increment(41);",
                 "val computed = increment(41);",
                 "const computed = increment(41);"
@@ -160,7 +148,7 @@ final class ImmutableDefaultScalarLocalTest {
         // appear to enforce immutable defaults. This positive control must
         // really execute the mutation and print 8 via the Graal guest.
         String source = "pub fnc main(): void { "
-                + "let int x = 7; x = 8; stdio.println(x); return; }";
+                + "let int x = 7; set x <- 8; stdio.println(x); return; }";
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
         var program = Source.newBuilder(OresLanguage.ID, source,
                 "mutable-let-positive-control.ores")

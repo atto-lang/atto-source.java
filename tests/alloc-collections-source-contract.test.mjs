@@ -18,18 +18,18 @@ test('comment-only mentions do not count as source operations',()=>{
 
 test('Box requires explicit ownership transfer and forbids raw handle forging',()=>{
  const b=sourceLines(source('box'));
- assert.match(b,/boxed<T>\(take! T value\)/);
+ assert.match(b,/boxed<T>\(rebind T value\)/);
  assert.match(b,/boxed_copy<T>\(T value\)/);
  assert.match(b,/replace_copy\(T next\)/);
  assert.match(b,/self\.slot = Some\(copy! next\)/);
- assert.match(b,/replace\(take! T next\)/);
+ assert.match(b,/replace\(rebind T next\)/);
  assert.match(b,/let Option<T> previous = take! self\.slot/);
  assert.match(b,/self\.slot = None/);
  assert.doesNotMatch(b,forbiddenRaw);
 });
 test('Vec reserves actual ownership for consuming operation and Copy for reads',()=>{
  const v=sourceLines(source('vec'));
- assert.match(v,/push\(take! T item\)/);
+ assert.match(v,/push\(rebind T item\)/);
  assert.match(v,/push_copy\(T item\)/);
  assert.match(v,/self\.values\.add\(copy! item\)/);
  assert.match(v,/index < 0 \|\| index >= self\.values\.size/);
@@ -42,11 +42,11 @@ test('String stages writes and admits only valid UTF-8 scalars',()=>{
  const s=source('string');
  assert.match(s,/fnc append_encoded_scalar_unchecked\(/);
  assert.doesNotMatch(s,/pub fnc append_encoded_scalar_unchecked/);
- assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(self\.bytes\)/);
+ assert.match(s,/!valid_scalar\(scalar\) \|\| !valid_utf8\(borrow! self\.bytes\)/);
  assert.match(s,/n > 9223372036854775807 - width/);
  const a=s.indexOf('let mut Array<int> staged = new Array<int>()');
  const b=s.indexOf('append_encoded_scalar_unchecked(borrow! mut staged, scalar)');
- const c=s.indexOf('self.bytes = take! staged');
+ const c=s.indexOf('set self.bytes <- take! staged');
  assert.ok(a>=0 && a<b && b<c,'buffer commit must occur after staged encoding');
  assert.match(s,/a == 224 && \(b < 160 \|\| b > 191\)/);
  assert.match(s,/a == 237 && \(b < 128 \|\| b > 159\)/);
@@ -95,9 +95,10 @@ test('owned collection storage and reassigned counters explicitly declare mutabi
  const verify=(box,string,vec)=>{
   assert.match(box,/^\s*let mut Option<T> slot = None;/m);
   assert.doesNotMatch(box,/^\s*let Option<T> slot = None;/m);
+  // The shared string file reassigns a plain `let` with `set`; `val` cannot be reassigned.
   for(const [name,count] of [['i',3],['count',1],['width',1]]) {
-   assert.equal([...string.matchAll(new RegExp('^\\s*let mut int '+name+' = [01];','gm'))].length,count);
-   assert.equal([...string.matchAll(new RegExp('^\\s*let int '+name+' = [01];','gm'))].length,0);
+   assert.equal([...string.matchAll(new RegExp('^\\s*let (?:mut )?int '+name+' = [01];','gm'))].length,count);
+   assert.equal([...string.matchAll(new RegExp('^\\s*val int '+name+' = [01];','gm'))].length,0);
   }
   assert.match(vec,/^\s*let mut int capacity = current;/m);
   assert.doesNotMatch(vec,/^\s*let int capacity = current;/m);
@@ -105,13 +106,13 @@ test('owned collection storage and reassigned counters explicitly declare mutabi
  const values=[source('box'),source('string'),source('vec')];
  verify(...values);
  const sites=[[0,/let mut Option<T> slot = None;/g,0],
-  [1,/let mut int i = 0;/g,0],[1,/let mut int i = 0;/g,1],[1,/let mut int i = 0;/g,2],
-  [1,/let mut int count = 0;/g,0],[1,/let mut int width = 1;/g,0],
+  [1,/let int i = 0;/g,0],[1,/let int i = 0;/g,1],[1,/let int i = 0;/g,2],
+  [1,/let int count = 0;/g,0],[1,/let int width = 1;/g,0],
   [2,/let mut int capacity = current;/g,0]];
  for(const [file,pattern,index] of sites) {
   const mutant=[...values], hit=[...mutant[file].matchAll(pattern)][index];
   assert.ok(hit,'mutation anchor');
-  mutant[file]=mutant[file].slice(0,hit.index)+hit[0].replace('let mut ','let ')+mutant[file].slice(hit.index+hit[0].length);
+  mutant[file]=mutant[file].slice(0,hit.index)+hit[0].replace(file===1?'let ':'let mut ',file===1?'val ':'let ')+mutant[file].slice(hit.index+hit[0].length);
   assert.throws(()=>verify(...mutant));
  }
 });

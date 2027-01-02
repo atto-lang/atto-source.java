@@ -1,7 +1,39 @@
 name: Bounded queue scalar guest and proof
-on: [push, pull_request]
+# Runs nightly, and on a change to its own files. fast-ci tests every source change.
+on:
+  push:
+    paths:
+      - .github/workflows/bounded-queue-scalar-trial.yml
+      - formal/BoundedQueueImmediate.expected
+      - formal/BoundedQueueImmediate.smt2
+      - formal/TypedQueueFifo.expected
+      - formal/TypedQueueFifo.smt2
+      - src/test/java/dev/oreslang/BoundedQueueScalarTrialTest.java
+      - src/test/java/dev/oreslang/runtime/BoundedQueueHistoryTest.java
+      - src/test/java/dev/oreslang/runtime/BoundedQueueRuntimeTest.java
+      - src/test/java/dev/oreslang/tool/ToolManifestV1Test.java
+  pull_request:
+    paths:
+      - .github/workflows/bounded-queue-scalar-trial.yml
+      - formal/BoundedQueueImmediate.expected
+      - formal/BoundedQueueImmediate.smt2
+      - formal/TypedQueueFifo.expected
+      - formal/TypedQueueFifo.smt2
+      - src/test/java/dev/oreslang/BoundedQueueScalarTrialTest.java
+      - src/test/java/dev/oreslang/runtime/BoundedQueueHistoryTest.java
+      - src/test/java/dev/oreslang/runtime/BoundedQueueRuntimeTest.java
+      - src/test/java/dev/oreslang/tool/ToolManifestV1Test.java
+  schedule:
+    - cron: 0 6 * * *
+  workflow_dispatch:
+
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: bounded-queue-scalar-trial-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   scalar-queue:
     runs-on: ubuntu-24.04

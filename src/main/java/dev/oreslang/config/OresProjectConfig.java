@@ -25,15 +25,21 @@ import java.util.Optional;
 /**
  * Project-level Oreslang compiler configuration.
  *
- * <p>The nearest .atto.pkg.toml or legacy .oreslangc.cfg.toml found by walking
- * upward from the source file (or current working directory) owns the project.
- * Two manifests in the same directory are ambiguous. Manifest paths are
+ * <p>The nearest manifest found by walking upward from the source file (or
+ * current working directory) owns the project: .atto.pkg.toml, .atto.toml (or its
+ * other name .atto.app.toml), .atto.cli.toml, .atto.daemon.toml or the legacy
+ * .oreslangc.cfg.toml. Two manifests in the same directory are ambiguous, except
+ * that .atto.pkg.toml wins over an app, CLI or daemon next to it. Manifest paths are
  * resolved relative to [project].root. Ambient ORESLANG_PATH entries are
  * process-relative and are searched after project-local roots.</p>
  */
 public final class OresProjectConfig {
     public static final String MANIFEST_NAME = ".oreslangc.cfg.toml";
     public static final String ATTO_MANIFEST_NAME = ".atto.pkg.toml";
+    /** Manifests of packages that build a program and that nothing can depend on. */
+    static final List<String> APP_MANIFEST_NAMES = List.of(".atto.toml", ".atto.app.toml");
+    static final List<String> PROGRAM_MANIFEST_NAMES =
+            List.of(".atto.toml", ".atto.app.toml", ".atto.cli.toml", ".atto.daemon.toml");
     public static final String ENV_ORESLANG_PATH = "ORESLANG_PATH";
     public static final String ENV_ORES_PATHS = "ORES_PATHS";
     public static final String ENV_ATTO_PATHS = "ATTO_PATHS";
@@ -111,18 +117,8 @@ public final class OresProjectConfig {
 
         Path searchFrom = directoryFor(start);
         for (Path cursor = searchFrom; cursor != null; cursor = cursor.getParent()) {
-            Path atto = cursor.resolve(ATTO_MANIFEST_NAME);
-            Path legacy = cursor.resolve(MANIFEST_NAME);
-            // Denied metadata must not be treated as a missing project.
-            boolean hasAtto = existsNoFollow(atto);
-            boolean hasLegacy = existsNoFollow(legacy);
-            if (hasAtto && hasLegacy) {
-                throw new IllegalArgumentException(
-                        "ambiguous AttoLang project manifests in " + cursor + ": "
-                                + ATTO_MANIFEST_NAME + " and " + MANIFEST_NAME);
-            }
-            if (hasAtto) return load(atto, environment);
-            if (hasLegacy) return load(legacy, environment);
+            Optional<String> manifest = manifestIn(cursor);
+            if (manifest.isPresent()) return load(cursor.resolve(manifest.get()), environment);
         }
 
         Path root = searchFrom.toAbsolutePath().normalize();
@@ -137,6 +133,39 @@ public final class OresProjectConfig {
                 environment,
                 null,
                 LibraryProfile.STD);
+    }
+
+    /** The manifest that decides how the sources of this folder are built. */
+    static Optional<String> manifestIn(Path folder) {
+        // Denied metadata must not be treated as a missing project.
+        boolean library = existsNoFollow(folder.resolve(ATTO_MANIFEST_NAME));
+        ArrayList<String> found = new ArrayList<>();
+        if (library) {
+            found.add(ATTO_MANIFEST_NAME);
+        } else {
+            for (String name : PROGRAM_MANIFEST_NAMES) {
+                if (existsNoFollow(folder.resolve(name))) found.add(name);
+            }
+        }
+        if (existsNoFollow(folder.resolve(MANIFEST_NAME))) found.add(MANIFEST_NAME);
+        if (found.size() > 1) {
+            throw new IllegalArgumentException("ambiguous AttoLang project manifests in " + folder + ": "
+                    + String.join(" and ", found));
+        }
+        return found.stream().findFirst();
+    }
+
+    /** Whether a package or project begins in this folder. */
+    public static boolean startsPackage(Path folder) {
+        return existsNoFollow(folder.resolve(ATTO_MANIFEST_NAME))
+                || existsNoFollow(folder.resolve(MANIFEST_NAME))
+                || PROGRAM_MANIFEST_NAMES.stream().anyMatch(name -> existsNoFollow(folder.resolve(name)));
+    }
+
+    /** Whether the manifest describes a package, and not a legacy project. */
+    static boolean isPackageManifest(Path manifest) {
+        String name = manifest.getFileName().toString();
+        return name.equals(ATTO_MANIFEST_NAME) || PROGRAM_MANIFEST_NAMES.contains(name);
     }
 
     public static OresProjectConfig load(Path manifest, Map<String, String> environment) throws IOException {
@@ -161,15 +190,14 @@ public final class OresProjectConfig {
 
         String schemaVersion = toml.getString("schema_version");
         // Zed's native AttoLang package marker is [package] name="...".
-        // Accept that form only for the modern manifest name; the compiler's
+        // Accept that form only for the modern manifest names; the compiler's
         // explicit schema_version = "1" form remains valid. Never permit an
         // absent schema without a validated package identity.
-        if (schemaVersion == null
-                && ATTO_MANIFEST_NAME.equals(absoluteManifest.getFileName().toString())) {
+        if (schemaVersion == null && isPackageManifest(absoluteManifest)) {
             String packageName = toml.getString("package.name");
-            if (packageName == null || !packageName.matches("[a-z0-9][a-z0-9-]*")) {
+            if (packageName == null || !PackageGraph.validName(packageName)) {
                 throw new IllegalArgumentException(
-                        ATTO_MANIFEST_NAME + " requires schema_version = \"1\" or validated [package].name");
+                        manifestName + " requires schema_version = \"1\" or validated [package].name");
             }
         } else if (!SCHEMA_VERSION.equals(schemaVersion)) {
             throw new IllegalArgumentException(
@@ -301,7 +329,7 @@ public final class OresProjectConfig {
                 throw new IllegalArgumentException("absolute import paths are not portable; "
                         + "use a relative ./ or ../ path or a project-root + path");
             }
-            Optional<Path> selected = existingSource(raw);
+            Optional<Path> selected = existingSource(importer, raw);
             {
                 // Env-derived absolute paths are NOT unrestricted reads.
                 // The source must be owned by the importing project, or by an
@@ -321,7 +349,7 @@ public final class OresProjectConfig {
             if (expanded.indexOf('\\') >= 0) {
                 throw new IllegalArgumentException("import paths use '/', not '\\'");
             }
-            Optional<Path> selected = existingSource(parent.resolve(raw).normalize());
+            Optional<Path> selected = existingSource(importer, parent.resolve(raw).normalize());
             if (selected.isPresent()) {
                 requireExactSpelling(parent, unix, selected.get());
                 requireSamePackage(importer, selected.get());
@@ -336,7 +364,7 @@ public final class OresProjectConfig {
                 throw new IllegalArgumentException(
                         "bare import '" + importPath + "' escapes configured search root '" + normalizedRoot + "'");
             }
-            Optional<Path> resolved = existingSource(candidate);
+            Optional<Path> resolved = existingSource(importer, candidate);
             if (resolved.isPresent()) return resolved;
         }
         if (importPath.contains("${")) {
@@ -346,8 +374,9 @@ public final class OresProjectConfig {
     }
 
     private Path resolveProjectRootSource(Path importer, String expanded) {
-        if (manifestPath == null || !ATTO_MANIFEST_NAME.equals(manifestPath.getFileName().toString())) {
-            throw new IllegalArgumentException("project-root source imports require nearest .atto.pkg.toml");
+        if (manifestPath == null || !isPackageManifest(manifestPath)) {
+            throw new IllegalArgumentException("project-root source imports require nearest .atto.pkg.toml "
+                    + "or another package manifest");
         }
         // "+src/x" is canonical; "+/src/x" is the older spelling of the same path.
         String suffix = expanded.substring(expanded.startsWith("+/") ? 2 : 1);
@@ -369,7 +398,7 @@ public final class OresProjectConfig {
         if (!spelled.normalize().startsWith(projectRoot)) {
             throw new IllegalArgumentException("project-root import escapes selected root");
         }
-        Optional<Path> found = existingSource(spelled);
+        Optional<Path> found = existingSource(importer, spelled);
         if (found.isEmpty()) throw new IllegalArgumentException("project-root import source not found");
         requireExactSpelling(projectRoot, suffix, found.get());
         Path target = checkedPhysicalSource(found.get());
@@ -419,11 +448,6 @@ public final class OresProjectConfig {
         Path physical = checkedPhysicalSource(target);
         requireWithinPackage(physicalRoot, physical);
         requireNoNestedManifest(physicalRoot, physical);
-    }
-
-    private static boolean startsPackage(Path directory) {
-        return existsNoFollow(directory.resolve(ATTO_MANIFEST_NAME))
-                || existsNoFollow(directory.resolve(MANIFEST_NAME));
     }
 
     /**
@@ -493,15 +517,13 @@ public final class OresProjectConfig {
             if (cursor == null || cursor.equals(cursor.getRoot())) {
                 throw new IllegalArgumentException("import escapes package boundary");
             }
-            for (String name : List.of(ATTO_MANIFEST_NAME, MANIFEST_NAME)) {
-                if (Files.exists(cursor.resolve(name), LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IllegalArgumentException("import crosses nested package boundary");
-                }
+            if (startsPackage(cursor)) {
+                throw new IllegalArgumentException("import crosses nested package boundary");
             }
         }
     }
 
-    private static Optional<Path> existingSource(Path candidate) {
+    private static Optional<Path> existingSource(Path importer, Path candidate) {
         Path normalized = candidate.toAbsolutePath().normalize();
         String filename = normalized.getFileName().toString();
         String lowerFilename = filename.toLowerCase(Locale.ROOT);
@@ -518,9 +540,9 @@ public final class OresProjectConfig {
         }
         if (filename.contains(".")) return Optional.empty();
 
-        // Canonical extension wins over legacy sources when both exist.
-        // An explicitly suffixed import can still select the legacy file.
-        for (String extension : List.of(".atto", ".ores", ".java")) {
+        // Canonical importers resolve only .atto for extensionless paths.
+        // Legacy importers retain their existing migration policy.
+        for (String extension : ImportRules.sourceSuffixes(importer.getFileName().toString())) {
             Path source = Path.of(normalized.toString() + extension);
             // Inspect the canonical .atto path without following links. Even a
             // dangling symlink or directory occupies the canonical name and

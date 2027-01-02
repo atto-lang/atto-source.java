@@ -133,7 +133,7 @@ final class CallbackOrderingAnalyzerTest {
                     let randie = bar();
                     if flag {
                         doMore(|| -> { randie.emit("done", true); });
-                    } fi
+                    }
                     randie.on("done", callback);
                 }
                 """);
@@ -308,7 +308,7 @@ final class CallbackOrderingAnalyzerTest {
                     doMore(|| -> {
                         if randie.emit("done", true) {
                             let marker = 1;
-                        } fi
+                        }
                     });
                     randie.on("done", callback);
                 }

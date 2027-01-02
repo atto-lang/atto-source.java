@@ -1,0 +1,12 @@
+define class Tag as
+  pub val int value = 42;
+end
+define class Shelf as
+  pub let string label = "a";
+  pub let int count = 0;
+  pub let Tag tag = new Tag();
+  pub fnc put(mut self)(Tag t): void { set self.tag <- t; }
+end
+pub fnc main(): int {
+  let mut s = new Shelf(); s.put(new Tag()); return 1;
+}

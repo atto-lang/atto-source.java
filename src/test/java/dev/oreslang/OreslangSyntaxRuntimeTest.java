@@ -53,11 +53,11 @@ final class OreslangSyntaxRuntimeTest {
                     define module math
                       pub fnc add(int x, int y): int { return x + y; }
                     end
-                    fnc makeAdder(int base): IntFn {
+                    fnc make_adder(int base): IntFn {
                       return |value| -> { return base + value; };
                     }
                     pub routine main(): void {
-                      val IntFn callback = makeAdder(10);
+                      val IntFn callback = make_adder(10);
                       stdio.stdout.write(math.add(2, 3));
                       stdio.stdout.write("|");
                       stdio.stdout.write(callback(7));
@@ -82,7 +82,7 @@ final class OreslangSyntaxRuntimeTest {
             new Example("destructuring and mutable binding", """
                     pub fnc main(): void {
                       [const first, _, let last] = (3, 8, 12);
-                      last = last + first;
+                      set last <- last + first;
                       stdio.stdout.write(last);
                       return;
                     }

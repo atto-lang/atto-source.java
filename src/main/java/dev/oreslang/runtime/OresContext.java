@@ -35,6 +35,7 @@ public final class OresContext implements AutoCloseable {
     private final int sourceQuantumBackedges;
     private final long sourceQuantumNanos;
     private final TruffleLanguage.Env env;
+    private final java.util.List<String> guestArguments;
     private final BufferedReader input;
     private final PrintWriter output;
     private final AsyncStdioLogs asyncStdio;
@@ -50,6 +51,12 @@ public final class OresContext implements AutoCloseable {
     private final AsyncRuntime asyncRuntime;
     private final RuntimeGarbageCollector garbageCollector;
     private final AsyncNativeIo nativeIo = new AsyncNativeIo();
+    private final HostFiles hostFiles = new HostFiles(this);
+    public HostFiles hostFiles() { return hostFiles; }
+    private final SourceSqlite sourceSqlite = new SourceSqlite(this);
+    public SourceSqlite sourceSqlite() { return sourceSqlite; }
+    private final SourceStdin sourceStdin = new SourceStdin();
+    public SourceStdin sourceStdin() { return sourceStdin; }
     // Root-owned OS subprocesses, closed before native worker retirement.
     private final NativeChildProcesses childProcesses = new NativeChildProcesses();
     public NativeChildProcesses childProcesses() { return childProcesses; }
@@ -58,8 +65,23 @@ public final class OresContext implements AutoCloseable {
     public AsyncNativeIo nativeIo() { return nativeIo; }
     // Guest-visible timers (process.sleep_async). Revoked before actor and
     // native I/O retirement so no clock callback outlives the context.
-    private final OresTimers guestTimers = new OresTimers();
+    private final OresTimers guestTimers;
     public OresTimers guestTimers() { return guestTimers; }
+    private final NativeThreads nativeThreads = new NativeThreads(
+            NativeThreads.configuredLimit(), turn -> executeGuestTurn(turn, false), this::isCancelling);
+
+    private boolean isCancelling() {
+        TruffleContext context = env.getContext();
+        return context.isCancelling() || context.isExiting();
+    }
+
+    /** Threads of {@code thread.create}, which a program may start only if its host allows it. */
+    public NativeThreads nativeThreads() {
+        requireCapability(IsolatePolicy.Capability.THREAD_CREATE, "thread.create");
+        if (isolatePolicy.adversarial() || ActorRuntime.currentActorKind() == ActorRuntime.ActorKind.UNTRUSTED)
+            throw new SecurityException("untrusted code cannot start threads");
+        return nativeThreads;
+    }
     /** Typed intrinsic only; returns guest-owned scalar data, never host handles. */
     public OresFuture<java.util.List<Object>> submitWorkflowGuest(Object payload) {
         requireCapability(IsolatePolicy.Capability.WORKFLOW_STORAGE, "rt workflow_request");
@@ -111,15 +133,29 @@ public final class OresContext implements AutoCloseable {
             new SemanticTraceBuffer(autoTrace, 4096);
     private final boolean autoTraceReceipt;
     private final ReentrantLock adversarialActorTurnLock = new ReentrantLock(true);
-    private final Map<String, Object> linkedCodeUnits = new HashMap<>();
+    private final Map<String, Object> linkedCodeUnits = new java.util.concurrent.ConcurrentHashMap<>();
     // Exactly one immutable code image per linked source unit for all actor kinds.
     // Per-actor mutable heaps/closures are never published into this store.
     private final SharedCodeImageStore sharedCodeImages = new SharedCodeImageStore();
+    private final Map<String, EvaluatedUnit> evaluatedUnits =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Map<String, String>> linkedImportResolutions = new HashMap<>();
 
     public Object asGuestHostValue(Object value) {
         requireCapability(IsolatePolicy.Capability.JAVA_INTEROP, "Java host argument conversion");
         return env.asGuestValue(value);
+    }
+
+    // Set once and never cleared. A guard enters guest values only through a
+    // mutex member or a host channel/future; actor transport rejects guards.
+    private volatile boolean mutexUsed;
+
+    /** Call before this context's guest code can receive a mutex guard. */
+    public void recordMutexUse() { mutexUsed = true; }
+
+    /** False when no value of this context's guest code can hold a live guard. */
+    public boolean mayHoldMutexGuards() {
+        return mutexUsed && OresMutex.mayHaveLiveGuards();
     }
 
     /** Recover only supported runtime handles from an allowlisted host call. */
@@ -129,7 +165,10 @@ public final class OresContext implements AutoCloseable {
             Object host = env.asHostObject(value);
             if (host instanceof ChannelRuntime.Channel<?>
                     || host instanceof OresFuture<?>
-                    || host instanceof CompletionStage<?>) {
+                    || host instanceof CompletionStage<?>
+                    || host instanceof java.util.concurrent.Future<?>) {
+                // Any of these may later deliver a guard acquired by host code.
+                recordMutexUse();
                 return host;
             }
         }
@@ -154,11 +193,12 @@ public final class OresContext implements AutoCloseable {
         long contextPerf = CorePerf.start();
         this.language = language;
         this.env = env;
+        this.guestArguments = GuestProcessArguments.forNewContext();
         this.input = new BufferedReader(new InputStreamReader(env.in(), StandardCharsets.UTF_8));
-        this.output = new PrintWriter(new OutputStreamWriter(env.out(), StandardCharsets.UTF_8), true);
-        this.asyncStdio = new AsyncStdioLogs(this.output);
+        this.output = new PrintWriter(new OutputStreamWriter(IsolateHostStream.of(env.out()), StandardCharsets.UTF_8), true);
+        this.asyncStdio = AsyncStdioLogs.standardOutput(this.output);
         this.asyncStderr = new AsyncStdioLogs(new PrintWriter(
-                new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true));
+                new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true));
         this.bufferedOutputs = new BufferedStdioOutputs(asyncStdio, asyncStderr, null);
         this.isolatePolicy = IsolatePolicy.fromApplicationArguments(env.getApplicationArguments());
         if (isolatePolicy.adversarial()
@@ -228,6 +268,7 @@ public final class OresContext implements AutoCloseable {
                     "Oreslang VM startup barrier was not established before context admission");
         }
 
+        guestTimers = new OresTimers(vm.nioReadiness());
         ActorRuntime actors = null;
         AsyncRuntime async = null;
         RuntimeGarbageCollector gc = null;
@@ -248,7 +289,17 @@ public final class OresContext implements AutoCloseable {
             actors.setNativeIoLoanRetirementGate(nativeIo::actorPhysicallyRetired);
             nativeIo.setActorLoanRetiredListener(actors::onNativeIoLoanRetired);
             nativeIo.bindActorPhysicalReceipts(actors);
-            actors.setActorExitHook(gc::retireActorDomain);
+            RuntimeGarbageCollector collector = gc;
+            actors.setActorExitHook(domain -> {
+                Throwable failure = null;
+                try { sourceSqlite.retireActorConnections(domain); }
+                catch (RuntimeException | Error cleanup) { failure = cleanup; }
+                try { collector.retireActorDomain(domain); }
+                catch (RuntimeException | Error cleanup) {
+                    failure = CleanupFailurePrecedence.merge(failure, cleanup);
+                }
+                if (failure != null) CleanupFailurePrecedence.throwUnchecked(failure);
+            });
 
             this.vm = vm;
             this.actors = actors;
@@ -283,6 +334,12 @@ public final class OresContext implements AutoCloseable {
 
     public OresLanguage language() { return language; }
     public TruffleLanguage.Env env() { return env; }
+    public long guestArgumentCount() { return guestArguments.size(); }
+    public String guestArgument(long index) {
+        if (index < 0 || index >= guestArguments.size())
+            throw new IllegalArgumentException("process.arg index outside guest argument bounds");
+        return guestArguments.get((int) index);
+    }
     public BufferedReader input() { return input; }
     public PrintWriter output() { return output; }
     public AsyncStdioLogs asyncStdio() { return asyncStdio; }
@@ -412,6 +469,7 @@ public final class OresContext implements AutoCloseable {
      */
     public void schedulerSafepoint() {
         schedulerSafepoints.incrementAndGet();
+        nativeThreads.checkpoint();
         OresScheduler.checkpointCurrentTurn();
         actors.schedulerSafepoint();
     }
@@ -445,6 +503,27 @@ public final class OresContext implements AutoCloseable {
         return sharedCodeImages.publish(codeUnitId, immutableProgram);
     }
 
+    /**
+     * The program that runs when {@code source} is evaluated. A unit can be
+     * evaluated again with the same text, and then its first program runs.
+     * The engine's own cache does that too, but only until the host's source
+     * object is garbage collected.
+     */
+    @com.oracle.truffle.api.CompilerDirectives.TruffleBoundary
+    public com.oracle.truffle.api.RootCallTarget firstProgram(String codeUnitId,
+            com.oracle.truffle.api.source.Source source, com.oracle.truffle.api.RootCallTarget program) {
+        if (!source.isCached()) return program;
+        EvaluatedUnit first = evaluatedUnits.putIfAbsent(codeUnitId, new EvaluatedUnit(source, program));
+        // Not Source.equals: an equal source gets a new identity once the first is collected.
+        return first != null && first.program != program && first.text().equals(source.getCharacters().toString())
+                ? first.program : program;
+    }
+
+    private record EvaluatedUnit(com.oracle.truffle.api.source.Source source,
+            com.oracle.truffle.api.RootCallTarget program) {
+        String text() { return source.getCharacters().toString(); }
+    }
+
     public SharedCodeImageStore.CodeImage sharedCodeImage(String codeUnitId) {
         return sharedCodeImages.get(codeUnitId);
     }
@@ -459,14 +538,15 @@ public final class OresContext implements AutoCloseable {
         }
     }
 
-    public synchronized Object linkedCodeUnit(String codeUnitId) {
+    /** Takes no lock, because an actor's mailbox asks for the version that made a message. */
+    public Object linkedCodeUnit(String codeUnitId) {
         return linkedCodeUnits.get(codeUnitId);
     }
 
     /**
      * Host/supervisor seam for in-place source actor upgrade: the linked
      * code unit's actor executor, bound to this context's ActorRuntime. Pass
-     * it to {@code ActorUpgrade.sourceCheckpoint} to move an actor spawned
+     * it to {@code ActorUpgrade.source_checkpoint} to move an actor spawned
      * from another unit of this context onto this unit's code.
      */
     public synchronized ActorRuntime.ActorCodeExecutor sourceActorExecutor(String codeUnitId) {
@@ -652,14 +732,42 @@ public final class OresContext implements AutoCloseable {
             // On interrupted guest entry, revoke the root task rather than
             // leave an observer parked on an abandoned scheduler continuation.
             if (!task.isDone()) task.cancel(true);
+            else awaitNativeThreads(location);
+        }
+    }
+
+    /** A program that ends by itself, also with an error, waits for its threads. */
+    private void awaitNativeThreads(Node location) {
+        if (location != null) {
+            com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                    location, NativeThreads::awaitIdle, nativeThreads);
+            return;
+        }
+        try {
+            nativeThreads.awaitIdle();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
     /** Linked CLI only: drain finite accepted actor mail while Truffle can
-     * still dispatch guest turns. General Context.close remains cancelling. */
-    public void drainLinkedExit(Node location) {
+     * still dispatch guest turns, then let already-cancelled async turns leave
+     * the context. General Context.close remains cancelling. */
+    public boolean drainLinkedExit(Node location) {
         com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
                 location, ignored -> actors.drainLinkedExit(), this);
+        com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
+                location, AsyncRuntime::awaitCancelledTurns, asyncRuntime);
+        return actors.workerFailed();
+    }
+
+    /** One line on stderr. Output that is closed or full drops it: a report must not fail an actor. */
+    public void reportActorFailure(String line) {
+        try {
+            asyncStderr.logAsync(line + "\n");
+        } catch (RuntimeException unavailable) {
+            // Nothing is left that could take the report.
+        }
     }
 
     private void executeRootTurn(Runnable turn) {
@@ -756,6 +864,21 @@ public final class OresContext implements AutoCloseable {
         }
     }
 
+    // Only fixed host-owned labels cross the isolate error boundary: never
+    // expose an arbitrary cause message, guest string, or host path.
+    static String auxiliaryShutdownStages(int mask) {
+        if (mask <= 0 || (mask & ~15) != 0) {
+            throw new IllegalArgumentException("invalid auxiliary shutdown stage mask");
+        }
+        StringBuilder stages = new StringBuilder();
+        if ((mask & 1) != 0) stages.append("http,");
+        if ((mask & 2) != 0) stages.append("async,");
+        if ((mask & 4) != 0) stages.append("stdio,");
+        if ((mask & 8) != 0) stages.append("vm,");
+        stages.setLength(stages.length() - 1);
+        return stages.toString();
+    }
+
     @Override
     public void close() {
         // Revoke new WAL shard-grant admission before actors/physical I/O
@@ -768,6 +891,10 @@ public final class OresContext implements AutoCloseable {
         // retirement can still emit final telemetry. The bounded record queue
         // remains live until all producer shutdown phases have completed.
         guestTimers.close();
+        if (!nativeThreads.close(TimeUnit.SECONDS.toNanos(5))) {
+            output.flush();
+            throw new IllegalStateException("native thread retirement incomplete; context quarantined");
+        }
         // Revoke workflow admission and drain callbacks before JNI teardown.
         // On timeout, retain the context rather than freeing live host state.
         try {
@@ -803,14 +930,17 @@ public final class OresContext implements AutoCloseable {
                     finalFailure);
         }
         Throwable failure = null;
+        int failedAuxiliaryStages = 0;
         try {
             http.close();
         } catch (RuntimeException | Error httpFailure) {
+            failedAuxiliaryStages |= 1;
             failure = CleanupFailurePrecedence.merge(failure, httpFailure);
         }
         try {
             asyncRuntime.close();
         } catch (RuntimeException | Error asyncFailure) {
+            failedAuxiliaryStages |= 2;
             failure = CleanupFailurePrecedence.merge(failure, asyncFailure);
         }
         // Both actor/native-I/O joins completed, and all auxiliary producers
@@ -821,18 +951,24 @@ public final class OresContext implements AutoCloseable {
         // Sealing is a cleanup action too: if it fails, retain that failure,
         // continue with the bounded drain and VM close, and preserve any
         // already-observed fatal failure as the primary throwable.
-        failure = sealBufferedOutput(failure, asyncStdio, asyncStderr);
-        failure = closeBufferedOutput(failure, asyncStdio, asyncStderr);
+        Throwable outputFailure = sealBufferedOutput(null, asyncStdio, asyncStderr);
+        outputFailure = closeBufferedOutput(outputFailure, asyncStdio, asyncStderr);
+        if (outputFailure != null) {
+            failedAuxiliaryStages |= 4;
+            failure = CleanupFailurePrecedence.merge(failure, outputFailure);
+        }
         try {
             vm.close();
         } catch (RuntimeException | Error vmFailure) {
+            failedAuxiliaryStages |= 8;
             failure = CleanupFailurePrecedence.merge(failure, vmFailure);
         }
         if (failure instanceof Error fatal) throw fatal;
         if (failure != null) {
             // Never attempt synchronous reflush after a failed bounded drain.
             throw new IllegalStateException(
-                    "Oreslang context auxiliary shutdown incomplete; context quarantined",
+                    "Oreslang context auxiliary shutdown incomplete; context quarantined; failed_stages="
+                            + auxiliaryShutdownStages(failedAuxiliaryStages),
                     failure);
         }
 
@@ -840,6 +976,7 @@ public final class OresContext implements AutoCloseable {
             linkedCodeUnits.clear();
             linkedImportResolutions.clear();
             sharedCodeImages.close();
+            evaluatedUnits.clear();
         }
         actorPubSub.close();
         garbageCollector.close();
@@ -850,7 +987,7 @@ public final class OresContext implements AutoCloseable {
         // exporter, no guest hot-path I/O, and never enabled by default.
         if (autoTraceReceipt) {
             java.io.PrintWriter diagnostics = new java.io.PrintWriter(
-                    new OutputStreamWriter(env.err(), StandardCharsets.UTF_8), true);
+                    new OutputStreamWriter(IsolateHostStream.of(env.err()), StandardCharsets.UTF_8), true);
             autoTrace.dumpNumericReceipt(diagnostics);
         }
         QUARANTINED_CONTEXTS.remove(this);

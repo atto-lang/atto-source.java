@@ -28,9 +28,11 @@ RECEIPTS
 # Native AOT host deliberately selects the Truffle interpreter-only runtime.
 # The warning is admissible only for the exact disclosed build mode and exact
 # known diagnostic bytes. Do not filter arbitrary stderr or claim guest AOT.
+reference_mode="${ORES_AOT_REFERENCE_MODE:-compressed32}"
+case "$reference_mode" in compressed32|native64) ;; *) echo 'AOT_REFERENCE_MODE_UNKNOWN' >&2; exit 1 ;; esac
 ./target/ores-aot --build-info > "$tmpdir/build.out" 2> "$tmpdir/build.err"
-cat > "$tmpdir/expected-build" <<'BUILD_INFO'
-{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"compressed32","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}
+cat > "$tmpdir/expected-build" <<BUILD_INFO
+{"build_mode":"aot","default_execution_mode":"aot","managed_reference_mode":"$reference_mode","guest_execution":"interpreter-no-jit","full_guest_aot_proven":false,"zero_guest_tracing_gc_proven":false,"zero_process_gc_proven":false}
 BUILD_INFO
 if [[ -s "$tmpdir/build.err" ]] || ! cmp -s "$tmpdir/expected-build" "$tmpdir/build.out"; then
   cat "$tmpdir/build.out" "$tmpdir/build.err" >&2
@@ -38,10 +40,6 @@ if [[ -s "$tmpdir/build.err" ]] || ! cmp -s "$tmpdir/expected-build" "$tmpdir/bu
   exit 1
 fi
 cat > "$tmpdir/known-warning" <<'WARNING'
-[To redirect Truffle log output to a file use one of the following options:
-* '--log.file=<path>' if the option is passed using a guest language launcher.
-* '-Dpolyglot.log.file=<path>' if the option is passed using the host Java launcher.
-* Configure logging using the polyglot embedding API.]
 [engine] WARNING: The polyglot engine uses a fallback runtime that does not support runtime compilation to native code.
 Execution without runtime compilation will negatively impact the guest application performance.
 The following cause was found: The fallback runtime was explicitly selected using the -Dtruffle.UseFallbackRuntime option.

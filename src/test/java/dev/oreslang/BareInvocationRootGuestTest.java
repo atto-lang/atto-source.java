@@ -2,7 +2,7 @@ package dev.oreslang;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Source;
-import org.graalvm.polyglot.PolyglotException;
+import dev.oreslang.compiler.OresCompiler;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -15,8 +15,13 @@ final class BareInvocationRootGuestTest {
 
     private long run(String body) {
         try (Context ctx = Context.newBuilder(OresLanguage.ID).allowAllAccess(false).build()) {
-            return ctx.eval(Source.newBuilder(OresLanguage.ID, source(body), "bare-invocation.atto")
-                    .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong();
+            // Bare calls belong to strict Atto, so run the strictly checked program.
+            var program = OresCompiler.parseAndTypeCheckStrictAtto(source(body));
+            try (var lease = OresLanguage.openPrecheckedProgram(
+                    "bare-invocation.atto", source(body), program)) {
+                return ctx.eval(Source.newBuilder(OresLanguage.ID, source(body), "bare-invocation.atto")
+                        .mimeType(OresLanguage.MIME_TYPE).buildLiteral()).asLong();
+            }
         }
     }
 
@@ -38,7 +43,7 @@ final class BareInvocationRootGuestTest {
         assertEquals(42L, run("return combine(4,2);"));
         for (String bad : List.of("return combine 4,2", "return combine 4,2 /* ; */",
                                    "return combine 4,2\nreturn 0;")) {
-            PolyglotException error = assertThrows(PolyglotException.class, () -> run(bad), bad);
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(bad), bad);
             assertTrue(error.getMessage().contains("E_BARE_CALL_TERMINATOR"), error::getMessage);
         }
     }

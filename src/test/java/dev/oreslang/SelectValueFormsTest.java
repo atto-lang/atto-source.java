@@ -56,10 +56,10 @@ final class SelectValueFormsTest {
         // Capacity 0: nothing is ready when the select registers, so the task
         // suspends until the producer's rendezvous write commits one arm.
         assertEquals("109", run("""
-                async fnc produce(Channel<int> c): void {
+                fnc produce(Channel<int> c): Future<void> { return task {
                   writech c, 9;
                   return;
-                }
+                }; }
 
                 pub async routine main(): void {
                   val Channel<int> a = Channel.new<int>(0);
@@ -133,17 +133,19 @@ final class SelectValueFormsTest {
     @Test
     void bothFormsWorkInsideAnActorTurn() throws Exception {
         assertEquals("11|22|", run("""
-                define actor Relay as
+                define serial actor Relay as
                   let Channel<int> feed;
 
                   on_start(): void {
-                    self.feed = Channel.new<int>(4);
+                    val fresh = Channel.new<int>(4);
+                    self.handle_state(critical-write |s| -> { s.feed = fresh; });
                     return;
                   }
 
-                  receive(ActorMail<int> mail): void {
-                    writech self.feed, mail.value;
-                    val int doubled = await select { when readch self.feed: int v -> v * 11 };
+                  susp receive(ActorMail<int> mail): void {
+                    val feed = self.handle_state(critical-read |s| -> s.feed);
+                    writech feed, mail.value;
+                    val int doubled = await select { when readch feed: int v -> v * 11 };
                     stdio.stdout.write(doubled);
                     stdio.stdout.write("|");
                     if mail.value == 2 then

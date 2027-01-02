@@ -15,6 +15,10 @@
 #include <time.h>
 #include <sched.h>
 #include <stdatomic.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/thread_info.h>
@@ -402,6 +406,52 @@ Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCurrentThreadId(
     (void)env;
     (void)cls;
     return (jlong)(uintptr_t)pthread_self();
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeCurrentOsThreadId(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+#if defined(__APPLE__)
+    uint64_t id = 0;
+    return pthread_threadid_np(NULL, &id) == 0 ? (jlong)id : 0;
+#elif defined(__linux__)
+    long id = syscall(SYS_gettid);
+    return id > 0 ? (jlong)id : 0;
+#else
+    return 0;
+#endif
+}
+
+/* Receipt-only observation: no interrupt or signal delivery. A detached reaper
+ * is physically gone only when its actual kernel identity is absent. */
+JNIEXPORT jint JNICALL
+Java_dev_oreslang_runtime_NativeCarrierExecutor_nativeOsThreadAlive(
+        JNIEnv *env, jclass cls, jlong id) {
+    (void)env;
+    (void)cls;
+    if (id <= 0) return -1;
+#if defined(__APPLE__)
+    thread_act_array_t threads = NULL;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return -1;
+    jint answer = 0;
+    for (mach_msg_type_number_t i = 0; i < count; i++) {
+        thread_identifier_info_data_t info;
+        mach_msg_type_number_t size = THREAD_IDENTIFIER_INFO_COUNT;
+        kern_return_t status = thread_info(threads[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&info, &size);
+        if (status == KERN_SUCCESS && info.thread_id == (uint64_t)id) answer = 1;
+        else if (status != KERN_SUCCESS && answer == 0) answer = -1;
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(thread_t));
+    return answer;
+#elif defined(__linux__)
+    if (syscall(SYS_tgkill, getpid(), (pid_t)id, 0) == 0) return 1;
+    return errno == ESRCH ? 0 : -1;
+#else
+    return -1;
+#endif
 }
 
 JNIEXPORT jlong JNICALL

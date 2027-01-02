@@ -25,8 +25,9 @@ import java.util.Set;
  *       declares an initializer, which the caller's Evaluator runs on restore.</li>
  *   <li><b>Drop</b>: a removed field; only admitted with explicit opt-in,
  *       because it discards acknowledged state.</li>
- *   <li><b>NeedsHandler</b>: a retyped field. v1 has no handler syntax, so it
- *       is refused. Renames are never inferred from names (atto-spec #684).</li>
+ *   <li><b>NeedsHandler</b>: a retyped field. Only an {@code upgrade from}
+ *       block can convert it (see {@code dev.oreslang.ast.ActorMigration}), so
+ *       the derived plan refuses it. Renames are never inferred from names (atto-spec #684).</li>
  * </ul>
  *
  * <p>This class only plans and copies values. It performs no I/O, never
@@ -102,6 +103,13 @@ public final class AttoActorStateMigratorV1 {
                         .append(':').append(f.mutable() ? "mut" : "let").append('|');
             }
             return s.toString();
+        }
+
+        /** Name to type, in declaration order. */
+        Map<String, String> types() {
+            Map<String, String> types = new LinkedHashMap<>();
+            for (Field f : fields) types.put(f.name(), f.type());
+            return types;
         }
 
         Field field(String name) {
@@ -184,7 +192,7 @@ public final class AttoActorStateMigratorV1 {
      * Plans and performs the value side of a schema-changing upgrade.
      *
      * @param oldValues     the old snapshot: exactly the old descriptor's fields,
-     *                      in order, as {@code Long}/{@code Boolean}/{@code String}
+     *                      in order, as {@code Long}/{@code Boolean}/{@code String}, or an enum value
      * @param initializable new fields for which the candidate declares an initializer
      * @param explicitDrops removed fields the deployer explicitly agreed to discard
      */
@@ -250,7 +258,10 @@ public final class AttoActorStateMigratorV1 {
                 case "int" -> v instanceof Long;
                 case "bool" -> v instanceof Boolean;
                 case "String" -> v instanceof String;
-                default -> false;
+                // NAME#DIGEST is an enum and its definition.
+                default -> f.type().startsWith("ActorRef<") ? v instanceof ActorRuntime.ActorRef<?>
+                        : v instanceof NominalEnumValue value
+                        && f.type().startsWith(value.enumName() + "#");
             };
             if (!ok) return "snapshot value for " + f.name() + " is not a v1 " + f.type();
         }

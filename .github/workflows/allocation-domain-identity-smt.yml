@@ -7,6 +7,11 @@ on:
       - '.github/workflows/allocation-domain-identity-smt.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: allocation-domain-identity-smt-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04
@@ -24,7 +29,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           case "$(git hash-object src/main/java/dev/oreslang/runtime/ActorRuntime.java)" in
-            4e6a711c44d3da299dde6b93e51081fa5dcacf01|07c6def93ae46268474a30525a302dd65128eae8) ;;
+            f6b3ecf1c6dbfc91c9b0532c6e70710fdcb854da) ;;
             *) echo "Runtime changed: review model correspondence"; exit 1 ;;
           esac
           test "$(git hash-object formal/AllocationDomainIdentity.smt2)" = 699a1144c584b7c738e42bca0eb1201d7565233d

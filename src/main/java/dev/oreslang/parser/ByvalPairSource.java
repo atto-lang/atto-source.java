@@ -10,14 +10,14 @@ import java.util.Set;
 import static dev.oreslang.parser.Token.Type.*;
 
 /**
- * Opt-in build-time lowering for the two-to-eight u64 read-loan profile.
+ * Opt-in build-time lowering for the two-to-eight word integer read-loan profile.
  * No runtime dispatch, reflection or fallback. The generated JVM descriptors
  * promise primitive components only, never native register placement.
  */
 public final class ByvalPairSource {
     private final List<Token> tokens;
     private int position;
-    private record Signature(int scalars, Parser.LoanFormal first, Parser.LoanFormal second) {
+    private record Signature(int scalars, Parser.LoanFormal first, Parser.LoanFormal second, String resultType) {
         int loans() { return first == null ? 0 : second == null ? 1 : 2; }
     }
     private final Map<String, Signature> signatures = new HashMap<>();
@@ -26,7 +26,9 @@ public final class ByvalPairSource {
     private int operands;
     private final Set<String> bindings = new HashSet<>();
     private String root;
-    private List<String> paths;
+    private record Leaf(String path, String type) {}
+    private record Layout(List<Leaf> fields, int bytes, int alignment) {}
+    private List<Leaf> paths;
 
     private ByvalPairSource(String source) {
         if (source.length() > 16384 || source.indexOf('\0') >= 0)
@@ -80,14 +82,23 @@ public final class ByvalPairSource {
         return type;
     }
 
-    // Every accepted leaf occupies one aligned word. Earlier definitions only,
+    private static int width(String type) {
+        return switch (type) {
+            case "i32", "u32" -> 4;
+            case "i64", "u64" -> 8;
+            default -> 0;
+        };
+    }
+
+    // Require the same padding-free layout as the native profile. Earlier definitions only,
     // so recursive references and unresolved ownership are both rejected.
     private void layouts() {
-        Map<String, List<String>> known = new HashMap<>();
+        Map<String, Layout> known = new HashMap<>();
         do {
             root = header();
-            if (known.size() >= 16 || known.containsKey(root)) throw error("LAYOUT");
-            List<String> fields = new ArrayList<>();
+            if (width(root) != 0 || known.size() >= 16 || known.containsKey(root)) throw error("LAYOUT");
+            int bytes = 0, alignment = 1;
+            List<Leaf> fields = new ArrayList<>();
             Set<String> names = new HashSet<>();
             while (!take(END)) {
                 String type = token().lexeme();
@@ -95,24 +106,30 @@ public final class ByvalPairSource {
                 String field = name();
                 if (!names.add(field)) throw error("LAYOUT");
                 need(SEMICOLON);
-                if (type.equals("u64")) {
-                    fields.add(field);
+                Layout nested = known.get(type);
+                int size = width(type);
+                if (size == 0 && nested == null) throw error("LAYOUT");
+                int align = nested == null ? size : nested.alignment();
+                if (bytes % align != 0) throw error("LAYOUT");
+                alignment = Math.max(alignment, align);
+                bytes += nested == null ? size : nested.bytes();
+                if (nested == null) {
+                    fields.add(new Leaf(field, type));
                 } else {
-                    List<String> nested = known.get(type);
-                    if (nested == null) throw error("LAYOUT");
-                    for (String child : nested) {
-                        if (child.chars().filter(c -> c == '.').count() >= 4)
+                    for (Leaf child : nested.fields()) {
+                        if (child.path().chars().filter(c -> c == '.').count() >= 4)
                             throw error("LAYOUT");
-                        fields.add(field + "." + child);
+                        fields.add(new Leaf(field + "." + child.path(), child.type()));
                     }
                 }
                 if (fields.size() > 8) throw error("LAYOUT");
             }
-            if (fields.isEmpty()) throw error("LAYOUT");
-            known.put(root, List.copyOf(fields));
+            if (fields.isEmpty() || bytes % alignment != 0) throw error("LAYOUT");
+            known.put(root, new Layout(List.copyOf(fields), bytes, alignment));
         } while (token().type() == DEFINE);
-        paths = known.get(root);
-        if (paths.size() < 2) throw error("LAYOUT");
+        Layout layout = known.get(root);
+        if (layout.alignment() != 8 || layout.bytes() < 16) throw error("LAYOUT");
+        paths = layout.fields();
     }
 
     private String binding() {
@@ -171,7 +188,7 @@ public final class ByvalPairSource {
         if (token().line() != arrow.line() || token().column() != arrow.column() + 1)
             throw error("ARROW");
         need(MINUS);
-        borrow();
+        readMarker(false);
         requireWord(next);
         need(SEMICOLON);
         if (conditional) need(FI);
@@ -188,7 +205,7 @@ public final class ByvalPairSource {
     private void appendLoan(StringBuilder signature, boolean second) {
         for (int i = 0; i < paths.size(); i++) {
             if (second || i > 0) signature.append(", ");
-            signature.append("long ").append(slot(second, i));
+            signature.append(width(paths.get(i).type()) == 4 ? "int " : "long ").append(slot(second, i));
         }
     }
 
@@ -196,6 +213,16 @@ public final class ByvalPairSource {
         layouts();
         StringBuilder out = new StringBuilder("""
                 public final class AttoPair {
+                    private static int checkedMultiply(int a, int b) {
+                        long product = Integer.toUnsignedLong(a) * Integer.toUnsignedLong(b);
+                        if ((product >>> 32) != 0) throw new ArithmeticException("u32 overflow");
+                        return (int) product;
+                    }
+                    private static int checkedAdd(int a, int b) {
+                        int sum = a + b;
+                        if (Integer.compareUnsigned(sum, a) < 0) throw new ArithmeticException("u32 overflow");
+                        return sum;
+                    }
                     private static long checkedMultiply(long a, long b) {
                         if (Math.unsignedMultiplyHigh(a, b) != 0)
                             throw new ArithmeticException("u64 overflow");
@@ -256,10 +283,12 @@ public final class ByvalPairSource {
             if (next != null) appendLoan(signature, true);
             need(RPAREN);
             if (!take(COLON)) need(ARROW);
-            requireWord("u64");
+            String resultType = token().lexeme();
+            if (width(resultType) == 0) throw error("TYPE");
+            need(IDENT);
             need(LBRACE);
             if (out == null) {
-                signatures.put(fn, new Signature(scalars.size(), first, second));
+                signatures.put(fn, new Signature(scalars.size(), first, second, resultType));
                 while (!take(RBRACE)) {
                     if (token().type() == EOF || token().type() == LBRACE) throw error("BODY");
                     position++;
@@ -271,49 +300,54 @@ public final class ByvalPairSource {
             String update = scalarOnly ? "" : assignment(parameter, next, first.rebindable(), scalars);
             need(RETURN);
             operands = 0;
-            String expression = product(parameter, next, scalars);
+            String expression = product(parameter, next, scalars, resultType);
             while (take(PLUS))
-                expression = "checkedAdd(" + expression + "," + product(parameter, next, scalars) + ")";
+                expression = (resultType.startsWith("i") ? "Math.addExact(" : "checkedAdd(") + expression + "," + product(parameter, next, scalars, resultType) + ")";
             need(SEMICOLON);
             need(RBRACE);
-            out.append("    public static long atto_pair_").append(fn)
+            out.append("    public static ").append(width(resultType) == 4 ? "int" : "long")
+                    .append(" atto_pair_").append(fn)
                     .append(signature).append(") { ").append(update)
                     .append("return ").append(expression).append("; }\n");
         } while (token().type() != EOF);
     }
 
-    private void borrow() {
-        if (!word("borrow") || tokens.get(position + 1).type() != BANG) return;
+    // A copy can be elided only at a read argument: every leaf is a
+    // primitive, no identity escapes and the temporary has no destructor.
+    private void readMarker(boolean argument) {
+        boolean copy = argument && word("copy");
+        if ((!copy && !word("borrow")) || tokens.get(position + 1).type() != BANG) return;
         Token marker = token();
         position++;
         Token bang = token();
         position++;
-        if (marker.line() != bang.line() || bang.column() != marker.column() + 6 ||
+        if (marker.line() != bang.line() || bang.column() != marker.column() + marker.lexeme().length() ||
                 (token().line() == bang.line() && token().column() <= bang.column() + 1))
-            throw error("BORROW");
+            throw error(copy ? "COPY" : "BORROW");
     }
 
-    private String product(String parameter, String next, Map<String, String> scalars) {
-        String value = operand(parameter, next, scalars);
+    private String product(String parameter, String next, Map<String, String> scalars, String resultType) {
+        String value = operand(parameter, next, scalars, resultType);
         while (take(STAR))
-            value = "checkedMultiply(" + value + "," + operand(parameter, next, scalars) + ")";
+            value = (resultType.startsWith("i") ? "Math.multiplyExact(" : "checkedMultiply(") + value + "," + operand(parameter, next, scalars, resultType) + ")";
         return value;
     }
 
-    private String operand(String parameter, String next, Map<String, String> scalars) {
+    private String operand(String parameter, String next, Map<String, String> scalars, String resultType) {
         // Bound the nesting depth of the generated javac expression.
         if (++operands > 64) throw error("EXPRESSION_LIMIT");
         String source = name();
         if (take(LPAREN)) {
             Signature target = signatures.get(source);
             if (bindings.contains(source) || target == null) throw error("CALLEE");
+            if (!target.resultType().equals(resultType)) throw error("TYPE");
             calls.add(source);
             List<String> args = new ArrayList<>();
             for (int i = 0; i < target.scalars(); i++) {
                 if (i != 0) need(COMMA);
                 if (target.loans() == 0 && parameter != null && (word(parameter) || word(next))
                         && tokens.get(position + 1).type() == DOT) {
-                    args.add(projection(name().equals(next)));
+                    args.add(projection(name().equals(next), "u64"));
                 } else args.add(scalar(scalars));
             }
             if (target.loans() != 0) {
@@ -321,7 +355,7 @@ public final class ByvalPairSource {
                 if (target.scalars() != 0) need(COMMA);
                 for (int i = 0; i < target.loans(); i++) {
                     if (i > 0) need(COMMA);
-                    borrow();
+                    readMarker(true);
                     if (!word(parameter) && !word(next)) throw error("ORIGIN");
                     boolean second = name().equals(next);
                     for (int field = 0; field < paths.size(); field++) args.add(slot(second, field));
@@ -330,20 +364,27 @@ public final class ByvalPairSource {
             need(RPAREN);
             return "atto_pair_" + source + "(" + String.join(",", args) + ")";
         }
-        if (scalars.containsKey(source)) return scalars.get(source);
+        if (scalars.containsKey(source)) {
+            if (!resultType.equals("u64")) throw error("TYPE");
+            return scalars.get(source);
+        }
         if (!source.equals(parameter) && !source.equals(next)) throw error("ORIGIN");
-        return projection(source.equals(next));
+        return projection(source.equals(next), resultType);
     }
 
-    private String projection(boolean second) {
+    private String projection(boolean second, String resultType) {
         need(DOT);
         String field = name();
         while (take(DOT)) {
-            if (field.length() > 259) throw error("FIELD");
+            if (field.length() > 324) throw error("FIELD");
             field += "." + name();
         }
-        int index = paths.indexOf(field);
-        if (index < 0) throw error("FIELD");
-        return slot(second, index);
+        for (int index = 0; index < paths.size(); index++) {
+            Leaf leaf = paths.get(index);
+            if (!leaf.path().equals(field)) continue;
+            if (!leaf.type().equals(resultType)) throw error("TYPE");
+            return slot(second, index);
+        }
+        throw error("FIELD");
     }
 }

@@ -43,7 +43,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                   child.cancel();
@@ -116,7 +116,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                     child.cancel();
@@ -177,7 +177,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = mutex.lock();
-                      seen = g.value;
+                      set seen <- g.value;
                     }
                   }
                   child.cancel();
@@ -320,7 +320,8 @@ final class SourceTaskCancelTest {
                 pub async fnc main(): void {
                   task scope supervise {
                     let Future<void> panicking = task {
-                      None.unwrap();
+                      val Option<int> missing = None;
+                      missing.expect("missing panic");
                       return;
                     };
                   }
@@ -328,7 +329,7 @@ final class SourceTaskCancelTest {
                   return;
                 }
                 """));
-        assertTrue(error.getMessage().contains("Option::unwrap"), error::getMessage);
+        assertTrue(error.getMessage().contains("missing panic"), error::getMessage);
     }
 
     /** Loop back-edges are soft-preemption points, so CPU loops are cancellable too. */
@@ -350,7 +351,7 @@ final class SourceTaskCancelTest {
                     }
                     let mut int n = 0;
                     loop {
-                      n = n + 1;
+                      set n <- n + 1;
                     }
                     return;
                   };
@@ -359,7 +360,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                   child.cancel();
@@ -374,7 +375,9 @@ final class SourceTaskCancelTest {
     @Test
     void taskCanObserveItsOwnCancellationRequestAndStopEarly() throws Exception {
         // A task that returns after its cancellation was requested still
-        // reports #cancelled (Kotlin semantics): the request won.
+        // reports #cancelled (Kotlin semantics): the request won. The live guard
+        // keeps the loop from yielding, so the request always lands during the
+        // task's own turn; a queued task is cancelled without running again.
         assertEquals("false|stopped-early|#cancelled", run("""
                 define class Flag as
                   pub let int value = 0;
@@ -383,10 +386,7 @@ final class SourceTaskCancelTest {
                   val flag = SharedMutex.new(new Flag());
                   stdio.stdout.write(task_cancel_requested());
                   let Future<void> child = task {
-                    block {
-                      val g = flag.lock();
-                      g.value = 1;
-                    }
+                    val g = flag.lock();
                     loop {
                       if task_cancel_requested() then
                         stdio.stdout.write("|stopped-early");
@@ -395,15 +395,7 @@ final class SourceTaskCancelTest {
                     }
                     return;
                   };
-                  let mut int started = 0;
-                  while started == 0 {
-                    rt cooperate;
-                    block {
-                      val g = flag.lock();
-                      started = g.value;
-                    }
-                  }
-                  child.cancel();
+                  child.cancel_after(500);
                   val outcome = await child.get_done();
                   stdio.stdout.write("|");
                   stdio.stdout.write(outcome);
@@ -436,7 +428,7 @@ final class SourceTaskCancelTest {
                     let Future<int> fast = task {
                       return armed;
                     };
-                    winner = await Future.first([fast, slow]);
+                    set winner <- await Future.first([fast, slow]);
                   }
                   stdio.stdout.write("|winner=");
                   stdio.stdout.write(winner);

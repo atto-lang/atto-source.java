@@ -61,8 +61,9 @@ final class OresProjectConfigTest {
         OresProjectConfig config = OresProjectConfig.discover(importer, Map.of());
         assertEquals(sourceDir.resolve("helper.atto").toAbsolutePath().normalize(),
                 config.resolveImport(importer, "./helper").orElseThrow());
+        assertTrue(config.resolveImport(importer, "./legacy").isEmpty());
         assertEquals(sourceDir.resolve("legacy.ores").toAbsolutePath().normalize(),
-                config.resolveImport(importer, "./legacy").orElseThrow());
+                config.resolveImport(importer, "./legacy.ores").orElseThrow());
     }
 
     @Test
@@ -137,9 +138,12 @@ final class OresProjectConfigTest {
         assertEquals(legacy.toAbsolutePath().normalize(),
                 config.resolveImport(importer, "./replay_stream.ores").orElseThrow());
         Files.delete(atto);
-        assertEquals(legacy.toAbsolutePath().normalize(),
-                config.resolveImport(importer, "./replay_stream").orElseThrow());
+        assertTrue(config.resolveImport(importer, "./replay_stream").isEmpty());
         assertTrue(config.resolveImport(importer, "./replay_stream.atto").isEmpty());
+        Path legacyImporter = temp.resolve("main.ores");
+        Files.writeString(legacyImporter, "pub fnc main(): void { return; }");
+        assertEquals(legacy.toAbsolutePath().normalize(),
+                config.resolveImport(legacyImporter, "./replay_stream").orElseThrow());
     }
 
     @Test
@@ -168,8 +172,7 @@ final class OresProjectConfigTest {
                 config.resolveImport(importer, "./pkg/upper.ATTO").orElseThrow());
 
         Files.delete(canonical);
-        assertEquals(legacy.toAbsolutePath().normalize(),
-                config.resolveImport(importer, "./pkg/value").orElseThrow());
+        assertTrue(config.resolveImport(importer, "./pkg/value").isEmpty());
     }
 
 

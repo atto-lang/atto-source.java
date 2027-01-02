@@ -3,11 +3,12 @@
 // This route deliberately trades an Atto-written RESP parser for a bounded host
 // codec. It NEVER uses stdio, blocking sockets, synchronous file IO or host KV.
 // Single client, ephemeral, no WAL/TTL/replication or production durability.
-define actor FramedNioKvActor as
+define serial actor FramedNioKvActor as
   let Map<string,string> values;
 
   on_start(): void {
-    self.values = ~map<string,string>();
+    val next_values = Map.of<string,string>();
+    self.handle_state(critical-write |s| -> { s.values = next_values; });
     return;
   }
 
@@ -18,12 +19,12 @@ define actor FramedNioKvActor as
     const string value = tuple[2];
     if kind == 5; do self.end(); return; fi
     if kind == 3; do
-      self.values.set(key, value);
+      self.handle_state(critical-write |s| -> { s.values.set(key, value); });
       self.send("OK");
       return;
     fi
     if kind == 2; do
-      val found = self.values.get_optional(key);
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
       if found.is_none(); do
         self.send("NIL");
       else
@@ -33,7 +34,9 @@ define actor FramedNioKvActor as
       return;
     fi
     if kind == 4; do
-      if self.values.delete(key); do
+      val found = self.handle_state(critical-read |s| -> s.values.get_optional(key));
+      self.handle_state(critical-write |s| -> { s.values.delete(key); });
+      if !found.is_none(); do
         self.send("ONE");
       else
         self.send("ZERO");
@@ -74,19 +77,19 @@ pub async routine main(): void {
       await socket.write_resp2_hex_async("PONG", "");
     else
       let int kind = 0;
-      if op == "GET" && frame.size == 2 then kind = 2; fi
-      if op == "SET" && frame.size == 3 then kind = 3; fi
-      if op == "DEL" && frame.size == 2 then kind = 4; fi
+      if op == "GET" && frame.size == 2 then set kind <- 2; fi
+      if op == "SET" && frame.size == 3 then set kind <- 3; fi
+      if op == "DEL" && frame.size == 2 then set kind <- 4; fi
       let string key = "";
       let string value = "";
-      if frame.size >= 2 then key = frame[1]; fi
-      if frame.size >= 3 then value = frame[2]; fi
+      if frame.size >= 2 then set key <- frame[1]; fi
+      if frame.size >= 3 then set value <- frame[2]; fi
       worker.send((kind, key, value));
       val output = (await worker.outputs.next()).value.unwrap();
       let string payload = "";
       if output.value == "VALUE"; do
         val data = (await worker.outputs.next()).value.unwrap();
-        payload = data.value;
+        set payload <- data.value;
       fi
       await socket.write_resp2_hex_async(output.value, payload);
     fi

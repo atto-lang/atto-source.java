@@ -10,6 +10,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(20)
 final class ShardedCounterCarrierTest {
     @Test
+    void growthMakesNewCellsWritableAndShrinkKeepsThem() throws Exception {
+        var counter = new ShardedCounter(false, 1);
+        counter.addLong(7);
+        counter.setParallelism(8);
+        assertEquals(7, counter.longValue());
+        Thread writer;
+        do {
+            writer = Thread.ofPlatform().unstarted(() -> counter.addLong(11));
+        } while (writer.threadId() % 8 == 0);
+        writer.start();
+        writer.join();
+        counter.setParallelism(1);
+        assertEquals(7L, counter.loadShard(0));
+        assertEquals(11L, counter.loadShard(writer.threadId() % 8));
+        assertEquals(8, counter.retainedShards());
+        assertEquals(18, counter.longValue());
+    }
+
+    @Test
     void automaticWidthTracksNativeCarriersUntilExplicitResize() throws Exception {
         var pool = new NativeCarrierExecutor(1, 4, 16, "counter-carrier-");
         try {

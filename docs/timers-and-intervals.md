@@ -130,7 +130,7 @@ pub async fnc bounded_recursive(int remaining): void {
         return;
     fi
     await time.sleep(10ms);
-    await bounded_recursive(remaining - 1);
+    bounded_recursive(remaining - 1);
 }
 
 pub async fnc consume_ticks(): void {

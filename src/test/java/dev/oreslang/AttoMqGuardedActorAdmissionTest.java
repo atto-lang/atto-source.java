@@ -38,7 +38,7 @@ final class AttoMqGuardedActorAdmissionTest {
             """;
 
     @Test
-    void serialActorTypedLiteralStateParsesButLoweringRemainsDisabled() {
+    void serialActorTypedLiteralStateIsAdmittedAsHiddenFields() {
         var program = Parser.parse(SOURCE);
         var actor = (Ast.ClassDecl) program.modules().getFirst().declarations().getFirst();
         assertEquals("GuardedPartitionOwner", actor.name());
@@ -48,12 +48,13 @@ final class AttoMqGuardedActorAdmissionTest {
         assertEquals(1, actor.methods().size());
         assertEquals("receive", actor.methods().getFirst().name());
 
-        // A parser-positive is not permission to silently create an ordinary
-        // actor: physical sealed-state lowering must fail closed.
-        var rejected = assertThrows(
-                IllegalArgumentException.class, () -> OresCompiler.analyze(program));
-        assertTrue(rejected.getMessage().contains(
-                "ACTOR_SEALED_STATE_LOWERING_UNSUPPORTED"), rejected::getMessage);
+        // Admission replaces the schema with hidden fields; none is an ordinary actor field.
+        var admitted = (Ast.ClassDecl) OresCompiler.analyze(program).modules().getFirst()
+                .declarations().stream().filter(d -> d instanceof Ast.ClassDecl c && c.name().equals(actor.name()))
+                .findFirst().orElseThrow();
+        assertTrue(admitted.sealedStateFields().isEmpty());
+        assertEquals(10, admitted.fields().size());
+        assertTrue(admitted.fields().stream().allMatch(field -> field.name().startsWith("$state_")));
     }
 
     @Test
@@ -105,13 +106,22 @@ final class AttoMqGuardedActorAdmissionTest {
     }
 
     @Test
-    void sealedStateMustUseTheSupportedScalarTypes() {
-        var rejected = assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+    void scalarStateIsSealedAndOtherStateBecomesPrivateFields() {
+        var valid = Parser.parse("""
                 define serial actor GuardedPartitionOwner as
-                  state { let String ticket = "untrusted"; }
+                  state { let String ticket = "bounded scalar"; }
                 end
-                """));
-        assertTrue(rejected.getMessage().contains("scalar int/bool fields"));
+                """);
+        var actor = (Ast.ClassDecl) valid.modules().getFirst().declarations().getFirst();
+        assertEquals("String", actor.sealedStateFields().getFirst().type().name());
+        var block = (Ast.ClassDecl) Parser.parse("""
+                define serial actor GuardedPartitionOwner as
+                  state { let Array<int> tickets = Array.of(1); }
+                end
+                """).modules().getFirst().declarations().getFirst();
+        assertTrue(block.sealedStateFields().isEmpty());
+        assertEquals("tickets", block.fields().getFirst().name());
+        assertTrue(dev.oreslang.ast.SealedActorState.holdsBlock(block));
     }
 
     @Test

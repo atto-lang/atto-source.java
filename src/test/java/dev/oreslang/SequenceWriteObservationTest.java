@@ -27,11 +27,12 @@ final class SequenceWriteObservationTest {
             Class<?> env = Class.forName("dev.oreslang.nodes.OresEvalRootNode$Env");
             var ctor = type.getDeclaredConstructor(Ast.Program.class, OresContext.class,
                     String.class, long.class, boolean.class,
-                    dev.oreslang.types.TypeChecker.BufferedStdioParkingProof.class);
+                    dev.oreslang.types.TypeChecker.BufferedStdioParkingProof.class,
+                    dev.oreslang.compiler.AttoCoverageV1.class);
             ctor.setAccessible(true);
             var program = OresCompiler.parseAndTypeCheckNumericProfile("pub fnc main(): void { return; }", true);
             // No imports; these sequence branches do not use context or env.
-            var evaluator = ctor.newInstance(program, null, "sequence-observation.atto", 0L, true, null);
+            var evaluator = ctor.newInstance(program, null, "sequence-observation.atto", 0L, true, null, null);
             var read = type.getDeclaredMethod("indexValue", Object.class, Object.class,
                     env, Ast.Expr.class);
             var write = type.getDeclaredMethod("assignIndexValue", Object.class, Object.class,

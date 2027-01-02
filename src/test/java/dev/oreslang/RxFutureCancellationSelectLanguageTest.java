@@ -19,17 +19,17 @@ final class RxFutureCancellationSelectLanguageTest {
     @Test
     void stopChannelWinsAndSharedFutureRemainsAwaitable() throws Exception {
         String program = """
-                async fnc compute(Channel<int> input): int {
+                fnc compute(Channel<int> input): Future<int> { return task {
                   return await (nb readch input);
-                }
+                }; }
 
-                pub routine main(): void {
+                pub susp routine main(): void {
                   val Channel<int> producer = Channel.new<int>(1);
                   val Future<int> shared = compute(producer);
                   val Channel<bool> stopped = Channel.new<bool>(1);
                   val SelectSet cases = SelectSet.new([
                     SelectCase.read(stopped),
-                    SelectCase.future(shared)
+                    SelectCase.future(share! shared)
                   ]);
 
                   writech stopped, true;
@@ -50,19 +50,20 @@ final class RxFutureCancellationSelectLanguageTest {
     @Test
     void futureWinnerStillReturnsItsValue() throws Exception {
         String program = """
-                async fnc compute(): int { return 17; }
+                fnc compute(): Future<int> { return task { return 17; }; }
 
                 pub routine main(): void {
                   val Channel<bool> stopped = Channel.new<bool>(1);
                   val Future<int> shared = compute();
                   val SelectSet cases = SelectSet.new([
                     SelectCase.read(stopped),
-                    SelectCase.future(shared)
+                    SelectCase.future(share! shared)
                   ]);
                   val Option<SelectResult> selected = select first from cases;
-                  stdio.stdout.write(selected.unwrap().index);
+                  val SelectResult hit = selected.unwrap();
+                  stdio.stdout.write(hit.index);
                   stdio.stdout.write(":");
-                  stdio.stdout.write(selected.unwrap().value);
+                  stdio.stdout.write(hit.value);
                   return;
                 }
                 """;

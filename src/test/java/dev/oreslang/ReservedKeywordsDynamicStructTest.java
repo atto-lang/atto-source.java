@@ -17,7 +17,8 @@ final class ReservedKeywordsDynamicStructTest {
     @Test
     void reservedWordsRemainCallableNamesAndMapKeysOnly() {
         var tokens = new Lexer("stop do done tuple").scan();
-        assertEquals(Token.Type.STOP, tokens.get(0).type());
+        // Only `stop!` is reserved.
+        assertEquals(Token.Type.IDENT, tokens.get(0).type());
         assertEquals(Token.Type.DO, tokens.get(1).type());
         assertEquals(Token.Type.DONE, tokens.get(2).type());
         // Modern tuple syntax is contextual, not a reserved lexer token.
@@ -30,7 +31,7 @@ final class ReservedKeywordsDynamicStructTest {
                   fnc done(): int { return 3; }
 
                   pub fnc main(): int {
-                    val values = obj{stop: 4, 'do': 5, "done": 6};
+                    val values = infer struct{stop: 4, 'do': 5, "done": 6};
                     return stop() + do() + done()
                         + values["stop"] + values["do"] + values["done"];
                   }
@@ -39,9 +40,9 @@ final class ReservedKeywordsDynamicStructTest {
 
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define module app
-                  fnc stop(): int { return 1; }
+                  fnc done(): int { return 1; }
                   fnc main(): void {
-                    val callback = stop;
+                    val callback = done;
                     return;
                   }
                 end
@@ -50,7 +51,7 @@ final class ReservedKeywordsDynamicStructTest {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 define module app
                   fnc main(): void {
-                    val stop = 1;
+                    val done = 1;
                     return;
                   }
                 end
@@ -68,7 +69,7 @@ final class ReservedKeywordsDynamicStructTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define module app
                   pub fnc main(): int {
-                    val values = obj{tuple: 4};
+                    val values = infer struct{tuple: 4};
                     return values.tuple;
                   }
                 end
@@ -76,16 +77,17 @@ final class ReservedKeywordsDynamicStructTest {
     }
 
     @Test
-    void objectKeysSupportSingleDoubleQuotedReservedAndBacktickForms() {
+    void structKeysSupportQuotedAndReservedFormsButNotComputedKeys() {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
                 define module app
-                  fnc make(string key): DynamicStruct<int> {
-                    return obj{
+                  fnc make(): int {
+                    const made = infer struct{
                       stop: 1,
                       'do': 2,
                       "done": 3,
-                      `key`: 4
+                      plain: 4
                     };
+                    return made.plain;
                   }
                 end
                 """)));
@@ -94,7 +96,7 @@ final class ReservedKeywordsDynamicStructTest {
                 define module app
                   fnc bad(): void {
                     const key = 42;
-                    const value = obj{`key`: 1};
+                    const value = infer struct{`key`: 1};
                     return;
                   }
                 end
@@ -103,7 +105,7 @@ final class ReservedKeywordsDynamicStructTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define module app
                   fnc bad(): void {
-                    const value = obj{'same': 1, "same": 2};
+                    const value = infer struct{'same': 1, "same": 2};
                     return;
                   }
                 end
@@ -111,11 +113,11 @@ final class ReservedKeywordsDynamicStructTest {
     }
 
     @Test
-    void dynamicStructAllowsArbitraryStringKeysWithTypedValuesAtRuntime() throws Exception {
+    void mapAllowsArbitraryStringKeysWithTypedValuesAtRuntime() throws Exception {
         String program = """
                 define module app
                   pub fnc main(): void {
-                    let DynamicStruct<int> bag = new DynamicStruct<int>();
+                    val bag = Map.of<string, int>();
                     bag["stop"] = 1;
                     bag["done"] = 2;
                     const key = "do";
@@ -129,7 +131,7 @@ final class ReservedKeywordsDynamicStructTest {
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(program)));
 
         ByteArrayOutputStream output = new ByteArrayOutputStream();
-        Source source = Source.newBuilder(OresLanguage.ID, program, "dynamic-struct.ores")
+        Source source = Source.newBuilder(OresLanguage.ID, program, "string-key-map.ores")
                 .mimeType(OresLanguage.MIME_TYPE)
                 .build();
 
@@ -144,12 +146,12 @@ final class ReservedKeywordsDynamicStructTest {
     }
 
     @Test
-    void dynamicStructRejectsWrongValueAndNonStringIndexTypes() {
+    void stringKeyMapRejectsWrongValueAndNonStringIndexTypes() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define module app
                   fnc bad(): void {
-                    let DynamicStruct<int> bag = new DynamicStruct<int>();
-                    bag.answer = "forty-two";
+                    val bag = Map.of<string, int>();
+                    bag["answer"] = "forty-two";
                     return;
                   }
                 end
@@ -158,7 +160,7 @@ final class ReservedKeywordsDynamicStructTest {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define module app
                   fnc bad(): void {
-                    let DynamicStruct<int> bag = new DynamicStruct<int>();
+                    val bag = Map.of<string, int>();
                     bag[1] = 42;
                     return;
                   }

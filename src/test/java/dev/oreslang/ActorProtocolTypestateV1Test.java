@@ -288,4 +288,10 @@ final class ActorProtocolTypestateV1Test {
                 ActorProtocolTypestateV1.unaryGraph(synthetic, "FileSession"))
                 .getMessage().contains("E_PROTOCOL_UNKNOWN_STATE"));
     }
+    /** Programs that run, and every way to break a conversation, are in ProtocolActorGuestTest. */
+    @Test void aServerWithoutAReceiveIsRefused() throws java.io.IOException {
+        String source = canonicalFixture("file-session-static-valid");
+        var failure = assertThrows(IllegalArgumentException.class, () -> Parser.parse(source));
+        assertTrue(failure.getMessage().startsWith("E_PROTOCOL_STATE: actor FileServer needs receive"), failure.getMessage());
+    }
 }

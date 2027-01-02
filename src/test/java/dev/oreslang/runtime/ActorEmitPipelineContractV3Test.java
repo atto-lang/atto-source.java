@@ -35,7 +35,9 @@ final class ActorEmitPipelineContractV3Test {
         assertEquals("bool", links.get(0).payloadType());
         assertEquals("bool", links.get(1).payloadType());
         assertEquals("parse-0", links.get(0).source());
-        assertEquals("validate-1", links.get(1).target());
+        assertEquals("validate-1", links.get(0).target());
+        assertEquals("validate-1", links.get(1).source());
+        assertEquals("sink-2", links.get(1).target());
     }
 
     @Test void refusesInconsistentEmitValuesAndSourceSinkInversion() {

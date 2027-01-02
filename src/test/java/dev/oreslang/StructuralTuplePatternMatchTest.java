@@ -31,7 +31,7 @@ final class StructuralTuplePatternMatchTest {
                         pub foo(string value): void { return; }
                       end
 
-                      fnc named(Base value): int {
+                      fnc named(rebind Base value): int {
                         match value over
                           on structural R r -> {
                             r.foo(r.bar);
@@ -41,7 +41,7 @@ final class StructuralTuplePatternMatchTest {
                         end
                       }
 
-                      fnc inline(Base value): string {
+                      fnc inline(rebind Base value): string {
                         match value over
                           on structural { bar: string } v -> {
                             return v.bar;
@@ -69,7 +69,7 @@ final class StructuralTuplePatternMatchTest {
                   define class Dog as
                   end
 
-                  fnc classify(Base value, Dog dog): int {
+                  fnc classify(rebind Base value, rebind Dog dog): int {
                     match (value, dog) over
                       on (structural { bar: string } shaped, Dog g) -> {
                         return 7;
@@ -198,7 +198,7 @@ final class StructuralTuplePatternMatchTest {
                   define class Dog as
                   end
 
-                  fnc named(Base value): int {
+                  fnc named(rebind Base value): int {
                     match value over
                       on structural R r -> {
                         r.foo(r.bar);
@@ -208,14 +208,14 @@ final class StructuralTuplePatternMatchTest {
                     end
                   }
 
-                  fnc inline(Base value): string {
+                  fnc inline(rebind Base value): string {
                     match value over
                       on structural { bar: string } v -> { return v.bar; }
                       on _ -> { return "missing"; }
                     end
                   }
 
-                  fnc tupled(Base value, Dog dog): int {
+                  fnc tupled(rebind Base value, rebind Dog dog): int {
                     match (value, dog) over
                       on (structural { bar: string } v, Dog g) -> { return 7; }
                       on (_, _) -> { return 0; }

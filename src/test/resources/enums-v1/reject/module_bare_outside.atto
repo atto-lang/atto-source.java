@@ -1,0 +1,5 @@
+// expect: unknown name 'Color'
+define module paint as
+  define pub enum Color { Red, Green }
+end
+pub fnc main(): int { val c = Color.Red; return 0; }

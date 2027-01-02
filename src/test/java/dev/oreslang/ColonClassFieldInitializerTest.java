@@ -25,6 +25,148 @@ final class ColonClassFieldInitializerTest {
     }
 
     @Test
+    void finalConstNewlineSeparatesMembersButSameLineRequiresSemicolon() {
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Config as
+                  final const int answer: (2 + 3) * 4
+                  final const bool ready: true && !false
+                  final const string label: "hello"
+                  private final const int marker: 9
+                end
+                """)));
+
+        for (String source : new String[]{
+                "define class Bad as int first: 1 pub int second: 2 end",
+                "define class Bad as int first: 1 final const int second: 2 end",
+                "define class Bad as final const int first: 1 final const int second: 2 end"
+        }) {
+            assertThrows(IllegalArgumentException.class, () -> Parser.parse(source), source);
+        }
+
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Good as
+                  final const int first: 1; final const int second: 2;
+                end
+                """)));
+    }
+
+    @Test
+    void finalConstLiteralHasTheSameFixedSlotBindingAsFinal() {
+        Ast.Program program = Parser.parse("""
+                define class Foo as
+                  final int baseline: 5
+                  final const int number: 5
+                  final const string label: "ready"
+                  final const bool enabled: true
+                end
+                """);
+        assertDoesNotThrow(() -> TypeChecker.check(program));
+        Ast.ClassDecl foo = (Ast.ClassDecl) program.modules().getFirst().declarations().getFirst();
+        assertEquals(4, foo.fields().size());
+        foo.fields().forEach(field -> assertEquals(Ast.BindingKind.VAL, field.bindingKind()));
+        foo.fields().forEach(field -> assertTrue(field.finalDeclaration()));
+        assertFalse(foo.fields().getFirst().compileTimeRequired());
+        foo.fields().subList(1, 4).forEach(field -> assertTrue(field.compileTimeRequired()));
+    }
+
+    @Test
+    void explicitFinalActorFieldCarriesFinalMetadataWithoutForcingConstexpr() {
+        Ast.Program program = Parser.parse("""
+                actor Worker {
+                  final count: int = 5;
+                }
+                """);
+        Ast.ClassDecl actor = (Ast.ClassDecl) program.modules().getFirst().declarations().getFirst();
+        assertTrue(actor.fields().getFirst().finalDeclaration());
+        assertFalse(actor.fields().getFirst().compileTimeRequired());
+    }
+
+    @Test
+    void explicitFinalCannotBeShadowedInDirectOrTransitiveSubclass() {
+        for (String source : new String[]{
+                """
+                define class Base as
+                  pub final int token: 5
+                end
+                define class Child extends Base as
+                  int token: 6
+                end
+                """,
+                """
+                define class Base as
+                  final const int token: 5
+                end
+                define class Middle extends Base as
+                  int unrelated: 1
+                end
+                define class Child extends Middle as
+                  final int token: 6
+                end
+                """
+        }) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse(source)));
+            assertTrue(error.getMessage().contains("cannot shadow final field"), error.getMessage());
+        }
+    }
+
+    @Test
+    void initializedFinalFieldCannotBeReplacedByPositionalConstruction() {
+        for (String modifier : new String[]{"final", "final const"}) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                    () -> TypeChecker.check(Parser.parse("""
+                            define class Config as
+                              %s int value: 5
+                            end
+                            fnc build(): Config {
+                              return new Config(9);
+                            }
+                            """.formatted(modifier))));
+            assertTrue(error.getMessage().contains("cannot replace initialized final field"),
+                    error.getMessage());
+        }
+
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse("""
+                define class Config as
+                  int value: 5
+                end
+                fnc build(): Config {
+                  return new Config(9);
+                }
+                """)));
+    }
+
+    @Test
+    void finalConstIsNotWritableFromMutableMethod() {
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
+                define class Foo as
+                  final const int token: 5
+                  change(mut self)(): void {
+                    self.token = 6;
+                  }
+                end
+                """)));
+    }
+
+    @Test
+    void finalConstRejectsRuntimeExpressionsAndMutableReferentWithoutDroppingConst() {
+        IllegalArgumentException computed = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        define class Foo as
+                          final const int value: calculate()
+                        end
+                        """)));
+        assertTrue(computed.getMessage().contains("compile-time constant"), computed.getMessage());
+        IllegalArgumentException mutable = assertThrows(IllegalArgumentException.class,
+                () -> Parser.parse("""
+                        define class Foo as
+                          final const mut Array<int> values: [1, 2]
+                        end
+                        """));
+        assertTrue(mutable.getMessage().contains("mutable referent"), mutable.getMessage());
+    }
+
+    @Test
     void preservesFieldTypeCheckingAndFinalSlotSemantics() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 define class Foo as
@@ -237,7 +379,7 @@ final class ColonClassFieldInitializerTest {
                 "loop { self.value = 1; break; }",
                 "do { self.value = 1; } while (false);",
                 "for val n of [1, 2] { self.value = n; }",
-                "for (let int n = 0; n < 2; self.value = n) { n = n + 1; }"
+                "for (let int n = 0; n < 2; self.value = n) { set n <- n + 1; }"
         }) {
             String source = """
                     define class Foo as

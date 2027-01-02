@@ -1,0 +1,6 @@
+// expect: duplicate nominal enum paint.Color
+define module paint as
+  define pub enum Color { Red, Green }
+  define enum Color { Blue }
+end
+pub fnc main(): int { return 0; }

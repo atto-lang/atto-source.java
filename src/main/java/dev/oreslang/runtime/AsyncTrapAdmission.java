@@ -13,8 +13,14 @@ public final class AsyncTrapAdmission {
      */
     public static boolean accepts(Throwable failure, boolean cancellationUnwinding,
             boolean cleanupRetired) {
-        if (cancellationUnwinding || !cleanupRetired
-                || !(failure instanceof GuestOrdinaryThrow)) return false;
+        return failure instanceof GuestOrdinaryThrow
+                && acceptsThrow(failure, cancellationUnwinding, cleanupRetired);
+    }
+
+    /** The same rule for a failure the evaluator already knows is a guest {@code throw}. */
+    public static boolean acceptsThrow(Throwable failure, boolean cancellationUnwinding,
+            boolean cleanupRetired) {
+        if (cancellationUnwinding || !cleanupRetired) return false;
         Throwable[] suppressed = failure.getSuppressed();
         if (suppressed.length > MAX_SOURCE_MARKERS) return false;
         for (Throwable diagnostic : suppressed) {

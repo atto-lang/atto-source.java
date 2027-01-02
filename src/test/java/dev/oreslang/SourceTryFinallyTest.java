@@ -51,18 +51,18 @@ final class SourceTryFinallyTest {
     @Test
     void asyncFinallyRunsAcrossAwaitAndReturnValueIsKept() throws Exception {
         assertEquals("F17", run("""
-                async fnc tick(): int {
+                fnc tick(): Future<int> { return task {
                   rt cooperate;
                   return 17;
-                }
-                async fnc compute(): int {
+                }; }
+                fnc compute(): Future<int> { return task {
                   try {
                     return await tick();
                   } finally {
                     stdio.stdout.write("F");
                   }
-                }
-                pub fnc main(): void {
+                }; }
+                pub susp fnc main(): void {
                   stdio.stdout.write(await compute());
                   return;
                 }

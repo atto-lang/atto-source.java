@@ -44,11 +44,27 @@ final class StdioLogAndSpreadTest {
     }
 
     @Test
-    void consoleRejectsUnboundedAndEmptyArgumentLists() {
-        for (String arguments : java.util.List.of("", String.join(",", java.util.Collections.nCopies(33, "1")))) {
+    void consoleLogSeparatesValuesByPositionAndPreservesTheOwner() throws Exception {
+        assertEquals("A  42 true\n42\n\n\n", run("""
+                pub routine main(): void {
+                  val number = 42;
+                  stdio.log("A", "", number, true);
+                  stdio.println(number);
+                  stdio.print();
+                  stdio.log();
+                  stdio.println();
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void boundedConsoleRejectsExcessArgumentsBeforeEvaluation() {
+        String arguments = String.join(",", java.util.Collections.nCopies(33, "1"));
+        for (String name : java.util.List.of("print", "println", "log")) {
             var failure = assertThrows(IllegalArgumentException.class,
-                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio.println(" + arguments + ");return;}"));
-            assertTrue(failure.getMessage().contains("1 to 32"));
+                    () -> OresCompiler.parseAndTypeCheck("pub fnc main():void{stdio." + name + "(" + arguments + ");return;}"));
+            assertTrue(failure.getMessage().contains("at most 32"));
         }
     }
 
@@ -109,7 +125,7 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B"];
                   stdio.stdout.log_async(...parts);
-                  stdio.stdout.logList_async(parts);
+                  stdio.stdout.log_list_async(parts);
                   return;
                 }
                 """));
@@ -134,8 +150,8 @@ final class StdioLogAndSpreadTest {
                 pub routine main(): void {
                   val parts = arr["A", 1, "B", true];
                   stdio.stdout.log(...parts);
-                  stdio.stdout.logList(parts);
-                  stdio.stdout.logList(("X", 2, "Y"));
+                  stdio.stdout.log_list(parts);
+                  stdio.stdout.log_list(("X", 2, "Y"));
                   return;
                 }
                 """);
@@ -235,7 +251,7 @@ final class StdioLogAndSpreadTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         pub routine main(): void {
-                          stdio.stdout.logList(42);
+                          stdio.stdout.log_list(42);
                           return;
                         }
                         """)));
@@ -291,7 +307,7 @@ final class StdioLogAndSpreadTest {
                         end
 
                         define class Sink as
-                          pub log(take! Payload value): void {
+                          pub log(rebind Payload value): void {
                             return;
                           }
                         end
@@ -300,9 +316,9 @@ final class StdioLogAndSpreadTest {
                           pub val Sink stdout;
                         end
 
-                        fnc use(LocalStdio stdio, take! Payload payload): void {
-                          stdio.stdout.log(payload);
-                          stdio.stdout.log(payload);
+                        fnc use(LocalStdio stdio, rebind Payload payload): void {
+                          stdio.stdout.log(take! payload);
+                          stdio.stdout.log(take! payload);
                           return;
                         }
                         """)));
@@ -316,7 +332,7 @@ final class StdioLogAndSpreadTest {
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define class Bad<T> as
-                          pub static fnc leakInside(): void {
+                          pub static fnc leak_inside(): void {
                             stdio.stdout.log(...arr[process.dynamic as T]);
                             return;
                           }

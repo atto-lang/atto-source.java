@@ -32,9 +32,9 @@ final class BareAwaitPipelineTest {
 
     @Test void guestAwaitsThenMatchesThenCalls() throws Exception {
         String source = """
-            async fnc answer(): int { rt cooperate; return 41; }
+            susp fnc answer(): int { rt cooperate; return 41; }
             fnc identity(int x): int { return x; }
-            pub fnc main(): void {
+            pub susp fnc main(): void {
                 val int n = answer() |> await
                     |> match<int> over { on 41 -> 42, default -> 0, }
                     |> identity;
@@ -55,8 +55,8 @@ final class BareAwaitPipelineTest {
     @Test void immediateIntIsIdentityInBothFormsAndThroughContinuation() throws Exception {
         String source = """
             fnc identity(int x): int { return x; }
-            fnc prefixed(int x): int { return await x; }
-            pub fnc main(): void {
+            susp fnc prefixed(int x): int { return await x; }
+            pub susp fnc main(): void {
                 const f2 = 42 |> await;
                 const f3 = 42 |> await |> identity;
                 stdio.stdout.write(f2);
@@ -76,6 +76,6 @@ final class BareAwaitPipelineTest {
         }
         assertEquals("42424242", output.toString(StandardCharsets.UTF_8));
         assertThrows(IllegalArgumentException.class, () ->
-            OresCompiler.parseAndTypeCheckStrictAtto("pub fnc main(): int { return 42 |> std.await; }"));
+            OresCompiler.parseAndTypeCheckStrictAtto("pub susp fnc main(): int { return 42 |> std.await; }"));
     }
 }

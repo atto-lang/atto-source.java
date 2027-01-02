@@ -25,7 +25,7 @@ final class AttoNioSplitAndTimerGuestTest {
     private static final int PORT = 16421;
 
     private static final String DUPLEX = """
-            pub async fnc writer_loop(NioWriter out, Channel<Bytes> outbox): void {
+            pub async fnc writer_loop(mut NioWriter out, Channel<Bytes> outbox): void {
               loop {
                 val b = await (nb readch outbox);
                 if b.size() == 0 then
@@ -42,11 +42,11 @@ final class AttoNioSplitAndTimerGuestTest {
                 if i == 3 then return; fi
                 await process.sleep_async(50);
                 await (nb writech outbox, Bytes.from_string("tick\\n"));
-                i = i + 1;
+                set i <- i + 1;
               }
             }
 
-            pub async fnc reader_loop(NioReader input, Channel<Bytes> outbox): void {
+            pub async fnc reader_loop(mut NioReader input, Channel<Bytes> outbox): void {
               loop {
                 val chunk = await input.read_owned_bytes_async(1024);
                 if chunk.size() == 0 then
@@ -64,9 +64,9 @@ final class AttoNioSplitAndTimerGuestTest {
               [const input, const out] = socket.split();
               val Channel<Bytes> outbox = Channel.new<Bytes>(16);
               task scope {
-                let Future<void> w = task { await writer_loop(out, outbox); return; };
+                let Future<void> w = task { await writer_loop(take! out, outbox); return; };
                 let Future<void> t = task { await ticker(outbox); return; };
-                let Future<void> r = task { await reader_loop(input, outbox); return; };
+                let Future<void> r = task { await reader_loop(take! input, outbox); return; };
               }
               await listener.close_async();
               return;

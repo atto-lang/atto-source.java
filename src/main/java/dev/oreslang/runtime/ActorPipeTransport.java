@@ -270,8 +270,18 @@ public final class ActorPipeTransport implements AutoCloseable {
             }
         }
 
+        /** Empty when nothing is buffered, including after close and drain. */
         public Optional<T> tryRead() {
-            return channel.tryRead().map(type::cast);
+            try {
+                return channel.tryRead().map(type::cast);
+            } catch (ChannelRuntime.ChannelClosedException drained) {
+                return Optional.empty();
+            } catch (java.util.concurrent.CompletionException failure) {
+                if (failure.getCause() instanceof ChannelRuntime.ChannelClosedException) {
+                    return Optional.empty();
+                }
+                throw failure;
+            }
         }
     }
 

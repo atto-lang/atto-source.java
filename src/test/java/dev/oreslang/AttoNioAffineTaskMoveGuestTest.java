@@ -23,7 +23,7 @@ final class AttoNioAffineTaskMoveGuestTest {
     private static final int PORT = 16413;
 
     private static final String SERVER = """
-            pub async fnc echo_session(NioConnection socket): void {
+            pub async fnc echo_session(mut NioConnection socket): void {
               loop {
                 val bytes = await socket.read_bytes_async(1024);
                 if bytes.size == 0 then
@@ -42,10 +42,10 @@ final class AttoNioAffineTaskMoveGuestTest {
                   if accepted == 2 then break; fi
                   val socket = await listener.accept_async();
                   let Future<void> session = task {
-                    await echo_session(socket);
+                    await echo_session(take! socket);
                     return;
                   };
-                  accepted = accepted + 1;
+                  set accepted <- accepted + 1;
                 }
               }
               await listener.close_async();

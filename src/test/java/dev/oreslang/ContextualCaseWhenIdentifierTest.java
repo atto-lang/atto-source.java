@@ -32,7 +32,7 @@ final class ContextualCaseWhenIdentifierTest {
                 fnc locals(): int {
                   const case = 1;
                   let when = 2;
-                  when = when + case;
+                  set when <- when + case;
                   return when;
                 }
                 """));
@@ -43,7 +43,7 @@ final class ContextualCaseWhenIdentifierTest {
     @Test
     void selectAndSwitchStillRecognizeContextualArmKeywords() {
         Ast.Program program = TypeChecker.check(Parser.parse("""
-                fnc selectNames(Channel<int> caseCh, Channel<int> whenCh): void {
+                fnc select_names(Channel<int> caseCh, Channel<int> whenCh): void {
                   do select {
                     when readch caseCh: val case {
                       stdio.println(case);

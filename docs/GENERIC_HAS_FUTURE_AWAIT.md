@@ -50,9 +50,8 @@ invoking user-defined projection code. Future completion, errors and
 cancellation use existing native future semantics. `await 3` remains invalid.
 
 **Backend status:** Java/GraalVM implementation is proposed in this branch
-and requires green real-guest tests. The targeted CI job has been added at
-`.github/workflows/generic-has-future-await.yml` but Actions currently fails
-before executing any job steps. A source-level assertion, workflow conclusion,
+and requires green real-guest tests. `.github/workflows/fast-ci.yml` runs
+them as part of the full test suite. A source-level assertion, workflow conclusion,
 or a runner-capacity probe is not evidence of compiler correctness.
 LLVM is not yet implemented; do not
 claim cross-backend conformance until the LLVM frontend/lowering passes

@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Guest runtime coverage for computed fixed-product property/index reads and writes. */
 final class DynamicPropertyAccessRuntimeTest {
@@ -63,7 +64,8 @@ final class DynamicPropertyAccessRuntimeTest {
                 }
 
                 pub fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     point[key()] = rhs();
                     stdio.println(point["x"]);
                     return;
@@ -104,7 +106,8 @@ final class DynamicPropertyAccessRuntimeTest {
                 }
 
                 pub async fnc main(): void {
-                    val Point point = infer struct{x: 1, y: 2};
+                    const Point seed = infer<Point> struct{x: 1, y: 2};
+                    val Point point = infer struct{x: seed.x, y: seed.y};
                     point[await key()] = await rhs();
                     stdio.println(point["x"]);
                     return;
@@ -215,11 +218,11 @@ final class DynamicPropertyAccessRuntimeTest {
                 end
 
                 define class Box as
-                    pub val Parent item = new Child();
+                    pub val Parent item;
                 end
 
                 pub fnc main(): void {
-                    const Box box = new Box();
+                    const Box box = new Box(new Child());
                     const {item} = box;
                     stdio.println(item["id"]);
                     return;
@@ -345,7 +348,7 @@ final class DynamicPropertyAccessRuntimeTest {
                         return self[key];
                     }
 
-                    pub fnc write(string key, int value): int {
+                    pub fnc write(mut self, string key, int value): int {
                         self[key] = value;
                         return self[key];
                     }
@@ -609,5 +612,75 @@ final class DynamicPropertyAccessRuntimeTest {
         assertEquals(
                 "2\n4\n",
                 output.toString(StandardCharsets.UTF_8).replace("\r\n", "\n"));
+    }
+
+    @Test
+    void runtimeDerivedKeysCannotReflectMethodsOrCreateUnknownFields() {
+        String methodKey = """
+                define class Point as
+                    pub val float x = 3.0;
+                    pub fnc move(): float { return self.x; }
+                end
+
+                fnc dynamic_key(): string { return "move"; }
+
+                pub fnc main(): void {
+                    const Point point = new Point();
+                    const string key = dynamic_key();
+                    stdio.println(point[key]);
+                    return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(methodKey));
+        assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> {
+            try (Context context = Context.newBuilder(OresLanguage.ID)
+                    .allowAllAccess(false).build()) {
+                context.eval(Source.newBuilder(
+                        OresLanguage.ID, methodKey, "dynamic-class-method-key.ores").build());
+            }
+        });
+
+        String unknownClassWrite = """
+                define class MutablePoint as
+                    pub let int x = 1;
+                end
+
+                fnc dynamic_key(): string { return "missing"; }
+
+                pub fnc main(): void {
+                    val MutablePoint point = new MutablePoint();
+                    const string key = dynamic_key();
+                    point[key] = 7;
+                    return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(unknownClassWrite));
+        assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> {
+            try (Context context = Context.newBuilder(OresLanguage.ID)
+                    .allowAllAccess(false).build()) {
+                context.eval(Source.newBuilder(
+                        OresLanguage.ID, unknownClassWrite, "dynamic-class-missing-write.ores").build());
+            }
+        });
+
+        String unknownStructWrite = """
+                fnc dynamic_key(): string { return "missing"; }
+
+                pub fnc main(): void {
+                    const Vec seed = infer<Vec> struct{x: 1.0};
+                    val Vec value = infer struct{x: 2.0};
+                    const string key = dynamic_key();
+                    value[key] = 3.0;
+                    return;
+                }
+                """;
+        assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheck(unknownStructWrite));
+        assertThrows(org.graalvm.polyglot.PolyglotException.class, () -> {
+            try (Context context = Context.newBuilder(OresLanguage.ID)
+                    .allowAllAccess(false).build()) {
+                context.eval(Source.newBuilder(
+                        OresLanguage.ID, unknownStructWrite, "dynamic-struct-missing-write.ores").build());
+            }
+        });
     }
 }

@@ -18,9 +18,9 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Executable guest tests for the unary compiler-owned std.await adapter. */
 final class StdAwaitUnaryGuestTest {
     private static final String POSITIVE = """
-            async fnc answer(): int { rt cooperate; return 41; }
+            fnc answer(): Future<int> { return task { rt cooperate; return 41; }; }
             fnc transform_result(int value): int { return value + 1; }
-            pub fnc main(): void {
+            pub susp fnc main(): void {
                 val int result = answer() |> std.await |> transform_result;
                 stdio.stdout.write(result);
                 return;
@@ -38,9 +38,9 @@ final class StdAwaitUnaryGuestTest {
     @Test
     void parserPreservesIntrinsicProvenanceInsteadOfTreatingAwaitAsCallable() {
         var program = Parser.parse("""
-                async fnc answer(): int { return 41; }
+                fnc answer(): Future<int> { return task { return 41; }; }
                 fnc transform_result(int value): int { return value + 1; }
-                pub fnc main(): int {
+                pub susp fnc main(): int {
                     return answer() |> std.await |> transform_result;
                 }
                 """);
@@ -59,15 +59,15 @@ final class StdAwaitUnaryGuestTest {
     void wrongOperandShadowingAndFactoryFormsFailClosed() {
         var wrongType = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
-                    pub fnc main(): int { return 41 |> std.await; }
+                    pub susp fnc main(): int { return 41 |> std.await; }
                     """)));
         assertTrue(wrongType.getMessage().contains("std.await requires exactly one Future<T>"),
                 wrongType::getMessage);
 
         var shadowed = assertThrows(IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
-                    async fnc answer(): int { return 41; }
-                    pub fnc main(): int {
+                    fnc answer(): Future<int> { return task { return 41; }; }
+                    pub susp fnc main(): int {
                         val int std = 10;
                         return answer() |> std.await;
                     }
@@ -78,7 +78,7 @@ final class StdAwaitUnaryGuestTest {
         assertThrows(IllegalArgumentException.class,
                 () -> Parser.parse("pub fnc main(): int { return 41 |> std.await(); }"));
         assertThrows(IllegalArgumentException.class,
-                () -> Parser.parse("pub fnc main(): int { return 41 |> std.await2; }"));
+                () -> Parser.parse("pub susp fnc main(): int { return 41 |> std.await2; }"));
     }
 
     private static String run(String code) throws Exception {

@@ -11,9 +11,9 @@ final class NestedFutureFlattenArityTest {
     @Test
     void flattenMustNotAcceptArguments() {
         String source = """
-                async fnc value(): int {
+                fnc value(): Future<int> { return task {
                   return 42;
-                }
+                }; }
                 pub fnc main(): void {
                   val Future<Future<int>> nested = value().map(|int item| -> {
                     return value();

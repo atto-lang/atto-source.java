@@ -10,6 +10,11 @@ on:
       - '.github/workflows/java-cfg-receipt-budget.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: java-cfg-receipt-budget-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   receipt:
     runs-on: ubuntu-24.04
@@ -34,9 +39,9 @@ jobs:
           test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java)" = 18e9ef498673f0002cc158fe5c9cb657201cd017
           test "$(git hash-object verification/AttoIndexCfgReceiptBudgetOracle.java)" = c49d1a067380c096201f22b82429e8e478744e50
           test "$(git hash-object verification/formal/quoted-unit-prefix.smt2)" = a63f40030295e89d00e21b5d6a5edaf9dd52afd3
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = de0924546238f14f71ba744a7869e39764a8cc7e
-          test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 1080604109be0774f8f830822c6903eed36b9f3d
-          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java)" = 9e5a356cc9a7f03f357fc3778b8922491e4d0470
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexCfgV1.java)" = dc317bbd8a5c064103da11b4ee57d9ca976d3c40
+          test "$(git hash-object src/test/java/dev/oreslang/compiler/AttoIndexCfgV1Test.java)" = 9b96ea6af4529a129363dc59b3d859edf611bc82
+          test "$(git hash-object src/main/java/dev/oreslang/compiler/AttoIndexFactsV1.java)" = 57a3163c5ee1c4e779044c16c54d9416df83e4e6
           javac -version
           mkdir "$RUNNER_TEMP/cfg-classes"
           javac -Xlint:all -Werror -d "$RUNNER_TEMP/cfg-classes" src/main/java/dev/oreslang/compiler/AttoIndexCfgReceiptBudget.java verification/AttoIndexCfgReceiptBudgetOracle.java

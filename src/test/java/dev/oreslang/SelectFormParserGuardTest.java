@@ -137,7 +137,9 @@ final class SelectFormParserGuardTest {
                         String source = "fnc bad(Channel<int> ch): int { return " + prefix + generic + count + body + "; }";
                         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                                 () -> OresCompiler.parseAndTypeCheck(source), source);
-                        assertTrue(failure.getMessage().contains("tracked Future result lowering"), failure::getMessage);
+                        String expected = prefix.contains("nb ")
+                                ? "'select' already returns a Future" : "tracked Future result lowering";
+                        assertTrue(failure.getMessage().contains(expected), failure::getMessage);
                     }
                 }
             }

@@ -40,7 +40,10 @@ public final class ClosedMetadataScalarV1 {
     private ClosedMetadataScalarV1(String source){
         if(source==null||source.length()>4096||source.getBytes(StandardCharsets.UTF_8).length>4096)throw deny();
         AttoCheckedI64Profile.select(source);
-        tokens=new Lexer(source).scan();
+        // Any source the lexer refuses is outside this closed profile too.
+        List<Token> scanned;
+        try{scanned=new Lexer(source).scan();}catch(IllegalArgumentException malformed){throw deny();}
+        tokens=scanned;
         if(tokens.size()>4096)throw deny();
     }
     private Token token(){return tokens.get(Math.min(pos,tokens.size()-1));}

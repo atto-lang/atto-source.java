@@ -11,6 +11,11 @@ on:
       - '.github/workflows/m4-identical-actor-graal.yml'
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: m4-identical-actor-graal-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   graal-same-source-actor:
     runs-on: ubuntu-24.04
@@ -29,7 +34,7 @@ jobs:
       - name: Compile same byte-pinned Atto actor program and execute native Epsilon guest
         env:
           ATTO_EXPECTED_CARRIER_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          ATTO_M4_FIXTURE: fixtures/m4/shared_actor_counter.atto
+          ATTO_M4_FIXTURE: fixtures/m4/shared_actor_counter_v2.atto
         run: bash ci/verify-static-actor-native-image.sh
       - name: Evidence boundary
         run: |

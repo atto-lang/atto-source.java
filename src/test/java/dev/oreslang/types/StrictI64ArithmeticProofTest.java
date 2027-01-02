@@ -27,14 +27,23 @@ final class StrictI64ArithmeticProofTest {
     }
     @Test void realSourceAdmissionNeverFallsBack() {
         String pre="define dimension Time; define unit Second: Time; type Bounded = int where self >= 1 and self <= 42; ";
-        for(String expression:new String[]{"40+2","84 / 2","42 as Bounded","-9223372036854775808"})
+        for(String expression:new String[]{"40+2","Integer.div_trunc(84, 2)","42 as Bounded","-9223372036854775808"})
             assertNotNull(TypeChecker.check(Parser.parseVerifiedStrictI64(pre+"pub fnc main() -> int { return "+expression+"; }")));
         assertNotNull(TypeChecker.check(Parser.parseVerifiedStrictI64(pre+
             "fnc f(Bounded x) -> int { return x+1; } pub fnc main() -> int { return f(41); }")));
-        for(String expression:new String[]{"42/0","-9223372036854775808 / -1","9223372036854775807+1","(9223372036854775807+1)*0"}) {
+        for(String expression:new String[]{"Integer.div_trunc(42, 0)","Integer.div_trunc(-9223372036854775808, -1)","9223372036854775807+1","(9223372036854775807+1)*0"}) {
             var fault=assertThrows(RuntimeException.class,()->Parser.parseVerifiedStrictI64(pre+"pub fnc main() -> int { return "+expression+"; }"));
             assertTrue(fault.getMessage().contains("E_VERIFY_UNPROVEN:"),fault.getMessage());
         }
+        // Two integers give a double, which this profile does not have.
+        for(String body:new String[]{"pub fnc main() -> int { return 84 / 2; }","pub fnc main() -> int { return 42/0; }",
+            "fnc f(Bounded x) -> int { return 84/x; } pub fnc main() -> int { return f(2); }"}) {
+            var fault=assertThrows(RuntimeException.class,()->Parser.parseVerifiedStrictI64(pre+body));
+            assertTrue(fault.getMessage().contains("E_INT_DIVISION:"),fault.getMessage());
+        }
+        var units=assertThrows(RuntimeException.class,()->Parser.parseVerifiedStrictI64(pre+
+            "pub fnc main() -> int { return Integer.div_trunc(42<Second>, 1<Second>); }"));
+        assertTrue(units.getMessage().contains("E_VERIFY_UNSUPPORTED:"),units.getMessage());
         for(String body:new String[]{
             "fnc f(int x) -> int { return -x; } pub fnc main() -> int { return f(-42); }",
             "fnc f(int x) -> int { return x+1; } pub fnc main() -> int { return f(41); }",
@@ -51,18 +60,18 @@ final class StrictI64ArithmeticProofTest {
 
     @Test void strictReturningConditionals() {
         String pre="define dimension Time; define unit Second: Time; type Bounded = int where self >= 1 and self <= 42; ";
-        for(String source:new String[]{"fnc f(int x) -> int { if x != 0 { return 42/x; } return 0; } pub fnc main() -> int { return f(1); }",
-            "fnc f(int x) -> int { if x != 0 && 42/x > 0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x) -> int { if x == 0 || 42/x > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x) -> int { if x != 0 && x != -1 { return -9223372036854775808/x; } return 0; } pub fnc main() -> int { return f(2); }",
-            "fnc f(int x) -> int { if !(x == 0) { return 42/x; } else { return 42; } } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x) -> int { if x < 0 || x > 0 { return 42/x; } return 0; } pub fnc main() -> int { return f(-1); }"})
+        for(String source:new String[]{"fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(1); }",
+            "fnc f(int x) -> int { if x != 0 && Integer.div_trunc(42, x) > 0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x) -> int { if x == 0 || Integer.div_trunc(42, x) > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x) -> int { if x != 0 && x != -1 { return Integer.div_trunc(-9223372036854775808, x); } return 0; } pub fnc main() -> int { return f(2); }",
+            "fnc f(int x) -> int { if !(x == 0) { return Integer.div_trunc(42, x); } else { return 42; } } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x) -> int { if x < 0 || x > 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(-1); }"})
             assertNotNull(TypeChecker.check(Parser.parseVerifiedStrictI64(pre+source)));
-        for(String source:new String[]{"fnc f(int x) -> int { if 42/x > 0 && x != 0 { return 42; } return 0; } pub fnc main() -> int { return f(1); }",
-            "fnc f(int x) -> int { if x != 0 { return -9223372036854775808/x; } return 0; } pub fnc main() -> int { return f(2); }",
-            "fnc f(int x) -> int { if x != 0 || 42/x > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x, int y) -> int { if x != 0 { return 42/y; } return 0; } pub fnc main() -> int { return f(1,1); }",
-            "fnc f(int x) -> int { if x != 0 || x == 0 { return 42/x; } return 0; } pub fnc main() -> int { return f(1); }"}){
+        for(String source:new String[]{"fnc f(int x) -> int { if Integer.div_trunc(42, x) > 0 && x != 0 { return 42; } return 0; } pub fnc main() -> int { return f(1); }",
+            "fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(-9223372036854775808, x); } return 0; } pub fnc main() -> int { return f(2); }",
+            "fnc f(int x) -> int { if x != 0 || Integer.div_trunc(42, x) > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x, int y) -> int { if x != 0 { return Integer.div_trunc(42, y); } return 0; } pub fnc main() -> int { return f(1,1); }",
+            "fnc f(int x) -> int { if x != 0 || x == 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(1); }"}){
             var error=assertThrows(RuntimeException.class,()->Parser.parseVerifiedStrictI64(pre+source));
             assertTrue(error.getMessage().contains("E_VERIFY_UNPROVEN:"),error.getMessage());
         }
@@ -72,15 +81,15 @@ final class StrictI64ArithmeticProofTest {
         String pre="define dimension Time; define unit Second: Time; type Bounded = int where self >= 1 and self <= 42; ";
         String[] bodies={
             "pub fnc main() -> int { return 40+2; }",
-            "fnc f(int x) -> int { if x != 0 { return 42/x; } return 0; } pub fnc main() -> int { return f(1); }",
-            "fnc f(int x) -> int { if x != 0 && 42/x > 0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x) -> int { if x == 0 || 42/x > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
-            "fnc f(int x) -> int { if x != 0 && x != -1 { return -9223372036854775808/x; } return 0; } pub fnc main() -> int { return f(2); }",
-            "pub fnc main() -> int { let Bounded x = 1; while x < 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; x = 42; return x; }",
-            "pub fnc main() -> int { let int x = 42; while x > 0 { x = x-1; } return x+42; }",
-            "pub fnc main() -> int { let int x = 0; while x < 21 { x = x+1; } while x < 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; while x < 42 { x = x+1; x = x+1; } return x; }"
+            "fnc f(int x) -> int { if x != 0 { return Integer.div_trunc(42, x); } return 0; } pub fnc main() -> int { return f(1); }",
+            "fnc f(int x) -> int { if x != 0 && Integer.div_trunc(42, x) > 0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x) -> int { if x == 0 || Integer.div_trunc(42, x) > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+            "fnc f(int x) -> int { if x != 0 && x != -1 { return Integer.div_trunc(-9223372036854775808, x); } return 0; } pub fnc main() -> int { return f(2); }",
+            "pub fnc main() -> int { let Bounded x = 1; while x < 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; set x <- 42; return x; }",
+            "pub fnc main() -> int { let int x = 42; while x > 0 { set x <- x-1; } return x+42; }",
+            "pub fnc main() -> int { let int x = 0; while x < 21 { set x <- x+1; } while x < 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; while x < 42 { set x <- x+1; set x <- x+1; } return x; }"
         };
         long[] want={42,42,42,42,-4611686018427387904L,42,42,42,42,43};
         for(int i=0;i<bodies.length;i++){
@@ -98,12 +107,12 @@ final class StrictI64ArithmeticProofTest {
     @Test void rejectStaleOrUnsafeLoopProofs() {
         String pre="define dimension Time; define unit Second: Time; type Bounded = int where self >= 1 and self <= 42; ";
         String[] bodies={
-            "pub fnc main() -> int { let int x = 1; x = 0; return 42/x; }",
-            "pub fnc main() -> int { let int x = 0; while x >= 0 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let Bounded x = 1; while x <= 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; while x > 0 { x = x-1; } return 42/x; }",
-            "fnc f(int x) -> int { let int d = x; if d != 0 { d = 1; return 42/d; } return 42/d; } pub fnc main() -> int { return f(0); }",
-            "pub fnc main() -> int { let int x = 9223372036854775806; while x < 9223372036854775807 { x = x+1; x = x+1; } return x; }"
+            "pub fnc main() -> int { let int x = 1; set x <- 0; return Integer.div_trunc(42, x); }",
+            "pub fnc main() -> int { let int x = 0; while x >= 0 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let Bounded x = 1; while x <= 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; while x > 0 { set x <- x-1; } return Integer.div_trunc(42, x); }",
+            "fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 1; return Integer.div_trunc(42, d); } return Integer.div_trunc(42, d); } pub fnc main() -> int { return f(0); }",
+            "pub fnc main() -> int { let int x = 9223372036854775806; while x < 9223372036854775807 { set x <- x+1; set x <- x+1; } return x; }"
         };
         String[] codes={"E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN","E_REFINEMENT_BINDING","E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN"};
         for(int i=0;i<bodies.length;i++){

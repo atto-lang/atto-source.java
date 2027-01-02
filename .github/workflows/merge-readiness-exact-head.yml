@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: merge-readiness-exact-head-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   merge-readiness-node22:
     runs-on: ubuntu-24.04
@@ -28,8 +33,8 @@ jobs:
       - name: Verify repository identity and exact checked-out head
         shell: bash
         env:
-          EXPECTED_REPOSITORY: ores-truffle-oreslang/oreslang-source.java
-          EXPECTED_REPOSITORY_ID: '1400792274'
+          EXPECTED_REPOSITORY: atto-lang/atto-source.java
+          EXPECTED_REPOSITORY_ID: '1448697198'
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail

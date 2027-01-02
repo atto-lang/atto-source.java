@@ -55,6 +55,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -114,6 +115,7 @@ public final class OresFutures {
         });
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture<T> child = children.get(index);
             OresFuture.RuntimeWaiterRegistration registration =
@@ -163,6 +165,7 @@ public final class OresFutures {
         AtomicInteger remaining = new AtomicInteger(children.size());
 
         for (int index = 0; index < children.size(); index++) {
+            if (result.isDone()) break;
             int slot = index;
             OresFuture.RuntimeWaiterRegistration registration =
                     children.get(index).whenCompleteRuntimeCancellable((value, failure) -> {
@@ -210,6 +213,61 @@ public final class OresFutures {
         List<OresFuture<T>> children =
                 normalize(awaitables, "Futures.all_settled_detailed");
         return FutureCombinators.allSettled(children);
+    }
+
+    /**
+     * Guest settle: how one input ended, as the value {@code view} builds. This
+     * is the primitive that std/future builds its combinators on.
+     *
+     * <p>A failure for which {@code escapes} returns true (panic, authority or
+     * other untrappable failure) is never converted to a value: it fails the
+     * result, as an un-trapped await would. Only a runtime-authenticated
+     * cancellation is CANCELLED. The view runs on the completing producer
+     * thread: it must be pure and may not run guest code. The input is only
+     * observed, never cancelled.</p>
+     */
+    public static <T, R> OresFuture<R> settleOne(
+            OresFuture<T> child,
+            java.util.function.Predicate<Throwable> escapes,
+            java.util.function.Function<FutureCombinators.Outcome<T>, R> view) {
+        Objects.requireNonNull(child, "child");
+        Objects.requireNonNull(escapes, "escapes");
+        Objects.requireNonNull(view, "view");
+        AtomicReferenceArray<OresFuture.RuntimeWaiterRegistration> waiters =
+                new AtomicReferenceArray<>(1);
+        OresFuture<R> result = new OresFuture<>(() -> detachAll(waiters));
+        OresFuture.RuntimeWaiterRegistration registration =
+                child.whenCompleteRuntimeCancellable((value, failure) -> {
+                    if (result.isDone()) return;
+                    FutureCombinators.Outcome<T> outcome = settledOutcome(child, value, failure);
+                    if (outcome.status() == FutureCombinators.Status.FAILURE
+                            && escapes.test(outcome.failure())) {
+                        result.failFromRuntime(outcome.failure());
+                        return;
+                    }
+                    R item;
+                    try {
+                        item = view.apply(outcome);
+                    } catch (RuntimeException | Error viewFailure) {
+                        result.failFromRuntime(viewFailure);
+                        return;
+                    }
+                    result.completeFromRuntime(item);
+                });
+        waiters.set(0, registration);
+        if (result.isDone()) detachAll(waiters);
+        return result;
+    }
+
+    /** Only a runtime-authenticated cancelled input is CANCELLED. */
+    private static <T> FutureCombinators.Outcome<T> settledOutcome(
+            OresFuture<T> child, T value, Throwable failure) {
+        if (failure == null) {
+            return new FutureCombinators.Outcome<>(FutureCombinators.Status.SUCCESS, value, null);
+        }
+        return new FutureCombinators.Outcome<>(
+                child.isCancelled() ? FutureCombinators.Status.CANCELLED : FutureCombinators.Status.FAILURE,
+                null, OresFuture.unwrap(failure));
     }
 
     private static void detachAll(

@@ -112,10 +112,12 @@ final class ChannelCallableTransportTest {
             assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
                     "fnc local(Channel<" + type + "> value): void { return; }")),
                     "a local channel may carry " + type);
-            assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                    "async fnc leak(Channel<" + type + "> value): int { return 0; }")),
-                    "a Channel<" + type + "> cannot cross an async boundary");
         }
+        assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                "async fnc leak(Channel<Rc<int>> value): int { return 0; }")));
+        // An async (susp) call runs in the caller's own task.
+        assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(
+                "async fnc local(Channel<Future<int>> value): int { return 0; }")));
         // Another task cannot capture a channel of genuinely non-Send data.
         // (Future is a thread-safe runtime handle that another task may await,
         // so a channel of Futures may be captured.)

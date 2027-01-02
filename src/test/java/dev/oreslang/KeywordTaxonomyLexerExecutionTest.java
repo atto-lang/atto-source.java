@@ -17,16 +17,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * proof of agreement with the native LLVM reserved-name policy.
  */
 final class KeywordTaxonomyLexerExecutionTest {
-    private static final List<String> WORDS = Arrays.asList("abstract", "actor", "arr", "as", "async", "await", "block", "break", "catch", "cb", "class", "conforms", "const", "continue", "contract", "cpu", "def", "default", "defer", "define", "do", "done", "elif", "else", "elseif", "end", "eq", "extends", "false", "fi", "finally", "fnc", "for", "from", "generator", "gpu", "guard", "if", "ifnot", "unless", "impl", "implements", "import", "interface", "is", "isoactor", "let", "loop", "match", "matches", "module", "mut", "namespace", "nb", "neq", "new", "nlex", "null", "obj", "of", "over", "panic", "private", "pub", "quantum", "raise", "readch", "recover", "return", "routine", "rt", "select", "self", "shared", "spawn", "static", "stop", "struct", "super", "suspends", "switch", "then", "throw", "trait", "trap", "true", "try", "type", "typeof", "types", "unsafe", "untrusted", "val", "void", "while", "writech", "yield");
+    private static final List<String> WORDS = Arrays.asList("abstract", "actor", "arr", "as", "async", "await", "block", "break", "catch", "cb", "class", "conforms", "const", "continue", "contract", "cpu", "def", "default", "defer", "define", "do", "done", "elif", "else", "elseif", "end", "eq", "extends", "false", "fi", "finally", "fnc", "for", "from", "generator", "gpu", "guard", "if", "ifnot", "unless", "impl", "implements", "import", "interface", "is", "isoactor", "let", "loop", "match", "matches", "module", "mut", "namespace", "nb", "neq", "new", "nlex", "null", "obj", "of", "over", "panic", "private", "pub", "quantum", "raise", "readch", "recover", "return", "routine", "rt", "select", "self", "shared", "spawn", "static", "struct", "super", "suspends", "switch", "then", "throw", "trait", "trap", "true", "try", "type", "typeof", "types", "unsafe", "untrusted", "val", "void", "while", "writech", "yield");
 
     private static List<Token.Type> types(String source) {
         return new Lexer(source).scan().stream().map(Token::type).toList();
     }
 
     @Test
-    void allNinetySevenDocumentedJavaKeywordsAreReallyReserved() {
-        assertEquals(97, WORDS.size());
-        assertEquals(97, WORDS.stream().distinct().count());
+    void allNinetySixDocumentedJavaKeywordsAreReallyReserved() {
+        assertEquals(96, WORDS.size());
+        assertEquals(96, WORDS.stream().distinct().count());
         List<Token> tokens = new Lexer(String.join(" ", WORDS)).scan();
         assertEquals(WORDS.size() + 1, tokens.size());
         for (int i = 0; i < WORDS.size(); i++) {
@@ -42,10 +42,19 @@ final class KeywordTaxonomyLexerExecutionTest {
         assertEquals(List.of(Token.Type.GUARD, Token.Type.UNSAFE, Token.Type.EOF),
                 types("guard unsafe"));
         for (String word : List.of("declare", "sealed", "singleton", "pipe",
-                "suspend", "borrow", "and", "or", "enum", "critical", "structural")) {
+                "suspend", "borrow", "and", "or", "enum", "critical", "structural", "stop")) {
             assertEquals(List.of(Token.Type.IDENT, Token.Type.EOF),
                     types(word), word);
         }
+    }
+
+    @Test
+    void onlyStopBangIsReserved() {
+        assertEquals(List.of(Token.Type.STOP, Token.Type.BANG, Token.Type.IDENT, Token.Type.EOF),
+                types("stop! worker"));
+        assertEquals(Token.Type.IDENT, types("stop != worker").getFirst());
+        assertEquals(Token.Type.IDENT, types("stop!= worker").getFirst());
+        assertEquals(Token.Type.IDENT, types("stop!eq worker").getFirst());
     }
 
     @Test

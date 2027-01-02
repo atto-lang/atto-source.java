@@ -29,7 +29,7 @@ final class ForeignModuleQualifierTest {
                 Ast.BindingKind.LET, false)));
         var module = new Ast.ModuleDecl("sample", List.of(), List.of(),
                 List.of(nominal, other, field, fn, iface));
-        var result = ForeignModuleQualifier.qualify("lib", module);
+        var result = ForeignModuleQualifier.qualify("lib", module, null);
         assertSame(nominal, result.declarations().get(0));
         var f = (Ast.FieldDecl) result.declarations().get(2);
         assertEquals(type("Array", type("lib.Item")), f.type());

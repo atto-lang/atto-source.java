@@ -49,10 +49,19 @@ final class CleanupNominalCastCapabilityTest {
     }
 
     @Test
-    void optionalAndNonNominalCastsRemainFailClosed() {
+    void optionalAndBuiltinScalarCastsStillCheckTheirOperand() {
+        var policy = IsolatePolicy.developer().withoutCapabilities(IsolatePolicy.Capability.PROCESS_EXIT);
         var optional = Parser.parse(CHECKED.replace("animal as Dog", "animal as? Dog"));
-        assertThrows(SecurityException.class, () -> CapabilityChecker.check(optional, IsolatePolicy.developer()));
-        var scalar = Parser.parse("pub fnc main(): int { return 1 as int; }");
-        assertThrows(SecurityException.class, () -> CapabilityChecker.check(scalar, IsolatePolicy.developer()));
+        assertDoesNotThrow(() -> CapabilityChecker.check(optional, policy));
+        assertDoesNotThrow(() -> CapabilityChecker.check(
+                Parser.parse("pub fnc main(): int { return 1 as int; }"), policy));
+        for (String cast : java.util.List.of("privileged() as int", "privileged() as? int")) {
+            var hidden = Parser.parse("""
+                    fnc privileged(): int { std.process.exit(1); return 1; }
+                    pub fnc main(): void { val value = %s; return; }
+                    """.formatted(cast));
+            var denied = assertThrows(SecurityException.class, () -> CapabilityChecker.check(hidden, policy));
+            assertTrue(denied.getMessage().contains("PROCESS_EXIT"), denied::getMessage);
+        }
     }
 }

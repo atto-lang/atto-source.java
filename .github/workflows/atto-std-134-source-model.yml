@@ -2,7 +2,7 @@ name: Atto std/path sync telemetry 134-policy SOURCE-only gate
 on:
   pull_request:
     paths:
-      - 'stdlib/path.atto'
+      - 'stdlib/path_lexical.atto'
       - 'stdlib/sync.atto'
       - 'stdlib/telemetry.atto'
       - 'contracts/atto-std-pure-policy-parity-v1.json'
@@ -12,6 +12,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: atto-std-134-source-model-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   source-only-no-native-guest-claim:
     runs-on: ubuntu-24.04
@@ -35,7 +40,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           for path in \
-            stdlib/path.atto stdlib/sync.atto stdlib/telemetry.atto \
+            stdlib/path_lexical.atto stdlib/sync.atto stdlib/telemetry.atto \
             contracts/atto-std-pure-policy-parity-v1.json \
             tests/fixtures/atto_std_pure_policy_guest_v1.atto; do
             test -f "$path"

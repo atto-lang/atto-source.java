@@ -7,6 +7,11 @@ on:
     paths: ['src/main/java/dev/oreslang/compiler/LinkedScalarMir.java', 'tools/formal-standalone/MirCheckedMulCompositionHarness.java', '.github/workflows/mir-checked-mul-composition.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: mir-checked-mul-composition-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   mir:
     runs-on: ubuntu-24.04

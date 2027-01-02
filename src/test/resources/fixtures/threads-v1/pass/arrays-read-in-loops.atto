@@ -1,0 +1,33 @@
+// flags: --threads 8
+// A thread's function takes exactly one argument, also when it reads an array
+// or an array in an object over and over.
+define class Job as
+  pub val Array<int> sizes;
+  pub val int scale;
+end
+fnc sum(Array<int> values): int {
+  let int total = 0;
+  for (let int i = 0; i < values.size; set i <- i + 1) {
+    set total <- total + values.get(i);
+  }
+  return total;
+}
+fnc scaled(Job job): int {
+  let int total = 0;
+  for (let int i = 0; i < job.sizes.size; set i <- i + 1) {
+    set total <- total + job.sizes.get(i) * job.scale;
+  }
+  return total;
+}
+pub susp fnc main(): int {
+  let first = thread.create(sum, Array.of(1, 2, 3)).run();
+  let second = thread.create(scaled, new Job(Array.of(4, 5), 2)).run();
+  val a = await first.join();
+  val b = await second.join();
+  // The same function called in the ordinary way.
+  val d = sum(Array.of(1, 2));
+  if a != 6 do return 1; fi
+  if b != 18 do return 2; fi
+  if d != 3 do return 4; fi
+  return 42;
+}

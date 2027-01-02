@@ -21,21 +21,8 @@ final class MemberSuspensionLanguageTest {
     @TempDir Path temp;
 
     @Test
-    void importedPolymorphicPullCannotSuspendWithBorrowedReceiver() throws Exception {
-        Files.writeString(temp.resolve("library.ores"), """
-                define module library
-                  pub define class Pull as
-                    pub next(): int { return self.pull(); }
-                    pub pull(): int { return 0; }
-                  end
-                  pub define class ChannelPull extends Pull as
-                    val Channel<int> input;
-                    pub constructor(Channel<int> input) { self.input = input; }
-                    pub pull(): int { return await (nb readch self.input); }
-                  end
-                end
-                """);
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run("""
+    void importedPolymorphicPullMaySuspendOnlyIfNoOverrideWrites() throws Exception {
+        String app = """
                 import class Pull, ChannelPull from './library.ores';
                 define module app
                   pub async fnc main(): void {
@@ -48,30 +35,20 @@ final class MemberSuspensionLanguageTest {
                     return;
                   }
                 end
-                """));
-        assertTrue(error.getMessage().contains("while an ordinary borrow is live"),
-                error.getMessage());
+                """;
+        pullLibrary("return;");
+        assertEquals("42", run(app));
+        pullLibrary("self.looks = self.looks + 1; return;");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(app));
+        assertTrue(error.getMessage().contains("E_LOAN_SUSPEND"), error.getMessage());
     }
 
     @Test
-    void importedReceiverNamedLikeBuiltinNamespaceCannotHideBorrowedSuspension() throws Exception {
-        Files.writeString(temp.resolve("library.ores"), """
-                define module library
-                  pub define class Pull as
-                    pub next(): int { return self.pull(); }
-                    pub pull(): int { return 0; }
-                  end
-                  pub define class ChannelPull extends Pull as
-                    val Channel<int> input;
-                    pub constructor(Channel<int> input) { self.input = input; }
-                    pub pull(): int { return await (nb readch self.input); }
-                  end
-                end
-                """);
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run("""
+    void importedReceiverNamedLikeBuiltinNamespaceCannotHideWritingOverride() throws Exception {
+        String app = """
                 import class Pull, ChannelPull from './library.ores';
                 define module app
-                  fnc consume(ChannelPull Math): int {
+                  susp fnc consume(ChannelPull Math): int {
                     val int value = Math.next();
                     return value + 1;
                   }
@@ -85,9 +62,12 @@ final class MemberSuspensionLanguageTest {
                     return;
                   }
                 end
-                """));
-        assertTrue(error.getMessage().contains("while an ordinary borrow is live"),
-                error.getMessage());
+                """;
+        pullLibrary("return;");
+        assertEquals("43", run(app));
+        pullLibrary("self.looks = self.looks + 1; return;");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> run(app));
+        assertTrue(error.getMessage().contains("E_MUTABILITY"), error.getMessage());
     }
 
     @Test
@@ -142,6 +122,49 @@ final class MemberSuspensionLanguageTest {
                   }
                 end
                 """));
+    }
+
+    /** The closed producer may still be unwinding when main returns; exit waits for it to leave. */
+    @Test
+    void exitWaitsForClosedGeneratorsToLeaveTheContext() throws Exception {
+        for (int round = 0; round < 40; round++) {
+            assertEquals("ok", run("""
+                    define module app
+                      async generator fnc values(): int {
+                        defer { let mut int spin = 0; while spin < 20000 { set spin <- spin + 1; } }
+                        yield 44;
+                        return;
+                      }
+                      pub async fnc main(): void {
+                        val iterator = values();
+                        await iterator.next();
+                        stdio.println("ok");
+                        iterator.close();
+                        return;
+                      }
+                    end
+                    """));
+        }
+    }
+
+    /** A base method that waits after calling {@code looked}, and an override of {@code looked} with this body. */
+    private void pullLibrary(String looked) throws Exception {
+        Files.writeString(temp.resolve("library.ores"), """
+                define module library
+                  pub define class Pull as
+                    pub susp next(): int { self.looked(); return self.pull(); }
+                    pub looked(): void { return; }
+                    pub susp pull(): int { return 0; }
+                  end
+                  pub define class ChannelPull extends Pull as
+                    val Channel<int> input;
+                    let int looks = 0;
+                    pub constructor(Channel<int> input) { self.input = input; }
+                    pub looked(): void { %s }
+                    pub susp pull(): int { return await (nb readch self.input); }
+                  end
+                end
+                """.formatted(looked));
     }
 
     private String run(String program) throws Exception {

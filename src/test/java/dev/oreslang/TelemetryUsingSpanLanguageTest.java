@@ -112,7 +112,7 @@ final class TelemetryUsingSpanLanguageTest {
                         rt cooperate;
                         block {
                           val g = flag.lock();
-                          seen = g.value;
+                          set seen <- g.value;
                         }
                       }
                       child.cancel();

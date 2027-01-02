@@ -41,7 +41,7 @@ define module Perf as
     fi
     // Division is guarded above; quotient*divisor cannot exceed sample_key.
     // This avoids the reserved '%' source token across Atto compilers.
-    return (sample_key / every_n) * every_n == sample_key;
+    return Integer.div_trunc(sample_key, every_n) * every_n == sample_key;
   }
 
   // Actor/supervisor-owned bounded buffer; NEVER share a mutable instance
@@ -91,7 +91,7 @@ define module Perf as
       val int finished = process.monotonic_ns();
       let int elapsed = 0;
       if finished >= started_ns; do
-        elapsed = finished - started_ns;
+        set elapsed <- finished - started_ns;
       fi
       return self.record_event(new Event(1, trace_id, span_id, parent_span_id,
                                          probe_id, elapsed, outcome));

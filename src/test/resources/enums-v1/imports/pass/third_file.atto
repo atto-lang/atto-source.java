@@ -1,0 +1,4 @@
+// exit: 1
+import namespace lib from "../shapes/tree.atto";
+import namespace base from "../shapes/lib.atto";
+pub fnc main(): int { val f = lib.far(); return match f over on Held { color } -> color eq base.Color.Green ? 1 : 0 end; }

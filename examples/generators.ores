@@ -10,8 +10,8 @@ generator fnc ids(): int {
 }
 
 async generator fnc async_ids(): int {
-  yield await later(40);
-  yield await later(50);
+  yield later(40);
+  yield later(50);
   return;
 }
 

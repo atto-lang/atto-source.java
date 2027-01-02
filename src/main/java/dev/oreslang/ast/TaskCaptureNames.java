@@ -229,6 +229,8 @@ public final class TaskCaptureNames {
             visitExpr(s.value(), locals, names);
         } else if (expr instanceof Ast.SpreadExpr s) {
             visitExpr(s.expression(), locals, names);
+        } else if (expr instanceof Ast.NamedArgExpr s) {
+            visitExpr(s.value(), locals, names);
         } else if (expr instanceof Ast.CallExpr s) {
             visitExpr(s.callee(), locals, names);
             for (Ast.Expr arg : s.arguments()) visitExpr(arg, locals, names);

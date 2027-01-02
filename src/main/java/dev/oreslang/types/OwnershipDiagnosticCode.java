@@ -32,12 +32,24 @@ public enum OwnershipDiagnosticCode {
     E_ACTOR_LOAN_ESCAPE(true),
     /** A Task/continuation capture lacks Copy/Send/lifetime proof. */
     E_TASK_CAPTURE(true),
+    E_TASK_RESULT_CONSUMED(false),
+    E_TASK_CONTROL_TARGET(false),
+    E_CONST(false),
     /** Copy of a move-only value without a checked copy contract. */
     E_COPY_SHALLOW_ALIAS(true),
     /** Deep copy requires an independently provable copied value or graph. */
     E_COPY_GRAPH_UNPROVEN(true),
     /** Sharing a move-only value without the owning shared convergence. */
     E_SHARE_ALIAS(true),
+
+    // ---- Separate shared-ownership contract; not in the legacy L2/L3 registry.
+    E_SHARED_MUTATION(false),
+    /** A caller must explicitly loan an owned place to a writable parameter. */
+    E_BORROW_MUT_REQUIRED(false),
+    /** A callable keeps its parameter, so the caller must give the value up with `take!`. */
+    E_OWNERSHIP(false),
+    /** No checked owner for a projected call argument. */
+    E_BORROW_AMBIGUOUS(false),
 
     // ---- Java-local (not canonical ownership families) --------------------
     /** MutexGuard linearity: must be bound once, released, never discarded or formatted. */
@@ -55,7 +67,12 @@ public enum OwnershipDiagnosticCode {
     E_COPY_FORBIDDEN(false),
     E_COPY_UNPROVEN(false),
     E_COPY_ANNOTATION(false),
-    E_MOVE_UNPROVEN(false);
+    E_MOVE_UNPROVEN(false),
+    E_SELF_MOVE(false),
+    /** {@code rt take} of a computed value that has no tracked owner. */
+    E_TAKE_UNTRACKED_PLACE(false),
+    /** Scalar tuple pattern outside the admitted flat-int profile. */
+    E_TUPLE_PATTERN(false);
 
     /** Leading text of every ownership diagnostic message. */
     public static final String PREFIX = "Atto ownership error: ";

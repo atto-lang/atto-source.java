@@ -10,5 +10,6 @@ final class ManagedReferenceBuildInfoTest {
         String info = OresMain.buildInfoJson();
         assertTrue(info.contains("\"build_mode\":\"jvm\""));
         assertTrue(info.contains("\"managed_reference_mode\":\"jvm_managed\""));
+        assertTrue(info.contains("\"guest_execution\":\"runtime-selected\""));
     }
 }

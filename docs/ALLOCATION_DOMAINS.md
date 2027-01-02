@@ -31,13 +31,13 @@ When the explicit ownership stack is integrated, lowering must obey these rules:
   It does not silently migrate bytes to another actor heap.
 - `rt copy x` creates independent storage in the **current semantic allocation
   domain**. Immutable scalars may remain allocation-free.
-- `rt share x` changes same-domain ownership to read-only shared ownership. It
+- `share! x` changes same-domain ownership to read-only shared ownership. It
   does **not** promote actor-local/private/untrusted memory into
   `RUNTIME_SHARED`.
 
 Mailbox/channel/event-bus/task boundaries remain separate transport operations.
 Cross-domain movement must use an explicit checked copy/freeze/transfer protocol;
-raw actor-local mutable references are never made sendable by `rt share`.
+raw actor-local mutable references are never made sendable by `share!`.
 
 ## Backend rule
 

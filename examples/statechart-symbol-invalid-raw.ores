@@ -10,7 +10,7 @@ pub routine main(): void {
     arr[#ping],
     arr[#root]
   );
-  val Symbol target = step(&raw, #root, #ping);
+  val Symbol target = step(rt borrow raw, #root, #ping);
   stdio.println("INVALID_UNCHECKED_CHART_ACCEPTED");
   return;
 }

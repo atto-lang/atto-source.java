@@ -31,14 +31,14 @@ final class FormattingBuiltinNamespaceOwnershipTest {
     }
 
     @Test
-    void legacyMutableBorrowSpellingStaysRejected() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
-                fnc bad(): void {
+    void compatibilityMutableBorrowSpellingIsAccepted() {
+        // Spec 04 and 16 keep `rt borrow mut` as a compatibility spelling.
+        assertDoesNotThrow(() -> Parser.parse("""
+                fnc good(): void {
                   let mut int value = 1;
                   val alias = rt borrow mut value;
                   return;
                 }
                 """));
-        assertTrue(error.getMessage().contains("rt mut borrow"), error.getMessage());
     }
 }

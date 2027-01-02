@@ -6,6 +6,11 @@ on:
     paths: ['src/main/java/dev/oreslang/runtime/Proxy*SessionV1.java', 'src/main/java/dev/oreslang/runtime/ProxySessionKeysV1.java', 'src/main/java/dev/oreslang/runtime/ProxyStreamCreditLedgerV1.java', 'tools/formal-standalone/ProxyFramedSessionHarness.java', 'tools/formal-standalone/ProxyInboundHarness.java', '.github/workflows/proxy-framed-session.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: proxy-framed-session-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   transport:
     runs-on: ubuntu-latest

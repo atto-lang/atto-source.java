@@ -22,7 +22,7 @@ An affine Map has one logical owner. `rt take map` transfers the exact
 lexical slot and poisons the original runtime binding. Owned callable parameters,
 returns and new lexical owners may receive transferred Maps, but an existing
 named Map requires explicit `rt take`. Immutable/exclusive lexical borrows
-follow ordinary borrow checking. `rt copy` and `rt share` are forbidden.
+follow ordinary borrow checking. `rt copy` and `share!` are forbidden.
 Actor messages, detached tasks, unrelated TenantVMs, and cross-tenant transport
 cannot implicitly inherit a mutable Map or its JVM reference.
 

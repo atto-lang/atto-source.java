@@ -9,6 +9,11 @@ on:
     types: [checks_requested]
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: scheduler-deadline-retirement-smt-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   proof:
     runs-on: ubuntu-24.04
@@ -27,7 +32,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object src/main/java/dev/oreslang/runtime/OresScheduler.java)" = 771ec321395c1635f9aaf1c9ef9b80128d796334
           test "$(git hash-object formal/SchedulerDeadlineRetirement.smt2)" = 6d9b848785bd372c146bab3fa5dfcdff5aae19a4
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3

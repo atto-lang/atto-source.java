@@ -54,12 +54,12 @@ final class TypedExceptionalEffectAdmissionTest {
     void injectedErrorRootAndLocalDescendantsAreAdmitted() {
         for (String effect : List.of("throw!", "raise!", "panic!")) {
             // A typed parameter isolates nominal admission from constructor-field validation.
-            String root = "fnc fail(Error payload): void { " + effect + " payload; }";
+            String root = "fnc fail(rebind Error payload): void { " + effect + " payload; }";
             assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(root)), root);
             String child = """
                     define class ChildError extends Error as end
                     define class LeafError extends ChildError as end
-                    fnc fail(LeafError payload): void { %s payload; }
+                    fnc fail(rebind LeafError payload): void { %s payload; }
                     """.formatted(effect);
             assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(child)), child);
         }
@@ -81,7 +81,7 @@ final class TypedExceptionalEffectAdmissionTest {
         }
         // This patch is an exceptional-operation gate, not a reserved-name ban.
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(fake
-                + "fnc identity(Error value): Error { return value; }")));
+                + "fnc identity(rebind Error value): Error { return value; }")));
     }
 
     @Test
