@@ -1238,7 +1238,7 @@ public final class OwnershipChecker {
                     }
                 }
                 if (!(decl instanceof Ast.ClassDecl klass) || klass.visibility() != Ast.Visibility.PUBLIC
-                        || klass.actorKind() != Ast.ActorKind.NONE || !klass.genericParameters().isEmpty()) continue;
+                        || klass.actorKind() != Ast.ActorKind.NONE) continue;
                 for (var method : klass.methods()) {
                     if (method.visibility() != Ast.Visibility.PUBLIC || method.isAbstract()
                             || method.async() || !method.genericParameters().isEmpty()) continue;
