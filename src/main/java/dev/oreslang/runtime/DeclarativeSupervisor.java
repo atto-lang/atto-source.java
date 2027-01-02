@@ -1,19 +1,17 @@
 package dev.oreslang.runtime;
 
 import dev.oreslang.parser.Lexer;
-import dev.oreslang.parser.Token;
+import dev.oreslang.ast.Ast;
+import dev.oreslang.ast.Ast.SupervisorDecl;
+import dev.oreslang.parser.SupervisorParser;
+import dev.oreslang.parser.Parser;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Set;
-import dev.oreslang.runtime.SupervisorStrategy.Decision;
-import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.LongSupplier;
-
-import static dev.oreslang.parser.Token.Type.*;
 
 /**
  * Compiler and host linker for a closed tree of declarative supervisors. No arbitrary
@@ -21,26 +19,14 @@ import static dev.oreslang.parser.Token.Type.*;
  * actors and the isolation policy. Parsing never starts or publishes a child.
  */
 public final class DeclarativeSupervisor {
-    private final List<Token> tokens;
-    private int cursor;
-
-    private DeclarativeSupervisor(String source) {
-        if (source.isEmpty() || source.length() > 65536) {
-            throw new IllegalArgumentException("expected 1..65536 source units");
-        }
-        tokens = new Lexer(source).scan();
-    }
-
-    private record Child(String name, boolean supervisor, SupervisorStrategy.Restart restart) { }
-    private record Declaration(String name, SupervisorStrategy.Mode mode, int limit, long millis,
-                               List<Child> children, Decision failure, Decision quota) { }
+    private DeclarativeSupervisor() { }
 
     /** Immutable source plan. Compilation needs no actor handles or runtime. */
     public static final class Program {
-        private final Map<String, Declaration> declarations;
+        private final Map<String, SupervisorDecl> declarations;
         private final String root;
 
-        private Program(LinkedHashMap<String, Declaration> declarations) {
+        private Program(LinkedHashMap<String, SupervisorDecl> declarations) {
             this.declarations = Map.copyOf(declarations);
             Set<String> roots = new HashSet<>(declarations.keySet());
             for (var d : declarations.values()) {
@@ -101,24 +87,70 @@ public final class DeclarativeSupervisor {
                 if (c.supervisor()) {
                     var nested = bind(c.name(), allowed, isolation, new SupervisorStrategy.Children(), clock, base, cap);
                     specs.add(new SupervisorStrategy.ChildSpec<>(c.name(), ActorRuntime.ActorKind.SHARED,
-                            isolation, c.restart(), nested));
+                            isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), nested));
                 } else {
+                    if (!c.arguments().isEmpty()) throw new IllegalArgumentException("positional startup requires native lowering");
                     var executor = allowed.get(c.name());
                     if (executor == null) throw new IllegalArgumentException("unavailable child " + c.name());
                     specs.add(SupervisorStrategy.ChildSpec.source(c.name(), ActorRuntime.ActorKind.SHARED,
-                            isolation, c.restart(), executor, c.name()));
+                            isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), executor, c.name()));
                 }
             }
-            return SupervisorStrategy.declarative(d.mode(), d.limit(), Duration.ofMillis(d.millis()),
-                    specs, clock, children, new SupervisorStrategy.Recovery(d.failure(), d.quota(), base, cap));
+            return SupervisorStrategy.declarative(SupervisorStrategy.Mode.valueOf(d.mode().name()), d.limit(), Duration.ofMillis(d.millis()),
+                    specs, clock, children, new SupervisorStrategy.Recovery(SupervisorStrategy.Decision.valueOf(d.failure().name()),
+                            SupervisorStrategy.Decision.valueOf(d.quota().name()), base, cap));
         }
     }
 
+    /** Check the complete tree after collecting all declarations, including forward references. */
+    public static java.util.Optional<Program> checkedTree(Ast.Program unit) {
+        var declarations = new LinkedHashMap<String, SupervisorDecl>();
+        for (var module : unit.modules()) {
+            for (var decl : module.declarations()) {
+                if (!(decl instanceof SupervisorDecl supervisor)) continue;
+                if (!module.name().equals(Parser.ROOT_MODULE) || !unit.imports().isEmpty())
+                    throw new IllegalArgumentException("supervisors require a local source unit");
+                if (declarations.putIfAbsent(supervisor.name(), supervisor) != null)
+                    throw new IllegalArgumentException("duplicate supervisor " + supervisor.name());
+            }
+        }
+        if (declarations.isEmpty()) return java.util.Optional.empty();
+        var program = new Program(declarations);
+        var actors = new LinkedHashMap<String, Ast.ClassDecl>();
+        for (var module : unit.modules()) {
+            if (!module.name().equals(Parser.ROOT_MODULE)) continue;
+            for (var decl : module.declarations()) {
+                if (decl instanceof Ast.ClassDecl type) {
+                    if (declarations.containsKey(type.name())) throw new IllegalArgumentException("duplicate supervisor type " + type.name());
+                    actors.put(type.name(), type);
+                }
+            }
+        }
+        for (var supervisor : declarations.values()) {
+            for (var child : supervisor.children()) {
+                if (child.supervisor()) continue;
+                var type = actors.get(child.name());
+                if (type == null || type.actorKind() != Ast.ActorKind.SHARED || type.isAbstract()
+                        || !type.genericParameters().isEmpty() || type.constructor() != null
+                        || !type.actorMessageContract().initInts().isEmpty()
+                        || type.methods().stream().noneMatch(m -> m.name().equals("receive")))
+                    throw new IllegalArgumentException("expected a concrete local shared actor " + child.name());
+                var params = ActorStartupProfile.requireArity(type, child.arguments().size(), ignored -> false);
+                if (params.stream().anyMatch(param -> !param.type().name().equals("int")))
+                    throw new IllegalArgumentException("supervisor startup requires int parameters");
+            }
+        }
+        return java.util.Optional.of(program);
+    }
+
     public static Program compile(String source) {
-        var parser = new DeclarativeSupervisor(Objects.requireNonNull(source));
-        var declarations = new LinkedHashMap<String, Declaration>();
-        while (!parser.eat(EOF)) {
+        if (source.isEmpty() || source.length() > 65536) throw new IllegalArgumentException("expected 1..65536 source units");
+        var parser = new SupervisorParser(new Lexer(source).scan(), 0);
+        var declarations = new LinkedHashMap<String, SupervisorDecl>();
+        while (!parser.atEnd()) {
             var d = parser.declaration();
+            if (d.children().stream().anyMatch(child -> !child.arguments().isEmpty()))
+                throw new IllegalArgumentException("startup arguments require checked local actors");
             if (declarations.putIfAbsent(d.name(), d) != null) {
                 throw new IllegalArgumentException("duplicate supervisor " + d.name());
             }
@@ -139,167 +171,4 @@ public final class DeclarativeSupervisor {
         return program.bind(program.root, Map.copyOf(allowed), isolation, children, clock, 0, 0);
     }
 
-    private Declaration declaration() {
-        take(DEFINE);
-        eat(PUB);
-        word("supervisor");
-        String supervisor = take(IDENT).lexeme();
-        take(AS);
-        word("policy");
-        take(LBRACE);
-        SupervisorStrategy.Mode mode = null;
-        int limit = -1;
-        long millis = 0;
-        var fields = new HashSet<String>();
-        while (!eat(RBRACE)) {
-            String key = take(IDENT).lexeme();
-            if (!fields.add(key)) throw error("duplicate policy field " + key);
-            take(COLON);
-            switch (key) {
-                case "strategy" -> mode = switch (symbol()) {
-                    case "one_for_one" -> SupervisorStrategy.Mode.ONE_FOR_ONE;
-                    case "one_for_all" -> SupervisorStrategy.Mode.ONE_FOR_ALL;
-                    case "rest_for_one" -> SupervisorStrategy.Mode.REST_FOR_ONE;
-                    default -> throw error("unknown strategy");
-                };
-                case "max_restarts" -> limit = (int) number(0, 4096);
-                case "within_ms" -> millis = number(1, Long.MAX_VALUE / 1_000_000L);
-                default -> throw error("unknown policy field " + key);
-            }
-            if (!eat(COMMA)) {
-                take(RBRACE);
-                break;
-            }
-        }
-        if (mode == null || limit < 0 || millis == 0) throw error("incomplete policy");
-
-        take(ASYNC);
-        word("on_start");
-        take(LPAREN);
-        take(RPAREN);
-        if (!eat(ARROW)) take(COLON);
-        take(VOID);
-        Token.Type close = body();
-        var specs = new ArrayList<Child>();
-        var names = new HashSet<String>();
-        while (!eat(close)) {
-            if (specs.size() >= DirectorInventory.MAX_CHILDREN) throw error("too many children");
-            take(AWAIT);
-            take(SELF);
-            take(DOT);
-            boolean nested = tokens.get(cursor).lexeme().equals("spawn_supervisor");
-            word(nested ? "spawn_supervisor" : "spawn_actor");
-            take(LPAREN);
-            String name = take(IDENT).lexeme();
-            if (!names.add(name)) throw error("duplicate child " + name);
-            take(LPAREN);
-            take(RPAREN);
-            take(COMMA);
-            word("restart");
-            if (!eat(COLON)) take(EQUAL);
-            var restart = switch (symbol()) {
-                case "permanent" -> SupervisorStrategy.Restart.PERMANENT;
-                case "transient" -> SupervisorStrategy.Restart.TRANSIENT;
-                case "temporary" -> SupervisorStrategy.Restart.TEMPORARY;
-                default -> throw error("unknown restart mode");
-            };
-            take(RPAREN);
-            if (close == RBRACE) take(SEMICOLON);
-            else eat(SEMICOLON);
-            specs.add(new Child(name, nested, restart));
-        }
-        if (specs.isEmpty()) throw error("expected at least one child");
-        Decision failure = Decision.DEFAULT;
-        Decision quota = Decision.DEFAULT;
-        if (tokens.get(cursor).lexeme().equals("on_panic")) {
-            word("on_panic");
-            take(LPAREN);
-            word("ActorFailure");
-            String binder = take(IDENT).lexeme();
-            take(RPAREN);
-            if (!eat(ARROW)) take(COLON);
-            word("Decision");
-            close = body();
-            String condition = null;
-            Decision selected = null;
-            if (eat(IF)) {
-                take(LPAREN);
-                word(binder);
-                take(DOT);
-                word("kind");
-                take(EQUAL_EQUAL);
-                condition = symbol();
-                if (!condition.equals("quota_exceeded") && !condition.equals("failure")) {
-                    throw error("unsupported failure kind");
-                }
-                take(RPAREN);
-                take(LBRACE);
-                selected = decision(RBRACE);
-                take(RBRACE);
-            }
-            Decision fallback = decision(close);
-            take(close);
-            failure = "failure".equals(condition) ? selected : fallback;
-            quota = "quota_exceeded".equals(condition) ? selected : fallback;
-        }
-        take(END);
-        return new Declaration(supervisor, mode, limit, millis, List.copyOf(specs), failure, quota);
-    }
-
-    private Token.Type body() {
-        if (eat(DOUBLE_COLON)) return END;
-        take(LBRACE);
-        return RBRACE;
-    }
-
-    private Decision decision(Token.Type close) {
-        take(RETURN);
-        Decision result = switch (symbol()) {
-            case "default" -> Decision.DEFAULT;
-            case "stop" -> Decision.STOP;
-            case "escalate" -> Decision.ESCALATE;
-            default -> throw error("unknown panic decision");
-        };
-        if (close == RBRACE) take(SEMICOLON);
-        else eat(SEMICOLON);
-        return result;
-    }
-
-    private String symbol() {
-        if (tokens.get(cursor).stringQuote() != 0) throw error("expected unquoted policy symbol");
-        return take(SYMBOL_LITERAL).lexeme();
-    }
-
-    private long number(long min, long max) {
-        Token token = take(INT);
-        long n;
-        try {
-            n = Long.parseLong(token.lexeme());
-        } catch (NumberFormatException invalid) {
-            throw error("expected a decimal integer");
-        }
-        if (n < min || n > max) throw error("expected " + min + ".." + max);
-        return n;
-    }
-
-    private void word(String expected) {
-        if (!tokens.get(cursor).lexeme().equals(expected)) throw error("expected " + expected);
-        take(IDENT);
-    }
-
-    private boolean eat(Token.Type type) {
-        if (tokens.get(cursor).type() != type) return false;
-        cursor++;
-        return true;
-    }
-
-    private Token take(Token.Type type) {
-        if (!eat(type)) throw error("expected " + type);
-        return tokens.get(cursor - 1);
-    }
-
-    private IllegalArgumentException error(String message) {
-        Token token = tokens.get(cursor);
-        return new IllegalArgumentException("supervisor " + token.line() + ":" + token.column() + " " + message);
-    }
 }

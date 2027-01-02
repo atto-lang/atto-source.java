@@ -96,7 +96,19 @@ public final class Ast {
      */
     public sealed interface Decl permits FunctionDecl, ClassDecl, InterfaceDecl, FieldDecl,
             TypeAliasDecl, StateContainerDecl, VirtualActorDecl, GpuActorDecl, StandaloneActorDecl,
-            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl { }
+            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl, SupervisorDecl { }
+
+    public enum RestartStrategy { ONE_FOR_ONE, ONE_FOR_ALL, REST_FOR_ONE }
+    public enum ChildRestart { PERMANENT, TRANSIENT, TEMPORARY }
+    public enum PanicDecision { DEFAULT, STOP, ESCALATE }
+    public record SupervisedChild(String name, boolean supervisor, ChildRestart restart, List<Long> arguments) {
+        public SupervisedChild { arguments = List.copyOf(arguments); }
+    }
+    public record SupervisorDecl(String name, RestartStrategy mode, int limit, long millis,
+                                 List<SupervisedChild> children, PanicDecision failure,
+                                 PanicDecision quota) implements Decl {
+        public SupervisorDecl { children = List.copyOf(children); }
+    }
 
     /**
      * Parsed singleton for the opt-in semantic check-only path. No runtime or
