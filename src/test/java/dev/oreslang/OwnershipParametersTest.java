@@ -111,6 +111,9 @@ final class OwnershipParametersTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            // Replacing the local name leaves a caller's loan unchanged.
+            "fnc f(rebind P p): int { set p <- new P(); return p.v; } | val a = new P(); return f(borrow! a);",
+            "fnc f(rebind mut P p): int { set p <- new P(); set p.v <- 9; return p.v; } | val a = new P(); val n = f(borrow! a); return a.v + n - 9;",
             // The body keeps the value: the caller gives it up.
             "fnc f(rebind P p): P { return p; }                      | val a = new P(); val q = f(take! a); return q.v;",
             "fnc f(rebind P p): P { return take! p; }                | val a = new P(); val q = f(take! a); return q.v;",

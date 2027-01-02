@@ -3318,7 +3318,7 @@ public final class OresEvalRootNode extends RootNode {
                 env.define(
                         param.name(),
                         value,
-                        param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL,
+                        param.bindingKind(),
                         readonlyTarget != null ? null : staticClassView(param.type()));
             }
             env.define(
@@ -18312,7 +18312,7 @@ public final class OresEvalRootNode extends RootNode {
                                 || typeName.equals("float") || typeName.equals("string"))) {
                     scalarInitializerArgs.define(
                             param.name(), args.get(i),
-                            param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                            param.bindingKind());
                 }
             }
 

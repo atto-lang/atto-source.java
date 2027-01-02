@@ -39,6 +39,13 @@ import java.util.Set;
 
 /** Static semantic pass run before Oreslang code is lowered/executed. */
 public final class TypeChecker {
+    private static Type parameterLocalType(Ast.Param param, Type type) {
+        // Replacement assigns a new object to the local name. The original
+        // exclusive loan still determines the permission at the call.
+        return param.receives() == Ast.Param.Receives.REBIND_MUT && type instanceof Borrow loan
+                ? loan.target() : type;
+    }
+
     // Keep the stage-one default-type allowlist consistent with concrete
     // compiler-known scalar and nominal constructors. Do not allocate it per
     // recursive validation node or admit arbitrary unresolved nominal names.
@@ -2607,8 +2614,8 @@ public final class TypeChecker {
             }
             env.define(
                     param.name(),
-                    parameterType,
-                    param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                    parameterLocalType(param, parameterType),
+                    param.bindingKind());
             if (checkedI64Arithmetic) env.defineStrictSourceType(param.name(), param.type());
         }
         defineImplicitArguments(env, argumentTypes);
@@ -3675,8 +3682,8 @@ public final class TypeChecker {
                 if (scalar) {
                     Type parameterType = resolveParam(param, classGenerics, self);
                     fieldInitializerEnv.define(
-                            param.name(), parameterType,
-                            param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                            param.name(), parameterLocalType(param, parameterType),
+                            param.bindingKind());
                 }
             }
         }
@@ -3775,8 +3782,8 @@ public final class TypeChecker {
                 constructorArgumentTypes.add(parameterType);
                 constructorEnv.define(
                         param.name(),
-                        parameterType,
-                        param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                        parameterLocalType(param, parameterType),
+                        param.bindingKind());
                 if (checkedI64Arithmetic) constructorEnv.defineStrictSourceType(param.name(), param.type());
             }
             defineImplicitArguments(constructorEnv, constructorArgumentTypes);
@@ -4000,7 +4007,7 @@ public final class TypeChecker {
                                 "mailbox payload of actor '" + klass.name() + ".receive'");
                     }
                 }
-                env.define(param.name(), parameterType, param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                env.define(param.name(), parameterLocalType(param, parameterType), param.bindingKind());
                 if (checkedI64Arithmetic) env.defineStrictSourceType(param.name(), param.type());
             }
             defineImplicitArguments(env, methodArgumentTypes);
@@ -10959,7 +10966,7 @@ public final class TypeChecker {
                     if (peer != null) type = peer;
                 }
                 parameters.add(type);
-                lambdaEnv.define(param.name(), type, param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+                lambdaEnv.define(param.name(), parameterLocalType(param, type), param.bindingKind());
             }
             defineImplicitArguments(lambdaEnv, parameters);
             Ast.ClassDecl previousClassOwner = currentClassOwner;
@@ -12527,7 +12534,7 @@ public final class TypeChecker {
         requireAssignable(declared, expectedParameter, "mutex callback parameter " + param.name());
         boolean nonLexical = lambda.nonLexical() || parent.descendantsNonLexical();
         Env lambdaEnv = new Env(nonLexical ? null : parent, nonLexical, !nonLexical);
-        lambdaEnv.define(param.name(), declared, param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+        lambdaEnv.define(param.name(), parameterLocalType(param, declared), param.bindingKind());
         defineImplicitArguments(lambdaEnv, List.of(declared));
         Ast.ClassDecl previousClassOwner = currentClassOwner;
         Ast.ClassDecl previousConstructorOwner = currentConstructorOwner;
@@ -12730,7 +12737,7 @@ public final class TypeChecker {
             lambdaArgumentTypes.add(declared);
             requireAssignable(expectedParam, declared, "lambda parameter " + param.name());
             requireAssignable(declared, expectedParam, "lambda parameter " + param.name());
-            lambdaEnv.define(param.name(), declared, param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL);
+            lambdaEnv.define(param.name(), parameterLocalType(param, declared), param.bindingKind());
             if (checkedI64Arithmetic && !param.type().name().equals("$infer$")) {
                 lambdaEnv.defineStrictSourceType(param.name(), param.type());
             }
