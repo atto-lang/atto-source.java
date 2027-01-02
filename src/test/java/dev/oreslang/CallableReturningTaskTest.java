@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.*;
 final class CallableReturningTaskTest {
     private static final String LOOP = "let mut int i = 0; while (i < 3) { set i <- i + 1; } ";
     private static final String NOTE = "fnc note(Channel<int> log): void { val kept = try writech log, 1; return; }\n";
-    /** Records on `log` that it retired; it never finishes by itself. */
-    private static final String WAITING = "return task { defer note(log); val Channel<int> never = Channel.new<int>(1);"
+    /** Signal registration before waiting forever. Cancellation then sends the retirement message. */
+    private static final String WAITING = "return task { defer note(log); val ready = try writech log, 7; val Channel<int> never = Channel.new<int>(1);"
             + " return readch never; };";
 
     @ParameterizedTest
@@ -113,10 +113,12 @@ final class CallableReturningTaskTest {
             "fnc g(Channel<int> log): Future<int> { LOOP WAITING }\n"
                     + "fnc f(Channel<int> log): Future<int> { LOOP val Future<int> t = g(log); return t; }"})
     void awaitOwnsTheTaskThatTheCallStarted(String declared) throws Exception {
-        assertEquals("true", run(NOTE + declared.replace("WAITING", WAITING).replace("LOOP ", LOOP), """
+        assertEquals("7 true", run(NOTE + declared.replace("WAITING", WAITING).replace("LOOP ", LOOP), """
                 val Channel<int> log = Channel.new<int>(4);
                 val Future<int> t = task { return await f(log); };
-                await sleep(80);
+                val int started = readch log;
+                stdio.stdout.write(started);
+                stdio.stdout.write(" ");
                 t.cancel();
                 val how = await t.get_done();
                 val Option<int> retired = try readch log;
@@ -174,12 +176,15 @@ final class CallableReturningTaskTest {
 
     @Test
     void mapLimitOwnsATaskFromAWorkerWithALoop() throws Exception {
-        assertEquals("true true", runLinked(NOTE + "fnc f(Channel<int> log): Future<int> { " + LOOP + WAITING + " }", """
+        assertEquals("14 true true", runLinked(NOTE + "fnc f(Channel<int> log): Future<int> { " + LOOP + WAITING + " }", """
                 val Channel<int> log = Channel.new<int>(4);
                 val Future<List<int>> t = task {
                   return await future.map_limit([log, log], 2, susp |Channel<int> one| : int -> await f(one));
                 };
-                await sleep(80);
+                val int first = readch log;
+                val int second = readch log;
+                stdio.stdout.write(first + second);
+                stdio.stdout.write(" ");
                 t.cancel();
                 val how = await t.get_done();
                 val a = try readch log;

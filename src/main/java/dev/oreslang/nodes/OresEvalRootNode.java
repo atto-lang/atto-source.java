@@ -10374,12 +10374,32 @@ public final class OresEvalRootNode extends RootNode {
          */
         private void awaitCallableBody(
                 SourceTask task, CallableBody body, Env env, SourceValueCont continuation) {
+            // The callee can finish while the caller is cancelled before its
+            // return continuation runs. Unwind the inner frame first, then
+            // retire only a child that the callee actually started.
+            SourceCleanupFrame handoff = body.handle() == null ? null :
+                    task.registerSourceCleanup((owner, finished) ->
+                        owner.suspend(body.result(), (t, result, error) -> {
+                            if (error == null && result instanceof OresFuture<?> future) {
+                                TaskHandle<?> child = SourceTaskHandles.lookup(future);
+                                if (child != null && child.startedInTask(body.task().domain)) {
+                                    child.cancel("caller cancelled during task return");
+                                    t.suspend(child.getDone(), (ignored, outcome, failure) ->
+                                        finished.accept(ignored, SourceFlow.normal()));
+                                    return;
+                                }
+                            }
+                            finished.accept(t, SourceFlow.normal());
+                        }));
             SourceValueCont deliver = (t, value, failure) -> {
-                if (value instanceof OresFuture<?> future) {
-                    TaskHandle<?> returned = SourceTaskHandles.lookup(future);
-                    if (returned != null) returned.handStartToCurrentTask(body.task().domain);
-                }
-                t.dispatchImmediateSourceCallback(() -> continuation.accept(t, value, failure));
+                t.dispatchImmediateSourceCallback(() -> {
+                    if (value instanceof OresFuture<?> future) {
+                        TaskHandle<?> returned = SourceTaskHandles.lookup(future);
+                        if (returned != null) returned.handStartToCurrentTask(body.task().domain);
+                    }
+                    if (handoff != null) t.disarmSourceCleanup(handoff);
+                    continuation.accept(t, value, failure);
+                });
             };
             if (body.handle() != null) {
                 awaitOwnedCallees(task, List.of(body.handle()), body.result(), false, env, deliver);
