@@ -265,8 +265,15 @@ public final class OresMain {
             return ConcurrencyTestCommand.run(java.util.Arrays.copyOfRange(args, 1, args.length));
         }
         // Explicit on-device AOT build paths. Never interpret "build" as a source file.
-        // List profiles are opt-in. Preserve the existing LLVM build for all other inputs.
+        // The dedicated JVM counter profiles leave list and device defaults unchanged.
         if (args.length > 0 && args[0].equals("build")) {
+            if (args.length > 1 && (args[1].equals("--counter-jar") || args[1].equals("--counter-native"))) {
+                if (args.length != 4 || !args[2].endsWith(".atto") || args[2].startsWith("-")
+                        || args[3].isBlank() || args[3].startsWith("-"))
+                    throw new UsageException("usage: build (--counter-jar|--counter-native) SOURCE.atto NEW_OUTPUT");
+                CounterBuildCommand.build(Path.of(args[2]), Path.of(args[3]), args[1].equals("--counter-native"));
+                return 0;
+            }
             if (ListBuildCommand.handles(args))
                 return ListBuildCommand.run(args);
             return DeviceBuildCommand.run(args);
