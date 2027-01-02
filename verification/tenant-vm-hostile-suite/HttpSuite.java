@@ -140,7 +140,7 @@ public final class HttpSuite implements AutoCloseable {
 
         /** What the server then got, or {@code -} if nothing. */
         String relay(String from) {
-            byte[] message = types.message(RELAYER, "{\"from\": \"" + from + "\", \"to\": \"" + server.at("/seen/" + name) + "\"}");
+            byte[] message = types.message(RELAYER, "{\"source\": \"" + from + "\", \"to\": \"" + server.at("/seen/" + name) + "\"}");
             same(relayer.call(message, 0).status(), TenantVmStatus.OK, "the relayer");
             same(vm.waitIdle(Duration.ofSeconds(20)), true, "idle");
             String got = server.seen.remove(name);
