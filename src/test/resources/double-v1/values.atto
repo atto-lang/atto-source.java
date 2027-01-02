@@ -1,0 +1,123 @@
+// `double`, an IEEE 754 binary64 number. Each function returns 42, or the
+// number of the first check that failed. atto-source.net has the same checks,
+// and so do Cranelift and LLVM (tests/nominal_double.rs there).
+define inverted class Body as
+  pub let double x; pub let double v; pub val int id;
+  constructor(double x, double v, int id) { self.x = x; self.v = v; self.id = id; }
+  pub step(double dt): void { self.x = self.x + self.v * dt; return; }
+end
+define class World as
+  val InvertedArray<Body> bodies; val Array<double> log;
+  constructor() { self.bodies = new InvertedArray<Body>(); self.log = new Array<double>(); }
+  pub add(double v): void { self.bodies.push(new Body(0.5, v, self.bodies.size)); return; }
+  pub tick(double dt): void {
+    for (borrow! mut b of self.bodies) { b.step(dt); }
+    self.log.add(self.total()); return;
+  }
+  pub total(): double { let double sum = 0.0; for (const b of self.bodies) { set sum <- sum + b.x; } return sum; }
+  pub logged(): double { let double sum = 0.0; for (const x of self.log) { set sum <- sum + x; } return sum; }
+end
+define inverted struct Sample as let at: double; let weight: double; end
+impl Sample as pub mtd scaled(): double { return self.at * self.weight; } end
+define enum Shape { Circle { r: double }, Square { a: double } }
+define enum Held { Nothing, Some { shape: Shape, name: String } }
+define class Cell<T> as pub val T value; end
+
+fnc half(int n): double { return n / 2; }
+fnc area(Shape s): double {
+  return match s over on Shape.Circle { r } -> 3.0 * r * r, on Shape.Square { a } -> a * a end;
+}
+fnc apply((fnc(double) => double) f, double x): double { return f(x); }
+fnc positive(double x): Option<double> { return x > 0 ? Some(x) : None; }
+fnc twice<T>(T value): Cell<T> { return new Cell<T>(value); }
+// The word is no reserved one.
+fnc double(int n): int { return n * 2; }
+
+fnc arithmetic(): int {
+  if half(5) != 2.5 || half(-5) != -2.5 || half(4) != 2.0 { return 1; }
+  val inf = 1 / 0; val nan = 0 / 0;
+  if !(inf > 1.7e308) || !(-inf < -1.7e308) { return 2; }
+  if nan == nan || !(nan != nan) || nan < 1.0 || nan > 1.0 || nan <= nan || nan >= nan { return 3; }
+  val zero = 0.0;
+  if -zero != zero || 1.0 / -zero != -inf { return 4; }
+  if 0.1 + 0.2 == 0.3 || 0.1 + 0.2 != 0.30000000000000004 { return 5; }
+  if 1.5e3 != 1500.0 || 2.5E-1 != 0.25 || 1_000.5 - 0.5 != 1.0 * 1000.0 || 1.0e+2 != 100 { return 6; }
+  return 42;
+}
+fnc mixing(): int {
+  val int n = 7; let double x = 1.5;
+  set x <- x + n; if x != 8.5 { return 1; }
+  set x <- n * x - 1; if x != 58.5 { return 2; }
+  if n / 2.0 != 3.5 || 7 / 2 != 3.5 { return 3; }
+  if !(x > 58) || x < 0 || 2.0 != 2 || !(-3 == -3.0) { return 4; }
+  // 2^53 + 1 is between two doubles; the even one is nearest.
+  val int large = 9007199254740993;
+  if 1.0 * large != 9007199254740992.0 { return 5; }
+  // The smallest int divided by -1 is no error.
+  val int least = -9223372036854775807 - 1;
+  if least / -1 != 9223372036854775808.0 { return 6; }
+  // A division by zero inside a longer sum stays a double.
+  if 1 + n / 2 * 2 != 8 { return 7; }
+  return 42;
+}
+fnc columns(): int {
+  const mut w = new World();
+  w.add(1.0); w.add(-2.0); w.add(0.25);
+  for (let int i = 0; i < 4; i++) { w.tick(0.5); }
+  // 1.5 - 0.375 * k for k = 1 .. 4
+  if w.total() != 0.0 || w.logged() != 2.25 { return 1; }
+  const mut samples = new InvertedArray<Sample>();
+  samples.push(2.5, 2.0); samples.push(Sample{weight: 4.0, at: 0.5});
+  samples[1].at = samples[1].at + samples[0].weight; samples[1].at = samples[1].at + 1;
+  if samples[0].scaled() != 5.0 || samples[1].scaled() != 14.0 { return 2; }
+  return 42;
+}
+fnc containers(): int {
+  if area(Shape.Circle { r: 2.0 }) + area(Shape.Square { a: 1.5 }) != 14.25 { return 1; }
+  val scale = 1.5;
+  if apply(|x| -> x * scale, 3.0) != 4.5 { return 2; }
+  if positive(0.25).unwrap_or(9.0) != 0.25 || positive(-1.0).unwrap_or(9.5) != 9.5 { return 3; }
+  let double count = 0.5; count += 1; set count <- count + 2; if count != 3.5 { return 4; }
+  count -= 1; count += 1.25; count -= 1; if count != 2.75 { return 5; }
+  val cell = twice(2.5); if cell.value != 2.5 { return 6; }
+  val Array<double> xs = [1.0, 2.0]; xs[1] = xs[0] / 4; xs.add(-0.5);
+  if xs[1] + xs[2] != -0.25 || xs.size != 3 { return 7; }
+  val (left, right) = (1.5, 2.5); if left + right != 4.0 { return 8; }
+  if double(21) != 42 { return 9; }
+  val double = 2.0; if double * 2 != 4.0 { return 10; }
+  return 42;
+}
+// NaN differs from itself and 0.0 equals -0.0, also inside other values.
+fnc equality(): int {
+  val nan = 0 / 0;
+  if Shape.Circle { r: nan } == Shape.Circle { r: nan } || Shape.Circle { r: 0.0 } != Shape.Circle { r: -0.0 } { return 1; }
+  if Shape.Circle { r: 1.0 } == Shape.Square { a: 1.0 } || Shape.Circle { r: 1.5 } != Shape.Circle { r: 1.5 } { return 2; }
+  val a = Held.Some { shape: Shape.Circle { r: nan }, name: "n" }; val b = Held.Some { shape: Shape.Circle { r: -0.0 }, name: "n" };
+  if a == a || b != Held.Some { shape: Shape.Circle { r: 0.0 }, name: "n" } { return 3; }
+  if Held.Nothing != Held.Nothing || Held.Nothing == b { return 4; }
+  val some = positive(1 / 0); if some != Some(1 / 0) || some == Some(2.0) { return 5; }
+  return 42;
+}
+fnc replaced(): int {
+  let mut Array<double> xs = [1.0, 2.0]; let double seen = 0.0;
+  for (let int i = 0; i < 3; i++) {
+    set seen <- seen + xs[0] + xs[xs.size - 1];
+    set xs <- [i / 2, 4.0];
+  }
+  // 3, then i / 2 + 4 for i = 0 and 1.
+  return seen == 11.5 ? 42 : 1;
+}
+fnc text(): int {
+  if to_string(4 / 2) != "2.0" || to_string(0.1 + 0.2) != "0.30000000000000004" { return 1; }
+  if to_string(1.0e16) != "1.0e16" || to_string(9999999999999998.0) != "9999999999999998.0" || to_string(1.0e15) != "1000000000000000.0" { return 2; }
+  if to_string(0.0001) != "0.0001" || to_string(0.00001) != "1.0e-5" || to_string(0.000000125) != "1.25e-7" { return 3; }
+  if to_string(1 / 0) != "Infinity" || to_string(-1 / 0) != "-Infinity" || to_string(0 / 0) != "NaN" || to_string(-0.0) != "-0.0" { return 4; }
+  if to_string(5.0e-324) != "5.0e-324" || to_string(1.7976931348623157e308) != "1.7976931348623157e308" { return 5; }
+  val x = -123.456; if x.to_string() != "-123.456" { return 6; }
+  return 42;
+}
+fnc taken(): int { val x = 1.5; val y = take! x; if y != 1.5 { return 1; } return 42; }
+pub fnc main(): int {
+  stdio.println(1.5); stdio.print(2.0); stdio.println("");
+  return arithmetic() + mixing() + columns() + containers() + equality() + replaced() + text() + taken() - 7 * 42;
+}

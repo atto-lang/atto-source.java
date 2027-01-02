@@ -4531,6 +4531,9 @@ public final class ActorRuntime implements AutoCloseable {
         /** Whether {@code tear_down} of this actor can wait. It then runs through {@link #startTearDown}. */
         default boolean tearDownWaits(String actorTypeName) { return false; }
 
+        /** Whether the end of such an actor runs code of the program. */
+        default boolean hasTearDown(String actorTypeName) { return false; }
+
         /** Starts a {@code tear_down} that waits, as a task of the actor, which still has everything it owns. */
         default OresFuture<?> startTearDown(
                 String actorTypeName, ActorOwnedGuestState state, ActorContext<Object> context) {
@@ -11600,6 +11603,7 @@ public final class ActorRuntime implements AutoCloseable {
                                 "actor mailbox credit/capacity invariant violated for " + ref.id());
                     }
                     cell.nextUserMessageSequence = nextSequence;
+                    acceptedWhileEnding();
                     if (pipelineFrame != null) cell.recordPipelineFrameLocked(sequence, pipelineFrame);
                     mailboxSlotTransferred = true;
                     admitted = true;
@@ -11900,6 +11904,7 @@ public final class ActorRuntime implements AutoCloseable {
                                             + ref.id());
                         }
                         cell.nextUserMessageSequence = nextSequence;
+                    acceptedWhileEnding();
                         admitted = true;
                         commitSharedMutexBindings(sharedMutexReservations);
                     }
@@ -13549,6 +13554,56 @@ public final class ActorRuntime implements AutoCloseable {
         }
     }
 
+    /** Set while actors stop one at a time, and then whether one of them has sent something. */
+    private volatile boolean endingInOrder;
+    private volatile boolean sentWhileEnding;
+
+    private void acceptedWhileEnding() {
+        if (endingInOrder) sentWhileEnding = true;
+    }
+
+    /**
+     * {@code main} has returned and no work is left. The actors with a
+     * {@code tear_down} stop one at a time, the newest first, so a child stops
+     * before the actor that created it (atto-spec S-68). What a tear_down sends
+     * to an actor that is still open is handled before the next one stops. The
+     * others run no code when they stop, and {@link #drainLinkedExit} ends them.
+     */
+    void stopNewestFirst() throws InterruptedException {
+        requireSupervisorContext("stop program actors");
+        requireBlockingHostContext("stop program actors");
+        endingInOrder = true;
+        try {
+            long seen = -1;
+            ArrayDeque<ActorCell<?>> order = new ArrayDeque<>();
+            while (true) {
+                while (sentWhileEnding) {
+                    sentWhileEnding = false;
+                    awaitProgramQuiet(null);
+                }
+                if (actorsCreated.get() != seen) { // at first, and when a tear_down has started an actor
+                    seen = actorsCreated.get();
+                    List<ActorCell<?>> open;
+                    synchronized (runtimeLifecycleLock) { open = new ArrayList<>(actors.values()); }
+                    open.removeIf(cell -> !cell.hasTearDown());
+                    open.sort(NEWEST_FIRST);
+                    order = new ArrayDeque<>(open);
+                }
+                ActorCell<?> next = order.poll();
+                if (next == null) return;
+                next.stop();
+                next.awaitFinalized(ProgramStop.LIMIT_NANOS);
+                if (!next.retirementFinished())
+                    throw new IllegalStateException("an actor did not stop in time: " + next.ref.id());
+            }
+        } finally {
+            endingInOrder = false;
+        }
+    }
+
+    private static final java.util.Comparator<ActorCell<?>> NEWEST_FIRST =
+            java.util.Comparator.comparingLong((ActorCell<?> cell) -> cell.created).reversed();
+
     /**
      * Finite linked-process mailbox drain, not the embedder's general close.
      * All callbacks/waits run outside admission locks. One deadline bounds
@@ -13652,8 +13707,10 @@ public final class ActorRuntime implements AutoCloseable {
      * {@code main} failed, or the process was told to stop. Every receive that
      * waits runs its cleanup. When all have ended, the actors tear down, the
      * newest first. What is not done at the deadline is dropped by {@link #close}.
+     *
+     * @return how many accepted messages no receive has begun to handle
      */
-    void endFailedProgram(long deadline) throws InterruptedException {
+    int endFailedProgram(long deadline) throws InterruptedException {
         requireSupervisorContext("end the actors of a program");
         requireBlockingHostContext("end the actors of a program");
         Set<ActorCell<?>> handled = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -13663,7 +13720,7 @@ public final class ActorRuntime implements AutoCloseable {
             List<CompletableFuture<Void>> held = new ArrayList<>();
             List<ActorCell<?>> round = new ArrayList<>();
             synchronized (runtimeLifecycleLock) {
-                if (closed.get()) return;
+                if (closed.get()) return 0;
                 linkedExitSealed = true;
                 for (ActorCell<?> cell : actors.values()) if (handled.add(cell)) round.add(cell);
             }
@@ -13674,16 +13731,28 @@ public final class ActorRuntime implements AutoCloseable {
                 try {
                     one.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 } catch (ExecutionException | TimeoutException unfinished) {
-                    return;
+                    return waitingMessages(ending);
                 }
             }
         }
-        ending.sort(java.util.Comparator.comparingLong((ActorCell<?> cell) -> cell.created).reversed());
-        for (ActorCell<?> cell : ending) {
+        ending.sort(NEWEST_FIRST);
+        int dropped = 0;
+        for (int i = 0; i < ending.size(); i++) {
+            ActorCell<?> cell = ending.get(i);
+            // A cleanup that used up the time was dropped at the deadline. No tear_down starts after it.
+            if (System.nanoTime() >= deadline) return dropped + waitingMessages(ending.subList(i, ending.size()));
+            dropped += waitingMessages(List.of(cell));
             cell.stop();
             cell.awaitFinalized(deadline - System.nanoTime());
-            if (!cell.retirementFinished()) return;
+            if (!cell.retirementFinished()) return dropped + waitingMessages(ending.subList(i + 1, ending.size()));
         }
+        return dropped;
+    }
+
+    private static int waitingMessages(List<ActorCell<?>> cells) {
+        int waiting = 0;
+        for (ActorCell<?> cell : cells) synchronized (cell.lifecycleLock) { waiting += cell.queuedUserMessages; }
+        return waiting;
     }
 
     private final AtomicLong actorsCreated = new AtomicLong();
@@ -15348,6 +15417,13 @@ public final class ActorRuntime implements AutoCloseable {
             return held;
         }
 
+        private boolean hasTearDown() {
+            synchronized (lifecycleLock) {
+                return !stopped.get() && codeExecutor != null && codeActorState != null
+                        && codeExecutor.hasTearDown(codeActorType);
+            }
+        }
+
         /** On the actor's own turn, with none of its code running. */
         private void beginProgramEnd(PendingRestart ending) {
             synchronized (lifecycleLock) {
@@ -16151,6 +16227,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (sequence == Long.MAX_VALUE || !mailbox.tryWrite(MessageEnvelope.message(
                     mail.value, mail.release, mail.sender, sequence, mail.trace, mail.reply))) return false;
             nextUserMessageSequence = sequence + 1;
+            acceptedWhileEnding();
             for (DrainWaiter waiter : mail.drains) waiter.sequence = Math.max(waiter.sequence, sequence);
             PendingUpgrade<M> next = pendingUpgrade;
             if (next != null && !next.plan.handOff && !next.cancelIssued)
@@ -18172,6 +18249,7 @@ public final class ActorRuntime implements AutoCloseable {
                         "actor mailbox credit/capacity invariant violated for " + ref.id());
             }
             nextUserMessageSequence = sequence + 1;
+            acceptedWhileEnding();
             return true;
         }
 

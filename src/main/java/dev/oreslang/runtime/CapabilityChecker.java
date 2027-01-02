@@ -206,6 +206,11 @@ public final class CapabilityChecker {
                                     klass.actorKind() != Ast.ActorKind.NONE);
                         }
                     }
+                    if (klass.constructor() != null) {
+                        checkCallableTypes(klass.constructor().parameters(), null, actorPolicy);
+                        checkActorStatements(klass.constructor().body(), actorPolicy,
+                                klass.actorKind() != Ast.ActorKind.NONE);
+                    }
                     for (Ast.MethodDecl method : klass.methods()) {
                         checkType(method.explicitReceiverType(), actorPolicy);
                         checkCallableTypes(method.parameters(), method.returnType(), actorPolicy);
@@ -296,9 +301,13 @@ public final class CapabilityChecker {
                 if (field.initializer() != null) checkExpr(field.initializer(), policy);
             }
             // An object stored in a private actor is itself an authority
-            // carrier. Its instance methods must therefore be admissible
+            // carrier. Its constructor and instance methods must be admissible
             // under the actor's policy; otherwise an ordinary class could
             // hide a SharedMutex/process.share_readonly call behind a method.
+            if (klass.constructor() != null) {
+                checkCallableTypes(klass.constructor().parameters(), null, policy);
+                checkStatements(klass.constructor().body(), policy);
+            }
             for (Ast.MethodDecl method : klass.methods()) {
                 if (method.isStatic()) continue;
                 checkType(method.explicitReceiverType(), policy);
