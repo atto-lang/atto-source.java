@@ -64,10 +64,6 @@ final class SharedTaskProgramsTest {
         gap("SIGTERM cuts off the cleanup of a scope body that is already running.",
                 List.of("no line 'child'", "no line 'cleanup one'", "no line 'waiting'", "no line 'cleaning'"),
                 "task-scope-v1/pass/actor-stopped");
-        gap("handle_state cannot read mail.value inside its block yet.",
-                List.of("critical-state body admits only bounded scalar expressions"),
-                "actor-tasks-v1/pass/sends", "task-scope-v1/pass/actors", "task-scope-v1/pass/isolated",
-                "actor-pools-v1/pass/many");
         gap("An actor cannot have both init and on_start yet.",
                 List.of("E_ACTOR_INIT_TRANSFER_UNSUPPORTED"),
                 "actor-tasks-v1/pass/restart-cleanup");
