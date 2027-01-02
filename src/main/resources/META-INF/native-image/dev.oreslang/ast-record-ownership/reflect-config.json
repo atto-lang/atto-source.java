@@ -35,6 +35,7 @@
   {"name":"dev.oreslang.ast.Ast$EffectSpec","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"panicsTypes","parameterTypes":[]},{"name":"raisesTypes","parameterTypes":[]},{"name":"throwsTypes","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$EnumCase","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"name","parameterTypes":[]},{"name":"payload","parameterTypes":[]},{"name":"tag","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$EnumDecl","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"cases","parameterTypes":[]},{"name":"genericParameters","parameterTypes":[]},{"name":"name","parameterTypes":[]},{"name":"origin","parameterTypes":[]},{"name":"visibility","parameterTypes":[]}]},
+  {"name":"dev.oreslang.ast.Ast$EnumOrigin","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"name","parameterTypes":[]},{"name":"unit","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$EnumParameter","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"equatable","parameterTypes":[]},{"name":"name","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$ExportDecl","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"kind","parameterTypes":[]},{"name":"name","parameterTypes":[]},{"name":"scope","parameterTypes":[]}]},
   {"name":"dev.oreslang.ast.Ast$ExprStmt","allRecordComponents":true,"allDeclaredConstructors":true,"methods":[{"name":"expression","parameterTypes":[]}]},

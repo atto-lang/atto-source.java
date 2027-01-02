@@ -198,7 +198,7 @@ public final class CoreTypeRegistry {
         add(out, "Tuple", "core/tuple", Scope.CORE, Kind.TYPE, 0, 32,
                 Ownership.PAYLOAD_DEPENDENT, Allocation.NONE, DropPolicy.ALL_INITIALIZED_MEMBERS,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);
-        add(out, "Pair", "core/tuple", Scope.CORE, Kind.TYPE, 2, 2,
+        add(out, "Pair", "core/tuple", Scope.CORE, Kind.TYPE, 1, 1,
                 Ownership.PAYLOAD_DEPENDENT, Allocation.NONE, DropPolicy.ALL_INITIALIZED_MEMBERS,
                 SendPolicy.PAYLOAD_DEPENDENT, LoweringStatus.CONTRACT_ONLY);
         add(out, "Iterator", "core/iter", Scope.CORE, Kind.TRAIT, 1, 1,

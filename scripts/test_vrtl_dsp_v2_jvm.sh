@@ -2,7 +2,7 @@
 set -euo pipefail
 profile="${1:-immutable}"
 case "$profile" in
-  canonical) fixture=tests/vrtl-dsp-v2/moving_average_const_set.atto; blob=82383c52ee509a95df805c33d498d3dc2f4b6a7c ;;
+  canonical) fixture=tests/vrtl-dsp-v2/moving_average_const_set.atto; blob=3a4c34e49784e5105dc9f712a5fd7aa3d5153da1 ;;
   immutable) fixture=tests/vrtl-dsp-v2/moving_average.atto; blob=b1f809623e4528d4ae74c43dcd365b2e8ccac244 ;;
   *) echo "Unknown fixture profile" >&2; exit 1 ;;
 esac
@@ -54,7 +54,7 @@ echo "VRTL_JVM_DSP profile=$profile independent_cases=$count"
 
 if [[ "$profile" = canonical ]]; then
   # Complete shared DSP inventory; guest success requires exact loop counts.
-  test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = "112a45fd94235f5bb98481e3259ed1320d777981"
+  test "$(git hash-object tests/vrtl-dsp-v2/complete_main.atto)" = "74f1425a449d1294df54aa196d19529472a938dc"
   cat tests/vrtl-dsp-v2/moving_average_const_set.atto > "$work/complete-counts.atto"
   printf '\n' >> "$work/complete-counts.atto"
   cat tests/vrtl-dsp-v2/complete_main.atto >> "$work/complete-counts.atto"

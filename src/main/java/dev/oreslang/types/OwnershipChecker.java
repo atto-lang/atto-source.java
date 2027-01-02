@@ -3634,7 +3634,8 @@ public final class OwnershipChecker {
      * lent. Returns null when the place is a value or is not a place.
      */
     private BorrowPlace arrowLoan(Ast.Expr source, Scope scope) {
-        if (!(projectionBase(source) instanceof Ast.NameExpr root) || scope.lookup(root.name()) == null) {
+        if (!(projectionBase(source) instanceof Ast.NameExpr root) || scope.lookup(root.name()) == null
+                || Ast.CheckedArrowValue.isValue(source)) {
             return null;
         }
         ValueInfo read = checkExpr(source, scope, false);
@@ -5108,6 +5109,10 @@ public final class OwnershipChecker {
                         throw error(E_COPY_FORBIDDEN, "rt copy of @NoCopy class '" + sourceClass.name() + "'");
                     }
                     ValueInfo copied = null;
+                    if (runtime.operation().equals("$binding_transfer") && !(argument instanceof Ast.NameExpr)
+                            && Ast.CheckedArrowValue.isValue(argument)) {
+                        yield new ValueInfo(source.type, ValueKind.COPY, null);
+                    }
                     if (source.kind == ValueKind.COPY) {
                         if (isCopyType(source.type)
                                 || runtime.operation().equals("$binding_transfer") && operatorValue(argument, scope)) {
@@ -5744,6 +5749,10 @@ public final class OwnershipChecker {
                             + "without an explicit scoped lifetime");
                 }
                 argumentTypes[i] = info.type;
+                if (info.type.name().equals("$infer$") && info.kind == ValueKind.COPY
+                        && provenComputedCopyType(arg, scope, 0) instanceof Ast.TypeRef computed) {
+                    argumentTypes[i] = computed; // `x := n + 1`
+                }
             }
             } finally {
                 for (VarState root : constructorLoans) root.immutableBorrows--;
@@ -8936,7 +8945,7 @@ public final class OwnershipChecker {
         }
         // The name of a declared function is not an owner that the call could give up.
         if (param.receives() != null && !param.type().isBorrow() && kindOfType(param.type()) != ValueKind.COPY
-                && lendsPlace(arg) && selectedFunction(arg, scope, true) == null
+                && lendsPlace(arg) && selectedFunction(arg, scope, true) == null && freeVariant(arg, scope) == null
                 && !(arg instanceof Ast.NameExpr none && none.name().equals("None") && scope.lookup("None") == null)) {
             checkExpr(arg, scope, false);
             throw error(E_OWNERSHIP, callable + " argument " + position
@@ -11010,7 +11019,9 @@ public final class OwnershipChecker {
     private ValueInfo takeSolePayload(Ast.MemberExpr member, Ast.ClassDecl owner,
                                       Ast.FieldDecl slot, Scope scope) {
         if (!(member.receiver() instanceof Ast.NameExpr name) || slot == null
-                || slot.bindingKind() != Ast.BindingKind.VAL || owner.isAbstract()
+                || slot.bindingKind() != Ast.BindingKind.VAL) return null;
+        if (TypeChecker.isPreludeClass(owner)) return takePairValue(member, name, owner, slot, scope);
+        if (owner.isAbstract()
                 || owner.actorKind() != Ast.ActorKind.NONE || owner.constructor() != null
                 || !owner.parents().isEmpty() || !owner.interfaces().isEmpty()
                 || !owner.genericParameters().isEmpty() || !owner.methods().isEmpty()
@@ -11034,6 +11045,25 @@ public final class OwnershipChecker {
                 || !slot.type().equals(payload.type)) return null;
         move(binding, name.name());
         return new ValueInfo(payload.type, ValueKind.MOVE_ONLY, null);
+    }
+
+    /** `take! p.value` uses up an owned pair: its key is text, so the value is all that it owns. */
+    private ValueInfo takePairValue(Ast.MemberExpr member, Ast.NameExpr name, Ast.ClassDecl owner,
+                                    Ast.FieldDecl slot, Scope scope) {
+        VarState binding = scope.lookup(name.name());
+        if (owner.fields().size() != 2 || slot != owner.fields().getLast()
+                || binding == null || binding.kind != ValueKind.MOVE_ONLY || binding.origin == Origin.CAPTURE
+                || binding.borrowSource != null || binding.aliasSource != null
+                || !binding.aggregateSources.isEmpty() || binding.type.isBorrow()) return null;
+        if (binding.origin == Origin.PARAM && !binding.rebindable) {
+            throw error(E_BORROW, "pair '" + name.name() + "' is lent to this function; declare it 'rebind' to take its value");
+        }
+        requireNoLinePlanAlias(binding, scope);
+        ValueInfo payload = checkExpr(member, scope, false);
+        if (isBorrowValue(payload) || containsBorrowType(payload.type)
+                || containsMutexGuardType(payload.type)) return null;
+        move(binding, name.name());
+        return payload;
     }
 
     private Ast.ClassDecl classOfReceiver(Ast.Expr receiver, Scope scope) {

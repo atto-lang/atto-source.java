@@ -1,0 +1,7 @@
+define pub module a.b as
+  define pub enum Poll<T> { Ready { value: T }, Pending }
+  define enum Hidden { One }
+  pub fnc got(Poll<int> p): int { return match p over on Ready { value } -> value, on Poll.Pending -> -1 end; }
+  pub fnc make(int n): Poll<int> { return n > 0 ? Poll.Ready { value: n } : Poll.Pending; }
+  define pub class Holder as pub val Poll<int> poll; pub constructor(Poll<int> p) { self.poll = p; } pub get(): int { return got(self.poll); } end
+end

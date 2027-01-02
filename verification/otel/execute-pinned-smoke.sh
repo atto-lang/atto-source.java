@@ -67,11 +67,11 @@ case "$mode" in
     test -x "$java_bin"
     test -s target/classpath.txt
     test ! -L target/classpath.txt
-    test -s target/oreslang-source-0.1.0-SNAPSHOT.jar
-    test ! -L target/oreslang-source-0.1.0-SNAPSHOT.jar
+    test -s target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
+    test ! -L target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
     # Compiler classes and dependency classpath are independent build outputs;
     # hashing the JDK's java launcher does not identify the Oreslang compiler.
-    compiler_jar_before="$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)"
+    compiler_jar_before="$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)"
     classpath_before="$(sha256sum target/classpath.txt | cut -d' ' -f1)"
     dependency_jars_before="$(otel_guardrails_classpath_digest target/classpath.txt)"
     classes_before="$(otel_guardrails_class_digest target/classes)"
@@ -105,7 +105,7 @@ esac
 
 # Keep the compiler build artifact and module path fixed across execution.
 if [[ "$mode" == jvm ]]; then
-  test "$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)" = "$compiler_jar_before"
+  test "$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)" = "$compiler_jar_before"
   test "$(sha256sum target/classpath.txt | cut -d' ' -f1)" = "$classpath_before"
   test "$(otel_guardrails_classpath_digest target/classpath.txt)" = "$dependency_jars_before"
   test "$(otel_guardrails_class_digest target/classes)" = "$classes_before"

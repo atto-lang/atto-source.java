@@ -2,7 +2,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 const input=readFileSync(process.argv[2]);
-assert.equal(createHash('sha1').update(`blob ${input.length}\0`).update(input).digest('hex'),'82383c52ee509a95df805c33d498d3dc2f4b6a7c');
+assert.equal(createHash('sha1').update(`blob ${input.length}\0`).update(input).digest('hex'),'3a4c34e49784e5105dc9f712a5fd7aa3d5153da1');
 const src=new TextDecoder('utf-8',{fatal:true}).decode(input);
 const body=src.match(/^pub fnc vrtl_dsp_quotient\(int magnitude, int count\): int \{\n([\s\S]*?)^\}/m)?.[1];
 assert.ok(body);

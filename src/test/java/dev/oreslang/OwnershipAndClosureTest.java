@@ -19,7 +19,7 @@ final class OwnershipAndClosureTest {
                 fnc make_counter(): (() => int) {
                   let int count = 0;
                   return || -> {
-                    count = count + 1;
+                    set count <- count + 1;
                     return count;
                   };
                 }

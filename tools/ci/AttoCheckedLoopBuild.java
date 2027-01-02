@@ -10,8 +10,8 @@ public final class AttoCheckedLoopBuild {
             const i32 limit = 128;
             const i32 step = 2;
             let i32 total = 0;
-            for (let i32 i = 0; i < limit; set i = i + step) {
-                do if i < x then set total = total + i; fi
+            for (let i32 i = 0; i < limit; set i <- i + step) {
+                do if i < x then set total <- total + i; fi
             }
             return total;
         }
@@ -19,8 +19,8 @@ public final class AttoCheckedLoopBuild {
             const i32 limit = -1;
             const i32 step = 2;
             let i32 total = 0;
-            for (let i32 i = 63; i > limit; set i = i - step) {
-                set total = total + i;
+            for (let i32 i = 63; i > limit; set i <- i - step) {
+                set total <- total + i;
                 do if i eq x then return total; fi
             }
             return total;

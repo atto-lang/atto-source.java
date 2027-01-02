@@ -37,7 +37,7 @@ final class LocalNameFirstAsBindingTest {
                 firstStatement("for let i = 0; i < 10; set i++ {}"));
         assertEquals(firstStatement("for (let i = 10; i > 0; i--) {}"),
                 firstStatement("for (let i = 10; i > 0; set --i) {}"));
-        assertEquals(firstStatement("for (let i = 0; i < 10; i = i + 2) {}"),
+        assertEquals(firstStatement("for (let i = 0; i < 10; set i <- i + 2) {}"),
                 firstStatement("for (let i = 0; i < 10; set i += 2) {}"));
         for (String malformed : new String[]{"set x - = 2;", "set x * /* gap */ = 2;",
                 "set ++x++;", "for let i = 0; i < 10; let i++ {}"}) {

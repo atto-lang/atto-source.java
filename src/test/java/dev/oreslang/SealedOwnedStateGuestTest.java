@@ -131,7 +131,7 @@ final class SealedOwnedStateGuestTest {
                 {"val value = prev.value;", "val value = next.value;", "E_MOVED"},
                 {"set s.turns <- 1;", "set s.turns <- 1; rt cooperate;", "only direct transfers"},
                 {"critical-read |s| -> s.turns", "critical-read |s| -> s.item", "direct copied field"},
-                {"define serial actor Worker", "define actor Worker", "requires a serial actor"},
+                {"define serial actor Worker", "define actor Worker", "not allowed inside handle_state"},
                 {"set s.item <- take! box;", "set s.saved <- None;", "unconditional startup"},
                 {"set s.turns <- 1;", "set s.turns <- false;", "sealed state capture"},
                 {"set s.saved <- Some(take! prev);", "set s.saved <- Some(borrow! prev);", "explicit take!"},

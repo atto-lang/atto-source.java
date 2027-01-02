@@ -42,7 +42,7 @@ final class AttoNioSplitAndTimerGuestTest {
                 if i == 3 then return; fi
                 await process.sleep_async(50);
                 await (nb writech outbox, Bytes.from_string("tick\\n"));
-                i = i + 1;
+                set i <- i + 1;
               }
             }
 

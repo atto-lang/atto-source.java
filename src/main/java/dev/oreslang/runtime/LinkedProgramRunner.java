@@ -160,7 +160,7 @@ public final class LinkedProgramRunner {
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto) throws IOException {
         return validateGraph(entryFile, environment, policy, permissionCheckMode,
-                strictStandaloneAtto, false).build();
+                strictStandaloneAtto, false, true).build();
     }
 
     /** The checked source graph and exact package edges used by offline emitters. */
@@ -169,13 +169,24 @@ public final class LinkedProgramRunner {
 
     public static StaticSourceGraph validateStaticSourceGraph(Path entryFile,
                                                               Map<String, String> environment) throws IOException {
-        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true);
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, true);
+    }
+
+    /**
+     * The same graph with the ordinary type and ownership checks, for a direct
+     * compiler that itself refuses every value other than int, bool, String
+     * and the classes of the program. The strict profile would also refuse
+     * {@code throw!} and the number in a message.
+     */
+    public static StaticSourceGraph validateCheckedSourceGraph(Path entryFile,
+                                                               Map<String, String> environment) throws IOException {
+        return validateGraph(entryFile, environment, null, PermissionCheckMode.COMPILE, false, true, false);
     }
 
     private static StaticSourceGraph validateGraph(
             Path entryFile, Map<String, String> environment, IsolatePolicy policy,
             PermissionCheckMode permissionCheckMode, boolean strictStandaloneAtto,
-            boolean staticSourceOnly) throws IOException {
+            boolean staticSourceOnly, boolean strictStatic) throws IOException {
         Path entry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(entry)) throw new IllegalArgumentException("not a file: " + entry);
 
@@ -214,7 +225,7 @@ public final class LinkedProgramRunner {
         }
 
         Map<String, String> sources = oresSources(units);
-        boolean strictSources = strictStandaloneAtto || staticSourceOnly;
+        boolean strictSources = strictStandaloneAtto || staticSourceOnly && strictStatic;
         Map<String, Ast.Program> programs = staticSourceOnly ? parsePrograms(sources, false) : null;
         if (staticSourceOnly && programs.values().stream().flatMap(program -> program.imports().stream())
                 .anyMatch(imported -> ImportRules.isJavaPath(imported.path()))) {
@@ -225,7 +236,7 @@ public final class LinkedProgramRunner {
         IncrementalCompiler.BuildResult build = !staticSourceOnly && permitsLinkedBufferedStdio(entry, units, policy)
                 ? IncrementalCompiler.compileLinkedSuspendingStdio(
                         sources, importResolutions, strictStandaloneAtto, layout, unitId(entry))
-                : staticSourceOnly
+                : staticSourceOnly && strictStatic
                         ? IncrementalCompiler.compileStrictAttoForStaticAot(sources, importResolutions, layout)
                         : strictSources
                             ? compiler.compileStrictAtto(sources, importResolutions, layout)

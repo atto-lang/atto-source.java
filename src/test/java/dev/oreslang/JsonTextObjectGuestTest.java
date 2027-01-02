@@ -75,8 +75,8 @@ final class JsonTextObjectGuestTest {
                   end
                 end
                 pub fnc main() -> int {
-                  val pair = new Pair<int, int>(40, 2);
-                  if pair.first + pair.second != 42 do return 0; fi
+                  val pair = new Pair<int>("forty", 42);
+                  if pair.key != "forty" || pair.value != 42 do return 0; fi
                   return scoped.answer();
                 }
                 """;

@@ -2,8 +2,8 @@ fnc and_case(bool run): int {
     let int count = 0;
     let Option<int> state = None;
     val bool result = run && sync task<bool> {
-        count = count + 2;
-        state = Some(40);
+        set count <- count + 2;
+        set state <- Some(40);
         return true;
     };
     if run {
@@ -17,9 +17,9 @@ fnc or_case(bool skip): int {
     let int count = 0;
     let Option<int> state = None;
     let bool result = false;
-    result = skip || sync task<bool> {
-        count = count + 3;
-        state = Some(39);
+    set result <- skip || sync task<bool> {
+        set count <- count + 3;
+        set state <- Some(39);
         return false;
     };
     if skip {

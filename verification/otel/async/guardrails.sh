@@ -28,7 +28,10 @@ otel_guardrails_run_guest() {
     ulimit -f 1024 || exit 1
     timeout --signal=TERM --kill-after=5s 30s "$@"
   ) > "$output/guest.stdout.jsonl" 2> "$output/guest.stderr.txt" || status=$?
-  [[ $status -eq 0 ]] || return "$status"
+  if [[ $status -ne 0 ]]; then
+    head -c 4000 "$output/guest.stderr.txt" >&2
+    return "$status"
+  fi
   [[ -f "$output/guest.stdout.jsonl" && -f "$output/guest.stderr.txt" ]] || return 1
   [[ ! -L "$output/guest.stdout.jsonl" && ! -L "$output/guest.stderr.txt" ]] || return 1
   [[ "$(wc -c < "$output/guest.stdout.jsonl")" -le 1048576 ]] || return 1

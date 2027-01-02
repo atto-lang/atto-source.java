@@ -16,7 +16,7 @@ final class SuspensionAliasRendezvousGuestTest {
         for (String effect : List.of("suspends", "susp", "⧖", "∂")) {
             String program = """
                     %1$s fnc produce(Channel<int> ch, int count, int tag): int {
-                      for (let i = 0; i < count; i = i + 1) {
+                      for (let i = 0; i < count; set i <- i + 1) {
                         await (nb writech ch, (tag <<< 16) + i);
                         rt cooperate;
                       }
@@ -24,9 +24,9 @@ final class SuspensionAliasRendezvousGuestTest {
                     }
                     %1$s fnc consume(Channel<int> ch, int count): int {
                       let int sum = 0;
-                      for (let i = 0; i < count; i = i + 1) {
+                      for (let i = 0; i < count; set i <- i + 1) {
                         val int packed = await (nb readch ch);
-                        sum = sum + (packed >>> 16) + (packed & 65535);
+                        set sum <- sum + (packed >>> 16) + (packed & 65535);
                       }
                       return sum;
                     }

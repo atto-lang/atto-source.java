@@ -58,9 +58,9 @@ oracle="$pinned/tools/telemetry-check/Cargo.toml"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target/otel/async/rust-build}"
 if [[ "$mode" == jvm ]]; then
   test -s target/classpath.txt && test ! -L target/classpath.txt
-  test -s target/oreslang-source-0.1.0-SNAPSHOT.jar
-  test ! -L target/oreslang-source-0.1.0-SNAPSHOT.jar
-  compiler_jar_sha="$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)"
+  test -s target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
+  test ! -L target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar
+  compiler_jar_sha="$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)"
   classpath_sha="$(sha256sum target/classpath.txt | cut -d' ' -f1)"
   classes_sha="$(otel_guardrails_class_digest target/classes)"
   deps_sha="$(otel_guardrails_classpath_digest target/classpath.txt)"
@@ -112,7 +112,7 @@ for fixture in smoke span-finish-admission-retry; do
   } > "$case_out/receipt.txt"
 done
 if [[ "$mode" == jvm ]]; then
-  test "$compiler_jar_sha" = "$(sha256sum target/oreslang-source-0.1.0-SNAPSHOT.jar | cut -d' ' -f1)"
+  test "$compiler_jar_sha" = "$(sha256sum target/oreslang-source-0.1.0-hotload-SNAPSHOT.jar | cut -d' ' -f1)"
   test "$classpath_sha" = "$(sha256sum target/classpath.txt | cut -d' ' -f1)"
   test "$classes_sha" = "$(otel_guardrails_class_digest target/classes)"
   test "$deps_sha" = "$(otel_guardrails_classpath_digest target/classpath.txt)"

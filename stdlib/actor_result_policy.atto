@@ -10,10 +10,10 @@ define module actor_result_policy as
   // guest CPU abuse. Larger batches require a bounded, trusted hash primitive.
   pub fnc distinct_local_ids(borrow Array<int> ids): bool {
     if ids.size > 256; do return false; fi
-    for (let int i = 0; i < ids.size; i = i + 1) {
+    for (let int i = 0; i < ids.size; set i <- i + 1) {
       val int candidate = ids.get(i);
       if candidate < 1; do return false; fi
-      for (let int j = 0; j < i; j = j + 1) {
+      for (let int j = 0; j < i; set j <- j + 1) {
         if ids.get(j) == candidate; do return false; fi
       }
     }

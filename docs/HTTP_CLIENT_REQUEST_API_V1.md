@@ -21,7 +21,7 @@ val response = await http.request(
 
 stdio.println(response.status);
 
-for (let int i = 0; i < response.header_count; i = i + 1) {
+for (let int i = 0; i < response.header_count; set i <- i + 1) {
   stdio.println(response.header_name_at(i));
   stdio.println(response.header_value_at(i));
 }

@@ -1,24 +1,14 @@
 package dev.oreslang.runtime;
 
-import dev.oreslang.runtime.deploy.AttoDeployEndpointV1;
-
 import java.io.IOException;
 import java.io.PrintStream;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.FileSystems;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -60,6 +50,8 @@ public final class CompiledHttpGuest {
     private record Registration(ActorDescriptor descriptor, ActorRuntime.ActorCodeExecutor code) { }
     private record OutputLine(String text, OresFuture<Object> receipt) { }
 
+    private static final Duration POOL_DRAIN = Duration.ofSeconds(5);
+
     private final OresScheduler root;
     private final NativeHttp http;
     private final Map<String, Registration> actors;
@@ -84,109 +76,13 @@ public final class CompiledHttpGuest {
         actors = Map.copyOf(registered);
     }
 
-    /** Serves atto-deploy between two lines of output. Each worker pool is a cohort with the name of its actor. */
-    private static final class Control implements AutoCloseable {
-        private static final String SOCKET = "--actor-control-socket=", SERVICE = "--actor-control-service=", STORE = "--actor-control-store=",
-                TRUST = "--actor-control-trust=";
-        private static final Duration DRAIN = Duration.ofSeconds(5), CONFIRM = Duration.ofSeconds(10);
-        private static final long PAUSE_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
-
-        private final AttoDeployEndpointV1 endpoint;
-        private final NativeHttp http;
-        private final SharedCodeImageStore images;
-        private long last = System.nanoTime() - PAUSE_NANOS;
-        private boolean broken;
-
-        private Control(AttoDeployEndpointV1 endpoint, NativeHttp http, SharedCodeImageStore images) {
-            this.endpoint = endpoint;
-            this.http = http;
-            this.images = images;
-            http.poolOpened = this::offer;
-        }
-
-        static boolean isOption(String argument) {
-            return argument.startsWith(SOCKET) || argument.startsWith(SERVICE) || argument.startsWith(STORE) || argument.startsWith(TRUST);
-        }
-
-        /** Before any actor runs, so that a program that was asked to listen for an operator does, or does not start. */
-        static Control open(List<String> options, Class<?> program, NativeHttp http, SharedCodeImageStore images) throws IOException {
-            if (options.isEmpty()) return null;
-            List<String> stores = options.stream().filter(option -> option.startsWith(STORE)).toList(),
-                    trusts = options.stream().filter(option -> option.startsWith(TRUST)).toList(),
-                    sockets = options.stream().filter(option -> option.startsWith(SOCKET) || option.startsWith(SERVICE)).toList();
-            if (sockets.size() != 1 || stores.size() > 1 || trusts.size() > 1)
-                throw new IllegalArgumentException("a program has one actor control socket, and at most one store and one file of trusted keys for it");
-            String option = sockets.getFirst(), value = option.substring(option.indexOf('=') + 1);
-            AttoDeployEndpointV1 endpoint = option.startsWith(SOCKET) ? AttoDeployEndpointV1.open(Path.of(value))
-                    : AttoDeployEndpointV1.openService(value);
-            try {
-                if (!trusts.isEmpty()) endpoint.trust(Path.of(trusts.getFirst().substring(TRUST.length())));
-                if (!stores.isEmpty()) endpoint.keepPromoted(Path.of(stores.getFirst().substring(STORE.length())), build(program),
-                        (int) CONFIRM.toMillis(), line -> System.err.println("actor control: " + line));
-            } catch (IOException | RuntimeException failure) {
-                endpoint.close();
-                throw failure;
-            }
-            return new Control(endpoint, http, images);
-        }
-
-        /** Names and bytes of all classes next to the program's root, so a program that is compiled again without a change is the same build. */
-        private static String build(Class<?> program) throws IOException {
-            var source = program.getProtectionDomain().getCodeSource();
-            if (source == null || source.getLocation() == null) throw new IOException("a store for promoted versions needs a program that runs from class files");
-            Path files;
-            try { files = Path.of(source.getLocation().toURI()); }
-            catch (java.net.URISyntaxException | IllegalArgumentException unusable) { throw new IOException("cannot read the program's class files", unusable); }
-            if (Files.isDirectory(files)) return digest(files);
-            try (var jar = FileSystems.newFileSystem(files)) { return digest(jar.getPath("/")); }
-        }
-
-        private static String digest(Path root) throws IOException {
-            MessageDigest digest;
-            try { digest = MessageDigest.getInstance("SHA-256"); }
-            catch (NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
-            Map<String, Path> classes = new TreeMap<>();
-            try (var walk = Files.walk(root)) {
-                for (Path file : walk.filter(file -> file.toString().endsWith(".class")).toList())
-                    classes.put(root.relativize(file).toString().replace(java.io.File.separatorChar, '/'), file);
-            }
-            for (var file : classes.entrySet()) {
-                byte[] bytes = Files.readAllBytes(file.getValue());
-                digest.update((file.getKey() + "\n" + bytes.length + "\n").getBytes(StandardCharsets.UTF_8));
-                digest.update(bytes);
-            }
-            return HexFormat.of().formatHex(digest.digest());
-        }
-
-        /** Returns soon. Does nothing if it was called a moment ago, so that it does not slow output down. */
-        void poll() {
-            if (broken || System.nanoTime() - last < PAUSE_NANOS) return;
-            try {
-                endpoint.poll(0);
-            } catch (IOException | RuntimeException failure) {
-                broken = true; // the program itself goes on
-                System.err.println("actor control stopped: " + failure);
-            }
-            last = System.nanoTime();
-        }
-
-        /**
-         * Runs where the program makes the pool, which then has no worker yet. With a store this waits for the
-         * disk, and for a stored version to load: the first worker has to start on the right code.
-         */
-        private void offer(NativeHttp.Handler pool) {
-            String type = pool.actorType(), name = type.substring(type.lastIndexOf('.') + 1);
-            var target = new AttoPoolDeployTargetV1(http, pool, images, DRAIN);
-            for (int at = 1; at <= AttoDeployEndpointV1.MAXIMUM_TARGETS; at++) {
-                if (endpoint.add(at == 1 ? name : name + "-" + at, type, target)) return;
-            }
-            System.err.println("actor control cannot offer another pool of " + type);
-        }
-
-        /** The program ended well, so its versions may start again. */
-        void confirm() { endpoint.confirmStart(); }
-
-        @Override public void close() throws IOException { endpoint.close(); }
+    /** Each worker pool is a cohort with the name of its actor. */
+    private static void offerPools(CompiledControl control, NativeHttp http, SharedCodeImageStore images) {
+        // Runs where the program makes the pool, which then has no worker yet.
+        http.poolOpened = pool -> {
+            String type = pool.actorType();
+            control.offer(type.substring(type.lastIndexOf('.') + 1), type, new AttoPoolDeployTargetV1(http, pool, images, POOL_DRAIN));
+        };
     }
 
     /** The supplied launcher options grant listener authority, never guest I/O arguments. */
@@ -220,7 +116,7 @@ public final class CompiledHttpGuest {
         Objects.requireNonNull(factory);
         Objects.requireNonNull(stdout);
         List<String> control = new ArrayList<>(), grants = new ArrayList<>();
-        for (String argument : arguments) (Control.isOption(argument) ? control : grants).add(argument);
+        for (String argument : arguments) (CompiledControl.isOption(argument) && !CompiledControl.isDrainOption(argument) ? control : grants).add(argument);
         RuntimePermissions permissions = listenerPermissions(grants.toArray(String[]::new));
         // The closed source root can use stdout, spawn its compiled actors
         // and listen under the separately checked exact operator scope. No
@@ -237,7 +133,8 @@ public final class CompiledHttpGuest {
             ActorRuntime actors = vm.createActorRuntime(policy, layout == null ? ActorRuntime.DispatcherConfig.defaults() : layout.actorConfig(),
                     ActorRuntime.TurnExecutor.direct());
             try (NativeHttp transport = new NativeHttp(actors, permissions, vm);
-                 Control operator = Control.open(control, factory.getClass(), transport, images)) {
+                 CompiledControl operator = CompiledControl.open(control, factory.getClass())) {
+                if (operator != null) offerPools(operator, transport, images);
                 CompiledHttpGuest host = new CompiledHttpGuest(vm.rootScheduler(), transport, images,
                         List.copyOf(descriptors));
                 TaskScope scope = vm.rootScheduler().newTaskScope();

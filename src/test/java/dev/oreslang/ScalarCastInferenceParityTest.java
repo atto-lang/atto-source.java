@@ -68,8 +68,8 @@ final class ScalarCastInferenceParityTest {
                 """;
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(accepted)));
         for (String source : new String[] {
-                "fnc f(int p):int{const x=p+1;x=9;return x;}",
-                "fnc f(int p):int{int x=p+1;x=9;return x;}"
+                "fnc f(int p):int{const x=p+1;set x <- 9;return x;}",
+                "fnc f(int p):int{int x=p+1;set x <- 9;return x;}"
         }) {
             assertThrows(IllegalArgumentException.class,
                     () -> TypeChecker.check(Parser.parse(source)), source);
@@ -269,7 +269,7 @@ final class ScalarCastInferenceParityTest {
                 pub fnc main(): void {
                   let x = 7;
                   const fixed = x as int;
-                  x = 42;
+                  set x <- 42;
                   stdio.println(fixed + 35);
                   stdio.println(x);
                   return;

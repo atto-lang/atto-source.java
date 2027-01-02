@@ -54,7 +54,8 @@ final class TildeAggregateTypeAliasCompilerTest {
         assertEquals("Vector", typeOf("Vector[int]").name());
         assertEquals("Map", typeOf("Map<string, bool>").name());
         assertEquals("Entry", typeOf("Entry<string, bool>").name());
-        assertEquals("Pair", typeOf("Pair<int, string>").name());
+        assertEquals("Pair", typeOf("Pair<int>").name());
+        assertEquals(typeOf("Pair<int>"), typeOf("Pair<string, int>"));
         assertEquals("Set", typeOf("Set<int>").name());
         assertEquals("List", typeOf("List[int]").name());
         assertEquals("Slice", typeOf("Slice[int]").name());

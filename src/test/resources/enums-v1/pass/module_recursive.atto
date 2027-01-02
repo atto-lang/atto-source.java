@@ -1,0 +1,11 @@
+// exit: 41
+define module paint as
+  define pub enum Color { Red, Green }
+  define pub enum Tree { Leaf, Node { left: Tree, color: Color, right: Tree } }
+  pub fnc depth(Tree t): int { return match t over on Leaf -> 0, on Node { left } -> 1 + depth(left) end; }
+  pub fnc grow(mut Tree t): Tree { return Tree.Node { left: take! t, color: Color.Red, right: Tree.Leaf }; }
+end
+pub fnc main(): int {
+  val t = paint.grow(paint.grow(paint.Tree.Leaf));
+  match take! t over on paint.Tree.Node { left } -> { return paint.depth(left) + 40; } on Leaf -> { return 0; } end
+}
