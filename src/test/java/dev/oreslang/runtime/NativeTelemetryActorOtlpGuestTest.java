@@ -53,7 +53,8 @@ final class NativeTelemetryActorOtlpGuestTest {
             int port = server.getAddress().getPort();
             Path source = root.resolve("native-collector-once.atto");
             Files.writeString(source, """
-                    import module telemetry from "atto.std/telemetry";
+                    import module spans from alloc.spans;
+                    import module otlp from std.otlp;
                     import module telemetry_otlp from "atto.std/telemetry_otlp";
 
                     define actor TelemetryCollector as
@@ -67,16 +68,15 @@ final class NativeTelemetryActorOtlpGuestTest {
                     end
 
                     pub async routine main(): void {
-                      val batch = telemetry.span_batch(1);
-                      val record = telemetry.completed_span(
+                      let mut batch = spans.span_batch(1);
+                      val record = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "abcdef0123456789", "",
-                        201, 2, 1780000000000000000, 1780000000000000500,
-                        200, false);
-                      batch.offer(record);
+                        "abcdef0123456789", "", "HTTP SERVER",
+                        2, 1780000000000000000, 1780000000000000500, false);
+                      batch.offer(take! record);
                       val worker = spawn TelemetryCollector();
                       await worker.get_ready();
-                      worker.send(batch.to_otlp_json());
+                      worker.send(otlp.traces_json(batch, "shop"));
                       await worker.get_done();
                       return;
                     }
