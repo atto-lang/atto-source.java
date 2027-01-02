@@ -94,10 +94,10 @@ final class ContextualIntGuestTest {
     }
     @Test void explicitSetPreservesNamedSnapshot(){
         guest(source("int factor, int offset","factor * value + offset",
-            "let n = 3; const x = Scale::(offset=n+1,factor=n); set n = 9; return x.apply(5) + Scale::(2,1).apply(7);"),34);
+            "let n = 3; const x = Scale::(offset=n+1,factor=n); set n <- 9; return x.apply(5) + Scale::(2,1).apply(7);"),34);
         for(String body:new String[]{
-            "set n = 9; return Scale::(2,1).apply(3);",
-            "const x = Scale::(2,1); set x = 9; return x.apply(3);",
+            "set n <- 9; return Scale::(2,1).apply(3);",
+            "const x = Scale::(2,1); set x <- 9; return x.apply(3);",
             "let n = 3; n = 9; return Scale::(2,1).apply(n);"
         })assertThrows(IllegalArgumentException.class,()->OresCompiler.parseAndTypeCheckNumericProfile(
             source("int factor, int offset","factor * value + offset",body),true),body);
@@ -173,11 +173,11 @@ final class ContextualIntGuestTest {
 
     @Test void boundedSlotsAndAliasCopies(){
         StringBuilder body=new StringBuilder("let n = 6;");
-        for(int i=0;i<61;i++)body.append("set n = 6;");
-        body.append("const x = Scale::(n);set n = 9;const y = x;");
+        for(int i=0;i<61;i++)body.append("set n <- 6;");
+        body.append("const x = Scale::(n);set n <- 9;const y = x;");
         // 62 scalar versions, one capture, one new scalar version, zero alias slots.
         guest(single(body+"return y.apply(7);"),42);
-        String invalid=single(body+"set n = 10;return y.apply(7);");
+        String invalid=single(body+"set n <- 10;return y.apply(7);");
         var error=assertThrows(IllegalArgumentException.class,
             ()->OresCompiler.parseAndTypeCheckNumericProfile(invalid,true));
         assertTrue(error.getMessage().contains("immutable scalar slot budget"),error.getMessage());

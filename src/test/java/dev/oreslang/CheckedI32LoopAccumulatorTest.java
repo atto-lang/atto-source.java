@@ -20,7 +20,7 @@ final class CheckedI32LoopAccumulatorTest {
                 let i32 limit = %d;
                 let i32 step = 1;
                 %s
-                for (let i32 i = %d; i < limit; set i = i + step) {
+                for (let i32 i = %d; i < limit; set i <- i + step) {
                     %s
                 }
                 %s

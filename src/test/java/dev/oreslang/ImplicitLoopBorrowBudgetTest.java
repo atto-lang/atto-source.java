@@ -16,7 +16,7 @@ final class ImplicitLoopBorrowBudgetTest {
             assertTrue(error.getMessage().contains("E_LOAN_SUSPEND"), error.getMessage());
         }
         var error = assertThrows(IllegalArgumentException.class,
-                () -> OresCompiler.parseAndTypeCheck(base + "susp fnc bad(): void { val data=struct{value:int}{value:7}; val view=rt borrow data; for(let i=0;i<2000;i=i+1) { stdio.println(view.value); } transit(); return; }"));
+                () -> OresCompiler.parseAndTypeCheck(base + "susp fnc bad(): void { val data=struct{value:int}{value:7}; val view=rt borrow data; for(let i=0;i<2000;set i <- i+1) { stdio.println(view.value); } transit(); return; }"));
         assertTrue(error.getMessage().contains("E_LOAN_SUSPEND"), error.getMessage());
         error = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(base + "susp fnc bad(): void { val data=struct{value:int}{value:7}; val view=rt borrow data; transit(); stdio.println(view.value); return; }"));

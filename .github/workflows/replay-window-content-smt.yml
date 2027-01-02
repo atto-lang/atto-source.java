@@ -30,7 +30,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           case "$(git hash-object stdlib/replay_stream.atto)" in
-            ec6927a7a76eab469908a033806e863416126fcd|86a042b83bf8897f506351c27515c6e4ddd41016) ;;
+            ec6927a7a76eab469908a033806e863416126fcd|7d8283b3adf2d6970994747e47ec668ba765bf6e) ;;
             *) echo "Replay source changed; review model assumptions"; exit 1 ;;
           esac
           test "$(git hash-object formal/ReplayWindowContent.smt2)" = d9537b02ab99fd5bfe964de903fdbe119ca5188b

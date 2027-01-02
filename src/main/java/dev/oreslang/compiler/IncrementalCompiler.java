@@ -441,7 +441,7 @@ public final class IncrementalCompiler {
                                 linked.classes(), linked.aliases(), contracts, linkedModules,
                                 linkedFunctions, strictAtto,
                                 dev.oreslang.runtime.AttoCheckedI64Profile.select(normalized.get(id), id),
-                                id.equals(bufferedStdioEntry), true, closedAotNominals);
+                                id.equals(bufferedStdioEntry), true, closedAotNominals, id);
                 checked = analysis.program();
                 requestEffects = analysis.requestEffects();
                 var exportedModes = OwnershipChecker.exportedMethodModes(parsed.get(id), readSlots);

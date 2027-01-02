@@ -109,7 +109,7 @@ final class SuspendingTrapTest {
                 pub susp fnc main(): void {
                   let Future<void> job = task { val r = spin(); stdio.stdout.write("settled"); return; };
                   let mut int i = 0;
-                  while i < 20 { rt cooperate; i = i + 1; }
+                  while i < 20 { rt cooperate; set i <- i + 1; }
                   job.cancel();
                   stdio.stdout.write(await job.get_done());
                   return;

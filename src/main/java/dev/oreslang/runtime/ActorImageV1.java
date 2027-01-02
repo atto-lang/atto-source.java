@@ -75,6 +75,17 @@ public final class ActorImageV1 {
      */
     public static Loaded load(Path file, String expectedSha256, SharedCodeImageStore store, NativeHttp http)
             throws IOException {
+        return load(file, expectedSha256, store, NativeHttp.class, http);
+    }
+
+    /** The same for an ordinary actor, whose code is a {@link CompiledActorCode}. */
+    static Loaded load(Path file, String expectedSha256, SharedCodeImageStore store, CompiledActorGuest host)
+            throws IOException {
+        return load(file, expectedSha256, store, CompiledActorGuest.class, host);
+    }
+
+    private static <H> Loaded load(Path file, String expectedSha256, SharedCodeImageStore store, Class<H> hostType, H host)
+            throws IOException {
         byte[] bytes;
         try (var in = Files.newInputStream(file)) {
             bytes = in.readNBytes(MAX_BYTES + 1);
@@ -90,9 +101,11 @@ public final class ActorImageV1 {
             // Initialization also verifies the bytecode, which must not wait for the first message.
             for (String name : image.classes().keySet()) Class.forName(name, true, loader);
             var code = (ActorRuntime.ActorCodeExecutor) loader.loadClass(image.binaryName())
-                    .getMethod("install", SharedCodeImageStore.class, NativeHttp.class).invoke(null, store, http);
+                    .getMethod("install", SharedCodeImageStore.class, hostType).invoke(null, store, host);
             code.upgradeIdentity(image.actorType());
             return new Loaded(actual, image.actorType(), code);
+        } catch (NoSuchMethodException otherKind) {
+            throw refused(hostType == NativeHttp.class ? "this actor does not handle HTTP requests" : "this actor handles HTTP requests");
         } catch (InvocationTargetException failure) {
             throw refused("cannot be installed: " + failure.getCause());
         } catch (ReflectiveOperationException | LinkageError | ClassCastException | SecurityException failure) {

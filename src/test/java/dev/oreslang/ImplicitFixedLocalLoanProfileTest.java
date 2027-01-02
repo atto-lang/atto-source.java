@@ -28,10 +28,10 @@ final class ImplicitFixedLocalLoanProfileTest {
         assertEquals(63, execute(program("const Cell v = new Cell(); const Cell y = v; const z = y; return v.number+y.number+z.number;")));
     }
     @Test void scopeReleaseAllowsOwnerMove() throws Exception {
-        assertEquals(42, execute(program("const Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n = y.number; } const Cell w = take! v; return n+w.number;")));
+        assertEquals(42, execute(program("const Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n <- y.number; } const Cell w = take! v; return n+w.number;")));
     }
     @Test void scopeReleaseAllowsOwnerWrite() throws Exception {
-        assertEquals(42, execute(program("const mut Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n = y.number; } v.number = 20; return n+v.number+1;")));
+        assertEquals(42, execute(program("const mut Cell v = new Cell(); let int n = 0; block { const Cell y = v; set n <- y.number; } v.number = 20; return n+v.number+1;")));
     }
     @Test void legacyModeDoesNotSilentlyMigrate() {
         assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(

@@ -23,7 +23,7 @@ final class DopSharedSoaGuestTest {
         byte[] bytes = Files.readAllBytes(FIXTURE);
         MessageDigest digest = MessageDigest.getInstance("SHA-1");
         digest.update(("blob " + bytes.length + "\0").getBytes(StandardCharsets.UTF_8));
-        assertEquals("aedc778e3e8dd2940600f047540c159b0129830a",
+        assertEquals("c8b514ba3f908e67835310898d8adbaec4d99d80",
                 HexFormat.of().formatHex(digest.digest(bytes)));
     }
 

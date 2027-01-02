@@ -165,7 +165,7 @@ final class ImplicitLocalLoanProfileV1 {
                 }
             } else if (statement instanceof Ast.ExprStmt expr && expr.expression() instanceof Ast.AssignExpr assign) {
                 scalarExpression(assign.target(), locals, depth+1);
-                scalarExpression(assign.value(), locals, depth+1);
+                scalarExpression(Ast.arrowSource(assign.value()), locals, depth+1);
                 result.add(statement);
             } else throw unsupported("unsupported statement");
         }

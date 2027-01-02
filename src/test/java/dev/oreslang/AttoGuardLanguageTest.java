@@ -65,7 +65,7 @@ final class AttoGuardLanguageTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     guard i >= 3 { continue; }
                     stdio.stdout.write(i);
                     break;
@@ -80,7 +80,7 @@ final class AttoGuardLanguageTest {
                 pub routine main(): void {
                   let i = 0;
                   loop {
-                    i = i + 1;
+                    set i <- i + 1;
                     guard i >= 3 else
                       continue;
                     end
@@ -89,7 +89,7 @@ final class AttoGuardLanguageTest {
                   }
                   let j = 0;
                   loop {
-                    j = j + 1;
+                    set j <- j + 1;
                     guard j < 3 else
                       break;
                     end

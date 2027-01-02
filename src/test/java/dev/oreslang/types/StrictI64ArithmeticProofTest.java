@@ -85,11 +85,11 @@ final class StrictI64ArithmeticProofTest {
             "fnc f(int x) -> int { if x != 0 && Integer.div_trunc(42, x) > 0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
             "fnc f(int x) -> int { if x == 0 || Integer.div_trunc(42, x) > 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
             "fnc f(int x) -> int { if x != 0 && x != -1 { return Integer.div_trunc(-9223372036854775808, x); } return 0; } pub fnc main() -> int { return f(2); }",
-            "pub fnc main() -> int { let Bounded x = 1; while x < 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; x = 42; return x; }",
-            "pub fnc main() -> int { let int x = 42; while x > 0 { x = x-1; } return x+42; }",
-            "pub fnc main() -> int { let int x = 0; while x < 21 { x = x+1; } while x < 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; while x < 42 { x = x+1; x = x+1; } return x; }"
+            "pub fnc main() -> int { let Bounded x = 1; while x < 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; set x <- 42; return x; }",
+            "pub fnc main() -> int { let int x = 42; while x > 0 { set x <- x-1; } return x+42; }",
+            "pub fnc main() -> int { let int x = 0; while x < 21 { set x <- x+1; } while x < 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; while x < 42 { set x <- x+1; set x <- x+1; } return x; }"
         };
         long[] want={42,42,42,42,-4611686018427387904L,42,42,42,42,43};
         for(int i=0;i<bodies.length;i++){
@@ -107,12 +107,12 @@ final class StrictI64ArithmeticProofTest {
     @Test void rejectStaleOrUnsafeLoopProofs() {
         String pre="define dimension Time; define unit Second: Time; type Bounded = int where self >= 1 and self <= 42; ";
         String[] bodies={
-            "pub fnc main() -> int { let int x = 1; x = 0; return Integer.div_trunc(42, x); }",
-            "pub fnc main() -> int { let int x = 0; while x >= 0 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let Bounded x = 1; while x <= 42 { x = x+1; } return x; }",
-            "pub fnc main() -> int { let int x = 1; while x > 0 { x = x-1; } return Integer.div_trunc(42, x); }",
-            "fnc f(int x) -> int { let int d = x; if d != 0 { d = 1; return Integer.div_trunc(42, d); } return Integer.div_trunc(42, d); } pub fnc main() -> int { return f(0); }",
-            "pub fnc main() -> int { let int x = 9223372036854775806; while x < 9223372036854775807 { x = x+1; x = x+1; } return x; }"
+            "pub fnc main() -> int { let int x = 1; set x <- 0; return Integer.div_trunc(42, x); }",
+            "pub fnc main() -> int { let int x = 0; while x >= 0 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let Bounded x = 1; while x <= 42 { set x <- x+1; } return x; }",
+            "pub fnc main() -> int { let int x = 1; while x > 0 { set x <- x-1; } return Integer.div_trunc(42, x); }",
+            "fnc f(int x) -> int { let int d = x; if d != 0 { set d <- 1; return Integer.div_trunc(42, d); } return Integer.div_trunc(42, d); } pub fnc main() -> int { return f(0); }",
+            "pub fnc main() -> int { let int x = 9223372036854775806; while x < 9223372036854775807 { set x <- x+1; set x <- x+1; } return x; }"
         };
         String[] codes={"E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN","E_REFINEMENT_BINDING","E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN","E_VERIFY_UNPROVEN"};
         for(int i=0;i<bodies.length;i++){

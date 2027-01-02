@@ -94,10 +94,10 @@ final class ConditionalCleanupGuestTraceTest {
                     pub fnc main(): int {
                         defer stdio.stdout.write("M");
                         let int a = 0;
-                        if predicate(%s) do a = arm(7); else a = arm(9); fi
+                        if predicate(%s) do set a <- arm(7); else set a <- arm(9); fi
                         stdio.stdout.write("J");
                         let int b = 0;
-                        if predicate(%s) do b = arm(9); else b = arm(7); fi
+                        if predicate(%s) do set b <- arm(9); else set b <- arm(7); fi
                         stdio.stdout.write("K");
                         return a * 10 + b;
                     }

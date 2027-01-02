@@ -108,9 +108,9 @@ final class AttoImplicitConstScalarGuestTest {
 
     @Test void immutableBindingCannotBeReassigned() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                "pub fnc main(): int { int x = 40; x = 42; return x; }")));
+                "pub fnc main(): int { int x = 40; set x <- 42; return x; }")));
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
-                "pub fnc main(): int { const int x = 40; x = 42; return x; }")));
+                "pub fnc main(): int { const int x = 40; set x <- 42; return x; }")));
     }
 
     @Test void exactSharedSourcesHaveIdenticalCompilerBehavior() throws Exception {

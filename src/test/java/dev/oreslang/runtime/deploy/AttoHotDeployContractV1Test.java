@@ -55,7 +55,7 @@ final class AttoHotDeployContractV1Test {
             assertEquals(m.group(1), actual, m.group(2) + " was edited; re-vendor from atto-common-source");
             checked++;
         }
-        assertEquals(7, checked);
+        assertEquals(8, checked);
     }
 
     @Test
@@ -70,6 +70,21 @@ final class AttoHotDeployContractV1Test {
             rows++;
         }
         assertEquals(32, rows);
+    }
+
+    @Test
+    void startValuesGiveTheNormativeKeys() throws Exception {
+        int rows = 0;
+        for (String line : text("key-vectors-v1.txt").split("\n")) {
+            if (line.isBlank() || line.startsWith("#")) continue;
+            String[] f = line.split(" ");
+            long key = f[0].equals("int") ? Long.parseLong(f[1])
+                    : AttoDeployRouteV1.textKey(f[1].equals("-") ? "" : new String(HexFormat.of().parseHex(f[1]), StandardCharsets.UTF_8));
+            assertEquals(f[2], HexFormat.of().toHexDigits(key), line);
+            assertEquals(Integer.parseInt(f[3]), AttoDeployRouteV1.bucket(0xa770de9107L, key), line);
+            rows++;
+        }
+        assertEquals(28, rows);
     }
 
     @Test

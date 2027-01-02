@@ -81,7 +81,7 @@ final class ActorRefInEnumOwnershipTest {
         "val items = [1]; val a = Mixed.Peer { to: log, items: take! items }; return look_list(items); | E_MOVED",
         "MIXED val b = copy! a; | E_COPY",
         "MIXED do match a over on Mixed.Peer { to, items } -> { val n = eat_list(take! items); } on _ -> { } end | cannot take 'items' from a match that only reads 'a'",
-        "let a = Link.Peer { to: log, name: \"x\" }; val r = borrow! a; a = Link.Nobody; return look(r); | E_BORROW",
+        "let a = Link.Peer { to: log, name: \"x\" }; val r = borrow! a; set a <- Link.Nobody; return look(r); | E_BORROW",
         // Nothing but spawn makes a reference, and it keeps its actor type.
         "val a = Link.Peer { to: 5, name: \"x\" }; | field 'to' of Link.Peer has type INT",
         "val a = Link.Peer { to: new ActorRef<Log>(), name: \"x\" }; | E_ACTOR_REF_FORGED",

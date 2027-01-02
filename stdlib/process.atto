@@ -37,7 +37,7 @@ define module process as
   pub fnc with_stdio(Command value, int stdin_mode, int stdout_mode, int stderr_mode): Command {
     // Copy the argument list: a field of value cannot be moved out on its own.
     let mut Array<String> args = new Array<String>();
-    for (let int i = 0; i < value.arguments.size; i = i + 1) {
+    for (let int i = 0; i < value.arguments.size; set i <- i + 1) {
       args.add(value.arguments.get(i));
     }
     return new Command(value.executable, rt take args, stdin_mode, stdout_mode, stderr_mode);
