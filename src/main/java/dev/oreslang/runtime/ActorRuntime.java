@@ -16066,6 +16066,15 @@ public final class ActorRuntime implements AutoCloseable {
                 }
                 ActorFailureNotice notice =
                         child.ref.terminalFailureNotice.get();
+                // Normal retirement is also a restart decision for a declarative
+                // supervisor. Keep this CONTROL-only notice off the child's
+                // failure channel so its direct join and watch stay successful.
+                if (notice == null && !child.cleanupReported && !stopped.get() && !finalized
+                        && !forceKillFenced && behaviorFactory instanceof SupervisorStrategy.SupervisorFactory<?>) {
+                    notice = new ActorFailureNotice(child.ref.id(), child.ref.generation(), Optional.of(ref.id()),
+                            child.kind, ActorFailureKind.CANCELLED, nextSupervisorControlSequence(),
+                            "normal-exit", false, child.ref.abandonedMail.get());
+                }
                 if (child.cleanupReported) {
                     // Its one failure notice was published at the deadline and is
                     // settled or transferred independently of this retirement.

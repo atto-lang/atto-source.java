@@ -235,7 +235,7 @@ final class SourceTypedActorRequestGuestTest {
 
     @org.junit.jupiter.params.ParameterizedTest(name = "askAndReplyUseCorrelatedOwnedRequests {0}")
     @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped", "deadline", "mailbox",
-            "timers", "timer-after", "timer-periodic", "timer-idle", "pipe-self", "watch", "directory", "behavior", "supervisor-child", "supervisor-temporary", "supervisor-escalation", "supervisor-independent"})
+            "timers", "timer-after", "timer-periodic", "timer-idle", "pipe-self", "watch", "directory", "behavior", "supervisor-child", "supervisor-temporary", "supervisor-escalation", "supervisor-independent", "supervisor-permanent-zero", "supervisor-timer-failure"})
     @Timeout(45)
     void askAndReplyUseCorrelatedOwnedRequests(String name) throws Exception {
         assertEquals(42, run(fixture(name)));
