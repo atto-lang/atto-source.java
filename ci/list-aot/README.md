@@ -80,8 +80,9 @@ implicit integer truthiness, and arithmetic on Booleans are rejected.
 
 Run `bash ci/list-aot/test-cli-llvm.sh "$CLASSPATH"` with the complete
 launcher classpath and the LLVM tool variables above to test the real
-OresMain routing. The narrower Native Image workflow invokes the same
-ListBuildCommand handler directly without the full launcher dependencies.
+OresMain routing. The Native Image workflow checks implicit JAR
+and native output selection through OresMain for the products example.
+Other fixtures exercise the same ListBuildCommand handler directly.
 
 ## Generator ownership in the bounded profile
 
@@ -107,7 +108,8 @@ fixture corresponds to LC28. LC15 changes only the final read.
 
 ListPlan builds typed slots and nested generator, guard and append operations.
 It checks interval and work bounds, then runs the standard type and ownership
-passes before exposing an immutable plan. Both Java and LLVM emitters consume
+passes. If the checker rewrites the program, it rebuilds the plan and
+rechecks the bounds on that tree. Both Java and LLVM emitters consume
 the checked plan. Run `bash ci/list-aot/test-jar.sh "$CLASSPATH"` with the
 compiled main and test classes to exercise standalone JARs without GraalVM. The independent C++ driver
 continues to enforce its own admission checks.

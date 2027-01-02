@@ -38,8 +38,16 @@ public final class ListPlan {
     public static ListPlan check(String source) {
         Ast.Program p = Parser.parseListProgram(source);
         Builder builder = new Builder();
+        // Validate the bounded subset before the general passes. Preserve
+        // its specific diagnostics, including checks in unreachable clauses.
         builder.collect(p);
-        TypeChecker.check(p);
+        Ast.Program checked = TypeChecker.check(p);
+        if (checked != p) {
+            // Lower the checker's program if normalization rebuilt the AST.
+            // The earlier bounds and slots cannot be reused for a new tree.
+            builder = new Builder();
+            builder.collect(checked);
+        }
         return new ListPlan(builder);
     }
 

@@ -2,6 +2,7 @@
 # Pass a compiler classpath including ListBuildCommandTest. Requires a JDK.
 set -euo pipefail
 classes=${1:?expected compiler classpath}
+java_bin=$(command -v java)
 cases=$(cd "$(dirname "$0")/cases" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -9,12 +10,13 @@ unset GRAALVM_HOME ATTO_LIST_FRONTEND ATTO_LIST_LLVM_DRIVER
 build() {
     java --enable-preview -cp "$classes" dev.oreslang.launcher.ListBuildCommandTest build "$@"
 }
-for id in LC01 LC02 LC03 LC04 LC05 LC06 LC07 flags filter empty_flags pairs shadow nested inferred ownership moved_empty reversed; do
+for id in LC01 LC02 LC03 LC04 LC05 LC06 LC07 LC30 LC31 flags filter empty_flags pairs shadow nested inferred ownership moved_empty reversed; do
     build "$cases/$id.atto" "$work/$id.jar"
     (
         cd "$work"
         code=0
-        env -i java -Xverify:all -jar "$id.jar" || code=$?
+        env -i "$java_bin" -Xverify:all -jar "$id.jar" 2>"$id.err" || code=$?
+        if [[ -s "$id.err" ]]; then cat "$id.err" >&2; exit 1; fi
         expected=42
         if [[ $id == reversed ]]; then expected=1; fi
         echo "$id returned $code"
@@ -33,8 +35,9 @@ for path in Path(sys.argv[1]).glob("*.jar"):
         assert cls[:4] == bytes.fromhex("cafebabe")
         assert all(x not in cls for x in (b"dev/oreslang", b"truffle", b"org/graalvm"))
 PY
-for id in LC11 LC12 LC13 LC14 LC15; do
-    if build "$cases/$id.atto" "$work/rejected.jar"; then exit 1; fi
+for pair in LC11:E_LIST_GUARD LC12:E_LIST_ITERABLE LC13:E_LIST_PROJECTION LC14:E_LIST_COMPREHENSION_MIXED LC15:E_LIST_USE_AFTER_MOVE; do
+    if build "$cases/${pair%:*}.atto" "$work/rejected.jar" 2>"$work/err"; then exit 1; fi
+    grep -F "${pair#*:}" "$work/err"
     test ! -e "$work/rejected.jar"
 done
 # No LLVM or native tool is configured. A binary output must fail closed.
