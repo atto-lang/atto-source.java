@@ -14143,12 +14143,15 @@ public final class Parser {
     // statement/group roots. Leave identifier-led, generic and signed-first
     // ambiguities to the existing expression grammar until qualified.
     private Ast.Expr parseBareInvocationRoot(boolean grouped) {
-        if ((commaBodyMode && !grouped)
-                || peek().type() != IDENT) return parseExpression();
+        if (commaBodyMode && !grouped) return parseExpression();
         int root = current;
-        int last = root;
-        if (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
-                && tokens.get(root + 2).type() == IDENT) last = root + 2;
+        boolean prefixNew = check(NEW) && checkNext(IDENT);
+        if (!prefixNew && !check(IDENT)) return parseExpression();
+        boolean virtualNew = root + 2 < tokens.size() && tokens.get(root + 1).type() == DOUBLE_COLON
+                && tokens.get(root + 2).type() == NEW;
+        int last = prefixNew ? root + 1 : root;
+        if (virtualNew || (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
+                && tokens.get(root + 2).type() == IDENT)) last = root + 2;
         if (last + 1 >= tokens.size()) return parseExpression();
         Token head = tokens.get(last);
         Token first = tokens.get(last + 1);
@@ -14162,19 +14165,29 @@ public final class Parser {
                 && java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
                 && startsNamedLineItem(last + 2, 0);
         if (mixed || startsNamedLineItem(last + 1, indent)) {
-            Ast.Expr target = new Ast.NameExpr(advance().lexeme());
-            if (last != root) {
-                advance();
-                target = new Ast.MemberExpr(target, advance().lexeme());
-            }
             Token.Type end = grouped ? RPAREN : SEMICOLON;
-            Ast.Expr result = parseOrdinaryCall(target, end, head, true);
+            Ast.Expr result;
+            if (prefixNew || virtualNew) {
+                if (prefixNew) advance();
+                String owner = advance().lexeme();
+                if (virtualNew) { advance(); advance(); }
+                // The compile-time Proxy form has its own validation path.
+                if (owner.equals("Proxy")) throw error(head, "Proxy requires explicit parentheses");
+                result = new Ast.NewExpr(Ast.TypeRef.simple(owner), parseCallArgumentsUntil(end, true));
+            } else {
+                Ast.Expr target = new Ast.NameExpr(advance().lexeme());
+                if (last != root) {
+                    advance();
+                    target = new Ast.MemberExpr(target, advance().lexeme());
+                }
+                result = parseOrdinaryCall(target, end, head, true);
+            }
             if (!(check(end) || (!grouped && (check(EOF) || isImplicitNewlineTerminator())))) {
                 throw error(peek(), "E_NAMED_LINE: expected another label or end of call");
             }
             return result;
         }
-        if (!canonicalAttoSource || !java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
+        if (prefixNew || virtualNew || !canonicalAttoSource || !java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
                 || (first.line() == head.line()
                     && first.column() <= head.column() + head.lexeme().length())) return parseExpression();
         Ast.Expr callee = parsePostfix();

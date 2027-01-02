@@ -17682,7 +17682,25 @@ public final class TypeChecker {
         if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
                 || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
-        return target == null || !target.genericParameters().isEmpty() ? null : target.returnType();
+        if (target == null || target.genericParameters().isEmpty())
+            return target == null ? null : target.returnType();
+        // Preserve the actual numeric width only for a checked, direct
+        // identity body. Never infer it from the erased runtime integer.
+        if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                || target.async() || target.suspends() || target.trapped() || target.generator()
+                || target.genericParameters().size() != 1 || target.parameters().size() != 1
+                || target.body().size() != 1 || target.returnType() == null
+                || !(target.body().getFirst() instanceof Ast.ReturnStmt ret)
+                || !(ret.value() instanceof Ast.NameExpr read)) return null;
+        Ast.Param formal = target.parameters().getFirst();
+        String variable = target.genericParameters().getFirst();
+        if (!read.name().equals(formal.name()) || formal.type() == null
+                || !formal.type().equals(Ast.TypeRef.simple(variable))
+                || !target.returnType().equals(formal.type())
+                || (DirectNamedCallV1.hasNamed(call) && !namedBindings.containsKey(call.arguments())))
+            return null;
+        String width = strictNumericSource(parameterOrder(call.arguments()).getFirst(), env);
+        return width == null ? null : Ast.TypeRef.simple(width);
     }
 
     // The parser represents a negative literal as unary minus of a positive

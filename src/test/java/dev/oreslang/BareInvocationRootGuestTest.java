@@ -29,6 +29,53 @@ final class BareInvocationRootGuestTest {
         }
     }
 
+    @Test void namedActorCallsRespectIsolation() {
+        String actor = """
+            define actor Counter as
+                pub combine(int a, int b): bool { return a>b; }
+                pub read(int a): bool { return combine%s
+                }
+            end
+            pub fnc main(): int { return 42; }
+            """;
+        for (String args : List.of("(b: 2, a: a);", " b=2 :a")) {
+            OresCompiler.parseAndTypeCheckStrictAtto(actor.formatted(args));
+        }
+        var duplicate = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(actor.formatted(" a=2 :a")));
+        assertTrue(duplicate.getMessage().contains("duplicate binding"));
+        String external = """
+            fnc combine(int a, int b): int { return a*10+b; }
+            define actor Counter as
+                pub read(int a): int { return combine b=2 :a
+                }
+            end
+            pub fnc main(): int { return 42; }
+            """;
+        var isolated = assertThrows(IllegalArgumentException.class,
+                () -> OresCompiler.parseAndTypeCheckStrictAtto(external));
+        assertTrue(isolated.getMessage().contains("cannot implicitly access"));
+    }
+
+    @Test void genericAndConstructorBindings() {
+        assertEquals(42, runSource("""
+            fnc identity<T>(T value): T { return value; }
+            pub fnc main(): int { val value=42; return identity :value
+            }
+            """));
+        assertEquals(42, runSource("""
+            define class Counter as
+                final int offset;
+                constructor(int start) { self.offset=start; }
+                pub read(): int { return self.offset; }
+            end
+            pub fnc main(): int {
+                val c=Counter::new start=42
+                return c.read();
+            }
+            """));
+    }
+
     @Test void pairedGuestExecution() {
         for (String[] pair : List.of(
                 new String[]{"return combine(4,2);", "return combine 4,2;"},
