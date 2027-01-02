@@ -212,7 +212,7 @@ final class ExtensionMethodsTest {
 
     @Test
     void onlyAnExactStaticReceiverMatches() throws Exception {
-        rejects("unknown int member", INC + "fnc f(u8 n): int { return n.inc(); }\n" + main("return 0;"));
+        rejects("unknown u8 member", INC + "fnc f(u8 n): int { return n.inc(); }\n" + main("return 0;"));
         rejects("E_UNSUPPORTED", INC + "fnc f<T>(T n): int { return n.inc(); }\n" + main("return f(1);"));
         rejects("E_UNSUPPORTED", INC + "fnc f(Any n): int { return n.inc(); }\n" + main("return f(1);"));
         assertEquals(2, result(INC + "fnc f(i64 n): int { return n.inc(); }\n" + main("return f(1);")));

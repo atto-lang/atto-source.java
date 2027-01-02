@@ -36,6 +36,7 @@ public final class CheckedOverloadTypes {
         if (resolved instanceof Primitive primitive) {
             return switch (primitive) {
                 case INT -> TypeKey.primitive("int");
+                case I8, I16, I32, U8, U16, U32, U64 -> TypeKey.primitive(primitive.spelling());
                 case FLOAT -> TypeKey.primitive("float");
                 case DECIMAL -> TypeKey.primitive("decimal");
                 case COMPLEX -> TypeKey.primitive("complex");

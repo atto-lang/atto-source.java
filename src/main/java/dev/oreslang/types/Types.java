@@ -22,7 +22,34 @@ public final class Types {
     }
 
     public enum Primitive implements Type {
-        INT, FLOAT, DECIMAL, COMPLEX, BOOL, STRING, VOID, NULL
+        INT, FLOAT, DECIMAL, COMPLEX, BOOL, STRING, VOID, NULL,
+        /** Integers with a range of their own. None of them converts to another one, or to INT, unwritten. */
+        I8, I16, I32, U8, U16, U32, U64;
+
+        public boolean isSizedInteger() { return ordinal() >= I8.ordinal(); }
+
+        /** True for INT and for each sized integer. */
+        public boolean isInteger() { return this == INT || isSizedInteger(); }
+
+        /** The type as source spells it. */
+        public String spelling() { return name().toLowerCase(java.util.Locale.ROOT); }
+
+        /** Messages show a sized integer as source spells it. */
+        @Override public String toString() { return isSizedInteger() ? spelling() : name(); }
+
+        /** The sized type that source spells this way, or null. */
+        public static Primitive sizedInteger(String spelling) {
+            return switch (spelling) {
+                case "i8" -> I8;
+                case "i16" -> I16;
+                case "i32" -> I32;
+                case "u8" -> U8;
+                case "u16" -> U16;
+                case "u32" -> U32;
+                case "u64", "uint" -> U64;
+                default -> null;
+            };
+        }
     }
 
     public record Named(String name, List<Type> arguments) implements Type {
@@ -424,6 +451,7 @@ public final class Types {
     }
 
     public static boolean isNumeric(Type type) {
-        return type == Primitive.INT || type == Primitive.FLOAT || type == Primitive.DECIMAL || type == Primitive.COMPLEX;
+        return type == Primitive.FLOAT || type == Primitive.DECIMAL || type == Primitive.COMPLEX
+                || type instanceof Primitive integer && integer.isInteger();
     }
 }

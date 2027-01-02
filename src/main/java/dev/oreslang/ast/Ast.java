@@ -2097,7 +2097,12 @@ public final class Ast {
         }
     }
 
-    public record LiteralExpr(Object value) implements Expr { }
+    /** {@code named} marks the value of a file constant: unlike a written literal, it has a type of its own. */
+    public record LiteralExpr(Object value, boolean named) implements Expr {
+        public LiteralExpr(Object value) { this(value, false); }
+
+        @Override public String toString() { return "LiteralExpr[value=" + value + "]"; }
+    }
     public record Imaginary(double coefficient) { }
     public record NameExpr(String name) implements Expr { }
     public record BinaryExpr(String operator, Expr left, Expr right) implements Expr {

@@ -871,7 +871,8 @@ public final class TypeChecker {
     }
 
     /** One check, and the extension calls it resolved. */
-    private record Attempt(TypeCheckResult result, IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls) { }
+    private record Attempt(TypeCheckResult result, IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls,
+                           IdentityHashMap<Ast.Expr, Ast.Expr> sizedResults) { }
 
     /**
      * Checks a program and, when it calls extensions, spreads records or leaves out arguments, replaces
@@ -881,14 +882,24 @@ public final class TypeChecker {
     private static TypeCheckResult withExtensionCalls(
             Ast.Program program, java.util.function.Function<Ast.Program, Attempt> check) {
         try {
-            Attempt first = check.apply(program);
-            if (first.extensionCalls().isEmpty()) return first.result();
-            Attempt second = check.apply(ExtensionMethods.replaceCalls(program, first.extensionCalls()));
-            if (!second.extensionCalls().isEmpty()) {
+            Attempt last = check.apply(program);
+            if (!last.extensionCalls().isEmpty()) {
+                program = ExtensionMethods.replaceCalls(program, last.extensionCalls());
+                last = check.apply(program);
+            }
+            // The widths are known once every call has its final form.
+            if (last.extensionCalls().isEmpty() && !last.sizedResults().isEmpty()) {
+                last = check.apply(ExtensionMethods.replaceCalls(program, last.sizedResults()));
+                if (!last.sizedResults().isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "E_UNSUPPORTED: this compiler cannot check every sized integer result in this file");
+                }
+            }
+            if (!last.extensionCalls().isEmpty()) {
                 throw new IllegalArgumentException(
                         "E_UNSUPPORTED: this compiler cannot lower every extension call and left-out argument in this file");
             }
-            return second.result();
+            return last.result();
         } catch (IllegalArgumentException refused) {
             // Messages use the names that source spells.
             if (refused.getClass() != IllegalArgumentException.class || refused.getMessage() == null) throw refused;
@@ -920,7 +931,8 @@ public final class TypeChecker {
         checker.activateExtensions(program, Map.of());
         checker.validate(program);
         checker.requireResolvedExtensionCalls();
-        if (!checker.extensionCalls.isEmpty()) return new Attempt(null, checker.extensionCalls);
+        if (!checker.extensionCalls.isEmpty() || !checker.sizedResults.isEmpty())
+            return new Attempt(null, checker.extensionCalls, checker.sizedResults);
         ValueConditionalEffects.check(program, checker.conditionalCalls);
         if (canonicalStdoutCheckOnly) {
             BufferedStdioParkingProof proof = new BufferedStdioParkingProof(
@@ -938,7 +950,7 @@ public final class TypeChecker {
             CheckedDispatchPlansV1.publishNamedArguments(program, checker.namedBindings);
         }
         return new Attempt(new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames),
-                checker.extensionCalls);
+                checker.extensionCalls, checker.sizedResults);
     }
 
     /**
@@ -1566,7 +1578,8 @@ public final class TypeChecker {
         checker.activateExtensions(program, linkedImportFunctions);
         checker.validate(program);
         checker.requireResolvedExtensionCalls();
-        if (!checker.extensionCalls.isEmpty()) return new Attempt(null, checker.extensionCalls);
+        if (!checker.extensionCalls.isEmpty() || !checker.sizedResults.isEmpty())
+            return new Attempt(null, checker.extensionCalls, checker.sizedResults);
         ValueConditionalEffects.check(program, checker.conditionalCalls);
         CheckedDispatchPlansV1.publish(program, checker.checkedDispatchPlans);
         CheckedDispatchPlansV1.publishNamedArguments(program, checker.namedBindings);
@@ -1576,7 +1589,7 @@ public final class TypeChecker {
         RequestEffectFacts effects = linkedRequestEffects ? new RequestEffectFacts(program, checker.requestCallFacts,
                 checker.requestEffectActors) : null;
         return new Attempt(new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames,
-                typedSites, effects), checker.extensionCalls);
+                typedSites, effects), checker.extensionCalls, checker.sizedResults);
     }
 
     /** Active extensions: receiver, then local method name, to the function that each call becomes. */
@@ -1584,6 +1597,14 @@ public final class TypeChecker {
     private final Map<String, Ast.ModuleDecl> linkedModuleDeclarations = new HashMap<>();
     /** Calls that a second check sees in another form: extension calls, and calls that spread a record or leave out arguments. */
     private final IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls = new IdentityHashMap<>();
+    /** Results of sized integer arithmetic, each with the form that checks its range. The next check sees that form. */
+    private final IdentityHashMap<Ast.Expr, Ast.Expr> sizedResults = new IdentityHashMap<>();
+    /** Arithmetic whose range is checked by the expression around it. */
+    private final Set<Ast.Expr> rangeChecked = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Integer literals that flow into a sized type, with that type. */
+    private final IdentityHashMap<Ast.Expr, Primitive> literalWidths = new IdentityHashMap<>();
+    /** What a collection with sized elements gives its callback. */
+    private final IdentityHashMap<Ast.Expr, List<Type>> callbackInputs = new IdentityHashMap<>();
     /** Rows that a push makes without type arguments: the array gives them. */
     private final IdentityHashMap<Ast.Expr, Named> pushedRowTypes = new IdentityHashMap<>();
     private final Set<Ast.Param> checkedDefaults = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
@@ -3864,6 +3885,7 @@ public final class TypeChecker {
                 currentClassOwner = klass;
                 lexicalClassOrigin = klass;
                 try {
+                    typeLiterals(field.initializer(), fieldType);
                     Type actual = typeOf(field.initializer(), fieldInitializerEnv, classGenerics, self);
                     requireReadonlyCapabilityPreserved(
                             actual,
@@ -4546,7 +4568,7 @@ public final class TypeChecker {
 
     /** A type of plain data: a scalar, an ActorRef, or an enum of plain data with plain type arguments. */
     private boolean isPlainDataType(Type type, boolean actorRefs) {
-        return type == Primitive.INT || type == Primitive.BOOL || type == Primitive.STRING || type == Primitive.FLOAT
+        return isInteger(type) || type == Primitive.BOOL || type == Primitive.STRING || type == Primitive.FLOAT
                 || type instanceof StringLiteral
                 || actorRefs && isDeclaredActorRef(type)
                 || type instanceof Named named && isPlainDataEnum(named.name(), actorRefs)
@@ -4615,6 +4637,7 @@ public final class TypeChecker {
         if (expected == 1) {
             String label = "payload for " + variant.qualifiedName();
             Type pattern = resolve(variant.payload(), Set.copyOf(parameters), null);
+            typeLiterals(arguments.getFirst(), substituteGenerics(pattern, bound));
             Type actual = typeOf(arguments.getFirst(), env, generics, self);
             if (!parameters.isEmpty()) {
                 Set<String> written = Set.copyOf(bound.keySet());
@@ -4796,6 +4819,7 @@ public final class TypeChecker {
 
     private void checkModuleBinding(Ast.FieldDecl field) {
         if (field.initializer() == null) throw new IllegalArgumentException("module binding '" + field.name() + "' requires an initializer");
+        if (field.type() != null) typeLiterals(field.initializer(), resolve(field.type(), Set.of(), null));
         Type actual = typeOf(field.initializer(), new Env(null), Set.of(), null);
         requireMutableReferentCompatible(
                 actual,
@@ -5342,7 +5366,7 @@ public final class TypeChecker {
             if (dev.oreslang.parser.Parser.isTuplePipePatternRoot(destructure.initializer())) {
                 if (!(original instanceof Tuple tuple) || tuple.kind() != TupleKind.TUPLE
                         || tuple.elements().size() != destructure.bindings().size()
-                        || tuple.elements().stream().anyMatch(t -> t != Primitive.INT)
+                        || tuple.elements().stream().anyMatch(t -> !isInteger(t))
                         || destructure.kind() != Ast.DestructureKind.SEQUENCE
                         || destructure.bindings().stream().anyMatch(b -> b.rest() || b.mutableReferent()
                                 || (!b.isDiscard() && b.kind() != Ast.BindingKind.VAL)))
@@ -5531,7 +5555,7 @@ public final class TypeChecker {
                 for (Ast.Param param : outer.parameters()) {
                     Type type = resolveParam(param, generics, self);
                     if (param.mutable() || param.structural() || param.type().isBorrow()
-                            || !(type == Primitive.INT || type == Primitive.BOOL
+                            || !(isInteger(type) || type == Primitive.BOOL
                                 || type == Primitive.STRING || type == Primitive.FLOAT)) {
                         throw new IllegalArgumentException(
                                 "defer factory parameters must be immutable scalar values");
@@ -6074,7 +6098,7 @@ public final class TypeChecker {
         if (expr instanceof Ast.LiteralExpr literal) {
             Object value = literal.value();
             if (value == null) throw new IllegalArgumentException("standalone null values are forbidden; use Option<T>");
-            if (value instanceof Long) return Primitive.INT;
+            if (value instanceof Long) return literalWidths.getOrDefault(literal, Primitive.INT);
             if (value instanceof Double) return Primitive.FLOAT;
             if (value instanceof Boolean) return Primitive.BOOL;
             if (value instanceof String s) return new StringLiteral(s);
@@ -6394,6 +6418,7 @@ public final class TypeChecker {
                 }
                 where = "index";
             } else throw new IllegalArgumentException("unsupported assignment target");
+            typeLiterals(assignment.value(), targetType);
             Type value = typeOf(assignment.value(), env, generics, self);
             if (closedAotNominals) {
                 // Exact member dispatch and builtin width witnesses are only
@@ -6444,6 +6469,9 @@ public final class TypeChecker {
             Map<Env.Binding, Set<String>> rightExit = env.initializationSnapshot();
 
             env.mergeInitialization(List.of(leftExit, rightExit));
+            left = besideSized(conditional.whenTrue(), left, right);
+            right = besideSized(conditional.whenFalse(), right, left);
+            requireOneIntegerType("conditional branch", left, right);
             Type joined = commonType(left, right);
             // Unknown is assignable everywhere, so returning it for mismatched arms would
             // let a String pass as an int. Their union is checked at each use instead.
@@ -6456,6 +6484,7 @@ public final class TypeChecker {
             requireRuntimeReifiableType(test.targetType(), "is");
             Type source = deref(typeOf(test.value(), env, generics, self));
             Type target = deref(resolve(test.targetType(), generics, self));
+            requireKnownWidth(source, target, "'is'");
             if (!typesMayOverlap(source, target)) {
                 throw new IllegalArgumentException("impossible type test: " + source + " cannot be " + target);
             }
@@ -6538,6 +6567,17 @@ public final class TypeChecker {
             requireRuntimeReifiableType(cast.targetType(), cast.mode() == Ast.CastMode.OPTIONAL ? "as?" : "as");
             Type source = deref(typeOf(cast.value(), env, generics, self));
             Type target = deref(resolve(cast.targetType(), generics, self));
+            if (sizedIntegers() && isInteger(target) && (isSized(source) || isSized(target))) {
+                if (!isInteger(source) && source != Unknown.INSTANCE) {
+                    throw new IllegalArgumentException("impossible cast: " + source + " cannot be cast to "
+                            + ((Primitive) target).spelling());
+                }
+                String spelling = ((Primitive) target).spelling();
+                // The evaluator finds the range by the name of the type, so an alias gives way to it.
+                if (!cast.targetType().name().equals(spelling) && isSized(target))
+                    sizedResults.put(cast, new Ast.CastExpr(cast.value(), Ast.TypeRef.simple(spelling), cast.mode()));
+                return cast.mode() == Ast.CastMode.OPTIONAL ? new Named("Option", List.of(target)) : target;
+            }
             if (!typesMayOverlap(source, target)) {
                 throw new IllegalArgumentException("impossible cast: " + source + " cannot be cast to " + target);
             }
@@ -6580,8 +6620,16 @@ public final class TypeChecker {
             return plain;
         }
         if (expr instanceof Ast.UnaryExpr unary) {
+            if (literalWidths.containsKey(unary)) return literalWidths.get(unary);
+            String checkedWidth = IntegerWidths.resultType(unary.operator());
+            if (checkedWidth != null) rangeChecked.add(unary.operand());
             Type operand = typeOf(unary.operand(), env, generics, self);
             requireRuntimeValue(operand, "unary operand");
+            if (checkedWidth != null) {
+                if (operand != Primitive.sizedInteger(checkedWidth))
+                    throw new IllegalArgumentException("E_INTERNAL: a sized result changed its type to " + operand);
+                return operand;
+            }
             if (unary.operator().equals("&")) {
                 // Reborrow an existing loan; borrowing the wrapper must not
                 // create Borrow<Borrow<T>> or erase the source lifetime.
@@ -6611,6 +6659,8 @@ public final class TypeChecker {
                 return Primitive.INT;
             }
             if (!Types.isNumeric(operand)) throw new IllegalArgumentException("unary " + unary.operator() + " needs a numeric operand");
+            if (unary.operator().equals("-") && isSized(operand))
+                checkRange(unary, new Ast.UnaryExpr("-", unary.operand()), (Primitive) operand);
             return operand;
         }
         if (expr instanceof Ast.BinaryExpr binary) {
@@ -6645,6 +6695,25 @@ public final class TypeChecker {
             }
             Type right = typeOf(binary.right(), env, generics, self);
             requireRuntimeValue(right, "binary right operand");
+            if (sizedIntegers()) {
+                Primitive shared = sharedSizedType("'" + binary.operator() + "'", binary.left(), left, binary.right(), right);
+                if (shared != null) {
+                    if (Set.of("&", "|", "^^", "<<<", ">>>", "ashr").contains(binary.operator()))
+                        throw new IllegalArgumentException("E_INTEGER_BITWISE: '" + binary.operator()
+                                + "' takes int operands; write 'as int'");
+                    left = right = shared;
+                    if (Set.of("+", "-", "*").contains(binary.operator())) {
+                        checkRange(binary, new Ast.BinaryExpr(binary.operator(), binary.left(), binary.right()), shared);
+                        return shared;
+                    }
+                } else if (left == Primitive.FLOAT && isSized(right)) {
+                    // Next to a double, a sized integer acts as an int does: every one of them converts exactly
+                    // or, for a u64 above 2^53, as an int of that size does.
+                    right = Primitive.INT;
+                } else if (isSized(left) && right == Primitive.FLOAT) {
+                    left = Primitive.INT;
+                }
+            }
             boolean exactConstant = exactIntegerConstant(binary.left(), left, right)
                     || exactIntegerConstant(binary.right(), right, left);
             return switch (binary.operator()) {
@@ -6718,7 +6787,7 @@ public final class TypeChecker {
                     // Two integers of any width give a double (atto-spec
                     // decisions/2026-12-31-int-division.md and -sized-integer-division.md).
                     Type result = arithmeticJoin(left, right, "/");
-                    yield result == Primitive.INT ? Primitive.FLOAT : result;
+                    yield isInteger(result) ? Primitive.FLOAT : result;
                 }
                 default -> Unknown.INSTANCE;
             };
@@ -6734,7 +6803,7 @@ public final class TypeChecker {
             if (runtime.operation().equals("$sort_key")) {
                 Type key = typeOf(runtime.arguments().get(1), env, generics, self);
                 if (key instanceof Borrow loan) key = loan.target();
-                if (key != Primitive.INT && key != Primitive.FLOAT && key != Primitive.BOOL && !isStringLike(key)
+                if (!isInteger(key) && key != Primitive.FLOAT && key != Primitive.BOOL && !isStringLike(key)
                         && !(key instanceof Types.BoolLiteral))
                     throw new IllegalArgumentException("E_SORT_KEY: the key of sort_by_key is an int, double, bool or String, not " + key);
                 return Primitive.VOID;
@@ -7052,7 +7121,7 @@ public final class TypeChecker {
                     yield operand;
                 }
                 case "copy!!" -> {
-                    if (operand != Primitive.INT && operand != Primitive.BOOL
+                    if (!isInteger(operand) && operand != Primitive.BOOL
                             && !isStringLike(operand) && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
                                 "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
@@ -7573,7 +7642,7 @@ public final class TypeChecker {
                             "to_string expects exactly one primitive value with no type arguments");
                 }
                 Type argument = deref(typeOf(call.arguments().getFirst(), env, generics, self));
-                if (argument != Primitive.INT && argument != Primitive.FLOAT && argument != Primitive.BOOL
+                if (!isInteger(argument) && argument != Primitive.FLOAT && argument != Primitive.BOOL
                         && !isStringLike(argument)) {
                     throw new IllegalArgumentException(
                             "to_string requires int, double, bool or String; call a declared class to_string() method explicitly");
@@ -9752,7 +9821,7 @@ public final class TypeChecker {
                                 + "use values." + member.member() + "(...)");
             }
             if (member.member().equals("to_string")
-                    && (sumReceiver == Primitive.INT || sumReceiver == Primitive.FLOAT || sumReceiver == Primitive.BOOL)) {
+                    && (isInteger(sumReceiver) || sumReceiver == Primitive.FLOAT || sumReceiver == Primitive.BOOL)) {
                 return new Function(List.of(), Primitive.STRING);
             }
             String extended = extensionReceiver(member.receiver(), receiver, env);
@@ -9760,8 +9829,8 @@ public final class TypeChecker {
                     && activeExtensions.getOrDefault(extended, Map.of()).containsKey(member.member())) {
                 throw uncalledExtension(member.member());
             }
-            if (sumReceiver == Primitive.INT || sumReceiver == Primitive.BOOL) {
-                throw new IllegalArgumentException("unknown " + (sumReceiver == Primitive.INT ? "int" : "bool")
+            if (isInteger(sumReceiver) || sumReceiver == Primitive.BOOL) {
+                throw new IllegalArgumentException("unknown " + ((Primitive) sumReceiver).spelling()
                         + " member '" + member.member() + "'");
             }
             Type collectionMember = builtinCollectionMember(sumReceiver, member.member());
@@ -10457,6 +10526,7 @@ public final class TypeChecker {
                     channelOp.operation() == Ast.ChannelOperation.READ ? "readch" : "writech");
 
             if (channelOp.operation() == Ast.ChannelOperation.WRITE) {
+                typeLiterals(channelOp.value(), element);
                 requireAssignable(
                         typeOf(channelOp.value(), env, generics, self),
                         element,
@@ -10508,6 +10578,9 @@ public final class TypeChecker {
                         "value match cannot produce an explicit borrowed result until loan escape is proven");
             }
             Type result = declaredResult;
+            // Literal values of the arms so far: a later sized arm gives them its type.
+            List<Ast.Expr> literalArms = new ArrayList<>();
+            int checkedArms = 0;
             String checkedArmWidth = null;
             boolean allArmWidthsKnown = true;
             boolean hasCheckedLocal = false;
@@ -10652,7 +10725,14 @@ public final class TypeChecker {
                         requireAssignable(actual, declaredResult, "value match arm");
                     } else if (result == null) {
                         result = actual;
+                        if (actual == Primitive.INT && writtenInteger(arm.value()) != null) literalArms.add(arm.value());
                     } else {
+                        // Every earlier arm is a literal, so this arm gives the type.
+                        if (isSized(actual) && result == Primitive.INT && literalArms.size() == checkedArms) {
+                            for (Ast.Expr literal : literalArms) result = besideSized(literal, Primitive.INT, actual);
+                        }
+                        actual = besideSized(arm.value(), actual, result);
+                        if (actual == Primitive.INT && writtenInteger(arm.value()) != null) literalArms.add(arm.value());
                         // "low" in one arm and "high" in another give a String.
                         if (!actual.equals(result)) {
                             actual = widenLiteralForInference(actual);
@@ -10662,6 +10742,7 @@ public final class TypeChecker {
                         requireAssignable(actual, result, "value match arm");
                         requireAssignable(result, actual, "value match arm");
                     }
+                    checkedArms++;
 
                 }
 
@@ -10834,7 +10915,7 @@ public final class TypeChecker {
                     Type element = list.element();
                     if (element == Unknown.INSTANCE && generator.source() instanceof Ast.ListExpr lit
                             && lit.elements().isEmpty()) element = Primitive.INT;
-                    if (element != Primitive.INT && element != Primitive.BOOL)
+                    if (!isInteger(element) && element != Primitive.BOOL)
                         throw new IllegalArgumentException("E_LIST_ELEMENT");
                     current = new Env(current);
                     current.define(generator.binder(), element, Ast.BindingKind.CONST);
@@ -10845,15 +10926,21 @@ public final class TypeChecker {
             }
             Type item = widenCollectionElement(typeOf(comprehension.body().projection().value(),
                     current, generics, self));
-            if (item != Primitive.INT && item != Primitive.BOOL)
+            if (!isInteger(item) && item != Primitive.BOOL)
                 throw new IllegalArgumentException("E_LIST_PROJECTION");
             return new ListType(item);
         }
         if (expr instanceof Ast.ListExpr list) {
             if (list.elements().isEmpty()) return new ListType(Unknown.INSTANCE);
-            Type element = widenCollectionElement(typeOf(list.elements().getFirst(), env, generics, self));
-            for (int i = 1; i < list.elements().size(); i++) {
-                element = collectionElementJoin(element, widenCollectionElement(typeOf(list.elements().get(i), env, generics, self)));
+            List<Type> elements = new ArrayList<>(list.elements().size());
+            for (Ast.Expr each : list.elements())
+                elements.add(widenCollectionElement(typeOf(each, env, generics, self)));
+            Type sized = elements.stream().filter(TypeChecker::isSized).findFirst().orElse(null);
+            Type element = null;
+            for (int i = 0; i < elements.size(); i++) {
+                Type each = sized == null ? elements.get(i) : besideSized(list.elements().get(i), elements.get(i), sized);
+                if (element != null) requireOneIntegerType("list element", element, each);
+                element = element == null ? each : collectionElementJoin(element, each);
             }
             Type result = new ListType(element);
             requireRuntimeValue(result, "list element");
@@ -10985,7 +11072,7 @@ public final class TypeChecker {
                         }
                         for (Map.Entry<String, Type> entry : source.members().entrySet()) {
                             Type member = entry.getValue();
-                            if (!(member == Primitive.INT || member == Primitive.FLOAT
+                            if (!(isInteger(member) || member == Primitive.FLOAT
                                     || member == Primitive.BOOL || member == Primitive.STRING
                                     || member instanceof StringLiteral
                                     || member instanceof Types.BoolLiteral)) {
@@ -11090,7 +11177,7 @@ public final class TypeChecker {
             Type scalarParamDefault = null;
             if (lambda.declaredReturnType() != null) {
                 Type declaredScalar = resolve(lambda.declaredReturnType(), generics, self);
-                if (declaredScalar == Primitive.INT || declaredScalar == Primitive.FLOAT) {
+                if (isInteger(declaredScalar) || declaredScalar == Primitive.FLOAT) {
                     scalarParamDefault = declaredScalar;
                 }
             }
@@ -11111,6 +11198,10 @@ public final class TypeChecker {
                 if (type == Unknown.INSTANCE && scalarParamDefault != null
                         && param.type().name().equals("$infer$")) {
                     type = scalarParamDefault;
+                }
+                if (type == Unknown.INSTANCE && param.type().name().equals("$infer$")
+                        && callbackInputs.get(lambda) instanceof List<Type> inputs && parameters.size() < inputs.size()) {
+                    type = inputs.get(parameters.size());
                 }
                 if (type == Unknown.INSTANCE && param.type().name().equals("$infer$")) {
                     Type peer = literalPeerType(lambda.expressionBody() != null
@@ -11921,6 +12012,12 @@ public final class TypeChecker {
                     "Math." + name + " expects exactly one numeric argument");
         }
         Type operand = deref(typeOf(call.arguments().getFirst(), env, generics, self));
+        if (isSized(operand)) {
+            // The absolute value of the smallest i32 is one past the largest.
+            checkRange(call, new Ast.CallExpr(call.callee(), call.typeArguments(), call.typeArgumentsPresent(),
+                    call.arguments(), call.origin()), (Primitive) operand);
+            return operand;
+        }
         if (operand == Primitive.INT || operand == Primitive.FLOAT) {
             return operand;
         }
@@ -11954,6 +12051,19 @@ public final class TypeChecker {
         if (call.arguments().size() != 2) {
             throw new IllegalArgumentException(
                     owner + "." + name + " expects exactly two int arguments");
+        }
+        if (name.equals("div_trunc") && sizedIntegers()
+                && call.arguments().stream().noneMatch(Ast.SpreadExpr.class::isInstance)) {
+            Ast.Expr dividend = call.arguments().get(0), divisor = call.arguments().get(1);
+            Primitive shared = sharedSizedType(owner + ".div_trunc",
+                    dividend, deref(typeOf(dividend, env, generics, self)),
+                    divisor, deref(typeOf(divisor, env, generics, self)));
+            if (shared != null) {
+                // The smallest value divided by -1 is one past the largest.
+                checkRange(call, new Ast.CallExpr(call.callee(), call.typeArguments(), call.typeArgumentsPresent(),
+                        call.arguments(), call.origin()), shared);
+                return shared;
+            }
         }
         for (int i = 0; i < 2; i++) {
             Ast.Expr argument = call.arguments().get(i);
@@ -12242,6 +12352,7 @@ public final class TypeChecker {
     }
 
     private Type typeOfAgainstExpected(Ast.Expr expr, Type expected, Env env, Set<String> generics, Type self) {
+        typeLiterals(expr, expected);
         if (expr instanceof Ast.TryExpr tried && expected != null && !containsUnknown(expected)) {
             return typeOfTry(tried, expected, env, generics, self);
         }
@@ -14882,6 +14993,7 @@ public final class TypeChecker {
         if (condition instanceof Ast.TypeTestExpr test && test.binding() != null) {
             Type source = deref(typeOf(test.value(), sourceEnv, generics, self));
             Type target = deref(resolve(test.targetType(), generics, self));
+            requireKnownWidth(source, target, "'is'");
             if (!typesMayOverlap(source, target)) {
                 throw new IllegalArgumentException("impossible type refinement: " + source + " cannot be " + target);
             }
@@ -15117,7 +15229,9 @@ public final class TypeChecker {
             return;
         }
         if (pattern instanceof Ast.LiteralPattern literal) {
-            Type literalType = typeOf(new Ast.LiteralExpr(literal.value()), bindings, generics, self);
+            Ast.Expr constant = new Ast.LiteralExpr(literal.value());
+            typeLiterals(constant, subject);
+            Type literalType = typeOf(constant, bindings, generics, self);
             // Historical numeric match uses exact cross-width runtime equality,
             // not numeric assignment or a lossy conversion. Strict source mode
             // retains its separate admission fence.
@@ -16281,7 +16395,7 @@ public final class TypeChecker {
             throw new IllegalArgumentException("E_STREAM_OWNERSHIP: callback requires concrete owned input");
         }
         boolean filter = call.origin() == Ast.CallOrigin.STREAM_FILTER_CALLBACK;
-        boolean scalar = input == Primitive.INT || input == Primitive.BOOL || isStringLike(input)
+        boolean scalar = isInteger(input) || input == Primitive.BOOL || isStringLike(input)
                 || input == Primitive.FLOAT || input == Primitive.DECIMAL || input == Primitive.COMPLEX;
         if (call.origin() == Ast.CallOrigin.STREAM_COPY_MAP_CALLBACK && !scalar) {
             throw new IllegalArgumentException(
@@ -16751,7 +16865,7 @@ public final class TypeChecker {
                         && symbol.name().equals("$builtin$Symbol")
                         && symbol.arguments().isEmpty()
                 || isBuiltinBytes(key);
-        boolean valueOk = value == Primitive.INT || value == Primitive.BOOL
+        boolean valueOk = isInteger(value) || value == Primitive.BOOL
                 || value == Primitive.STRING
                 || value instanceof Named symbol
                         && symbol.name().equals("$builtin$Symbol")
@@ -16838,6 +16952,8 @@ public final class TypeChecker {
             }
         }
         Ast.Expr callbackSource = call.arguments().get(arity - 1);
+        if (containsSized(element)) callbackInputs.put(callbackSource,
+                operation.equals("reduce") ? List.of(accumulator, element) : List.of(element));
         Type callbackType = typeOf(callbackSource, env, generics, self);
         if (!(callbackType instanceof Function callback)
                 || callback.async()
@@ -16872,7 +16988,7 @@ public final class TypeChecker {
     }
 
     private static boolean nativeCollectionCopyScalar(Type type) {
-        return type == Primitive.INT || type == Primitive.BOOL
+        return isInteger(type) || type == Primitive.BOOL
                 || type == Primitive.STRING || type == Primitive.FLOAT
                 || type == Primitive.DECIMAL || type == Primitive.COMPLEX;
     }
@@ -16927,16 +17043,16 @@ public final class TypeChecker {
                     // Candidate safe-collection-access-v1: only concrete Copy<int>
                     // is admitted until generic Copy and provenance obligations
                     // are implemented. Legacy get(int) remains direct-value.
-                    if (!list.element().equals(Primitive.INT)) {
+                    if (!isInteger(list.element())) {
                         throw new IllegalArgumentException(
                                 "collection get_copy requires a proven Copy<int> element; "
                                         + "other element types are not admitted yet");
                     }
                     yield new Function(List.of(Primitive.INT),
-                            new Named("Option", List.of(Primitive.INT)));
+                            new Named("Option", List.of(list.element())));
                 }
                 case "sort", "sort_desc" -> {
-                    if (!list.element().equals(Primitive.INT)) {
+                    if (!isInteger(list.element())) {
                         throw new IllegalArgumentException(
                                 "bounded sort requires an Array<int> element");
                     }
@@ -16946,7 +17062,7 @@ public final class TypeChecker {
                 // Persistent updates return a NEW list and never mutate the receiver. Copying
                 // elements must not alias owners, so only scalar Copy elements are admitted.
                 case "appended", "prepended", "updated" -> {
-                    if (!(list.element() == Primitive.INT || list.element() == Primitive.BOOL
+                    if (!(isInteger(list.element()) || list.element() == Primitive.BOOL
                             || list.element() == Primitive.FLOAT || list.element() == Primitive.STRING)) {
                         throw new IllegalArgumentException("collection " + member
                                 + " requires a scalar Copy element (int, bool, float or string)");
@@ -16962,7 +17078,7 @@ public final class TypeChecker {
                         List.of(Primitive.INT, list.element()),
                         Primitive.VOID);
                 case "utf8_string" -> {
-                    if (list.element() != Primitive.INT) {
+                    if (!isInteger(list.element())) {
                         throw new IllegalArgumentException("utf8_string requires List<int>");
                     }
                     yield new Function(List.of(), Primitive.STRING);
@@ -17110,7 +17226,8 @@ public final class TypeChecker {
         iterable = receiverDispatchType(iterable);
         // A loan may be walked when that only copies: no element leaves its owner.
         if (iterable instanceof Borrow loan && loan.target() instanceof ListType lent
-                && Set.of(Primitive.INT, Primitive.BOOL, Primitive.FLOAT, Primitive.STRING).contains(lent.element())) {
+                && (isInteger(lent.element())
+                        || Set.of(Primitive.BOOL, Primitive.FLOAT, Primitive.STRING).contains(lent.element()))) {
             return lent.element();
         }
         if (iterable instanceof ListType list) return list.element();
@@ -17453,6 +17570,8 @@ public final class TypeChecker {
     }
 
     private void requireInteger(Type type, String where) {
+        if (isSized(type)) throw new IllegalArgumentException("E_INTEGER_CONVERSION: " + where + " is "
+                + ((Primitive) type).spelling() + ", not int; write 'as int'");
         if (type != Primitive.INT) throw new IllegalArgumentException(where + " must be an integer type");
     }
 
@@ -18514,6 +18633,7 @@ public final class TypeChecker {
                         constructor.parameters().get(i),
                         classGenericNames,
                         patternType);
+                typeLiterals(arguments.get(i), substituteGenerics(parameterPattern, bindings));
                 Type actual = widenLiteralForInference(typeOf(arguments.get(i), env, callerGenerics, callerSelf));
                 inferGenericBindings(
                         parameterPattern,
@@ -20206,6 +20326,7 @@ public final class TypeChecker {
             Type contextual = source instanceof Ast.LambdaExpr
                     ? substituteGenerics(patterns.get(i), bindings)
                     : patterns.get(i);
+            typeLiterals(source, substituteGenerics(patterns.get(i), bindings));
             Type actual = holdsSendableFunctions(contextual) && source != null
                     ? sendableArgument(source, contextual, unique, env, callerGenerics, callerSelf, label)
                     : expandedCallArgumentType(
@@ -20311,11 +20432,16 @@ public final class TypeChecker {
     private static List<Integer> genericInferenceOrder(
             List<ExpandedCallArgument> arguments, Set<String> generics) {
         List<Integer> order = new ArrayList<>(arguments.size());
+        List<Integer> literals = new ArrayList<>();
         List<Integer> lambdas = new ArrayList<>();
         for (int i = 0; i < arguments.size(); i++) {
-            boolean lambda = arguments.get(i).expression() instanceof Ast.LambdaExpr;
-            (lambda && !generics.isEmpty() ? lambdas : order).add(i);
+            Ast.Expr argument = arguments.get(i).expression();
+            boolean lambda = argument instanceof Ast.LambdaExpr;
+            // A literal can take the type that another argument gives.
+            boolean literal = argument != null && writtenInteger(argument) != null;
+            (generics.isEmpty() ? order : lambda ? lambdas : literal ? literals : order).add(i);
         }
+        order.addAll(literals);
         order.addAll(lambdas);
         return order;
     }
@@ -20435,6 +20561,7 @@ public final class TypeChecker {
 
     private Type slotArgumentType(
             Ast.Expr argument, Type expected, Env env, Set<String> generics, Type self) {
+        typeLiterals(argument, expected);
         return isSuspendingFunction(expected)
                 ? suspendingValueAgainst(argument, expected, env, generics, self)
                 : typeOf(argument, env, generics, self);
@@ -21318,6 +21445,7 @@ public final class TypeChecker {
             }
             for (int i = 0; i < exact.size(); i++) {
                 Type expected = resolve(exact.get(i), generics, self);
+                typeLiterals(literal.elements().get(i), expected);
                 Type actual = typeOf(literal.elements().get(i), env, generics, self);
                 requireAssignable(actual, expected, name + " literal element " + i);
             }
@@ -21335,12 +21463,14 @@ public final class TypeChecker {
             for (int i = 0; i < literal.elements().size(); i++) {
                 Ast.TypeRef expectedRef = unit.get(i % unit.size());
                 Type expected = resolve(expectedRef, generics, self);
+                typeLiterals(literal.elements().get(i), expected);
                 Type actual = typeOf(literal.elements().get(i), env, generics, self);
                 requireAssignable(actual, expected, name + " repeating sequence element " + i);
             }
         } else if (!pattern.isRepeatExact()) {
             Type expected = resolve(pattern, generics, self);
             for (int i = 0; i < literal.elements().size(); i++) {
+                typeLiterals(literal.elements().get(i), expected);
                 requireAssignable(typeOf(literal.elements().get(i), env, generics, self),
                         expected, name + " literal element " + i);
             }
@@ -21398,7 +21528,13 @@ public final class TypeChecker {
             return Primitive.NULL;
         }
         if (ref.isUnion()) {
-            return Types.unionOf(ref.arguments().stream().map(option -> resolve(option, generics, self, allowNullMarker)).toList());
+            Type union = Types.unionOf(ref.arguments().stream().map(option -> resolve(option, generics, self, allowNullMarker)).toList());
+            if (union instanceof Union several && several.options().stream().anyMatch(TypeChecker::isSized)
+                    && several.options().stream().filter(TypeChecker::isInteger).count() > 1) {
+                throw new IllegalArgumentException(
+                        "E_UNSUPPORTED: a union cannot hold two integer types; a value does not say which one it has");
+            }
+            return union;
         }
         if (ref.isTupleType()) {
             Map<String, Ast.TypeRef> metadata = namedTypeParameters(ref);
@@ -21510,7 +21646,9 @@ public final class TypeChecker {
         }
 
         return switch (ref.name()) {
-            case "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "int", "uint", "bigint" -> Primitive.INT;
+            case "i64", "int", "bigint" -> Primitive.INT;
+            case "i8", "i16", "i32", "u8", "u16", "u32", "u64", "uint" ->
+                    sizedIntegers() ? Primitive.sizedInteger(ref.name()) : Primitive.INT;
             case "f32", "f64", "float" -> Primitive.FLOAT;
             case "decimal" -> Primitive.DECIMAL;
             case "complex64", "complex128", "complex" -> Primitive.COMPLEX;
@@ -22569,6 +22707,158 @@ public final class TypeChecker {
                 && assignable(loan.target(), expected) ? loan.target() : actual;
     }
 
+    /**
+     * Whether `i32` and the other sized integers are types of their own here. They are in an .atto source
+     * (atto-spec decisions/2027-01-01-integer-conversions.md). The strict profile compares widths itself,
+     * and a historical .ores source keeps one integer type.
+     */
+    private boolean sizedIntegers() {
+        return checkedI64Arithmetic && !strictAttoEquality;
+    }
+
+    private static boolean isSized(Type type) {
+        return type instanceof Primitive primitive && primitive.isSizedInteger();
+    }
+
+    private static boolean isInteger(Type type) {
+        return type instanceof Primitive primitive && primitive.isInteger();
+    }
+
+    /** The value of an integer literal that the source spells here. A named constant has a type of its own. */
+    private static Long writtenInteger(Ast.Expr expr) {
+        Ast.Expr magnitude = expr instanceof Ast.UnaryExpr unary ? unary.operand() : expr;
+        return magnitude instanceof Ast.LiteralExpr literal && literal.named() ? null : contextualIntegerLiteral(expr);
+    }
+
+    private static boolean containsSized(Type type) {
+        return switch (type) {
+            case Primitive primitive -> primitive.isSizedInteger();
+            case Named named -> named.arguments().stream().anyMatch(TypeChecker::containsSized);
+            case Union union -> union.options().stream().anyMatch(TypeChecker::containsSized);
+            case Record record -> record.members().values().stream().anyMatch(TypeChecker::containsSized);
+            case ListType list -> containsSized(list.element());
+            case Tuple tuple -> tuple.elements().stream().anyMatch(TypeChecker::containsSized);
+            case Borrow borrow -> containsSized(borrow.target());
+            default -> false;
+        };
+    }
+
+    private static IllegalArgumentException conversionNeeded(String where, Type actual, Type expected) {
+        return new IllegalArgumentException("E_INTEGER_CONVERSION: " + where + " is "
+                + (actual instanceof Primitive known ? known.spelling() : "a value of unknown type") + ", not "
+                + ((Primitive) expected).spelling() + "; write 'as " + ((Primitive) expected).spelling() + "'");
+    }
+
+    private static void requireLiteralFits(long literal, Type type) {
+        String name = ((Primitive) type).spelling();
+        if (!IntegerWidths.fits(name, literal))
+            throw new IllegalArgumentException("E_INTEGER_LITERAL_RANGE: " + literal + " does not fit " + name);
+    }
+
+    /** Gives each integer literal that {@code expr} yields the sized type it flows into. Nothing else converts. */
+    private void typeLiterals(Ast.Expr expr, Type expected) {
+        if (!sizedIntegers() || expr == null || expected == null) return;
+        Long literal = writtenInteger(expr);
+        if (literal != null) {
+            if (isSized(expected)) {
+                requireLiteralFits(literal, expected);
+                literalWidths.put(expr, (Primitive) expected);
+            } else if (!(expected instanceof Generic)) {
+                literalWidths.remove(expr);
+            }
+            return;
+        }
+        if (!containsSized(expected)) return;
+        switch (expr) {
+            case Ast.ConditionalExpr choice -> {
+                typeLiterals(choice.whenTrue(), expected);
+                typeLiterals(choice.whenFalse(), expected);
+            }
+            case Ast.MatchExpr match -> match.arms().forEach(arm -> typeLiterals(arm.value(), expected));
+            case Ast.ListExpr list -> {
+                for (int i = 0; i < list.elements().size(); i++)
+                    typeLiterals(list.elements().get(i), elementType(expected, i));
+            }
+            case Ast.TupleExpr tuple -> {
+                for (int i = 0; i < tuple.elements().size(); i++)
+                    typeLiterals(tuple.elements().get(i), elementType(expected, i));
+            }
+            case Ast.ObjectExpr object when expected instanceof Record record ->
+                    object.fields().stream().filter(field -> !field.spread())
+                            .forEach(field -> typeLiterals(field.value(), record.members().get(field.name())));
+            case Ast.CallExpr call when expected instanceof Named sum && call.arguments().size() == 1
+                    && call.callee() instanceof Ast.NameExpr variant -> {
+                if (variant.name().equals("Some") && sum.name().equals("Option")
+                        || variant.name().equals("Ok") && sum.name().equals("Result"))
+                    typeLiterals(call.arguments().getFirst(), sum.arguments().getFirst());
+                else if (variant.name().equals("Err") && sum.name().equals("Result"))
+                    typeLiterals(call.arguments().getFirst(), sum.arguments().getLast());
+            }
+            case Ast.RuntimeCallExpr transfer when transfer.operation().equals("$binding_transfer") ->
+                    typeLiterals(transfer.arguments().getFirst(), expected);
+            default -> { }
+        }
+    }
+
+    /** A literal beside a sized value takes its type, as an operand does; any other value keeps its own. */
+    private Type besideSized(Ast.Expr expr, Type type, Type peer) {
+        if (!sizedIntegers() || type != Primitive.INT || !isSized(peer) || writtenInteger(expr) == null) return type;
+        typeLiterals(expr, peer);
+        return peer;
+    }
+
+    private static void requireOneIntegerType(String where, Type first, Type second) {
+        if (first != second && isInteger(first) && isInteger(second))
+            throw conversionNeeded(where, isSized(first) ? second : first, isSized(first) ? first : second);
+    }
+    private static Type elementType(Type sequence, int index) {
+        if (sequence instanceof ListType list) return list.element();
+        if (sequence instanceof Tuple tuple && index < tuple.elements().size()) return tuple.elements().get(index);
+        return null;
+    }
+
+    /**
+     * The sized type that two integer operands share, or null when neither is sized or one is no integer.
+     * A literal takes the type of the other operand; any other mix needs a written conversion.
+     */
+    private Primitive sharedSizedType(String operation, Ast.Expr leftExpr, Type left, Ast.Expr rightExpr, Type right) {
+        if (!isInteger(left) || !isInteger(right) || !isSized(left) && !isSized(right)) return null;
+        if (left == right) return (Primitive) left;
+        Long literal = writtenInteger(rightExpr);
+        if (literal != null && right == Primitive.INT) {
+            requireLiteralFits(literal, left);
+            return (Primitive) left;
+        }
+        literal = writtenInteger(leftExpr);
+        if (literal != null && left == Primitive.INT) {
+            requireLiteralFits(literal, right);
+            return (Primitive) right;
+        }
+        throw new IllegalArgumentException("E_INTEGER_CONVERSION: " + operation
+                + " requires two values of one integer type, found " + ((Primitive) left).spelling() + " and " + ((Primitive) right).spelling()
+                + "; convert one of them with 'as'");
+    }
+
+    /** Has the next check see {@code result}, a copy of {@code node}, inside a check of its range. */
+    private void checkRange(Ast.Expr node, Ast.Expr result, Primitive type) {
+        if (rangeChecked.contains(node)) return;
+        Ast.Expr checked = new Ast.UnaryExpr(IntegerWidths.resultOperator(type.spelling()), result);
+        if (sizedResults.put(node, checked) instanceof Ast.UnaryExpr earlier
+                && !earlier.operator().equals(((Ast.UnaryExpr) checked).operator())) {
+            throw new IllegalArgumentException(
+                    "E_UNSUPPORTED: one expression computes with more than one integer type");
+        }
+    }
+
+    /** A value does not carry its integer type at run time, so a type test can only repeat what is known. */
+    private void requireKnownWidth(Type subject, Type target, String operation) {
+        if (!sizedIntegers() || !isInteger(target)) return;
+        List<Type> options = subject instanceof Union union ? union.options() : List.of(subject);
+        if (options.contains(target) || !isSized(target) && options.stream().noneMatch(TypeChecker::isSized)) return;
+        throw new IllegalArgumentException("E_INTEGER_TYPE_TEST: " + operation + " cannot tell whether the value is "
+                + ((Primitive) target).spelling() + "; use 'as?' to test its range");
+    }
+
     private void requireAssignable(Type actual, Type expected, String where) {
         // Never allow the compiler-only static-class receiver to satisfy an
         // inferred, generic or Unknown value slot (including return/argument
@@ -22579,6 +22869,13 @@ public final class TypeChecker {
         // parameter of the same referent type; OwnershipChecker proves the loan.
         if (where.startsWith("argument ") && expected instanceof Borrow borrowed
                 && !(actual instanceof Borrow) && assignable(actual, borrowed.target())) return;
+        if (sizedIntegers() && actual != expected && isInteger(expected)) {
+            // Two branches with different integer types: name the one that does not fit.
+            Type other = actual instanceof Union union && union.options().stream().allMatch(TypeChecker::isInteger)
+                    ? union.options().stream().filter(option -> option != expected).findFirst().orElse(actual) : actual;
+            if (isInteger(other) || other == Unknown.INSTANCE && isSized(expected))
+                throw conversionNeeded(where, other, expected);
+        }
         if (!assignable(actual, expected)) throw new IllegalArgumentException(where + " has type " + actual + " but expected " + expected);
     }
 
