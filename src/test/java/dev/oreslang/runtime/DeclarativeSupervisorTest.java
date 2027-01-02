@@ -214,6 +214,43 @@ final class DeclarativeSupervisorTest {
     }
 
     @Test
+    void permanentNormalExitConsumesBudget() throws Exception {
+        var actors = fixture("actors.atto").replace(
+                "self.send(Integer.div_trunc(42, m.value));",
+                "if m.value == 1 do self.end(); fi self.send(Integer.div_trunc(42, m.value));");
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context, actors);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var tree = fixture("single.atto").replace("#transient", "#permanent")
+                    .replace("max_restarts: 1", "max_restarts: 2");
+            var root = language.actors().spawnShared(policy, DeclarativeSupervisor.link(
+                    tree, bindings(language), policy, children, () -> 0L));
+            root.ready().get(10, TimeUnit.SECONDS);
+            var original = current(children, "Worker");
+            var first = original.watch();
+            original.send(1L);
+            await(() -> children.current("Worker").filter(ref -> ref != original).isPresent(), "clean replacement");
+            assertTrue(original.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, first.reason());
+            original.getDone().get(5, TimeUnit.SECONDS);
+            var next = current(children, "Worker");
+            next.ready().get(5, TimeUnit.SECONDS);
+            next.send(2L);
+            assertEquals(21L, next.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+            next.stop();
+            await(() -> children.current("Worker").filter(ref -> ref != next).isPresent(), "stopped replacement");
+            var last = current(children, "Worker");
+            last.ready().get(5, TimeUnit.SECONDS);
+            assertEquals(3, children.starts("Worker"));
+            last.send(0L);
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertInstanceOf(SupervisorStrategy.RestartIntensityExceededException.class, root.failure().orElseThrow());
+            assertEquals(2, children.restartEvents());
+        }
+    }
+
+    @Test
     void siblingsShareRestartBudget() throws Exception {
         try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
             var language = load(context);
