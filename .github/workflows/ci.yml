@@ -82,6 +82,8 @@ jobs:
           expect_guest_failure alloc_foundations_negative_closed_read 'alloc/secure: closed or out-of-bounds read'
           expect_guest_failure alloc_foundations_negative_secure_wipe 'alloc/secure: guaranteed zeroization requires backend support'
           expect_guest_failure alloc_foundations_negative_stats_budget 'alloc/stats: live byte budget outside'
+      - name: Run reactive guest control and probe (direct JVM and Native Image)
+        run: bash scripts/reactive-guests.sh
       - name: Prepare corpora and the solver that the full suite needs
         run: |
           set -euo pipefail
