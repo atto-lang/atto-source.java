@@ -137,6 +137,30 @@ final class InvertedClassGuestTest {
                 """));
     }
 
+    @Test void aWritingLoopOverOwnRowsNeedsNoMutSelf() throws Exception {
+        String world = PARTICLE + """
+                define class World as
+                  val mut InvertedArray<Particle> ps = new InvertedArray<Particle>(); pub let int k = 3;
+                  pub add(int x): void { self.ps.push(new Particle(x, 1, self.ps.size)); return; }
+                  pub scale(): void { for (borrow! mut p of self.ps) { set p.x <- p.x * self.k; set self.k <- self.k + 1; } }
+                  pub again(): void { self.scale(); }
+                  pub sum(): int { let int sum = 0; for (const p of self.ps) { set sum <- sum + p.x; } return sum; }
+                end
+                """;
+        // 1 * 3 + 2 * 4, then 3 * 5 + 8 * 6
+        assertEquals(1163, run(world + """
+                pub fnc main(): int {
+                  const mut world = new World(); world.add(1); world.add(2); world.scale();
+                  const int first = world.sum(); world.again();
+                  return first * 100 + world.sum();
+                }
+                """));
+        assertThrows(Exception.class, () -> run(world + """
+                fnc change(World world): void { world.again(); }
+                pub fnc main(): int { const mut world = new World(); change(world); return 0; }
+                """));
+    }
+
     @Test void genericClassesAndObjectsThatOwnArrays() throws Exception {
         assertEquals(1_123, run(PARTICLE + """
                 define inverted class Pair<T, U> as
