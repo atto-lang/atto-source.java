@@ -8704,7 +8704,7 @@ public final class Parser {
         // Legacy statement syntax remains accepted during migration.
         if (match(MATCH)) {
             // Canonical bare match is a discarded value, not a callable exit.
-            if (canonicalAttoSource) {
+            if (canonicalAttoSource || firstArmIsExpression()) {
                 Ast.Expr value = parseValueMatch();
                 match(SEMICOLON);
                 return new Ast.ExprStmt(value);
@@ -10704,6 +10704,18 @@ public final class Parser {
         } finally {
             delimitedSubjectEnd = saved;
         }
+    }
+
+    /** Whether the first arm of the match whose subject starts here is an expression, as in {@code on 1 -> 5}. */
+    private boolean firstArmIsExpression() {
+        for (int at = current; at + 1 < tokens.size(); at++) {
+            switch (tokens.get(at).type()) {
+                case ARROW -> { return tokens.get(at + 1).type() != LBRACE; }
+                case SEMICOLON, END, EOF -> { return false; }
+                default -> { }
+            }
+        }
+        return false;
     }
 
     private Ast.MatchStmt parseMatch(boolean procedural) {
