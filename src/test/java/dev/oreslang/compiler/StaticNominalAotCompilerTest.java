@@ -36,6 +36,134 @@ final class StaticNominalAotCompilerTest {
             """;
 
     @Test
+    void retainingPathsRequireTransferAndExecute() throws Exception {
+        String item = "define class Item as pub let int x; end\n";
+        String entry = "pub fnc main(): int { let mut Item a = new Item(41); return keep(take! a); }";
+        String callback = """
+                fnc save(rebind Item p): (fnc(int) => int) { return |int n| -> p.x + n; }
+                pub fnc main(): int {
+                  let mut Item a = new Item(41);
+                  val f = save(take! a);
+                  return f(1);
+                }
+                """;
+        String collection = """
+                fnc keep(rebind Item p): int {
+                  val list = new Array<Item>();
+                  list.add(take! p);
+                  return list.pop().unwrap().x + 1;
+                }
+                """;
+        String handler = """
+                fnc keep(rebind Item p): int {
+                  try { throw! new Error("caught"); }
+                  catch (Error e) { val saved = take! p; return saved.x + 1; }
+                }
+                """;
+        int index = 0;
+        for (String program : java.util.List.of(callback, collection + entry, handler + entry)) {
+            String name = "retained" + index++;
+            assertEquals(42L, run(name, item + program));
+            var denial = assertThrows(RuntimeException.class,
+                    () -> run(name + "Loan", item + program.replace("take! a", "borrow! a")));
+            assertTrue(denial.getMessage().contains("E_OWNERSHIP"), denial::getMessage);
+        }
+        assertThrows(RuntimeException.class, () -> run("shadowedError",
+                "define class Error as pub let String message; end\n" + item + handler + entry));
+    }
+
+    @Test
+    void transferSurvivesSuspensionAndParentReturn() throws Exception {
+        String source = """
+                define class Item as pub let int x; end
+                susp fnc later(mut Item item): int {
+                  await process.sleep_async(5);
+                  set item.x <- item.x + 1;
+                  return item.x;
+                }
+                fnc start(): Future<int> {
+                  let mut Item a = new Item(41);
+                  return task<int> { return later(take! a); };
+                }
+                pub susp fnc main(): int {
+                  val int n = await start();
+                  return n;
+                }
+                """;
+        assertEquals(42L, run("ownedTask", source));
+        assertEquals(42L, run("ownedAwait", source.replace("val int n = await start();",
+                "let mut Item a = new Item(41); val int n = await later(take! a);")));
+        var stale = assertThrows(RuntimeException.class, () -> run("stale", source.replace(
+                "return task<int> { return later(take! a); };",
+                "val Future<int> f = task<int> { return later(take! a); }; val stale = a.x; return f;")));
+        assertTrue(stale.getMessage().contains("E_MOVED"), stale::getMessage);
+        assertThrows(RuntimeException.class, () -> run("loan", source.replace("take! a", "borrow! a")));
+    }
+
+    @Test
+    void checkedInterfaceResultKeepsItsWidthAndTransferContract() throws Exception {
+        String source = """
+                define class Cell as pub let int value; end
+                define interface Sink as accept(rebind Cell cell): int; end
+                define class Reader implements Sink as
+                  pub accept(rebind Cell cell): int { return cell.value; }
+                end
+                fnc send(Sink sink, rebind Cell cell): int { return sink.accept(take! cell); }
+                pub fnc main(): int {
+                  let Sink reader = new Reader();
+                  return send(reader, new Cell(42));
+                }
+                """;
+        assertEquals(42L, run("throughInterface", source));
+        var lent = assertThrows(RuntimeException.class,
+                () -> run("lentToInterface", source.replace("accept(take! cell)", "accept(cell)")));
+        assertTrue(lent.getMessage().contains("E_OWNERSHIP"), lent::getMessage);
+    }
+
+    @Test
+    void localParameterReplacementNeedsRebind() throws Exception {
+        String source = """
+                define class Item as pub let int x; end
+                fnc inspect(rebind Item p): int { set p <- new Item(42); return p.x; }
+                pub fnc main(): int {
+                  let mut Item a = new Item(41);
+                  return inspect(take! a);
+                }
+                """;
+        assertEquals(42L, run("replace", source));
+        assertEquals(42L, run("replaceWritable", source.replace("rebind Item", "rebind mut Item")));
+        assertEquals(41L, run("replaceLoan", source.replace("return inspect(take! a);",
+                "val n = inspect(borrow! a); return a.x;")));
+    }
+
+    @Test
+    void transferPreservesWritePermissionThroughLocalConstructor() throws Exception {
+        String source = """
+                define class Cell as pub let int value; end
+                define class Box as
+                  val Cell cell;
+                  constructor(rebind Cell cell) { self.cell = take! cell; }
+                  pub get(): int { return self.cell.value; }
+                end
+                fnc wrap(mut Cell kept, mut Cell lent): Box {
+                  set lent.value <- lent.value + 1;
+                  set kept.value <- kept.value + lent.value;
+                  return new Box(take! kept);
+                }
+                pub fnc main(): int {
+                  let mut Cell a = new Cell(20);
+                  let mut Cell b = new Cell(10);
+                  val box = wrap(take! a, borrow! b);
+                  return box.get() + b.value;
+                }
+                """;
+        assertEquals(42L, run("transfer", source));
+        var readOnly = assertThrows(RuntimeException.class,
+                () -> run("readOnly", source.replace("mut Cell kept", "rebind Cell kept")));
+        assertTrue(readOnly.getMessage().contains("E_MUTABILITY"), readOnly::getMessage);
+    }
+
+    @Test
     void inferredReturnedFieldLoanEndsAtLastUse() throws Exception {
         Path entry = Files.writeString(root.resolve("main.atto"), PROGRAM);
         Path output = root.resolve("classes");
