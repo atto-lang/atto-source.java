@@ -1,7 +1,10 @@
 package dev.oreslang;
 
+import dev.oreslang.parser.Parser;
 import dev.oreslang.stdlib.CoreLibrarySources;
 import dev.oreslang.runtime.LinkedProgramRunner;
+import dev.oreslang.types.OwnershipChecker;
+import dev.oreslang.types.TypeChecker;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -22,17 +25,20 @@ final class AttoAllocGenericSourceGuestTest {
     }
 
     /**
-     * The canonical modules use generic out-of-line class receivers, a target design in
-     * out-of-line-receivers-constructors-and-state-v1. The sources require unsupported
-     * compilers to reject them before emitting a guest.
+     * The receivers are read, but both files copy a {@code T} that nothing says can be copied
+     * (atto-spec issue 1383). They are refused before a guest runs.
      */
     @Test
-    void unsupportedGenericReceiversAreRejectedBeforeTheGuestRuns() {
+    void copiesOfATypeParameterAreRefusedBeforeTheGuestRuns() throws Exception {
+        for (var file : Map.of("box", "E_MOVE_UNPROVEN", "vec", "get_copy requires a proven Copy<int> element").entrySet()) {
+            String source = Files.readString(Path.of("stdlib", "alloc", file.getKey() + ".atto"))
+                    + "\npub fnc main(): int { return 1; }";
+            var refused = assertThrows(IllegalArgumentException.class, () ->
+                    OwnershipChecker.check(TypeChecker.check(Parser.parse(source))));
+            assertTrue(refused.getMessage().contains(file.getValue()), refused::getMessage);
+        }
         Path entry = Path.of("tests", "fixtures", "alloc-collections-source", "positive.atto");
         assertTrue(Files.isRegularFile(entry));
-        var rejected = assertThrows(IllegalArgumentException.class,
-                () -> LinkedProgramRunner.validate(entry, Map.of()));
-        assertTrue(rejected.getMessage().contains(
-                "external receiver must be a non-generic nominal actor"), rejected::getMessage);
+        assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(entry, Map.of()));
     }
 }

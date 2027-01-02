@@ -487,7 +487,10 @@ public final class OwnershipChecker {
         checker.linkModules(linkedModules);
         for (Ast.FunctionDecl fn : linkedFunctions(linkedModules, linkedFunctions)) {
             for (Ast.Param param : fn.parameters()) {
-                if (linkedReads.contains(param)) checker.importedReadLoans.add(param);
+                if (linkedReads.contains(param)) {
+                    checker.importedReadLoans.add(param);
+                    checker.noteImportedCopies(fn, param);
+                }
             }
         }
         LinkedReport report = LINKED_REPORT.get();
@@ -1299,6 +1302,7 @@ public final class OwnershipChecker {
         Map<Ast.Param, Ast.ClassDecl> waitingClasses = new IdentityHashMap<>();
         List<Map.Entry<Ast.Param, List<Ast.Stmt>>> candidates = new ArrayList<>();
         Map<Ast.Param, Set<String>> functionFormals = new IdentityHashMap<>();
+        Map<Ast.Param, List<String>> functionGenerics = new IdentityHashMap<>();
         for (Ast.ModuleDecl module : checkedProgram.modules()) {
             for (Ast.Decl declaration : module.declarations()) {
                 if (declaration instanceof Ast.FunctionDecl fn) {
@@ -1308,6 +1312,7 @@ public final class OwnershipChecker {
                     for (Ast.Param param : fn.parameters()) {
                         candidates.add(Map.entry(param, fn.body()));
                         functionFormals.put(param, functionNames);
+                        functionGenerics.put(param, fn.genericParameters());
                     }
                 } else if (declaration instanceof Ast.ClassDecl klass
                         && klass.actorKind() == Ast.ActorKind.NONE) {
@@ -1320,7 +1325,10 @@ public final class OwnershipChecker {
                         if (method.async()) continue;
                         if (method.suspends()) waitingFormals.addAll(method.parameters());
                         for (Ast.Param param : method.parameters()) {
-                            if (method.suspends()) waitingClasses.put(param, klass);
+                            if (method.suspends()) {
+                                waitingClasses.put(param, klass);
+                                functionFormals.put(param, functionFormals(method.parameters()));
+                            }
                             candidates.add(Map.entry(param, method.body()));
                         }
                     }
@@ -1330,11 +1338,13 @@ public final class OwnershipChecker {
         for (Map.Entry<Ast.Param, List<Ast.Stmt>> candidate : candidates) {
             implicitBorrowDeclared.put(candidate.getKey(), candidate.getKey());
             lendingFunctions = functionFormals.getOrDefault(candidate.getKey(), Set.of());
+            lendingGenerics = functionGenerics.getOrDefault(candidate.getKey(), List.of());
             waitingClass = waitingClasses.get(candidate.getKey());
             implicitBorrow(candidate.getKey(), candidate.getValue());
         }
         waitingClass = null;
         lendingFunctions = Set.of();
+        lendingGenerics = List.of();
         // Install only exact formal identities mapped by the linker. Do not
         // let unrelated equal-looking local signatures opt into this proof.
         for (Ast.Param param : importedReadLoans) {
@@ -1348,7 +1358,9 @@ public final class OwnershipChecker {
             for (Map.Entry<Ast.Param, List<Ast.Stmt>> candidate : candidates) {
                 Ast.Param param = candidate.getKey();
                 if (!implicitBorrowParams.containsKey(param)) continue;
-                boolean kept = !implicitBorrowParams.keySet().containsAll(readForwards.getOrDefault(param, Set.of()))
+                Set<Ast.Param> forwards = readForwards.getOrDefault(param, Set.of());
+                boolean kept = !implicitBorrowParams.keySet().containsAll(forwards)
+                        || !isCopyType(elementOf(param.type())) && forwards.stream().anyMatch(copyingFormals::contains)
                         || (findClass(param.type().name()) == null && findInterface(param.type().name()) != null
                                 || !param.type().arguments().isEmpty())
                         && passesToOwnedFormal(candidate.getValue(), param.name());
@@ -1362,6 +1374,8 @@ public final class OwnershipChecker {
         implicitBorrowByValue = new HashMap<>();
         implicitBorrowAmbiguous = new HashSet<>();
         implicitBorrowEffective = new HashSet<>(implicitBorrowParams.values());
+        copyingLoans.clear();
+        implicitBorrowParams.forEach((declared, loan) -> { if (copyingFormals.contains(declared)) copyingLoans.add(loan); });
         lentAcrossWaits.clear();
         implicitBorrowParams.forEach((declared, loan) -> { if (waitingFormals.contains(declared)) lentAcrossWaits.add(loan); });
         for (Ast.Param declared : implicitBorrowDeclared.keySet()) {
@@ -1584,13 +1598,9 @@ public final class OwnershipChecker {
             implicitBorrowParams.put(param, readLoan(param));
             return;
         }
-        if (isLendableValue(type) && !containsSuspension(body)) {
-            Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-            if (readsOnly(body, Map.of(param.name(), type), false, forwards)) {
-                implicitBorrowParams.put(param, readLoan(param));
-                if (!forwards.isEmpty()) readForwards.put(param, forwards);
-                return;
-            }
+        if (!containsSuspension(body) && onlyReadsValue(param, body)) {
+            implicitBorrowParams.put(param, readLoan(param));
+            return;
         }
         // Shared<T> is one owner of a frozen value. Reading it, or Bytes, needs no new owner.
         boolean shared = isFrozenSharedType(type) || isBuiltinBytes(type);
@@ -1645,6 +1655,11 @@ public final class OwnershipChecker {
      */
     private boolean lendsAcrossWaits(Ast.Param param, List<Ast.Stmt> body) {
         Ast.TypeRef type = param.type();
+        // A plain function parameter is lent, like in a function that does not wait
+        // (atto-spec decisions/2027-01-01-stored-function-values.md).
+        if (param.receives() == null && isFunctionValueType(type)) return true;
+        if (isReadOnlyArrayFormal(param, body)) return true;
+        if (onlyReadsValue(param, body)) return true;
         if (param.receives() != null || type.isRecordType() || type.isUnion() || type.isTupleType()
                 || type.inferArguments() || isCopyType(type)) return false;
         Ast.ClassDecl klass = findClass(type.name());
@@ -1661,17 +1676,71 @@ public final class OwnershipChecker {
     /** The parameters, by name, of the callable being looked at that hold functions. */
     private Set<String> lendingFunctions = Set.of();
 
+    /** The type parameters of the function being looked at. */
+    private List<String> lendingGenerics = List.of();
+    /**
+     * Arrays of a type parameter {@code T} whose function takes an element out with
+     * {@code get}. That copies the element, so such an array is lent only where T is a
+     * Copy type. A call with another T gives the array away.
+     */
+    private final Set<Ast.Param> copyingFormals = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    /** The same parameters in their lent form. */
+    private final Set<Ast.Param> copyingLoans = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private Ast.TypeRef elementOf(Ast.TypeRef type) {
+        return isBuiltin(type, "Array") ? type.arguments().getFirst() : null;
+    }
+
+    private boolean isGenericElement(Ast.TypeRef type) {
+        return type != null && type.arguments().isEmpty() && !type.isBorrow() && lendingGenerics.contains(type.name());
+    }
+
+    private static boolean isElementRead(Object node, String name) {
+        return node instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr member
+                && member.member().equals("get") && isName(member.receiver(), name);
+    }
+
+    /** Whether {@code body} uses an element {@code name.get(i)} other than lending it to a function parameter. */
+    private boolean getsElement(Object body, String name) {
+        if (isElementRead(body, name)) return true;
+        boolean[] found = {false};
+        if (body instanceof Ast.CallExpr call && call.callee() instanceof Ast.NameExpr callee
+                && lendingFunctions.contains(callee.name())) {
+            for (Ast.Expr argument : call.arguments()) {
+                Object inner = isElementRead(argument, name) ? ((Ast.CallExpr) argument).arguments() : argument;
+                found[0] |= getsElement(inner, name);
+            }
+            return found[0];
+        }
+        eachChild(body, child -> found[0] = found[0] || getsElement(child, name));
+        return found[0];
+    }
+
+    /** An importer sees the body of a generic function too, and decides the same way. */
+    private void noteImportedCopies(Ast.FunctionDecl fn, Ast.Param param) {
+        lendingFunctions = functionFormals(fn.parameters());
+        lendingGenerics = fn.genericParameters();
+        if (isGenericElement(elementOf(param.type())) && getsElement(fn.body(), param.name())) copyingFormals.add(param);
+        lendingFunctions = Set.of();
+        lendingGenerics = List.of();
+    }
+
     private Set<String> functionFormals(List<Ast.Param> parameters) {
         return parameters.stream().filter(param -> param.receives() == null && param.type() != null
                 && isFunctionValueType(param.type())).map(Ast.Param::name)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
+    /** Whether the call runs a function that a parameter holds. Such a call borrows its arguments. */
+    private boolean callsFunctionFormal(Ast.CallExpr call) {
+        return call.callee() instanceof Ast.NameExpr callee && lendingFunctions.contains(callee.name());
+    }
+
     /** A function held by a parameter borrows its arguments, so it may see a part of a lent value. */
     private boolean lendsToFunctionFormal(Ast.CallExpr call, Ast.Expr argument, Map<String, Ast.TypeRef> lent,
             Set<Ast.Param> forwards) {
-        return call.callee() instanceof Ast.NameExpr callee && lendingFunctions.contains(callee.name())
-                && !lent.containsKey(callee.name()) && readPathType(argument, lent, forwards) != null;
+        return callsFunctionFormal(call)
+                && !lent.containsKey(((Ast.NameExpr) call.callee()).name()) && readPathType(argument, lent, forwards) != null;
     }
 
     /** Whether {@code body} moves a field of {@code name} with {@code take!}. */
@@ -1774,6 +1843,16 @@ public final class OwnershipChecker {
         return Set.of("Array", "Option", "Result").contains(type.name()) && !hasLocalTypeAliasNamed(type.name());
     }
 
+    /** Whether {@code body} only reads the record, tuple, Array, Option or Result in {@code param}. */
+    private boolean onlyReadsValue(Ast.Param param, List<Ast.Stmt> body) {
+        Ast.TypeRef type = param.type();
+        Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!isLendableValue(type) || !readsOnly(body, Map.of(param.name(), type), false, forwards)) return false;
+        if (!forwards.isEmpty()) readForwards.put(param, forwards);
+        if (isGenericElement(elementOf(type)) && getsElement(body, param.name())) copyingFormals.add(param);
+        return true;
+    }
+
     /** The type at the end of a field, index or Array.get path that starts at a lent name, or null. */
     private Ast.TypeRef readPathType(Object path, Map<String, Ast.TypeRef> lent, Set<Ast.Param> forwards) {
         if (path instanceof Ast.NameExpr name) return lent.get(name.name());
@@ -1823,7 +1902,11 @@ public final class OwnershipChecker {
             return true;
         }
         if (node instanceof Ast.LiteralExpr) return true;
-        if (!inLambda && node instanceof Ast.Expr path && isCopyType(readPathType(path, lent, forwards))) return true;
+        if (!inLambda && node instanceof Ast.Expr path) {
+            Ast.TypeRef read = readPathType(path, lent, forwards);
+            if (isCopyType(read) || isGenericElement(read)
+                    && lent.keySet().stream().anyMatch(name -> isElementRead(path, name))) return true;
+        }
         if (!inLambda && node instanceof Ast.CallExpr call) {
             if (call.callee() instanceof Ast.MemberExpr member) {
                 Ast.TypeRef base = readPathType(member.receiver(), lent, forwards);
@@ -1934,7 +2017,7 @@ public final class OwnershipChecker {
         boolean reads = type.name().equals("Array") && type.arguments().size() == 1
                 && findClass("Array") == null
                 && isCopyType(type.arguments().getFirst())
-                && !containsSuspension(body)
+                && (waitingFormals.contains(param) || !containsSuspension(body))
                 && onlyReads(body, param.name(), ARRAY_READS, false, forwards);
         if (reads && !forwards.isEmpty()) readForwards.put(param, forwards);
         return reads;
@@ -2031,7 +2114,7 @@ public final class OwnershipChecker {
                     ? findInstanceMethod(waitingClass, method.member(), arguments.size(), new LinkedHashSet<>()) : null;
             for (int i = 0; i < arguments.size(); i++) {
                 Ast.Expr argument = arguments.get(i);
-                if (isName(argument, name) && (lendsTo(callee, i, forwards)
+                if (isName(argument, name) && (lendsTo(callee, i, forwards) || callsFunctionFormal(call)
                         || own != null && own.parameters().get(i).receives() == null && lendsTo(own.parameters().get(i), forwards))) continue;
                 if (argument instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow")
                         && loan.arguments().size() == 1 && isName(loan.arguments().getFirst(), name)) continue;
@@ -8178,6 +8261,9 @@ public final class OwnershipChecker {
         // Unknown host/dynamic callables remain conservative and consuming.
         recordUnresolvedRuntimeParkingCall(scope, "unresolved dynamic callable");
         for (Ast.Expr arg : call.arguments()) {
+            // The type checker admits it here only as a value, such as an element of
+            // Array<susp fnc(int) => int>; it is not a task of its own.
+            if (arg instanceof Ast.LambdaExpr lambda) arg = lambda.suspendingAsWritten();
             ValueInfo argument = checkExpr(arg, scope, true);
             if (containsMutexGuardType(argument.type)) {
                 throw error(E_GUARD, "guard-bearing values cannot cross an arbitrary call boundary");
@@ -9215,7 +9301,8 @@ public final class OwnershipChecker {
             int position) {
         requireSendableLambdas(arg, param.type(), scope, callable, position);
         // Its body runs in place and keeps what it captured; it is not a task of its own.
-        if (param.type().suspendingShape() != null && arg instanceof Ast.LambdaExpr lambda) {
+        Ast.TypeRef lentOrGiven = param.type().isBorrow() ? param.type().borrowedTarget() : param.type();
+        if (lentOrGiven.suspendingShape() != null && arg instanceof Ast.LambdaExpr lambda) {
             arg = lambda.suspendingAsWritten();
         }
         if (!param.type().isBorrow() && param.type().name().equals("Map")
@@ -11121,6 +11208,8 @@ public final class OwnershipChecker {
             field.borrowSource = owner;
             field.type = loanType(field.type, false);
             field.kind = ValueKind.IMM_BORROW;
+            // It is a part of what the caller lent until this call ends.
+            field.lentAcrossWaits = owner.lentAcrossWaits;
         }
         // A scalar or an ActorRef was copied out, so the arm no longer needs the value.
         if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null, null));
@@ -12180,6 +12269,7 @@ public final class OwnershipChecker {
     private Ast.Param specializedLoan(Ast.Param param, Map<String, Ast.TypeRef> bindings, Ast.TypeRef type) {
         Ast.Param declared = effectiveParam(param);
         if (declared == param || !isImplicitBorrowParam(declared) || isCopyType(type)) return param.withType(type);
+        if (copyingLoans.contains(declared) && !isCopyType(elementOf(type))) return param.withType(type);
         Ast.Param loan = declared.withType(substituteType(declared.type(), bindings));
         implicitBorrowEffective.add(loan);
         if (lentAcrossWaits.contains(declared)) lentAcrossWaits.add(loan);
@@ -12279,7 +12369,7 @@ public final class OwnershipChecker {
                     // Equal-looking formals in separate functions may have different
                     // inferred ownership decisions; value fallback cannot distinguish them.
                     Ast.TypeRef type = substituteType(param.type(), bindings);
-                    if (type.equals(param.type())) return param;
+                    if (type.equals(param.type()) && !copyingLoans.contains(effectiveParam(param))) return param;
                     return specializedLoan(param, bindings, type);
                 })
                 .toList();

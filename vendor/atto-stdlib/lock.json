@@ -62,6 +62,12 @@
       "output_sha256": "847a4b801c3b3ab7efa18bb50d329055647cdf371a49f07c8ee91b14a13ff1dc"
     },
     {
+      "source": "stdlib/alloc/array_with.atto",
+      "output": "library/alloc/array_with.atto",
+      "source_sha256": "276ca3a904237ce238d333ee486083dc4da13ac0e2afa5ca280b227feea239f7",
+      "output_sha256": "276ca3a904237ce238d333ee486083dc4da13ac0e2afa5ca280b227feea239f7"
+    },
+    {
       "source": "stdlib/alloc/bigint.atto",
       "output": "stdlib/alloc/bigint.atto",
       "source_sha256": "fd4086300293bccf709c741f15065cea65b76d5e4fae1b17ddb26172423ed5be",
