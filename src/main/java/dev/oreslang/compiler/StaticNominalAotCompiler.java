@@ -55,8 +55,11 @@ public final class StaticNominalAotCompiler {
         return new StaticNominalAotCompiler(graph).generate(id, callable);
     }
 
-    static Generated generateLinked(LinkedProgramRunner.StaticSourceGraph graph, String unit, String callable) {
-        return new StaticNominalAotCompiler(graph).generate(unit, callable);
+    static Generated generateLinked(LinkedProgramRunner.StaticSourceGraph graph, String unit, String callable,
+                                    boolean receiveOutput) {
+        var compiler = new StaticNominalAotCompiler(graph);
+        compiler.receiveOutput = receiveOutput;
+        return compiler.generate(unit, callable);
     }
 
     static boolean matchesNominal(LinkedProgramRunner.StaticSourceGraph graph, String unit, Ast.ModuleDecl module,
@@ -195,10 +198,15 @@ public final class StaticNominalAotCompiler {
 
     private final LinkedProgramRunner.StaticSourceGraph graph;
     private final ActorDemand actorDemand;
+    // Only a void helper called from a compiled receive turn may be given its
+    // output capability. No static mutable sink or current-thread lookup.
+    private boolean receiveOutput;
+    private static final String OUTPUT_PARAM = "java.util.function.Consumer<String> output";
     private final Ast.FunctionDecl rootEntry;
     private final Map<ClassId, Layout> classes = new LinkedHashMap<>();
     private final Map<InterfaceId, InterfaceLayout> interfaces = new LinkedHashMap<>();
     private final Map<Callable, Code> callables = new LinkedHashMap<>();
+    private final Map<Callable, String> dispatchers = new LinkedHashMap<>();
     private final Set<Callable> active = new HashSet<>();
     private final StringBuilder methods = new StringBuilder();
     private final Map<String, String> digests = new LinkedHashMap<>();
@@ -227,6 +235,11 @@ public final class StaticNominalAotCompiler {
         RootLink(LinkedProgramRunner.StaticSourceGraph graph, Module module, Ast.FunctionDecl main, ActorDemand actors) {
             compiler = new StaticNominalAotCompiler(graph, Objects.requireNonNull(actors), main);
             entry = new Callable(module, null, main, null, null);
+        }
+
+        private RootLink(StaticNominalAotCompiler compiler, Callable entry) {
+            this.compiler = compiler;
+            this.entry = entry;
         }
 
         Type type(Ast.TypeRef ref) { return compiler.type(entry.module, ref); }
@@ -339,6 +352,10 @@ public final class StaticNominalAotCompiler {
         if (code.result.kind == Kind.NOMINAL) exportResultMethods(code.result.nominal, accessors);
         String layouts = renderLayouts();
         StringJoiner parameters = new StringJoiner(", "), arguments = new StringJoiner(", ");
+        if (receiveOutput) {
+            if (code.result != VOID) throw unsupported("receive output helper must return void");
+            parameters.add(OUTPUT_PARAM);
+        }
         for (int i = 0; i < code.params.size(); i++) {
             parameters.add(javaType(code.params.get(i)) + " argument" + i);
             arguments.add("argument" + i);
@@ -396,6 +413,7 @@ public final class StaticNominalAotCompiler {
             for (InterfaceSlot slot : layout.methods.values()) {
                 StringJoiner params = new StringJoiner(", ");
                 if (actorDemand != null) params.add("CompiledHttpGuest host");
+                if (receiveOutput) params.add(OUTPUT_PARAM);
                 for (int index = 0; index < slot.params.size(); index++)
                     params.add(javaType(slot.params.get(index)) + " argument" + index);
                 layouts.append("        ").append(javaType(slot.result)).append(' ').append(slot.symbol)
@@ -405,9 +423,10 @@ public final class StaticNominalAotCompiler {
         });
         classes.forEach((klass, layout) -> {
             layouts.append("    public static final class ").append(layout.name);
-            if (!layout.contracts.isEmpty())
-                layouts.append(" implements ").append(String.join(", ", layout.contracts.stream()
-                        .map(contract -> interfaceLayout(contract).name).toList()));
+            List<String> contracts = new ArrayList<>(layout.contracts.stream()
+                    .map(contract -> interfaceLayout(contract).name).toList());
+            if (!dispatchers.isEmpty()) contracts.add("CompiledHttpGuest.SnapshotValue");
+            if (!contracts.isEmpty()) layouts.append(" implements ").append(String.join(", ", contracts));
             layouts.append(" {\n")
                     .append("        private ").append(layout.name).append("() { }\n");
             for (Field field : layout.fields.values()) {
@@ -428,6 +447,17 @@ public final class StaticNominalAotCompiler {
                             .append(" = ").append(field.name).append(";\n");
                     layouts.append("        }\n");
                 }
+            }
+            if (!dispatchers.isEmpty()) {
+                layouts.append("        public Object freeze(CompiledHttpGuest.Snapshot snapshot, int depth) {\n")
+                        .append("            var copy = new ").append(layout.name).append("();\n");
+                for (Field field : layout.fields.values()) {
+                    String value = "this." + field.name;
+                    // A Shared<T> already has immutable contents. Preserve its identity.
+                    if (field.type.kind != Kind.SHARED) value = "snapshot.freeze(" + value + ", depth + 1)";
+                    layouts.append("            copy.").append(field.name).append(" = ").append(value).append(";\n");
+                }
+                layouts.append("            return copy;\n        }\n");
             }
             layouts.append(layout.publicMethods).append("    }\n");
         });
@@ -598,6 +628,7 @@ public final class StaticNominalAotCompiler {
                     throw unsupported("interface implementation ABI mismatch");
                 StringJoiner formals = new StringJoiner(", "), args = new StringJoiner(", ");
                 if (actorDemand != null) formals.add("CompiledHttpGuest host");
+                if (receiveOutput) formals.add(OUTPUT_PARAM);
                 args.add("this");
                 for (int index = 0; index < slot.params.size(); index++) {
                     formals.add(javaType(slot.params.get(index)) + " argument" + index);
@@ -736,6 +767,7 @@ public final class StaticNominalAotCompiler {
         Frame frame = new Frame(callable, code);
         StringJoiner declarations = new StringJoiner(", ");
         if (actorDemand != null) declarations.add("CompiledHttpGuest host");
+        if (receiveOutput) declarations.add(OUTPUT_PARAM);
         declarations.add("boolean charge");
         if (callable.instance()) {
             declarations.add(javaType(nominal(callable.owner)) + " self");
@@ -838,7 +870,7 @@ public final class StaticNominalAotCompiler {
     }
 
     private String callCode(Code code, boolean charge, String arguments) {
-        return code.name + "(" + (actorDemand == null ? "" : "host, ") + charge
+        return code.name + "(" + (actorDemand != null ? "host, " : receiveOutput ? "output, " : "") + charge
                 + (arguments.isEmpty() ? "" : ", " + arguments) + ")";
     }
 
@@ -1538,11 +1570,22 @@ public final class StaticNominalAotCompiler {
                     }
                     throw unsupported("unsupported hosted HTTP builtin " + member.member());
                 }
-                if (actorDemand != null && name.name().equals("stdio") && member.member().equals("println")
-                        && callable.function == rootEntry && call.arguments().size() == 1) {
+                if ((actorDemand != null || receiveOutput) && name.name().equals("process")
+                        && call.arguments().isEmpty() && !call.typeArgumentsPresent()
+                        && call.origin() == Ast.CallOrigin.DIRECT && !shadowsBuiltin(name.name())) {
+                    if (member.member().equals("unix_ms")) return copy(INT, "System.currentTimeMillis()");
+                    if (member.member().equals("monotonic_ns")) return copy(INT, "System.nanoTime()");
+                }
+                if ((actorDemand != null || receiveOutput) && name.name().equals("stdio")
+                        && Set.of("println", "log").contains(member.member()) && call.arguments().size() == 1
+                        && !call.typeArgumentsPresent() && call.origin() == Ast.CallOrigin.DIRECT
+                        && !shadowsBuiltin(name.name())) {
                     Value value = expression(call.arguments().getFirst(), false, depth + 1);
-                    if (!scalar(value.type)) throw unsupported("root stdout requires scalar");
-                    return new Value(future(VOID), "host.line(String.valueOf(" + value.code + "))", ValueMode.OWNER);
+                    if (!scalar(value.type)) throw unsupported("compiled stdout requires scalar");
+                    String argument = "String.valueOf(" + value.code + ")";
+                    if (actorDemand != null && (callable.function == rootEntry || dispatchers.containsKey(callable)))
+                        return new Value(future(VOID), "host.line(" + argument + ")", ValueMode.OWNER);
+                    return copy(VOID, (receiveOutput ? "output.accept(" : "host.emit(") + argument + ")");
                 }
                 ClassId klass = classByName(callable.module, name.name(), false);
                 if (klass != null) return invoke(method(klass, member.member(), call.arguments().size(), true), null, call.arguments(), tail, depth);
@@ -1573,6 +1616,7 @@ public final class StaticNominalAotCompiler {
                 }
                 String args = join(arguments);
                 if (actorDemand != null) args = args.isEmpty() ? "host" : "host, " + args;
+                if (receiveOutput) args = args.isEmpty() ? "output" : "output, " + args;
                 return new Value(slot.result, "(" + value.code + ")." + slot.symbol + "(" + args + ")", mode(slot.result));
             }
             if (value.type.kind == Kind.NOMINAL) {
@@ -1640,6 +1684,10 @@ public final class StaticNominalAotCompiler {
             return values;
         }
 
+        private boolean shadowsBuiltin(String name) {
+            return HttpReceiveAotCompiler.shadowsBuiltin(graph.build().units().get(callable.module.unit).program(), name);
+        }
+
         private String checkedInt(Value value) {
             require(INT, value.type);
             return "Math.toIntExact(" + value.code + ")";
@@ -1663,6 +1711,7 @@ public final class StaticNominalAotCompiler {
             if (value.type == SERVER) return switch (name) {
                 case "port", "accepted", "completed", "rejected", "active" ->
                     copy(INT, "(long)" + receiver + name + "()");
+                case "peak_active" -> copy(INT, "(long)" + receiver + "peakActive()");
                 default -> throw unsupported("unsupported hosted server property " + name);
             };
             if (value.type == HANDLER) return switch (name) {
@@ -1683,6 +1732,32 @@ public final class StaticNominalAotCompiler {
         private Value httpMethod(Ast.Expr receiverExpr, Value value, String name, Ast.CallExpr call, int depth) {
             String receiver = "(" + value.code + ").";
             if (value.type == SERVER) return switch (name) {
+                case "serve" -> {
+                    if (call.arguments().size() != 3 || call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                            || !(call.arguments().get(1) instanceof Ast.LiteralExpr literal)
+                            || !(literal.value() instanceof String target))
+                        throw unsupported("HTTP dispatch requires a literal method name");
+                    Value owner = expression(call.arguments().getFirst(), false, depth + 1);
+                    if (owner.type.kind != Kind.NOMINAL) throw unsupported("HTTP dispatch requires a concrete class");
+                    Callable callback = method(owner.type.nominal, target, 1, false);
+                    Ast.MethodDecl method = callback.method;
+                    if (!dev.oreslang.types.TypeChecker.isHttpDispatchMethod(method)
+                            || method.critical() || method.structural() || !method.annotations().isEmpty()
+                            || !method.effects().equals(Ast.EffectSpec.none()))
+                        throw unsupported("unsupported HTTP dispatch method");
+                    String task = dispatchers.get(callback);
+                    if (task == null) {
+                        if (dispatchers.size() >= MAX_CLASSES) throw unsupported("HTTP dispatcher budget");
+                        task = "Dispatch" + dispatchers.size();
+                        dispatchers.put(callback, task);
+                        methods.append(HttpRootAotCompiler.dispatchTask(graph, callback.module.unit,
+                                new RootLink(StaticNominalAotCompiler.this, callback), task, owner.type, method));
+                    }
+                    Value lanes = expression(call.arguments().getLast(), false, depth + 1);
+                    yield new Value(future(VOID), "host.serve(" + value.code + ", " + owner.code + ", "
+                            + checkedInt(lanes) + ", (configuration, incoming) -> new " + task
+                            + "(host, configuration, incoming))", ValueMode.OWNER);
+                }
                 case "accept" -> {
                     exactArguments(call, depth);
                     yield new Value(future(EXCHANGE), receiver + "accept()", ValueMode.OWNER);

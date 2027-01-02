@@ -142,6 +142,93 @@ final class HttpRootAotCompilerTest {
         }
     }
 
+    @Test @Timeout(90)
+    void compiledDispatchFreezesConfigurationAndRoutesLinkedOutputAfterSuspension() throws Exception {
+        Files.writeString(root.resolve("events.atto"), """
+                define pub module events as
+                  pub fnc notice(String label): void {
+                    if process.unix_ms() > 0 do stdio.println(label); fi
+                    return;
+                  }
+                end
+                """);
+        Path entry = Files.writeString(root.resolve("main.atto"), """
+                use file namespace;
+                import module events from "./events.atto";
+                define actor Worker as
+                  susp receive(ActorMail<String> mail): void {
+                    val exchange = http.claim(mail.value);
+                    await exchange.respond(201, "text/plain", "work");
+                    events.notice("actor finished");
+                    return;
+                  }
+                end
+                pub define class Dispatcher as
+                  val HttpServer server;
+                  val HttpHandler worker;
+                  let String reply = "original";
+                  pub constructor(rebind HttpServer server, rebind HttpHandler worker) {
+                    self.server = take! server;
+                    self.worker = take! worker;
+                  }
+                  pub susp route(mut HttpExchange request): void {
+                    val started = process.monotonic_ns();
+                    if request.target eq "/stop" do
+                      await request.respond(200, "text/plain", self.reply);
+                      await self.server.shutdown(1000);
+                      return;
+                    fi
+                    self.worker.dispatch(take! request);
+                    if process.monotonic_ns() >= started do events.notice("sent"); fi
+                    return;
+                  }
+                  pub start(): Future<void> { return self.server.serve(self, "route", 2); }
+                  pub update(mut self)(): void { set self.reply <- "changed"; return; }
+                  pub report(): void {
+                    stdio.log("drained");
+                    stdio.println(self.server.completed);
+                    stdio.println(self.server.peak_active);
+                    return;
+                  }
+                end
+                pub susp fnc main(): void {
+                  val server = http.listen("127.0.0.1", 0, 8, 1024, 10000);
+                  val port = server.port;
+                  val handler = http.handler("Worker").pooled(2);
+                  val dispatcher = new Dispatcher(take! server, take! handler);
+                  val serving = dispatcher.start();
+                  dispatcher.update();
+                  stdio.println(port);
+                  await serving;
+                  dispatcher.report();
+                  return;
+                }
+                """);
+        Path output = root.resolve("dispatch-classes");
+        var generated = HttpRootAotCompiler.compile(entry, Map.of(), output);
+        Process process = launch(generated, output, "--allow-net-listen=127.0.0.1:0");
+        try (var stdout = new BufferedReader(new InputStreamReader(process.getInputStream()));
+             var client = HttpClient.newHttpClient()) {
+            String line = stdout.readLine();
+            assertNotNull(line, () -> readError(process));
+            int port = Integer.parseInt(line);
+            var work = client.send(request(port, "/work", ""), HttpResponse.BodyHandlers.ofString());
+            assertEquals(201, work.statusCode());
+            assertEquals("work", work.body());
+            assertEquals(java.util.Set.of("actor finished", "sent"), java.util.Set.of(stdout.readLine(), stdout.readLine()));
+            var stop = client.send(request(port, "/stop", ""), HttpResponse.BodyHandlers.ofString());
+            assertEquals("original", stop.body());
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue(), () -> readError(process));
+            assertEquals("drained", stdout.readLine());
+            assertEquals("2", stdout.readLine());
+            assertTrue(Integer.parseInt(stdout.readLine()) >= 1);
+            assertNull(stdout.readLine());
+        } finally {
+            if (process.isAlive()) process.destroyForcibly();
+        }
+    }
+
     @Test @Timeout(40)
     void compiledUnaryPublishesOneResponseAfterActualSourceReturn() throws Exception {
         Path entry = Files.writeString(root.resolve("unary.atto"), """
