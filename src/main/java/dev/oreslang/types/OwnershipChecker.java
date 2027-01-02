@@ -2828,8 +2828,11 @@ public final class OwnershipChecker {
 
     /** Trusted source-task backedges can hand off even without explicit await.
      * The runtime defers that handoff while a MutexGuard is live; untrusted
-     * actors charge fuel without implicit carrier migration. Check the outer
-     * scope, not iteration-local loans whose lexical scope ends first.
+     * actors charge fuel without implicit carrier migration.
+     *
+     * <p>Such a handoff is not a wait of the program: nothing another task does
+     * can reach what this task owns or was lent, so those loans stay valid. Only
+     * an actor's own self must not be lent to a local meanwhile.
      */
     private void checkLoopBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
         boolean sourceTask = currentParkingCallable instanceof Ast.FunctionDecl fn
@@ -2842,7 +2845,10 @@ public final class OwnershipChecker {
             sourceTask = true;
         }
         if (sourceTask && stateGuardDepth == 0 && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
-            checkSuspensionBorrows(parent, "implicitly cooperate at a loop backedge");
+            if (parent.hasTemporaryReadLoan() || parent.visibleStates().stream().anyMatch(this::lendsActorSelf))
+                throw error(E_LOAN_SUSPEND, "cannot implicitly cooperate at a loop backedge while a borrow of self is live; "
+                        + "end the lexical borrow before the loop");
+            shadowEvent("SUSPEND_SAFE", null);
         }
         loopDepth++;
         try {
@@ -12897,6 +12903,13 @@ public final class OwnershipChecker {
         if (!(current instanceof Ast.NameExpr name)) return false;
         VarState root = scope.lookup(name.name());
         return root != null && isActorConfinedBorrow(root);
+    }
+
+    /** True for a local that borrows from the actor's own self, and for a self that is lent. */
+    private boolean lendsActorSelf(VarState state) {
+        if (state.moved || !isActorConfinedBorrow(state)) return false;
+        if ("self".equals(state.debugName)) return state.immutableBorrows > state.waitingBorrows || state.mutableBorrowed;
+        return state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW || containsBorrowType(state.type);
     }
 
     private boolean isActorConfinedBorrow(VarState state) {
