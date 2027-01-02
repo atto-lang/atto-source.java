@@ -1325,7 +1325,10 @@ public final class OwnershipChecker {
                         if (method.async()) continue;
                         if (method.suspends()) waitingFormals.addAll(method.parameters());
                         for (Ast.Param param : method.parameters()) {
-                            if (method.suspends()) waitingClasses.put(param, klass);
+                            if (method.suspends()) {
+                                waitingClasses.put(param, klass);
+                                functionFormals.put(param, functionFormals(method.parameters()));
+                            }
                             candidates.add(Map.entry(param, method.body()));
                         }
                     }
@@ -1595,14 +1598,9 @@ public final class OwnershipChecker {
             implicitBorrowParams.put(param, readLoan(param));
             return;
         }
-        if (isLendableValue(type) && !containsSuspension(body)) {
-            Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-            if (readsOnly(body, Map.of(param.name(), type), false, forwards)) {
-                implicitBorrowParams.put(param, readLoan(param));
-                if (!forwards.isEmpty()) readForwards.put(param, forwards);
-                if (isGenericElement(elementOf(type)) && getsElement(body, param.name())) copyingFormals.add(param);
-                return;
-            }
+        if (!containsSuspension(body) && onlyReadsValue(param, body)) {
+            implicitBorrowParams.put(param, readLoan(param));
+            return;
         }
         // Shared<T> is one owner of a frozen value. Reading it, or Bytes, needs no new owner.
         boolean shared = isFrozenSharedType(type) || isBuiltinBytes(type);
@@ -1657,6 +1655,11 @@ public final class OwnershipChecker {
      */
     private boolean lendsAcrossWaits(Ast.Param param, List<Ast.Stmt> body) {
         Ast.TypeRef type = param.type();
+        // A plain function parameter is lent, like in a function that does not wait
+        // (atto-spec decisions/2027-01-01-stored-function-values.md).
+        if (param.receives() == null && isFunctionValueType(type)) return true;
+        if (isReadOnlyArrayFormal(param, body)) return true;
+        if (onlyReadsValue(param, body)) return true;
         if (param.receives() != null || type.isRecordType() || type.isUnion() || type.isTupleType()
                 || type.inferArguments() || isCopyType(type)) return false;
         Ast.ClassDecl klass = findClass(type.name());
@@ -1728,11 +1731,16 @@ public final class OwnershipChecker {
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
+    /** Whether the call runs a function that a parameter holds. Such a call borrows its arguments. */
+    private boolean callsFunctionFormal(Ast.CallExpr call) {
+        return call.callee() instanceof Ast.NameExpr callee && lendingFunctions.contains(callee.name());
+    }
+
     /** A function held by a parameter borrows its arguments, so it may see a part of a lent value. */
     private boolean lendsToFunctionFormal(Ast.CallExpr call, Ast.Expr argument, Map<String, Ast.TypeRef> lent,
             Set<Ast.Param> forwards) {
-        return call.callee() instanceof Ast.NameExpr callee && lendingFunctions.contains(callee.name())
-                && !lent.containsKey(callee.name()) && readPathType(argument, lent, forwards) != null;
+        return callsFunctionFormal(call)
+                && !lent.containsKey(((Ast.NameExpr) call.callee()).name()) && readPathType(argument, lent, forwards) != null;
     }
 
     /** Whether {@code body} moves a field of {@code name} with {@code take!}. */
@@ -1833,6 +1841,16 @@ public final class OwnershipChecker {
         Ast.ClassDecl klass = findClass(type.name());
         if (klass != null) return klass.actorKind() == Ast.ActorKind.NONE;
         return Set.of("Array", "Option", "Result").contains(type.name()) && !hasLocalTypeAliasNamed(type.name());
+    }
+
+    /** Whether {@code body} only reads the record, tuple, Array, Option or Result in {@code param}. */
+    private boolean onlyReadsValue(Ast.Param param, List<Ast.Stmt> body) {
+        Ast.TypeRef type = param.type();
+        Set<Ast.Param> forwards = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!isLendableValue(type) || !readsOnly(body, Map.of(param.name(), type), false, forwards)) return false;
+        if (!forwards.isEmpty()) readForwards.put(param, forwards);
+        if (isGenericElement(elementOf(type)) && getsElement(body, param.name())) copyingFormals.add(param);
+        return true;
     }
 
     /** The type at the end of a field, index or Array.get path that starts at a lent name, or null. */
@@ -1999,7 +2017,7 @@ public final class OwnershipChecker {
         boolean reads = type.name().equals("Array") && type.arguments().size() == 1
                 && findClass("Array") == null
                 && isCopyType(type.arguments().getFirst())
-                && !containsSuspension(body)
+                && (waitingFormals.contains(param) || !containsSuspension(body))
                 && onlyReads(body, param.name(), ARRAY_READS, false, forwards);
         if (reads && !forwards.isEmpty()) readForwards.put(param, forwards);
         return reads;
@@ -2096,7 +2114,7 @@ public final class OwnershipChecker {
                     ? findInstanceMethod(waitingClass, method.member(), arguments.size(), new LinkedHashSet<>()) : null;
             for (int i = 0; i < arguments.size(); i++) {
                 Ast.Expr argument = arguments.get(i);
-                if (isName(argument, name) && (lendsTo(callee, i, forwards)
+                if (isName(argument, name) && (lendsTo(callee, i, forwards) || callsFunctionFormal(call)
                         || own != null && own.parameters().get(i).receives() == null && lendsTo(own.parameters().get(i), forwards))) continue;
                 if (argument instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow")
                         && loan.arguments().size() == 1 && isName(loan.arguments().getFirst(), name)) continue;
@@ -8243,6 +8261,9 @@ public final class OwnershipChecker {
         // Unknown host/dynamic callables remain conservative and consuming.
         recordUnresolvedRuntimeParkingCall(scope, "unresolved dynamic callable");
         for (Ast.Expr arg : call.arguments()) {
+            // The type checker admits it here only as a value, such as an element of
+            // Array<susp fnc(int) => int>; it is not a task of its own.
+            if (arg instanceof Ast.LambdaExpr lambda) arg = lambda.suspendingAsWritten();
             ValueInfo argument = checkExpr(arg, scope, true);
             if (containsMutexGuardType(argument.type)) {
                 throw error(E_GUARD, "guard-bearing values cannot cross an arbitrary call boundary");
@@ -9280,7 +9301,8 @@ public final class OwnershipChecker {
             int position) {
         requireSendableLambdas(arg, param.type(), scope, callable, position);
         // Its body runs in place and keeps what it captured; it is not a task of its own.
-        if (param.type().suspendingShape() != null && arg instanceof Ast.LambdaExpr lambda) {
+        Ast.TypeRef lentOrGiven = param.type().isBorrow() ? param.type().borrowedTarget() : param.type();
+        if (lentOrGiven.suspendingShape() != null && arg instanceof Ast.LambdaExpr lambda) {
             arg = lambda.suspendingAsWritten();
         }
         if (!param.type().isBorrow() && param.type().name().equals("Map")
@@ -11186,6 +11208,8 @@ public final class OwnershipChecker {
             field.borrowSource = owner;
             field.type = loanType(field.type, false);
             field.kind = ValueKind.IMM_BORROW;
+            // It is a part of what the caller lent until this call ends.
+            field.lentAcrossWaits = owner.lentAcrossWaits;
         }
         // A scalar or an ActorRef was copied out, so the arm no longer needs the value.
         if (reads) lentPlaces.add(new LentPlace(ownershipRoot(source), placePath(subject), null, null));
