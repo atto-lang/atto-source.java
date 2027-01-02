@@ -826,8 +826,13 @@ public final class Ast {
      * are distinct from ordinary sends. Supervisor CONTROL messages are outside
      * all three contracts.
      */
-    public record ActorMessageContract(TypeRef receives, TypeRef emits, TypeRef sends, List<String> initInts) {
+    public record ActorMessageContract(TypeRef receives, TypeRef emits, TypeRef sends, List<String> initInts,
+                                       java.util.Map<String, String> config) {
+        public ActorMessageContract(TypeRef receives, TypeRef emits, TypeRef sends, List<String> initInts) {
+            this(receives, emits, sends, initInts, java.util.Map.of());
+        }
         public ActorMessageContract {
+            config = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(config));
             initInts = List.copyOf(initInts);
         }
         public ActorMessageContract(TypeRef receives, TypeRef sends) {

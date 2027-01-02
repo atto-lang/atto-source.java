@@ -65,13 +65,16 @@ final class ActorStepMailGuestTest {
     }
 
     @Test void anAwaitSendsWhatCameBeforeIt() throws Exception {
+        // Serial delivery fences the terminal marker behind both failed turns.
+        // Wait for its completion instead of guessing a scheduler delay.
         check("""
                 define actor Sink as
                   receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); }
                 end
-                define actor Relay as
+                define serial actor Relay as
                   state { let ActorRef<Sink> sink = spawn Sink(); }
                   susp receive(ActorMail<int> mail): void using state.read {
+                    if mail.value == 0 do self.end(); return; fi
                     val int n = mail.value;
                     val sink = self.handle_state(critical-read |s| -> s.sink);
                     sink.send(n);
@@ -82,10 +85,8 @@ final class ActorStepMailGuestTest {
                 end
                 pub susp fnc main(): int {
                   val r = spawn Relay();
-                  r.send(10);
-                  await process.sleep_async(300);
-                  r.send(20);
-                  await process.sleep_async(500);
+                  r.send(10); r.send(20); r.send(0);
+                  await r.get_done();
                   return 0;
                 }
                 """, 0, List.of("sink 10", "sink 20"), List.of("actor Relay restarted after a failure: after the await", "actor Relay restarted after a failure: after the await"));

@@ -9,7 +9,7 @@ import java.util.Set;
 
 /** Ordered, non-executable spawn syntax. Expression typing and actor schema resolution are separate. */
 final class GroupedSpawnOptions<E> {
-    enum Section { SCHEDULE, RESOURCES, INIT }
+    enum Section { SCHEDULE, RESOURCES, INIT, CONFIG, INHERIT }
     enum ScheduleKey { MAX_PARALLELISM, AFFINITY, POOL }
     enum ResourceKey { HEAP_SIZE, STACK_SIZE, MAILBOX_CAPACITY }
 
@@ -39,7 +39,7 @@ final class GroupedSpawnOptions<E> {
                 Object key = switch (entry) {
                     case ScheduleEntry<E> e when section == Section.SCHEDULE -> e.key();
                     case ResourceEntry<E> e when section == Section.RESOURCES -> e.key();
-                    case InitEntry<E> e when section == Section.INIT -> e.field();
+                    case InitEntry<E> e when section == Section.INIT || section == Section.CONFIG || section == Section.INHERIT -> e.field();
                     default -> throw new IllegalArgumentException("E_SPAWN_OPTION_KEY");
                 };
                 if (!keys.add(key)) throw new IllegalArgumentException("E_SPAWN_OPTION_DUPLICATE");

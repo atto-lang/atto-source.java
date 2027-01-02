@@ -9516,7 +9516,15 @@ public final class OwnershipChecker {
             if (type.isBorrow()) type = type.borrowedTarget();
             if (mutablePath) requireMutableProjectionStorage(type);
             Ast.TypeRef fieldType = null;
-            if (type.isClosedAggregateType()) {
+            if (!mutablePath && member.member().equals("config")
+                    && member.receiver() instanceof Ast.NameExpr name && name.name().equals("self")
+                    && currentInstanceMethodOwner != null
+                    && !currentInstanceMethodOwner.actorMessageContract().config().isEmpty()) {
+                var fields = new java.util.LinkedHashMap<String, Ast.TypeRef>();
+                currentInstanceMethodOwner.actorMessageContract().config().forEach(
+                        (key, kind) -> fields.put(key, Ast.TypeRef.simple(kind)));
+                fieldType = Ast.TypeRef.recordType(fields);
+            } else if (type.isClosedAggregateType()) {
                 fieldType = type.aggregateMembers().get(member.member());
             } else if (wholeOwnerForUnlinked && findClass(type.name()) == null) {
                 return new BorrowPlace(receiver.owner(), Ast.TypeRef.inferred());

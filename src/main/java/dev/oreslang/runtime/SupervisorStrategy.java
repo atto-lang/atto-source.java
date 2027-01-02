@@ -97,13 +97,18 @@ public final class SupervisorStrategy {
                 String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
                 Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType,
                 Map<String, Long> startup) {
+            var inputs = ActorRuntime.startupSnapshot(kind, startup);
+            // Determine the bound outside of runtime admission locks.
+            long checkpoint = inputs.isEmpty() || restart == Restart.TEMPORARY
+                    ? 0 : executor.namedCheckpointBytes(actorType);
+            if (checkpoint < 0) throw new IllegalArgumentException("negative checkpoint size");
             return new ChildSpec<>(name, kind, policy, restart,
-                    new SourceChild(executor, actorType, ActorRuntime.startupSnapshot(kind, startup)));
+                    new SourceChild(executor, actorType, inputs, checkpoint));
         }
     }
 
     private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType,
-                               Map<String, Long> startup)
+                               Map<String, Long> startup, long checkpointBytes)
             implements ActorRuntime.BehaviorFactory<Object> {
         private SourceChild {
             Objects.requireNonNull(executor, "executor");
@@ -122,15 +127,36 @@ public final class SupervisorStrategy {
     static final class SourceSlot {
         private ActorRuntime.ActorCodeExecutor installed;
         private long incarnation;
+        private Object committed;
+        private final long checkpointBytes;
 
-        SourceSlot(ActorRuntime.ActorCodeExecutor initial) { installed = initial; }
+        SourceSlot(SourceChild source, Restart policy) {
+            installed = source.executor();
+            checkpointBytes = source.startup().isEmpty() || policy == Restart.TEMPORARY
+                    ? -1 : source.checkpointBytes();
+        }
+
+        boolean checkpointed() { return checkpointBytes >= 0; }
+        long checkpointBytes() { return checkpointBytes; }
 
         synchronized ActorRuntime.ActorCodeExecutor installed() { return installed; }
 
         synchronized void bind(long generation) { incarnation = generation; }
 
-        synchronized void commit(long generation, ActorRuntime.ActorCodeExecutor candidate) {
-            if (generation == incarnation) installed = candidate;
+        synchronized Object saved(long generation, ActorRuntime.ActorCodeExecutor code) {
+            if (generation != incarnation || code != installed) throw new IllegalStateException("stale source child");
+            return committed;
+        }
+
+        synchronized void save(long generation, ActorRuntime.ActorCodeExecutor code, Object value) {
+            if (generation == incarnation && code == installed) committed = value;
+        }
+
+        synchronized void commit(long generation, ActorRuntime.ActorCodeExecutor candidate, Object saved) {
+            if (generation == incarnation) {
+                installed = candidate;
+                committed = saved;
+            }
         }
     }
 
@@ -324,8 +350,10 @@ public final class SupervisorStrategy {
         long retainedStartupBytes() {
             long bytes = 0;
             for (ChildSpec<?> spec : specs) {
-                if (spec.factory() instanceof SourceChild source)
+                if (spec.factory() instanceof SourceChild source && !source.startup().isEmpty()) {
                     bytes = Math.addExact(bytes, Long.BYTES * (long) source.startup().size());
+                    bytes = Math.addExact(bytes, source.checkpointBytes());
+                }
             }
             return bytes;
         }
@@ -431,7 +459,7 @@ public final class SupervisorStrategy {
             if (spec.factory() instanceof SourceChild source) {
                 SourceSlot slot = sourceSlots[index];
                 if (slot == null) {
-                    slot = new SourceSlot(source.executor());
+                    slot = new SourceSlot(source, spec.restart());
                     sourceSlots[index] = slot;
                 }
                 handle = context.runtime().spawnDirectorSourceChild(
