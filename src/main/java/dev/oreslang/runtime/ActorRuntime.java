@@ -13214,6 +13214,12 @@ public final class ActorRuntime implements AutoCloseable {
                 || value instanceof ActorGroupId;
     }
 
+    /** An expired budget forbids further waiting but still permits observing an exited carrier. */
+    static boolean awaitDispatcherTermination(ExecutorService dispatcher, long deadline)
+            throws InterruptedException {
+        return dispatcher.awaitTermination(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    }
+
     /**
      * Shutdown closes new mail, then drains within a bound. A closed runtime admits
      * no more turns, so a receive that has answered but still has its last step to
@@ -13483,13 +13489,8 @@ public final class ActorRuntime implements AutoCloseable {
 
         boolean dispatchersTerminated = true;
         for (ExecutorService dispatcher : List.of(privateDispatcher, sharedDispatcher, untrustedDispatcher)) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
-                dispatchersTerminated = false;
-                break;
-            }
             try {
-                if (!dispatcher.awaitTermination(remaining, TimeUnit.NANOSECONDS)) {
+                if (!awaitDispatcherTermination(dispatcher, deadline)) {
                     dispatchersTerminated = false;
                     break;
                 }
