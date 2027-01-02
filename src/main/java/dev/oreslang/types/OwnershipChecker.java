@@ -154,6 +154,19 @@ public final class OwnershipChecker {
     private boolean waitsElsewhere;
     // Conservative stand-in only for unproved call targets in the staged typed lane.
     private final Object unresolvedParkingTarget = new Object();
+    /**
+     * Stands for every plain function value of the program: a closure, or a named
+     * function used as a value. Its body may wait without saying so in its type,
+     * so a call through a {@code Fnc} type may reach any of them.
+     */
+    private final Object functionValueParkingTarget = new Object();
+    /**
+     * Stands for every {@code susp} closure. Its type says that a call waits, so
+     * only a call of a value of unknown type may reach one unseen.
+     */
+    private final Object suspendingValueParkingTarget = new Object();
+    /** True in the body of a plain lambda, unless a task inside it is being checked. */
+    private boolean insideFunctionValue;
     // Check-only provenance from the exact expanded/type-checked AST; null for legacy passes.
     private Set<Ast.CallExpr> typedParkingSites;
     private final Set<Ast.CallExpr> visitedTypedParkingSites = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
@@ -3125,7 +3138,7 @@ public final class OwnershipChecker {
             // physical child quiescence. Until exact scoped READ proof is
             // attached to a capture, every ordinary borrow/guard must end
             // before this hidden suspension boundary.
-            checkSuspensionBorrows(scope, "task scope exit");
+            checkExplicitSuspension(scope, "task scope exit");
             return;
         }
         if (stmt instanceof Ast.BreakStmt) {
@@ -3971,10 +3984,12 @@ public final class OwnershipChecker {
      * callers, so no caller may keep a loan live across that call.
      *
      * A lambda body suspends when the lambda runs, not when it is created, so
-     * it does not mark the callable that contains it.
+     * it does not mark the callable that contains it. It marks the function
+     * values instead: an indirect call may run this body. A task body suspends
+     * only its own task, never the callable that started it.
      */
     private void checkExplicitSuspension(Scope scope, String operation) {
-        if (lambdaBodyDepth == 0 && !waitsElsewhere) runtimeParking.markParking(currentParkingCallable);
+        runtimeParking.markParking(insideFunctionValue ? functionValueParkingTarget : suspendingBody());
         checkSuspensionBorrows(scope, operation);
     }
 
@@ -3985,9 +4000,63 @@ public final class OwnershipChecker {
     }
 
     private void recordRuntimeParkingCall(Object target, Scope scope, String label) {
-        // What a suspending lambda calls makes the lambda wait, not the callable that creates it.
-        runtimeParking.edge(waitsElsewhere ? null : currentParkingCallable, target,
+        runtimeParking.edge(suspendingBody(), target,
                 suspensionLoanViolation(scope, "call potentially runtime-parking " + label));
+        if (insideFunctionValue) runtimeParking.edge(functionValueParkingTarget, target, null);
+    }
+
+    /**
+     * The callable that waits here. A task or a suspending lambda waits itself, not
+     * the callable around it, and no call can name it, so it is null there.
+     */
+    private Object suspendingBody() {
+        return waitsElsewhere ? null : currentParkingCallable;
+    }
+
+    /** A call of a function value, whose body the checker cannot name. */
+    private void recordFunctionValueCall(Scope scope, String label) {
+        recordRuntimeParkingCall(functionValueParkingTarget, scope, label);
+        recordRuntimeParkingCall(suspendingValueParkingTarget, scope, label);
+        recordUnresolvedRuntimeParkingCall(scope, label);
+    }
+
+    /**
+     * True for a method call during which the caller runs no function value: it
+     * gets none, and no class keeps one in a field of that name. {@code items.add(x)}
+     * is one, {@code items.map(f)} and {@code handler.run()} with a field
+     * {@code run} are not.
+     */
+    private boolean runsNoFunctionValue(Ast.CallExpr call, Scope scope) {
+        if (!(call.callee() instanceof Ast.MemberExpr member)) return false;
+        Ast.TypeRef receiver = receiverType(member.receiver(), scope);
+        // The callback of a future runs in a task of its own, never in the caller.
+        if (receiver != null && receiver.name().equals("Future") && findClass("Future") == null
+                && Set.of("map", "compose", "flat_map", "on_success").contains(member.member())) return true;
+        // These only store what they get, also a function.
+        boolean stores = receiver != null && findClass(receiver.name()) == null
+                && (receiver.name().equals("Array") && member.member().equals("add")
+                        || receiver.name().equals("List") && member.member().equals("push"));
+        for (Ast.Expr argument : stores ? List.<Ast.Expr>of() : call.arguments()) {
+            boolean written = argument instanceof Ast.ChannelOpExpr channel
+                    && channel.operation() == Ast.ChannelOperation.WRITE;
+            if (!written && mayBeFunction(syntacticType(argument, scope))) return false;
+        }
+        return classes.values().stream().flatMap(type -> type.fields().stream())
+                .noneMatch(field -> field.name().equals(member.member()) && mayBeFunction(field.type()));
+    }
+
+    private boolean mayBeFunction(Ast.TypeRef type) {
+        if (type == null || type.name().equals("$infer$")) return true;
+        if (type.isBorrow()) return mayBeFunction(type.arguments().getFirst());
+        return type.name().equals("Fnc") || type.name().equals("Function")
+                || waitingShape(type) != null || hasLocalTypeAliasNamed(type.name());
+    }
+
+    /** The program uses this function as a value, so an indirect call may run it. */
+    private void recordFunctionValue(String name) {
+        for (Ast.FunctionDecl fn : functions.getOrDefault(name, Map.of()).values()) {
+            runtimeParking.edge(functionValueParkingTarget, fn, null);
+        }
     }
 
     private void recordUnresolvedRuntimeParkingCall(Scope scope, String label) {
@@ -5316,7 +5385,10 @@ public final class OwnershipChecker {
                         ValueKind.MOVE_ONLY,
                         null);
             }
-            if (state == null) return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.COPY, null); // function/module/global
+            if (state == null) {
+                recordFunctionValue(name.name());
+                return new ValueInfo(Ast.TypeRef.inferred(), ValueKind.COPY, null); // function/module/global
+            }
             state.debugName = name.name();
             if (state.sourceRequestFuture) throw error(E_LIFETIME,
                     "typed request: pending reply can only be awaited by its owning source task");
@@ -6422,14 +6494,17 @@ public final class OwnershipChecker {
             int savedLoopDepth = loopDepth;
             boolean savedDiscard = discardingSelectReturn;
             boolean enclosingWait = waitsElsewhere;
+            boolean savedInsideFunctionValue = insideFunctionValue;
             loopDepth = 0;
             discardingSelectReturn = false;
             // The task waits, not the callable that starts it.
             waitsElsewhere = true;
+            insideFunctionValue = false;
             try {
                 checkBlock(task.body(), taskScope, taskPayload);
             } finally {
                 waitsElsewhere = enclosingWait;
+                insideFunctionValue = savedInsideFunctionValue;
                 loopDepth = savedLoopDepth;
                 discardingSelectReturn = savedDiscard;
                 taskScope.close();
@@ -7215,6 +7290,7 @@ public final class OwnershipChecker {
             if (input.type == null || input.type.name().equals("$infer$")) {
                 throw error(E_UNSUPPORTED, "inline pipeline lambda requires an ownership-resolved upstream type");
             }
+            recordFunctionValueCall(scope, "inline pipeline lambda");
             List<Ast.TypeRef> inputs;
             if (arity == 1) {
                 inputs = List.of(input.type);
@@ -8184,7 +8260,7 @@ public final class OwnershipChecker {
                     && call.arguments().getLast() instanceof Ast.LambdaExpr callback) {
                 VarState root = scope.lookup(source.name());
                 requireUsable(root, source.name(), false);
-                recordUnresolvedRuntimeParkingCall(scope, "collection callback");
+                recordFunctionValueCall(scope, "collection callback");
                 for (Ast.Expr argument : call.arguments().subList(0, call.arguments().size() - 1)) {
                     if (containsMutexGuardType(checkExpr(argument, scope, true).type)) {
                         throw error(E_GUARD, "guard-bearing values cannot cross an arbitrary call boundary");
@@ -8415,13 +8491,23 @@ public final class OwnershipChecker {
                         root.immutableBorrows--;
                     }
                 }
+                // The read loans of the arguments live exactly as long as this
+                // call, and the caller cannot run during it. Only older loans
+                // can be broken by a suspension of the callee.
+                if (sendableShape(callee.type) != null) {
+                    // A worker may suspend: the call awaits a task that it returns.
+                    checkExplicitSuspension(scope, "call a Sendable function, which may suspend,");
+                } else {
+                    recordRuntimeParkingCall(functionValueParkingTarget, scope, "unresolved first-class Fnc");
+                }
                 Ast.TypeRef result = callableType.arguments().getLast();
                 return new ValueInfo(result, kindOfType(result), null);
             }
         }
 
         // Unknown host/dynamic callables remain conservative and consuming.
-        recordUnresolvedRuntimeParkingCall(scope, "unresolved dynamic callable");
+        if (runsNoFunctionValue(call, scope)) recordUnresolvedRuntimeParkingCall(scope, "unresolved dynamic callable");
+        else recordFunctionValueCall(scope, "unresolved dynamic callable");
         for (Ast.Expr arg : call.arguments()) {
             // The type checker admits it here only as a value, such as an element of
             // Array<susp fnc(int) => int>; it is not a task of its own.
@@ -10468,7 +10554,10 @@ public final class OwnershipChecker {
             boolean deferredCleanup,
             Ast.TypeRef expectedCallback,
             boolean immediatePipelineStage) {
+        if (lambda.suspends()) runtimeParking.markParking(suspendingValueParkingTarget);
+        boolean savedInsideFunctionValue = insideFunctionValue;
         lambdaBodyDepth++;
+        insideFunctionValue = !lambda.suspends();
         boolean enclosing = waitsElsewhere;
         waitsElsewhere |= lambda.suspends() && !(lambda.expressionBody() instanceof Ast.TaskExpr);
         try {
@@ -10477,6 +10566,7 @@ public final class OwnershipChecker {
         } finally {
             waitsElsewhere = enclosing;
             lambdaBodyDepth--;
+            insideFunctionValue = savedInsideFunctionValue;
         }
     }
 
