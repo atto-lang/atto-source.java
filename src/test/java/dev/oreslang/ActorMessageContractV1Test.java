@@ -163,9 +163,9 @@ final class ActorMessageContractV1Test {
 
     @Test void canonicalBoolActorNegativeFixturesHaveStableDiagnostics() {
         String[][] cases = {
-            {"02-receives-handler-mismatch.atto", "E_ACTOR_RECEIVES", "fe76f70ef141b7bba74254ecaf7708f881144f32"},
-            {"03-sends-void-invalid.atto", "E_ACTOR_SEND_CONTRACT", "0f1637268858eeac654cccc7f0c925e4f9c88572"},
-            {"04-duplicate-sends-clause.atto", "E_ACTOR_CONTRACT", "df6aa49bd474e95d7df5092cea4ff41236c286a6"}
+            {"02-receives-handler-mismatch.atto", "E_ACTOR_RECEIVES", "d3c4368429690cacf5b915d670fedeafdfcbdbc0"},
+            {"03-sends-void-invalid.atto", "E_ACTOR_SEND_CONTRACT", "66d3f589c83d1bcddf387cde8204f4098d88fd42"},
+            {"04-duplicate-sends-clause.atto", "E_ACTOR_CONTRACT", "66ad57e4d458799de9b17c819fcc7eab6574fea6"}
         };
         for (String[] item : cases) {
             String source = fixture(item[0]);

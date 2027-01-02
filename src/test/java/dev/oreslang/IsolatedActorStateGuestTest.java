@@ -125,7 +125,7 @@ final class IsolatedActorStateGuestTest {
                   receive(ActorMail<int> mail): void { return; }
                 end
                 """.replace("FIELD", field)));
-        assertTrue(refused.getMessage().contains("E_ACTOR_FIELD: isolated actor 'Own' has the plain field "
+        assertTrue(refused.getMessage().contains("E_ACTOR_FIELD: actor 'Own' has the plain field "
                 + "'seen'; declare its state in state { }"), refused::getMessage);
     }
 }

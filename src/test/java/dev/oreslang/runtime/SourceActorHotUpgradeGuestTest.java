@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class SourceActorHotUpgradeGuestTest {
     private static final String V1 = """
             define serial actor Counter as
-              let int count;
+              state { let int count; }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 5; });
@@ -41,7 +41,7 @@ final class SourceActorHotUpgradeGuestTest {
 
     private static final String V2 = """
             define serial actor Counter as
-              let int count;
+              state { let int count; }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 999; });
@@ -63,8 +63,10 @@ final class SourceActorHotUpgradeGuestTest {
     /** Same state, same message type; v2 adds a field, so its schema differs. */
     private static final String V2_NEW_FIELD = """
             define serial actor Counter as
-              let int count;
-              let int seen;
+              state {
+                let int count;
+                let int seen;
+              }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 0; });
@@ -87,8 +89,10 @@ final class SourceActorHotUpgradeGuestTest {
     /** v2 adds a constant-initialized field and reports both: a derived migration. */
     private static final String V2_CONSTANT_FIELD = """
             define serial actor Counter as
-              let int count;
-              let int bonus = 1000;
+              state {
+                let int count;
+                let int bonus = 1000;
+              }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 999; });
@@ -111,8 +115,15 @@ final class SourceActorHotUpgradeGuestTest {
     private static final String[][] REFUSED_SCHEMA_CHANGES = {
             {"non-constant initializer", """
                     define serial actor Counter as
-                      let int count;
-                      let int bonus = 500 + 500;
+                      state {
+                        let int count = 0;
+                        let int bonus;
+                      }
+                      on_start(): void {
+                        val int computed = 500 + 500;
+                        self.handle_state(critical-write |s| -> { s.bonus = computed; });
+                        return;
+                      }
                       receive(ActorMail<int> mail): void {
                         self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
                         self.send(self.handle_state(critical-read |s| -> s.count));
@@ -144,7 +155,7 @@ final class SourceActorHotUpgradeGuestTest {
                     """, "on_start assigns it"},
             {"removed field", """
                     define serial actor Counter as
-                      let int total;
+                      state { let int total; }
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.total = 0; });
                         return;
@@ -159,7 +170,7 @@ final class SourceActorHotUpgradeGuestTest {
                     """, "removed field count"},
             {"retyped field", """
                     define serial actor Counter as
-                      let bool count;
+                      state { let bool count; }
                       on_start(): void {
                         self.handle_state(critical-write |s| -> { s.count = false; });
                         return;
@@ -338,7 +349,7 @@ final class SourceActorHotUpgradeGuestTest {
         return """
                 import class Payment from './%s';
                 define serial actor Counter as
-                  let int count = 5;
+                  state { let int count = 5; }
                   receive(ActorMail<Payment> mail): void {
                     %s
                     return;
@@ -487,7 +498,7 @@ final class SourceActorHotUpgradeGuestTest {
     /** Golden case 2: a let -> val flip changes the descriptor but still carries. */
     private static final String V2_FLIPPED_MUTABILITY = """
             define serial actor Counter as
-              val int count;
+              state { val int count = 0; }
 
               receive(ActorMail<int> mail): void {
                 self.send(self.handle_state(critical-read |s| -> s.count) + mail.value);
@@ -503,7 +514,7 @@ final class SourceActorHotUpgradeGuestTest {
     /** Golden case 8: the actor type is gone from the candidate. */
     private static final String V2_OTHER_ACTOR_TYPE = """
             define serial actor Gauge as
-              let int count;
+              state { let int count; }
 
               on_start(): void {
                 self.handle_state(critical-write |s| -> { s.count = 0; });

@@ -70,9 +70,8 @@ final class SealedStateUpgradeGuestTest {
 
     /** The label says which version's literal is in the state: a carried one stays "first". */
     @Test void everyFormOfAStateDeclarationCarriesIntoEveryOther() throws Exception {
-        String plain = "let int count = 0;\n  let bool ready = false;\n  val String label = \"%s\";";
         record Form(String name, String state, String authority) { }
-        List<Form> forms = List.of(new Form("fields", plain, ""), new Form("block", block("%s"), ""),
+        List<Form> forms = List.of(new Form("block", block("%s"), ""),
                 new Form("using", block("%s"), USING));
         try (var host = new AttoActorCohortGuestTest.Host()) {
             for (Form from : forms) for (Form to : forms) {

@@ -91,6 +91,11 @@ final class StaticNominalAotCompilerTest {
                 }
                 """;
         assertEquals(42L, run("ownedTask", source));
+        String readOnly = source.replace("mut Item item", "rebind Item item");
+        var denied = assertThrows(RuntimeException.class, () -> run("readOnlyAfterWait", readOnly));
+        assertTrue(denied.getMessage().contains("E_MUTABILITY"), denied::getMessage);
+        assertEquals(42L, run("replaceAfterWait", readOnly.replace(
+                "set item.x <- item.x + 1;", "set item <- new Item(item.x + 1);")));
         assertEquals(42L, run("ownedAwait", source.replace("val int n = await start();",
                 "let mut Item a = new Item(41); val int n = await later(take! a);")));
         var stale = assertThrows(RuntimeException.class, () -> run("stale", source.replace(
@@ -437,6 +442,32 @@ final class StaticNominalAotCompilerTest {
                 StaticNominalAotCompiler.compileExecutable(entry, Map.of(), output));
         assertTrue(diagnostic.getMessage().startsWith("ATTO_STATIC_NOMINAL_AOT:"), diagnostic::toString);
         assertFalse(Files.exists(output));
+    }
+
+    @Test
+    void aSuspendingMainUsesTheContinuationDriverAfterSourceRemoval() throws Exception {
+        Path entry = Files.writeString(root.resolve("scheduled.atto"), """
+                define class Item as pub let int x; end
+                susp fnc later(rebind Item item): int { await process.sleep_async(1); return item.x; }
+                fnc start(): Future<int> {
+                  let mut Item a = new Item(42);
+                  return task<int> { return later(take! a); };
+                }
+                pub susp fnc main(): int {
+                  val int n = await start();
+                  return n;
+                }
+                """);
+        Path output = root.resolve("classes");
+        var generated = StaticNominalAotCompiler.compileExecutable(entry, Map.of(), output);
+        assertTrue(generated.javaSource().contains("CompiledActorGuest.runScalar("));
+        assertTrue(generated.javaSource().contains("extends CompiledFrame"));
+        assertFalse(generated.javaSource().contains("AsyncRuntime"));
+        assertFalse(generated.javaSource().contains("OresTimers"));
+        Files.delete(entry);
+        try (var loader = new URLClassLoader(new URL[]{output.toUri().toURL()}, getClass().getClassLoader())) {
+            assertEquals(42L, loader.loadClass(generated.binaryName()).getMethod("run").invoke(null));
+        }
     }
 
     private Object run(String name, String source) throws Exception {

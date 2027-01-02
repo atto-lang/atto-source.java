@@ -701,7 +701,7 @@ class AttoDurableKeyedActorsGuestTest {
     private static final String LEVEL = """
             define enum Level { Low, High { by: int } }
             define actor Counter as
-              let Level level = Level.Low;
+              state { let Level level = Level.Low; }
 
               receive(ActorMail<int> mail): void {
                 val int add = mail.value;
@@ -722,8 +722,8 @@ class AttoDurableKeyedActorsGuestTest {
     /** LEVEL with a case more, in an enum with a name of its own. */
     private static final String MOOD = LEVEL
             .replace("define actor", "define enum Mood { Calm, Loud { by: int }, Silent }\ndefine actor")
-            .replace("let Level level = Level.Low;", """
-                    let Mood mood = Mood.Calm;
+            .replace("state { let Level level = Level.Low; }", """
+                    state { let Mood mood = Mood.Calm; }
                       upgrade from (Level level) as |old, s| -> {
                         s.mood = match old.level over on Level.Low -> Mood.Calm, on Level.High { by } -> Mood.Loud { by: by + 100 } end;
                       }

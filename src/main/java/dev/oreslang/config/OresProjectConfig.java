@@ -28,8 +28,8 @@ import java.util.Optional;
  * <p>The nearest manifest found by walking upward from the source file (or
  * current working directory) owns the project: .atto.pkg.toml, .atto.toml (or its
  * other name .atto.app.toml), .atto.cli.toml, .atto.daemon.toml or the legacy
- * .oreslangc.cfg.toml. Two manifests in the same directory are ambiguous, except
- * that .atto.pkg.toml wins over an app, CLI or daemon next to it. Manifest paths are
+ * .oreslangc.cfg.toml. Qualified packages sharing a folder select by source roots.
+ * Legacy, unqualified projects without a lock retain library-first discovery. Manifest paths are
  * resolved relative to [project].root. Ambient ORESLANG_PATH entries are
  * process-relative and are searched after project-local roots.</p>
  */
@@ -77,6 +77,7 @@ public final class OresProjectConfig {
         }
     }
 
+    private final PackageFolder shared;
     private final Path manifestPath;
     private final Path projectRoot;
     private final String projectName;
@@ -98,7 +99,9 @@ public final class OresProjectConfig {
             List<Path> environmentPaths,
             Map<String, String> environment,
             Path mainEntrypoint,
-            LibraryProfile libraryProfile) {
+            LibraryProfile libraryProfile) throws IOException {
+        this.shared = manifestPath == null ? null : PackageFolder.read(manifestPath.getParent());
+        if (shared != null && mainEntrypoint != null) shared.requireOwner(manifestPath, mainEntrypoint);
         this.manifestPath = manifestPath;
         this.projectRoot = projectRoot;
         this.projectName = projectName;
@@ -117,6 +120,8 @@ public final class OresProjectConfig {
 
         Path searchFrom = directoryFor(start);
         for (Path cursor = searchFrom; cursor != null; cursor = cursor.getParent()) {
+            PackageFolder group = PackageFolder.read(cursor);
+            if (group != null) return load(cursor.resolve(group.select(start)), environment);
             Optional<String> manifest = manifestIn(cursor);
             if (manifest.isPresent()) return load(cursor.resolve(manifest.get()), environment);
         }
@@ -252,6 +257,14 @@ public final class OresProjectConfig {
     public List<Path> sourceRoots() { return sourceRoots; }
     public List<Path> importPaths() { return importPaths; }
     public List<Path> environmentPaths() { return environmentPaths; }
+
+    /** The dependency folder is never an import search path. */
+    Path dependencyRoot() {
+        String configured = environment.get("ATTO_HOME");
+        Path home = configured == null ? Path.of(System.getProperty("user.home"), ".atto") : Path.of(configured);
+        if (!home.isAbsolute()) throw PackageLock.bad("ATTO_HOME must be absolute");
+        return home.normalize().resolve("deps");
+    }
     public Optional<Path> mainEntrypoint() { return Optional.ofNullable(mainEntrypoint); }
     public LibraryProfile libraryProfile() { return libraryProfile; }
 
@@ -292,6 +305,25 @@ public final class OresProjectConfig {
      * </ul>
      */
     public Optional<Path> resolveImport(Path importer, String importPath) {
+        Optional<Path> resolved = resolveImportPath(importer, importPath);
+        resolved.ifPresent(this::requireOwned);
+        return resolved;
+    }
+
+    PackageFolder sharedFolder() { return shared; }
+
+    void requireOwned(Path source) {
+        if (shared == null) return;
+        Path root = shared.directory();
+        shared.requireOwner(manifestPath, source);
+        requireNoNestedManifest(root, source);
+        Path target = checkedPhysicalSource(source);
+        Path physical = checkedPhysicalRoot(root);
+        requireNoNestedManifest(physical, target);
+        shared.requireOwner(manifestPath, root.resolve(physical.relativize(target)));
+    }
+
+    private Optional<Path> resolveImportPath(Path importer, String importPath) {
         if (importer == null) throw new IllegalArgumentException("importer path cannot be null");
         if (importPath == null || importPath.isBlank()) {
             throw new IllegalArgumentException("import path cannot be blank");

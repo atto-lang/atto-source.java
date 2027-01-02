@@ -274,7 +274,8 @@ final class ProtocolSessions {
     private static Ast.ClassDecl asPrivate(Ast.ClassDecl actor) {
         return new Ast.ClassDecl(actor.name(), Ast.Visibility.PRIVATE, actor.isAbstract(), actor.actorKind(), actor.genericParameters(),
                 actor.parents(), actor.interfaces(), actor.fields(), actor.constructor(), actor.methods(), actor.actorConcurrency(),
-                actor.sealedStateFields(), actor.annotations(), actor.actorMessageContract(), actor.migrations());
+                actor.sealedStateFields(), dev.oreslang.ast.ProtocolActor.mark(actor.annotations()),
+                actor.actorMessageContract(), actor.migrations());
     }
 
     private static void checkAnswers(Ast.ClassDecl actor, ActorProtocolTypestateV1.Protocol protocol, Map<String, Ast.ClassDecl> classes) {
@@ -635,11 +636,14 @@ final class ProtocolSessions {
                 if (counted.initializer() != null) statement(counted.initializer());
                 if (statements.containsKey(counted.initializer()))
                     throw error("HANDLE", "start the conversation before the loop, and not in its header");
+                // Each back-edge reaches the condition before it reaches the body.
+                // A condition can transfer a handle to a helper even when it returns bool.
+                Set<Binding> beforeTest = copy(open);
                 if (counted.condition() != null) stays(expr(counted.condition()));
                 repeat(null, () -> {
                     block(counted.body());
                     if (counted.update() != null) stays(expr(counted.update()));
-                }, counted.condition() != null);
+                }, counted.condition() != null, beforeTest);
                 leaveScope();
             }
             case Ast.ForOfStmt each -> {
@@ -804,10 +808,16 @@ final class ProtocolSessions {
     }
 
     private void repeat(String name, Runnable body, boolean endsByItself) {
+        repeat(name, body, endsByItself, copy(open));
+    }
+
+    private void repeat(String name, Runnable body, boolean endsByItself, Set<Binding> beforeTest) {
         Loop outer = loop;
+        // A false test leaves the post-condition set. A break must agree with
+        // that set, while continue and fallthrough must restore beforeTest.
         Set<Binding> entry = copy(open);
         boolean entered = reachable;
-        loop = new Loop(scopes.size(), entry);
+        loop = new Loop(scopes.size(), beforeTest);
         scopes.push(new HashMap<>());
         define(name, Value.NONE, null);
         body.run();

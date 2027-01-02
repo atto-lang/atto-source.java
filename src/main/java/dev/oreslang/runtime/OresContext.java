@@ -755,7 +755,12 @@ public final class OresContext implements AutoCloseable {
      * the context. General Context.close remains cancelling. */
     public boolean drainLinkedExit(Node location) {
         com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
-                location, ignored -> actors.drainLinkedExit(), this);
+                location, ignored -> {
+                    // Actors keep working after main returns: one may still wait, and then
+                    // send to another. Mailboxes close when no work is left.
+                    actors.awaitProgramQuiet(null);
+                    actors.drainLinkedExit();
+                }, this);
         com.oracle.truffle.api.TruffleSafepoint.setBlockedThreadInterruptible(
                 location, AsyncRuntime::awaitCancelledTurns, asyncRuntime);
         return actors.workerFailed();

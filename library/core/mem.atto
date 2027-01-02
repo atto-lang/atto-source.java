@@ -87,11 +87,11 @@ define module mem as
       let mut int d = b;
       let mut int m = 1;
       while d <= r - d do
-        d = d + d;
-        m = m + m;
+        set d <- d + d;
+        set m <- m + m;
       done
-      r = r - d;
-      q = q + m;
+      set r <- r - d;
+      set q <- q + m;
     done
     return q;
   }
