@@ -7,6 +7,25 @@ import static dev.oreslang.runtime.HttpRequestAdmission.Decision.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HttpRequestAdmissionTest {
+    @Test void controlDispatchDoesNotHaveToWinTheQueueRaceTwice() {
+        var window = new HttpRequestAdmission.Window(0L, 2_000);
+        assertEquals(500, window.waitMillis());
+        assertTrue(window.canDispatch(80_000_000L, 705_000_000L));
+        assertTrue(window.canDispatch(499_999_999L, 1_999_999_999L));
+        assertFalse(window.canDispatch(500_000_000L, 500_000_000L));
+        assertFalse(window.canDispatch(1L, 2_000_000_000L));
+    }
+
+    @Test void waitStaysBoundedForShortAndLongDeadlinesAcrossClockWrap() {
+        long start = Long.MAX_VALUE - 500_000L;
+        var window = new HttpRequestAdmission.Window(start, 8);
+        assertEquals(2, window.waitMillis());
+        assertTrue(window.canDispatch(start + 1_000_000L, start + 7_999_999L));
+        assertFalse(window.canDispatch(start + 2_000_000L, start + 3_000_000L));
+        assertFalse(window.canDispatch(start, start + 8_000_000L));
+        assertEquals(1_000, new HttpRequestAdmission.Window(0L, Integer.MAX_VALUE).waitMillis());
+    }
+
     @Test void aFlushAllowsWaitingButDoesNotFreeAPermit() {
         var gate = new HttpRequestAdmission<String>(1);
         assertEquals(ADMIT, gate.request(null));
