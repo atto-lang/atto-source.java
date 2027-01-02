@@ -518,7 +518,7 @@ channel_expr    = [ channel_wait_mode ] "readch" unary
                 | [ channel_wait_mode ] "writech" unary "," expression
                 | [ channel_wait_mode ] "select" [ select_policy ] "from" unary ;
 channel_wait_mode
-                = "nb" | "try" ;
+                = "nb" | "nb!" | "try" ;
 postfix         = primary { call_suffix | member_suffix | index_suffix } ;
 call_suffix     = "(" [ call_argument_list ] ")" ;
 call_argument_list = call_argument { "," call_argument } ;

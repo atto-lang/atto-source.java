@@ -36,14 +36,20 @@ public final class AttoActorStateFields extends AbstractMap<String, Object>
         implements AutoCloseable, AttoActorStateSteps {
     /** Fields that all hold Java references, or a host without actor heaps. */
     private static final class Managed extends LinkedHashMap<String, Object> implements AttoActorStateSteps {
-        private boolean tracksSteps;
+        private StepUndo undo;
         private LinkedHashMap<String, Object> committed;
 
         @Override public Object put(String key, Object value) {
-            if (tracksSteps && committed == null) committed = new LinkedHashMap<>(this);
+            if (undo != null) {
+                if (committed == null) committed = new LinkedHashMap<>(this);
+                undo.adopt(value);
+            }
             return super.put(key, value);
         }
-        @Override public void trackSteps() { tracksSteps = true; }
+        @Override public void trackSteps(StepUndo undo) {
+            this.undo = undo;
+            values().forEach(undo::adopt);
+        }
         @Override public boolean stepChanged() { return committed != null; }
         @Override public void commitStep() { committed = null; }
         @Override public void rollbackStep() {
@@ -79,7 +85,7 @@ public final class AttoActorStateFields extends AbstractMap<String, Object>
     private final Object[] objects;
     /** {@link #objects} before the running step first changed it, or null. */
     private Object[] committedObjects;
-    private boolean tracksSteps;
+    private StepUndo undo;
 
     private AttoActorStateFields(ActorNativeArena heap, String[] names, Kind[] kinds, Object uninitialized,
             ValueCodec codec) {
@@ -125,9 +131,10 @@ public final class AttoActorStateFields extends AbstractMap<String, Object>
         return managed;
     }
 
-    @Override public void trackSteps() {
+    @Override public void trackSteps(StepUndo undo) {
         cells.trackSteps();
-        tracksSteps = true;
+        this.undo = undo;
+        for (Object held : objects) undo.adopt(held);
     }
 
     @Override public boolean stepChanged() { return cells.stepChanged() || committedObjects != null; }
@@ -145,7 +152,10 @@ public final class AttoActorStateFields extends AbstractMap<String, Object>
 
     private void setObject(int index, Object value) {
         if (objects[index] == value) return;
-        if (tracksSteps && committedObjects == null) committedObjects = objects.clone();
+        if (undo != null) {
+            if (committedObjects == null) committedObjects = objects.clone();
+            undo.adopt(value);
+        }
         objects[index] = value;
     }
 

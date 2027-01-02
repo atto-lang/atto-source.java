@@ -472,4 +472,98 @@ final class PackageGraphTest {
         var conflict = assertThrows(IllegalArgumentException.class, () -> load(dir));
         assertTrue(conflict.getMessage().contains("conflicting overrides"), conflict.getMessage());
     }
+
+    private record Linked(Path app, Path home, Path target, Path link, String lock) {
+        PackageGraph graph() throws IOException {
+            return PackageGraph.load(OresProjectConfig.load(app.resolve(".atto.toml"),
+                    Map.of("ATTO_HOME", home.toString())));
+        }
+
+        void fails(String code) {
+            var error = assertThrows(IllegalArgumentException.class, this::graph);
+            assertTrue(error.getMessage().startsWith(code), error.getMessage());
+        }
+    }
+
+    private Linked linked() throws IOException {
+        Path base = temp.toRealPath();
+        Path app = base.resolve("app");
+        Path target = base.resolve("store/content");
+        Path home = base.resolve("atto");
+        String relative = "acme/net/http/1.4.2";
+        Path link = home.resolve("deps").resolve(relative);
+        write(app.resolve(".atto.toml"), """
+                [package]
+                name = "@acme.demo.app"
+                version = "1.0.0"
+                [dependencies]
+                "@acme.net.http" = "1.4.2"
+                """);
+        write(target.resolve(".atto.pkg.toml"), """
+                [package]
+                name = "@acme.net.http"
+                version = "1.4.2"
+                [namespaces]
+                default = "lib.atto"
+                """);
+        write(target.resolve("lib.atto"), "pub fnc answer(): int { return 42; }\n");
+        Files.createDirectories(link.getParent());
+        var entry = Map.of("name", "@acme.net.http", "version", "1.4.2",
+                "source", "vendor:../store/content", "deps", List.of());
+        String text = lock(app, Map.of("root", "@acme.demo.app@1.0.0", "packages", List.of(entry)))
+                .replace("vendor:../store/content", "deps:" + relative);
+        write(app.resolve(".atto.lock"), text);
+        return new Linked(app, home, target, link, text);
+    }
+
+    @Test
+    void readOnlyDependencyFolderUsesOnlyTheNamedLink() throws IOException {
+        Linked fixture = linked();
+        Path link = fixture.link();
+        Files.createSymbolicLink(link.resolveSibling("1.4.3"), fixture.target());
+        fixture.fails("E_PACKAGE_MISSING");
+        Files.createDirectory(link);
+        fixture.fails("E_PACKAGE_MISSING");
+        Files.delete(link);
+        Files.createSymbolicLink(link, fixture.target());
+        var graph = fixture.graph();
+        var selected = graph.select(graph.root(), "@acme.net.http", "default");
+        assertEquals(fixture.target().resolve("lib.atto"), selected.file());
+        assertThrows(IllegalArgumentException.class, () -> graph.select(graph.root(), "@acme.net.other", "default"));
+        String hash = PackageLock.treeDigest(PackageLock.fileDigests(fixture.target()));
+        String suffixed = "1.4.2+" + hash.substring(0, 12);
+        Files.move(link, link.resolveSibling(suffixed));
+        write(fixture.app().resolve(".atto.lock"), fixture.lock().replace("/http/1.4.2", "/http/" + suffixed));
+        assertEquals(graph.order(), fixture.graph().order());
+        write(fixture.target().resolve(".atto.pkg.toml"), "bad toml [");
+        fixture.fails("E_PACKAGE_DIGEST");
+    }
+
+    @Test
+    void dependencyPathsAreBoundToNameVersionAndDigest() throws IOException {
+        Linked fixture = linked();
+        for (String path : List.of("../http", "/tmp/http", "acme/net/other/1.4.2", "acme/net/http/1.4.3",
+                "acme/net/http/1.4.2+wrong", "acme/net/http/1.4.2+000000000000", "acme//net/http/1.4.2")) {
+            String text = fixture.lock().replace("acme/net/http/1.4.2", path);
+            var ex = assertThrows(IllegalArgumentException.class, () -> PackageLock.parse(text));
+            assertTrue(ex.getMessage().contains("E_PACKAGE_LOCK"), path);
+        }
+        var relative = OresProjectConfig.load(fixture.app().resolve(".atto.toml"), Map.of("ATTO_HOME", "../local"));
+        var ex = assertThrows(IllegalArgumentException.class, () -> PackageGraph.load(relative));
+        assertTrue(ex.getMessage().contains("ATTO_HOME"), ex.getMessage());
+    }
+
+    @Test
+    void dependencyFolderRejectsParentAndInteriorLinks() throws IOException {
+        Linked fixture = linked();
+        Files.createSymbolicLink(fixture.link(), fixture.target());
+        Path internal = fixture.target().resolve("linked.atto");
+        Files.createSymbolicLink(internal, fixture.target().resolve("lib.atto"));
+        fixture.fails("E_PACKAGE_DIGEST");
+        Files.delete(internal);
+        Path parent = fixture.link().getParent();
+        Path moved = Files.move(parent, parent.resolveSibling("displaced"));
+        Files.createSymbolicLink(parent, moved);
+        fixture.fails("E_PACKAGE_MISSING");
+    }
 }

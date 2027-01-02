@@ -991,7 +991,7 @@ final class ParserTest {
     void rejectsDuplicateAndConflictingActorModifiers() {
         assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
                 shared shared actor Account {
-                  let balance = 1;
+                  state { let int balance = 1; }
                 }
                 """));
 
@@ -1017,7 +1017,7 @@ final class ParserTest {
         assertThrows(IllegalArgumentException.class, () -> {
             Ast.Program typed = TypeChecker.check(Parser.parse("""
                     shared actor Account {
-                      let balance = 100;
+                      state { let int balance = 100; }
 
                       pub fnc leak(): Account {
                         return self;
@@ -1030,7 +1030,7 @@ final class ParserTest {
         assertThrows(IllegalArgumentException.class, () -> {
             Ast.Program typed = TypeChecker.check(Parser.parse("""
                     shared actor Account {
-                      let balance = 100;
+                      state { let int balance = 100; }
 
                       pub fnc leak(): borrow mut Account {
                         return rt mut borrow self;
@@ -1043,7 +1043,7 @@ final class ParserTest {
         assertThrows(IllegalArgumentException.class, () -> {
             Ast.Program typed = TypeChecker.check(Parser.parse("""
                     shared actor Account {
-                      let balance = 100;
+                      state { let int balance = 100; }
 
                       pub fnc leak(): borrow mut Account {
                         val alias = rt mut borrow self;
@@ -1090,7 +1090,7 @@ final class ParserTest {
                     }
 
                     shared actor Account {
-                      let balance = 100;
+                      state { let int balance = 100; }
 
                       pub fnc inspect_self(): int {
                         return inspect(rt borrow self);
@@ -1125,7 +1125,7 @@ final class ParserTest {
 
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 shared actor Child extends Object {
-                  let value = 1;
+                  state { let int value = 1; }
                 }
                 """)));
     }

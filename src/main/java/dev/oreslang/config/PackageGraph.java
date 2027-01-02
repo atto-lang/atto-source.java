@@ -233,19 +233,22 @@ public final class PackageGraph {
                         + ", which '" + from.name() + "' needs; regenerate it");
             }
             usedLocks.add(name);
-            if (entry.vendor() == null) {
+            if (entry.vendor() == null && entry.dependencyPath() == null) {
                 throw PackageLock.bad("says " + entry.id() + " is not vendored; compiling never downloads packages");
             }
             base = root.manifest.folder();
             spelled = entry.vendor();
         }
-        Path folder = folder(base, spelled, name, from.name());
+        Path folder = entry != null && entry.dependencyPath() != null
+                ? PackageLock.dependencyFolder(root.config.dependencyRoot(), entry)
+                : folder(base, spelled, name, from.name());
         if (peer != null && !peer.folder().equals(folder)) {
             throw new IllegalArgumentException("E_PACKAGE_CONFLICT: " + name + " conflicts with " + peer.file());
         }
         Node known = nodes.get(name);
         if (known != null) {
-            if (!known.manifest.folder().equals(folder)) {
+            // A link cannot alias a previously accepted path dependency and bypass its digest.
+            if ((entry != null) != (known.digests != null) || !known.manifest.folder().equals(folder)) {
                 throw new IllegalArgumentException("E_PACKAGE_CONFLICT: '" + name + "' is both "
                         + known.manifest.folder() + " and " + folder);
             }

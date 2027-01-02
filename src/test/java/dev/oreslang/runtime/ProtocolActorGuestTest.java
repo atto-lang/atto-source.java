@@ -32,9 +32,11 @@ final class ProtocolActorGuestTest {
 
     private static Run run(Path program) throws Exception {
         var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
         int status = LinkedProgramRunner.runWithInput(program, IsolatePolicy.developer(), RuntimePermissions.denyAll(),
                 PermissionCheckMode.RUNTIME, ExecutionProfile.serverJit(), Set.of(), Map.of(),
-                new ByteArrayInputStream(new byte[0]), out, new ByteArrayOutputStream()).exitStatus();
+                new ByteArrayInputStream(new byte[0]), out, err).exitStatus();
+        assertFalse(err.toString().contains("restarted after a failure"), err::toString);
         return new Run(status, out.toString().lines().toList());
     }
 
@@ -240,6 +242,13 @@ final class ProtocolActorGuestTest {
         }
         // The test consumes this handle only once when every path exits.
         assertEquals(42, run(door(body.formatted("break;"), OPENING, MESSAGES, DOOR, finish)).status());
+    }
+
+    @Test
+    void stagedAnswerThenPanicRetiresTheSessionWithoutRestart() throws Exception {
+        Path failed = PROGRAMS.resolve("pass/failed_step.atto");
+        for (int attempt = 0; attempt < 8; attempt++)
+            assertEquals(new Run(42, List.of("no next step")), run(failed));
     }
 
     @Test

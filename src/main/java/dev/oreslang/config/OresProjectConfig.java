@@ -257,6 +257,14 @@ public final class OresProjectConfig {
     public List<Path> sourceRoots() { return sourceRoots; }
     public List<Path> importPaths() { return importPaths; }
     public List<Path> environmentPaths() { return environmentPaths; }
+
+    /** The dependency folder is never an import search path. */
+    Path dependencyRoot() {
+        String configured = environment.get("ATTO_HOME");
+        Path home = configured == null ? Path.of(System.getProperty("user.home"), ".atto") : Path.of(configured);
+        if (!home.isAbsolute()) throw PackageLock.bad("ATTO_HOME must be absolute");
+        return home.normalize().resolve("deps");
+    }
     public Optional<Path> mainEntrypoint() { return Optional.ofNullable(mainEntrypoint); }
     public LibraryProfile libraryProfile() { return libraryProfile; }
 
