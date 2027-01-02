@@ -9,6 +9,7 @@ mvn -B -ntp -q test-compile
 mvn -B -ntp -q dependency:build-classpath -Dmdep.outputFile="$dir/classpath"
 classes="target/classes:target/test-classes:$(cat "$dir/classpath")"
 java -cp "$classes" dev.oreslang.parser.ListComprehensionParserV1Test
+java -cp "$classes" dev.oreslang.compiler.StrictListBuildEntryTest ci/list-aot
 java -cp "$classes" dev.oreslang.parser.ListAotTest ci/list-aot/cases "$dir"
 bash ci/list-aot/test-jar.sh "$classes"
 # Exercise actual launcher dispatch for implicit JVM and native destinations.

@@ -200,7 +200,10 @@ public final class OresCompiler {
     }
 
     private static Ast.Program parseAndTypeCheckStrictAtto(String source, boolean checkedI32Primitive) {
-        Ast.Program program = Parser.parseStrictAtto(source);
+        return checkStrictUnit(Parser.parseStrictAtto(source), checkedI32Primitive);
+    }
+
+    private static Ast.Program checkStrictUnit(Ast.Program program, boolean checkedI32Primitive) {
         // Profile evidence must cover the complete compilation closure.
         // The single-unit API cannot validate imported source transitively,
         // so fail closed rather than linking a legacy-checked dependency.
@@ -265,7 +268,10 @@ public final class OresCompiler {
     /** Strict source-profile front end for closed-world build optimization. */
     public static TreeShaker.Result compileForBuildStrictAtto(
             String source, BuildOptions options) {
-        return TreeShaker.shake(parseAndTypeCheckStrictAtto(source), options);
+        // Recheck generated statements. Original ownership and type proofs
+        // belong to the source nodes and cannot certify a different tree.
+        Ast.Program ordinary = Parser.parseForStrictBuild(source);
+        return TreeShaker.shake(checkStrictUnit(ordinary, false), options);
     }
 
     /** Runs the complete front-end admission policy on an already parsed program. */

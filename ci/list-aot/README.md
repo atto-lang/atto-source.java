@@ -124,3 +124,36 @@ without going through the bounded emitter.
 The normal parser still restricts these expressions to the list profile.
 The general backend visitors, arbitrary iterators and destructible
 element cleanup remain outside this change.
+
+## Strict single-unit build
+
+`OresCompiler.compileForBuildStrictAtto` also lowers a direct local
+`list!` initializer in an ordinary synchronous function. For example,
+
+```atto
+pub fnc squares(List<int> numbers): List<int> {
+    val result = list! for x in numbers, when x > 3, -> x * x;
+    return result;
+}
+```
+
+The original clauses pass strict type and ownership checking. The compiler
+uses the checked projection type for the new list, generates ordinary
+read-only loops and guards, appends surviving values, then transfers the
+completed list into the declared binding. Nested qualified generators
+allocate inside the enclosing guards. The compiler checks this new program
+again before tree shaking. The short form remains a direct initializer.
+The standalone parser and unaudited consumers keep their existing restrictions.
+
+This path handles scalar integer and Boolean lists in direct function-body
+bindings. It rejects imports, unsupported placements and unclear numeric
+widths. For equality on an integer element, a fresh, unobserved local
+`List<int>` initialized with integer literals supplies an exact width for
+a first read-only traversal. A runtime list parameter alone does not
+establish this evidence.
+
+Run `dev.oreslang.compiler.StrictListBuildEntryTest ci/list-aot` on the
+Maven test classpath. It checks 19 conformance programs and compares the
+generated loop to a hand-written loop. These are compiler checks through
+tree shaking. Executable tests below the separate bounded entry point
+cannot qualify runtime-input functions.

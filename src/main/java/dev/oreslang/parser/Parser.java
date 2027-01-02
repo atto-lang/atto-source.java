@@ -860,7 +860,17 @@ public final class Parser {
     private final List<Ast.Expr> strictValues = new ArrayList<>();
     private boolean pureConditionals;
 
+    /** Only the strict build entry can request lowering into ordinary statements. */
+    public static Ast.Program parseForStrictBuild(String source) {
+        return parseStrictAtto(source, false, true, true).program();
+    }
+
     private static VerifiedConditionals parseStrictAtto(String source, boolean pureConditionals, boolean listProfile) {
+        return parseStrictAtto(source, pureConditionals, listProfile, false);
+    }
+
+    private static VerifiedConditionals parseStrictAtto(String source, boolean pureConditionals,
+                                                        boolean listProfile, boolean lowerForBuild) {
         List<Token> scanned = new Lexer(source).scan();
         for (int i = 0; i < scanned.size(); i++) {
             Token token = scanned.get(i);
@@ -881,6 +891,8 @@ public final class Parser {
         else ConditionalPurity.checkStrict(program, parser.pureFunctionDecls, parser.strictValues);
         var verified = new java.util.HashSet<String>();
         for (var fn : parser.pureFunctionDecls) verified.add(fn.name());
+        if (lowerForBuild && parser.comprehensionCount != 0)
+            program = StrictListLowering.lower(program, parser.comprehensionCount);
         return new VerifiedConditionals(program, verified);
     }
 
@@ -14562,6 +14574,7 @@ public final class Parser {
 
     // Keep unqualified backends fail-closed until their visitors implement this node.
     private boolean listProfile;
+    private int comprehensionCount;
 
     static Ast.Program parseListProgram(String source) {
         return parseStrictAtto(source, false, true).program();
@@ -14574,6 +14587,7 @@ public final class Parser {
                 : Ast.ComprehensionForm.QUALIFIED_CALL;
         var body = parseComprehensionBody();
         if (!listProfile) throw error(start, "E_STD_COMP_LOWERING: use the bounded list AOT compiler");
+        comprehensionCount++;
         return new Ast.ComprehensionExpr(form, body, start.line(), start.column());
     }
 

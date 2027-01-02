@@ -12,6 +12,7 @@ on:
       - 'src/main/java/dev/oreslang/runtime/OresSymbol.java'
       - 'src/main/java/dev/oreslang/stdlib/CoreLibrarySources.java'
       - 'src/main/java/dev/oreslang/parser/**'
+      - 'src/test/java/dev/oreslang/compiler/StrictListBuild*.java'
       - 'src/test/java/dev/oreslang/parser/List*'
       - 'ci/list-aot/**'
       - '.github/workflows/list-aot.yml'
