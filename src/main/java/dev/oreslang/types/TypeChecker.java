@@ -1816,7 +1816,16 @@ public final class TypeChecker {
         }
     }
 
+    private Ast.SupervisorDecl sourceDirector;
+
     private void collect(Ast.Program program) {
+        var plan = dev.oreslang.runtime.DeclarativeSupervisor.checkedTree(program).orElse(null);
+        if (plan != null) {
+            for (var module : program.modules())
+                for (var declaration : module.declarations())
+                    if (declaration instanceof Ast.SupervisorDecl director && director.name().equals(plan.rootName()))
+                        sourceDirector = director;
+        }
         for (Ast.ModuleDecl module : program.modules()) {
             if (modules.putIfAbsent(module.name(), module) != null) throw new IllegalArgumentException("duplicate module '" + module.name() + "'");
             for (Ast.Decl decl : module.declarations()) {
@@ -6963,6 +6972,18 @@ public final class TypeChecker {
             };
         }
         if (expr instanceof Ast.CallExpr call) {
+            if (sourceDirector != null && call.callee() instanceof Ast.MemberExpr access
+                    && access.member().equals("child") && access.receiver() instanceof Ast.NameExpr owner
+                    && owner.name().equals(sourceDirector.name())) {
+                if (!currentMaySuspend || currentActorKind != Ast.ActorKind.NONE || env.lookup(owner.name()) != null
+                        || call.typeArgumentsPresent() || call.arguments().size() != 1
+                        || !(call.arguments().getFirst() instanceof Ast.LiteralExpr key)
+                        || !(key.value() instanceof String name)
+                        || sourceDirector.children().stream().noneMatch(c -> !c.supervisor() && c.name().equals(name)))
+                    throw new IllegalArgumentException("E_SUPERVISOR_CHILD: expected a direct named child in a root task");
+                conditionalCalls.effect(call, "a supervisor child lookup");
+                return new Named("ActorRef", List.of(nominalClassType(findClass(name))));
+            }
             if (call.origin() == Ast.CallOrigin.STREAM_FILTER_CALLBACK
                     || call.origin() == Ast.CallOrigin.STREAM_COPY_MAP_CALLBACK
                     || call.origin() == Ast.CallOrigin.STREAM_MOVE_MAP_CALLBACK) {

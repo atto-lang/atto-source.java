@@ -1,0 +1,25 @@
+define serial actor Worker as
+    receive(ActorMail<int> mail) -> void {
+        if mail.value == 42 do self.end(); fi
+    }
+end
+
+define supervisor Service as
+    policy(
+        strategy: #one_for_one,
+        max_restarts: 3,
+        within_ms: 10000
+    )
+    async on_start() -> void {
+        await self.spawn_actor(Worker(), restart: #transient);
+    }
+end
+
+pub susp fnc main() -> int {
+    val worker = Service.child("Worker");
+    val observer = worker.watch();
+    worker.send(42);
+    await observer.get_done();
+    if observer.reason() != 1 do return 2; fi
+    return 42;
+}
