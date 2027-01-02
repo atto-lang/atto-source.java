@@ -141,3 +141,9 @@ Older modules of this compiler with the same name still win: `core/cell`, `std/a
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->
+
+## Compiler threads
+
+`--pthreads=N` sets how many threads the compiler itself may use, from 1 to 256. The default is 4. It can stand anywhere before a `--`. The output is the same for every N, and a bad count stops with `E_PTHREADS` and exit status 2. It does not change how many threads the compiled program uses.
+
+It limits Native Image (`--parallelism=N`) in `build --list-native`. The other steps do their work on one thread, apart from the JVM's own threads. `--threads` is a different option: the threads of the program that runs.

@@ -48,6 +48,10 @@ final class ListBuildCommand {
     }
 
     static int run(String[] args) throws InterruptedException {
+        return run(args, PthreadsOption.DEFAULT);
+    }
+
+    static int run(String[] args, int pthreads) throws InterruptedException {
         // The existing three-argument device build only accepts .ores.
         if (handles(args) && args.length == 3 && args[1].endsWith(".atto"))
             args = new String[]{"build", "--list-llvm", args[1], args[2]};
@@ -83,6 +87,7 @@ final class ListBuildCommand {
                     runTool(temp, bin.resolve("javac").toString(), "-proc:none", "-d", generated.toString(),
                             generated.resolve("Guest.java").toString());
                     runTool(temp, bin.resolve("native-image").toString(), "--no-fallback", "-Ob",
+                            "--parallelism=" + pthreads,
                             "-cp", generated.toString(), "-o", guest.toString(), "Guest");
                 }
                 if (!Files.isRegularFile(guest, LinkOption.NOFOLLOW_LINKS)
