@@ -3978,7 +3978,7 @@ public final class OresEvalRootNode extends RootNode {
                     new OresScheduler.WaitStop(() -> failedOpenScope() != null);
             private OresScheduler.Step<Object> nextStep;
 
-            /** If this task fails or is cancelled, the conversations that it has begun end with it. */
+            /** The conversations that this task has begun end with it. */
             private dev.oreslang.runtime.SourceConversations beginsConversations() {
                 var begun = new dev.oreslang.runtime.SourceConversations();
                 taskContext = dev.oreslang.runtime.TaskContext.withConversations(taskContext, begun);
