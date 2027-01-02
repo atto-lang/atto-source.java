@@ -136,6 +136,31 @@ final class DeclarativeSupervisorTest {
         return children.current(name, Object.class).orElseThrow();
     }
 
+    @Test
+    void siblingsShareRestartBudget() throws Exception {
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var factory = DeclarativeSupervisor.link(fixture("single.atto").replace("#permanent", "#transient"),
+                    bindings(language), policy, children, () -> 0L);
+            var root = language.actors().spawnShared(policy, factory);
+            root.ready().get(5, TimeUnit.SECONDS);
+            var original = current(children, "Worker");
+            var sibling = current(children, "Store");
+            original.send(0L);
+            await(() -> children.current("Worker").filter(ref -> ref != original).isPresent(), "worker restart");
+            current(children, "Worker").ready().get(5, TimeUnit.SECONDS);
+            assertSame(sibling, current(children, "Store"));
+            sibling.send(0L);
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertInstanceOf(SupervisorStrategy.RestartIntensityExceededException.class, root.failure().orElseThrow());
+            assertEquals(1, children.restartEvents());
+            assertEquals(2, children.starts("Worker"));
+            assertEquals(1, children.starts("Store"));
+        }
+    }
+
     @ParameterizedTest
     @MethodSource("vectors")
     void replay(String row) throws Exception {
