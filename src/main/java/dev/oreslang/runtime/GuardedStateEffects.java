@@ -253,11 +253,11 @@ public final class GuardedStateEffects {
                 for (Ast.Expr argument : call.arguments()) expression(argument, env, self, write);
                 if (array(receiver)) {
                     if (!writablePlace(member.receiver(), env, write)
-                            && Set.of("add", "push", "set", "erase_swap").contains(member.member()))
+                            && Set.of("add", "push", "set", "erase_swap", "insert", "remove_at").contains(member.member()))
                         throw denied("read-only call cannot mutate state Array");
                     return switch (member.member()) {
                         case "get", "get_copy", "snapshot" -> receiver.arguments().getFirst();
-                        case "add", "push", "set", "erase_swap" -> VOID;
+                        case "add", "push", "set", "erase_swap", "insert", "remove_at" -> VOID;
                         default -> throw denied("unverified Array operation " + member.member());
                     };
                 }

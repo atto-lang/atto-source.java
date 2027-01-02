@@ -1473,8 +1473,10 @@ public final class Ast {
         }
     }
 
-    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal) implements Stmt {
+    /** {@code stateGuard}: part of a {@code handle_state} body, where no other turn of the actor can run. */
+    public record BlockStmt(List<Stmt> body, boolean localStreamTerminal, boolean stateGuard) implements Stmt {
         public BlockStmt(List<Stmt> body) { this(body, false); }
+        public BlockStmt(List<Stmt> body, boolean localStreamTerminal) { this(body, localStreamTerminal, false); }
         public BlockStmt { body = List.copyOf(body); }
     }
 
