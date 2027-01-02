@@ -5764,6 +5764,7 @@ public final class TypeChecker {
                                 source, "select " + arm.operation().name().toLowerCase());
                     }
                     if (arm.operation() == Ast.ChannelOperation.WRITE) {
+                        typeLiterals(arm.value(), element);
                         requireAssignable(
                                 typeOf(arm.value(), env, generics, self),
                                 element, "writech select value");
@@ -6082,6 +6083,7 @@ public final class TypeChecker {
                             "with field '" + change.name()
                                     + "' requires a non-suspending, effect-safe value expression");
                 }
+                typeLiterals(change.value(), expected);
                 Type actual = typeOf(change.value(), env, generics, self);
                 requireReadonlyCapabilityPreserved(
                         actual, expected, "with field '" + change.name() + "'");
@@ -7911,6 +7913,7 @@ public final class TypeChecker {
                         Type element = channelElementType(
                                 typeOf(call.arguments().get(0), env, generics, self),
                                 "SelectCase.write");
+                        typeLiterals(call.arguments().get(1), element);
                         requireAssignable(
                                 typeOf(call.arguments().get(1), env, generics, self),
                                 element,
@@ -8645,6 +8648,7 @@ public final class TypeChecker {
                                 throw new IllegalArgumentException(
                                         "Topic.publish expects exactly one value");
                             }
+                            typeLiterals(call.arguments().getFirst(), payload);
                             Type actual = typeOf(
                                     call.arguments().getFirst(), env, generics, self);
                             requireAssignable(actual, payload, "Topic.publish value");
@@ -8719,6 +8723,7 @@ public final class TypeChecker {
                             || !variable.name().equals(narrowedRequestMail) || !checkedReplySites.contains(call)) {
                         throw new IllegalArgumentException("E_TYPED_REQUEST: respond_with requires the matched invocation's direct mail receiver");
                     }
+                    typeLiterals(call.arguments().getFirst(), narrowedRequestReply);
                     requireAssignable(typeOf(call.arguments().getFirst(), env, generics, self),
                             narrowedRequestReply, "typed request response");
                     return new Named("Result", List.of(Primitive.VOID, new Named("ReplyError", List.of())));
@@ -8757,6 +8762,7 @@ public final class TypeChecker {
                                         "ActorRef." + member.member()
                                                 + " expects exactly one mailbox value");
                             }
+                            if (sizedIntegers()) typeLiterals(call.arguments().getFirst(), actorMailboxPayloadType(actorRef));
                             Type payload = typeOf(
                                     call.arguments().getFirst(), env, generics, self);
                             if (unaryRequestReply(payload) != null)
@@ -8929,6 +8935,7 @@ public final class TypeChecker {
                             throw new IllegalArgumentException("MutexGuard." + member.member() + " call arity mismatch");
                         }
                         for (int i = 0; i < builtin.parameters().size(); i++) {
+                            typeLiterals(call.arguments().get(i), builtin.parameters().get(i));
                             Type actualArgument =
                                     typeOf(call.arguments().get(i), env, generics, self);
                             requireReadonlyCapabilityPreserved(
@@ -10800,6 +10807,7 @@ public final class TypeChecker {
                         }
                     }
                     if (arm.operation() == Ast.ChannelOperation.WRITE) {
+                        typeLiterals(arm.value(), element);
                         requireAssignable(typeOf(arm.value(), env, generics, self), element, "writech select value");
                         requireStrictChannelWriteWidth(arm.channel(), arm.value(), env);
                     } else if (arm.bindingName() != null) {
@@ -10967,6 +10975,8 @@ public final class TypeChecker {
             Type expectedKey = named.arguments().get(0);
             Type expectedValue = named.arguments().get(1);
             for (Ast.MapLiteralEntry entry : mapLiteral.entries()) {
+                typeLiterals(entry.key(), expectedKey);
+                typeLiterals(entry.value(), expectedValue);
                 Type actualKey = typeOf(entry.key(), env, generics, self);
                 Type actualValue = typeOf(entry.value(), env, generics, self);
                 if (actualKey == Unknown.INSTANCE
@@ -11122,6 +11132,7 @@ public final class TypeChecker {
                         throw new IllegalArgumentException(
                                 "duplicate explicit struct initializer field '" + field.name() + "'");
                     }
+                    typeLiterals(field.value(), expected);
                     Type actualField =
                             typeOf(field.value(), env, generics, self);
                     requireReadonlyCapabilityPreserved(
@@ -16572,6 +16583,10 @@ public final class TypeChecker {
                 || (option && (operation.equals("or_else")
                         || operation.equals("unwrap_or_else")));
         Ast.Expr callbackExpression = call.arguments().getFirst();
+        if (callbackExpression instanceof Ast.LambdaExpr fallback && fallback.expressionBody() != null) {
+            if (operation.equals("unwrap_or_else")) typeLiterals(fallback.expressionBody(), input);
+            else if (operation.equals("or_else")) typeLiterals(fallback.expressionBody(), sum);
+        }
         Type callbackType = callbackExpression instanceof Ast.LambdaExpr lambda
                 ? inferSumLambda(lambda, callbackInput, zeroArg, env, generics, self,
                         kind + "." + operation)

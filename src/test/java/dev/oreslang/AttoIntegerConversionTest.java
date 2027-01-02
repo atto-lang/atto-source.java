@@ -42,6 +42,11 @@ final class AttoIntegerConversionTest {
         });
     }
 
+    private static DynamicTest accepts(String name, String program) {
+        return DynamicTest.dynamicTest(name, () -> assertDoesNotThrow(
+                () -> OresCompiler.parseAndTypeCheckNumericProfile(program, true, "integers.atto"), program));
+    }
+
     private static DynamicTest gives(String name, long expected, String program) {
         return DynamicTest.dynamicTest(name, () -> assertEquals(expected, run(program), program));
     }
@@ -232,6 +237,30 @@ final class AttoIntegerConversionTest {
                 gives("fraction", 1, main("val i32 a = 3; val i32 b = 2; ^ a / b == 1.5 ? 1 : 0;")));
     }
 
+    private static String actor(String receives, String body, String start) {
+        return "define actor K receives " + receives + " as\n"
+                + "  state { let int n = 0; }\n  receive(ActorMail<" + receives + "> mail): void { " + body + " }\nend\n"
+                + "pub susp fnc main(): int { " + start + " return 42; }\n";
+    }
+
+    @TestFactory
+    Stream<DynamicTest> messagesAndOtherValuesFollowTheSameRule() {
+        String start = "val k = await spawn K(); ";
+        String wide = "val int wide = 5; ";
+        return Stream.of(
+                accepts("send a literal", actor("i32", "val i32 v = mail.value;", start + "k.send(5);")),
+                refuses("send an int", "write 'as i32'", actor("i32", "val int n = 1;", start + wide + "k.send(wide);")),
+                refuses("send a large literal", "E_INTEGER_LITERAL_RANGE",
+                        actor("i8", "val int n = 1;", start + "k.send(300);")),
+                gives("default argument", 5, "fnc f(i32 a, i32 b? = 2): int { ^ (a + b) as int; }\n" + main("^ f(3);")),
+                refuses("large default argument", "E_INTEGER_LITERAL_RANGE",
+                        "fnc f(i32 a, i8 b? = 300): int { ^ 1; }\n" + main("^ f(3);")),
+                gives("fallback value", 7, main("val Option<i32> none = None; val i32 a = none.unwrap_or(3); "
+                        + "val i32 b = none.unwrap_or_else(|| -> 4); ^ (a + b) as int;")),
+                refuses("fallback of another type", "write 'as i32'", main(wide
+                        + "val Option<i32> none = None; val i32 a = none.unwrap_or(wide); ^ 0;")),
+                accepts("map value", main("let mut Map<String, i32> m = new Map<String, i32>(); m.put(\"a\", 3); ^ 3;")));
+    }
     @Test
     void historicalSourcesKeepOneIntegerType() {
         assertDoesNotThrow(() -> OresCompiler.parseAndTypeCheckNumericProfile(
