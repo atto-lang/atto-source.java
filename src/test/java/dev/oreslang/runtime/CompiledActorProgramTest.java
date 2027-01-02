@@ -217,7 +217,7 @@ final class CompiledActorProgramTest {
                     default -> { return ((TaskHandle.Success<?>) in).value(); }
                 }
             }
-        });
+        }, "");
         assertEquals(29, status);
     }
 
@@ -241,7 +241,7 @@ final class CompiledActorProgramTest {
                 catch (java.lang.reflect.InvocationTargetException failure) {
                     throw failure.getCause() instanceof Exception cause ? cause : failure;
                 }
-            }, new PrintStream(out, false, StandardCharsets.UTF_8), new PrintStream(err, false, StandardCharsets.UTF_8));
+            }, "", new PrintStream(out, false, StandardCharsets.UTF_8), new PrintStream(err, false, StandardCharsets.UTF_8));
             return new Result(status, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
         }
     }

@@ -1,0 +1,35 @@
+// exit: 42
+// A plain object parameter of a suspending function or method is only lent.
+define class Job as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+  pub susp fnc wait(): int { await sleep(1); return self.size; }
+end
+define class Desk as
+  pub val Job own;
+  constructor(rebind Job own) { self.own = take! own; }
+  pub susp fnc add(Job job): int { await sleep(1); return job.size + self.own.size; }
+  pub susp fnc twice(Job job): int { return await self.add(job) + await self.add(job); }
+end
+susp fnc size_of(Job job): int { await sleep(1); return job.size; }
+susp fnc through(Job job): int {
+  val int first = await size_of(job);
+  await sleep(1);
+  return first + await job.wait();
+}
+susp fnc pair(Job job, int more): int { await sleep(1); return job.size + more; }
+susp fnc both(Job left, Job right): int { await sleep(1); return left.size + right.size; }
+
+pub susp fnc main(): int {
+  val Job job = new Job(3);
+  if await size_of(job) != 3 do return 1; fi
+  if await through(job) != 6 do return 2; fi
+  // An argument that waits comes after one that is lent.
+  if await pair(job, await size_of(job)) != 6 do return 3; fi
+  if await both(job, job) != 6 do return 4; fi
+  val Desk desk = new Desk(new Job(1));
+  if await desk.twice(job) != 8 do return 5; fi
+  if await desk.add(desk.own) != 2 do return 6; fi
+  if await size_of(new Job(5)) != 5 do return 7; fi
+  return job.size * 14;
+}

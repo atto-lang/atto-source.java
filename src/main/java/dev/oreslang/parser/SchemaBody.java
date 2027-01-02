@@ -15,7 +15,7 @@ public final class SchemaBody {
         return value;
     }
     private static String name(String value) {
-        if (RESERVED.contains(id(value))) throw fail("reserved name");
+        if (RESERVED.contains(id(value)) || dev.oreslang.types.PrimitiveSpelling.isTypeName(value)) throw fail("reserved name");
         return value;
     }
     public static String canonicalTokens(List<Token> input, String objectId, String objectName, List<Identity> identities) {
@@ -41,7 +41,9 @@ public final class SchemaBody {
             if (fields.size() >= 256) throw fail("field budget");
             boolean optional = word(tokens, i, "optional"); if (optional) i++;
             boolean nullable = word(tokens, i, "nullable"); if (nullable) i++;
+            // The lexer resolves i64 and int64 to int; schema IR names the width.
             String type = ident(tokens, i++);
+            if (type.equals("int")) type = "i64";
             if (!Set.of("bool", "i64", "string", "bytes").contains(type)) throw fail("unsupported type");
             String field = name(ident(tokens, i++));
             if (i >= tokens.size() || tokens.get(i++).type() != SEMICOLON) throw fail("expected semicolon");

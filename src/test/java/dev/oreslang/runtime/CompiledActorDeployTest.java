@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.OS;
 
 import java.io.BufferedReader;
@@ -22,6 +23,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
@@ -264,6 +266,58 @@ final class CompiledActorDeployTest {
             catch (IOException failure) { throw new java.io.UncheckedIOException(failure); }
         });
         assertFalse(Files.readString(errors).contains("went back"));
+    }
+
+    /** atto-deploy with the compiler of this repository: it finds out what changed, builds it and brings it there. */
+    @Test @EnabledIfEnvironmentVariable(named = "ATTO_DEPLOY", matches = ".+") void aReleaseBuildsFromSource() throws Exception {
+        String program = PROGRAM.replace("ROUNDS", "20000");
+        Path first = source(program), second = source(program.replace(" v1 ", " v2 "));
+        Path other = source(program.replace("ActorMail<int>", "ActorMail<String>").replaceAll("\\.send\\(i\\)", ".send(\"x\")"));
+        Running running = start(program);
+        assertTrue(tool(0, "changed", running, second).contains("\nchanged\tCart\nmain\tunchanged\n"));
+        tool(0, "release", running, second, "--from", first.toString());
+        await(() -> Set.copyOf(running.versions().values()).equals(Set.of("v2")));
+        assertTrue(tool(1, "release", running, other, "--from", second.toString()).contains("NO_ORDER"));
+        tool(0, "release", running, first, "--from", second.toString());
+        await(() -> Set.copyOf(running.versions().values()).equals(Set.of("v1")));
+        running.countWithoutGaps();
+    }
+
+    private static String tool(int code, String verb, Running running, Path source, String... options) throws Exception {
+        List<String> line = new ArrayList<>(List.of(System.getenv("ATTO_DEPLOY"), verb, "--socket", running.socket.toString(),
+                "--source", source.toString(), "--compiler", "atto-java"));
+        line.addAll(List.of(options));
+        var builder = new ProcessBuilder(line).redirectErrorStream(true);
+        builder.environment().putAll(Map.of("JAVA_HOME", System.getProperty("java.home"), "ATTO_JAVA_CLASSPATH", System.getProperty("java.class.path"),
+                "ATTO_JAVA", Path.of("scripts", "atto-java").toAbsolutePath().toString()));
+        Process run = builder.start();
+        String text = new String(run.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(code, run.waitFor(), text);
+        return text;
+    }
+
+    /** The digest in the compiler's line that starts with this. */
+    private String compilerSays(String program, String start) throws Exception {
+        return ActorProgramAotCompiler.describe(source(program), Map.of()).lines().filter(line -> line.startsWith(start + "\t"))
+                .findFirst().orElseThrow().substring(start.length() + 1);
+    }
+
+    @Test void inspectSaysWhatCodeRuns() throws Exception {
+        Running running = start(PROGRAM.replace("ROUNDS", "20000"));
+        var operator = running.operator("Cart");
+        String before = operator.own("stable_code");
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "actor\tCart"), before);
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "20000"), "main"), operator.field("main_code"));
+        assertEquals("", operator.own("candidate_code"));
+        operator.operate(0, "stage", stage(image(PROGRAM.replace(" v1 ", " v2 "), "Cart")));
+        String after = operator.own("candidate_code");
+        assertEquals(compilerSays(PROGRAM.replace("ROUNDS", "1").replace(" v1 ", " v2 "), "actor\tCart"), after);
+        assertNotEquals(before, after);
+        assertEquals(before, operator.own("stable_code"));
+        operator.operate(0, "traffic", "--percent", "100");
+        await(() -> operator.own("draining").equals("0"));
+        operator.operate(0, "promote");
+        assertEquals(after, operator.own("stable_code"));
     }
 
     /** One actor whose first message takes a minute. */

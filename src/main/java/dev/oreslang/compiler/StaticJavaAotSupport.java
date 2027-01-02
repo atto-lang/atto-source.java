@@ -29,7 +29,7 @@ final class StaticJavaAotSupport {
         Files.createDirectories(parent);
         Path scratch = Files.createTempDirectory(parent, ".atto-static-java-aot-");
         try {
-            var arguments = new ArrayList<>(List.of("--release", "22", "-proc:none", "-classpath",
+            var arguments = new ArrayList<>(List.of("--release", "22", "-proc:none", "-XDsuppressNotes", "-classpath",
                     System.getProperty("java.class.path"), "-d", scratch.toString()));
             for (var entry : new java.util.TreeMap<>(javaSources).entrySet()) {
                 String binaryName = entry.getKey();

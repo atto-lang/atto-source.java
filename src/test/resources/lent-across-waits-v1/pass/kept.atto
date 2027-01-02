@@ -1,0 +1,11 @@
+// exit: 42
+// A parameter that the body gives away still takes its object.
+define class Job as
+  pub val int size;
+  constructor(int size) { self.size = size; }
+end
+susp fnc keep(rebind Job job): Job { await sleep(1); return take! job; }
+pub susp fnc main(): int {
+  val Job kept = await keep(new Job(42));
+  return kept.size;
+}

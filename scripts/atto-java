@@ -1,0 +1,6 @@
+#!/bin/sh
+# The compiler of Java programs with actors, as `atto-deploy --compiler atto-java` runs it.
+# ATTO_JAVA_CLASSPATH names target/classes and the jars that it needs, JAVA_HOME the JDK.
+set -eu
+: "${ATTO_JAVA_CLASSPATH:?set it to the class path of atto-source.java}"
+exec "${JAVA_HOME:+$JAVA_HOME/bin/}java" -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -cp "$ATTO_JAVA_CLASSPATH" dev.oreslang.compiler.AttoJavaCli "$@"
