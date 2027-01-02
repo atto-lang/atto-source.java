@@ -2481,6 +2481,11 @@ public final class OwnershipChecker {
                 && !(assign.target() instanceof Ast.NameExpr)) return true;
         if (node instanceof Ast.UnaryExpr unary && unary.operator().equals("&mut")
                 && rootedAt(unary.operand(), name)) return true;
+        // A stored row is lent out of its array, so a writing loop needs the array for writing.
+        if (node instanceof Ast.ForOfStmt loop && loop.mutableReferent() && rootedAt(loop.iterable(), name)) {
+            Ast.TypeRef rows = heldType(loop.iterable(), name, klass);
+            if (rows != null && invertedElement(rows) != null) return true;
+        }
         if (node instanceof Ast.CallExpr call && callMutates(call, name, klass, called)) return true;
         // Closures over self are checked on their own (see assignsSelfField).
         if (node instanceof Ast.LambdaExpr && name.equals("self")) return false;
