@@ -181,6 +181,68 @@ final class InvertedClassGuestTest {
         refused("E_BORROW", particles("", "for (const p of ps) { ps.insert(0, new Particle(1, 2, 3)); } return 0;"));
     }
 
+    /** Seven rows, and the digits of their ids in the order they have after {@code edits}. */
+    private static String rowsBy(String edits) {
+        return """
+                define inverted class Row as
+                  pub let int id; pub let String name; pub let double weight; pub let bool gone;
+                end
+                fnc broken(Row r): int { if (r.id == 5) { throw new Error("no key"); } return r.id; }
+                fnc by_id(Row r): int { return r.id; }
+                pub fnc main(): int {
+                  const mut rows = new InvertedArray<Row>();
+                  rows.sort_by_key(|r| -> r.id);
+                  rows.push(1, "\uD800\uDC00", 0.0, true); rows.push(2, "\uE000", 0.0 * -1.0, false);
+                  rows.push(3, "ab", 0.0 / 0.0, true); rows.push(4, "a", -1.0 / 0.0, true);
+                  rows.push(5, "\u00e9", 1.0 / 0.0, false); rows.push(6, "ab", 0.0 / 0.0, false); rows.push(7, "", 0.0, true);
+                  %s
+                  let int all = 0;
+                  for (const r of rows) { set all <- all * 10 + r.id; }
+                  return all;
+                }
+                """.formatted(edits);
+    }
+
+    @Test void rowsAreSortedByAKey() throws Exception {
+        var sorts = new java.util.LinkedHashMap<String, Integer>();
+        sorts.put("rows.sort_by_key(|r| -> r.name);", 7_436_521);
+        sorts.put("rows.sort_by_key(|r| -> r.weight);", 4_217_536);
+        sorts.put("rows.sort_by_key(|r| -> r.gone);", 2_561_347);
+        sorts.put("rows.sort_by_key(|r| -> 0 - r.id);", 7_654_321);
+        sorts.put("rows.sort_by_key(|Row r| -> r.gone); rows.sort_by_key(by_id);", 1_234_567);
+        sorts.put("const int base = 3; rows.sort_by_key(|r|: int -> { const int far = r.id - base; return far * far; });", 3_241_567);
+        sorts.put("try { rows.sort_by_key(|r| -> 0 - broken(r)); } catch (e) { rows.erase_swap(0); }", 723_456);
+        for (var sort : sorts.entrySet()) assertEquals(sort.getValue().longValue(), run(rowsBy(sort.getKey())), sort.getKey());
+
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(5);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(|a, b| -> 1);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(susp |r| -> r.id);"));
+        refused("E_SORT_KEY", rowsBy("rows.sort_by_key(|r| -> new Array<int>());"));
+        refused("E_SORT_KEY", rowsBy("let int n = 0; rows.sort_by_key(|r|: int -> { set n <- n + 1; return n; });"));
+        refused("E_BORROW", rowsBy("for (const r of rows) { rows.sort_by_key(|q| -> q.id); }"));
+        refused("E_MUTABILITY: cannot mutate collection method 'sort_by_key'", rowsBy("const qs = new InvertedArray<Row>(); qs.sort_by_key(|r| -> r.id);"));
+        refused("E_MUTABILITY", rowsBy("rows.sort_by_key(|r|: int -> { r.id = 4; return 1; });"));
+        // A class may have a method of that name.
+        assertEquals(5, run("define class Own as pub let int n = 5; pub sort_by_key(int by): void { self.n = self.n * by; return; } end\n"
+                + "pub fnc main(): int { const mut own = new Own(); own.sort_by_key(1); return own.n; }"));
+    }
+
+    @Test void manyRowsWithEqualKeysKeepTheirOrder() throws Exception {
+        assertEquals(3000, run("""
+                define inverted struct Point as let x: int; let y: int; end
+                pub fnc main(): int {
+                  const mut ps = new InvertedArray<Point>();
+                  let int seed = 12345;
+                  for (let int i = 0; i < 3000; i++) { set seed <- Integer.rem(seed * 1103515245 + 12345, 2147483648); ps.push(Integer.rem(seed, 97), i); }
+                  ps.sort_by_key(|p| -> p.x);
+                  for (let int i = 1; i < ps.size; i++) {
+                    if (ps[i - 1].x > ps[i].x || (ps[i - 1].x == ps[i].x && ps[i - 1].y > ps[i].y)) { return 0; }
+                  }
+                  return ps.size;
+                }
+                """));
+    }
+
     @Test void genericClassesAndObjectsThatOwnArrays() throws Exception {
         assertEquals(1_123, run(PARTICLE + """
                 define inverted class Pair<T, U> as

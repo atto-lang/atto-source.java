@@ -558,7 +558,7 @@ public final class Parser {
                 consume(RPAREN, "expected ')' after handle_state callback");
                 return value;
             }
-            List<Ast.Stmt> body = check(LBRACE) ? parseBlock() : List.of(new Ast.ExprStmt(parseExpression()));
+            List<Ast.Stmt> body = check(LBRACE) ? parseBlock() : List.of(expressionStatement(parseExpression()));
             consume(RPAREN, "expected ')' after handle_state callback");
             return guard.statement(body);
         } catch (IllegalArgumentException refused) {
@@ -8742,8 +8742,18 @@ public final class Parser {
             expression = Ast.IoShorthand.write(write.left(), write.right());
         }
         consumeExpressionStatementTerminator(expression, "expression statement should end with ';'");
-        return new Ast.ExprStmt(expression);
+        return expressionStatement(expression);
     }
+
+    /** A statement that is one expression; `rows.sort_by_key(key)` becomes its steps. */
+    private Ast.Stmt expressionStatement(Ast.Expr expression) {
+        // A class of this file may have a method of that name.
+        if (declaresRowSort == null) declaresRowSort = java.util.stream.IntStream.range(1, tokens.size() - 1)
+                .anyMatch(at -> tokens.get(at).lexeme().equals(RowSort.WORD) && tokens.get(at - 1).type() != DOT);
+        return declaresRowSort ? new Ast.ExprStmt(expression) : RowSort.statement(expression);
+    }
+
+    private Boolean declaresRowSort;
 
     /** At {@code >> val|let|const}: a read that declares its binding (never a shift). */
     private boolean checkIoReadBinder() {
