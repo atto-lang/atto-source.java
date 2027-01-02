@@ -801,8 +801,13 @@ public final class Ast {
      */
     public record ActorConcurrency(
             ActorTransport transport, int requestConcurrency, int messageConcurrency,
-            boolean serialReceive, boolean unaryHttp) {
+            boolean serialReceive, boolean unaryHttp, Integer mailboxCapacity) {
+        public ActorConcurrency(ActorTransport transport, int requests, int messages, boolean serial, boolean unary) {
+            this(transport, requests, messages, serial, unary, null);
+        }
         public ActorConcurrency {
+            if (mailboxCapacity != null && mailboxCapacity <= 0)
+                throw new IllegalArgumentException("E_MAILBOX: capacity must be positive");
             java.util.Objects.requireNonNull(transport, "actor transport");
             if (requestConcurrency < 1 || messageConcurrency < 1) {
                 throw new IllegalArgumentException(

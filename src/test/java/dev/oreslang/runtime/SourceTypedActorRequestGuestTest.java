@@ -58,6 +58,19 @@ final class SourceTypedActorRequestGuestTest {
                     LinkedProgramRunner.validate(write(timed.replace("timeout_ms: 5000", invalid)), Map.of()));
     }
 
+    @Test @Timeout(45)
+    void mailboxReportsAdmissionAndRejectsInvalidPolicies() throws Exception {
+        String guest = fixture("mailbox");
+        assertEquals(42, run(guest.replace("!accepted.is_ok()", "accepted.unwrap().sequence != 0")));
+        for (String invalid : new String[]{"capacity: 0", "capacity: 1, capacity: 2", "unknown: 2",
+                "capacity: 1, overflow: #reject"}) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    LinkedProgramRunner.validate(write(guest.replace("capacity: 2", invalid)), Map.of()));
+        }
+        assertThrows(IllegalArgumentException.class, () ->
+                LinkedProgramRunner.validate(write(guest.replace("#reject", "#drop")), Map.of()));
+    }
+
     private Path write(String source) throws Exception {
         return Files.writeString(temporary.resolve("main.atto"), source);
     }
@@ -221,7 +234,7 @@ final class SourceTypedActorRequestGuestTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest(name = "askAndReplyUseCorrelatedOwnedRequests {0}")
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped", "deadline"})
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped", "deadline", "mailbox"})
     @Timeout(45)
     void askAndReplyUseCorrelatedOwnedRequests(String name) throws Exception {
         assertEquals(42, run(fixture(name)));
@@ -229,7 +242,8 @@ final class SourceTypedActorRequestGuestTest {
 
     @org.junit.jupiter.params.ParameterizedTest(name = "refuseInvalidMail {0}")
     @org.junit.jupiter.params.provider.ValueSource(strings = {"reject-bare-handler", "reject-request-type", "reject-reply-type",
-            "reject-timeout-type", "reject-timeout-positional"})
+            "reject-timeout-type", "reject-timeout-positional", "reject-mailbox-zero", "reject-mailbox-drop",
+            "reject-mailbox-duplicate", "reject-mailbox-type"})
     void refuseInvalidMail(String name) throws Exception {
         var file = write(fixture(name));
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(file, Map.of()));

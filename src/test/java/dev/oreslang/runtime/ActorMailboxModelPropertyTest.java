@@ -133,6 +133,35 @@ final class ActorMailboxModelPropertyTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void admissionDoesNotWaitForProcessingAndPreservesRefusalReason(boolean shared) throws Exception {
+        Target target = new Target();
+        try (ActorRuntime runtime = new ActorRuntime()) {
+            ActorRuntime.ActorRef<List<Object>> ref = shared
+                    ? runtime.spawnShared(mailboxPolicy(1), target::behavior)
+                    : runtime.spawnPrivate(mailboxPolicy(1), target::behavior);
+            target.plug(ref);
+            OresFuture<Void> done;
+            try {
+                var accepted = runtime.trySendResult(ref, target.track(0, 0));
+                assertEquals(1L, accepted.ack().sequence());
+                assertTrue(target.delivered.isEmpty());
+                assertEquals(1L, runtime.trySendResult(ref, target.track(0, 1)).error().code());
+                var waiting = ref.sendAsync(target.track(0, 2));
+                assertFalse(waiting.isDone());
+                done = ref.gracefulStop();
+                assertEquals(2L, runtime.trySendResult(ref, target.track(0, 3)).error().code());
+                assertTrue(waiting.isDone());
+            } finally {
+                target.unplug();
+            }
+            done.get(15, TimeUnit.SECONDS);
+            assertEquals(List.of(new Delivered(0, 0)), List.copyOf(target.delivered));
+            assertEquals(3L, runtime.trySendResult(ref, target.track(0, 4)).error().code());
+        }
+    }
+
     private enum Op { SEND, TRY, ASYNC, CANCEL }
 
     @ParameterizedTest(name = "seed {0}")
