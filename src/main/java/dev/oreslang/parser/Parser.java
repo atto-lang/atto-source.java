@@ -1275,6 +1275,16 @@ public final class Parser {
                     rootDeclarations.add(parseCanonicalIsolatedActor(modifiers, annotations));
                     continue;
                 }
+                if (isContextualIdentifier("supervisor") && checkNext(IDENT)
+                        && current + 3 < tokens.size() && tokens.get(current + 2).type() == AS
+                        && tokens.get(current + 3).lexeme().equals("policy")) {
+                    validateNoModifiers(modifiers, "local supervisors");
+                    rejectDiscardedDeclarationAnnotations(annotations, "supervisor");
+                    var supervisor = new SupervisorParser(tokens, current);
+                    rootDeclarations.add(supervisor.afterDefine());
+                    current = supervisor.position();
+                    continue;
+                }
                 rejectUnloweredRuntimeEntityDeclaration();
                 ActorPrefix actorPrefix = parseActorPrefix();
                 if (match(ACTOR, ISOACTOR)) {

@@ -101,6 +101,7 @@ final class ForeignModuleQualifier {
         return switch (node) {
             case Ast.FunctionDecl value -> rewriteFunctionDecl(value, scope);
             case Ast.ClassDecl value -> rewriteClassDecl(value, scope);
+            case Ast.SupervisorDecl value -> throw new IllegalArgumentException("supervisor imports are unsupported");
             case Ast.InterfaceDecl value -> rewriteInterfaceDecl(value, scope);
             case Ast.FieldDecl value -> rewriteFieldDecl(value, scope);
             case Ast.TypeAliasDecl value -> rewriteTypeAliasDecl(value, scope);

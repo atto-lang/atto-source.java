@@ -190,6 +190,8 @@ public final class CapabilityChecker {
                     checkCallableTypes(fn.parameters(), fn.returnType(), actorPolicy);
                     checkActorStatements(fn.body(), actorPolicy,
                             fn.actorKind() != Ast.ActorKind.NONE);
+                } else if (declaration instanceof Ast.SupervisorDecl) {
+                    throw new IllegalArgumentException("supervisor execution requires native lowering");
                 } else if (declaration instanceof Ast.ClassDecl klass) {
                     IsolatePolicy actorPolicy = actorPolicy(klass.actorKind(), policy);
                     if (klass.actorKind() == Ast.ActorKind.SHARED) {

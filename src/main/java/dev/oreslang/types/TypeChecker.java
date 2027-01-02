@@ -473,6 +473,7 @@ public final class TypeChecker {
      * projection could silently discard the metadata.
      */
     private static void rejectUnloweredCheckedEffects(Ast.Program program) {
+        dev.oreslang.runtime.DeclarativeSupervisor.checkedTree(program);
         for (Ast.ModuleDecl module : program.modules())
             for (Ast.Decl declaration : module.declarations())
                 if (declaration instanceof Ast.AttachedActorStateDecl)
