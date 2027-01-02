@@ -230,7 +230,7 @@ final class EventSourcedTransactionV1Test {
     /** As the commands of a program. The transfer waits for the first command of Ada, and the last command of Bob comes after it. */
     @Test
     void noLaterCommandOvertakesATransaction() throws Exception {
-        try (ActorRuntime runtime = new ActorRuntime(); var calls = new EventSourcedCallsV1(database(), List.of(bank))) {
+        try (ActorRuntime runtime = new ActorRuntime(); var calls = new EventSourcedCallsV1(List.of(database()), List.of(bank))) {
             List<CompletableFuture<String>> answers = new ArrayList<>();
             List<String> expected = new ArrayList<>();
             for (int i = 0; i < 50; i++) for (String[] each : new String[][] {

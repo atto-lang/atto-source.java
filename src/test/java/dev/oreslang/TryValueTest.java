@@ -76,6 +76,10 @@ final class TryValueTest {
             pick("a try in a catch, with a semicolon", 10009, "return try risky(n); catch (e) try risky(n + 1); catch () 9; end; end;"),
             pick("statements that end in a semicolon", 10009, "let int v = 0; do try set v <- risky(n); catch (e) set v <- 1; end; "
                 + "try set v <- risky(n); catch (e) set v <- 9; end; return v;"),
+            loan("a loan that starts in a part of a sum", 2002L,
+                "set k <- k + try set b <- a; 1 catch (e) 2 end; return k + b.x;"),
+            loan("a loan that changes in a part of a sum and in its handler", 31022L,
+                "set k <- b.x * 10 + try set b <- a; risky(n) catch (e) set b <- a; b.x end; return k + b.x;"),
             loan("set of an object from either body", 10001, "set b <- try let N t = new N(risky(n)); t catch (e) new N(1) end; return b.x;"),
             loan("set of an object that moves", 1001, "set b <- try risky(n); take! a catch (e) new N(1) end; return b.x;"),
             loan("a loan that starts in the body and is used after it", 12002, "set k <- try set b <- a; risky(n) + b.x; catch (e) b.x end; return k + b.x;"),
@@ -183,7 +187,6 @@ final class TryValueTest {
             no("E_BORROW", LOAN + "set k <- try set b <- a; risky(n) catch (e) 1 finally a.up(); end; return k + b.x;"),
             no("E_BORROW", LOAN + "let N d = try set b <- a; take! a catch (e) new N(2) end; return d.x + b.x;"),
             no("E_LIFETIME", LOAN + "set k <- try let N t = new N(7); set b <- t; 1 catch (e) 2 end; return k + b.x;"),
-            no("E_LIFETIME", LOAN + "set k <- k + try set b <- a; 1 catch (e) 2 end; return k + b.x;"),
             no("E_COPY_GRAPH_UNPROVEN", LOAN + "set b <- try a catch (e) new N(3) end; return b.x;"),
             no("unknown name 'k'", "let int v = try let int k = risky(1); k catch (e) k end; return v;"));
     }

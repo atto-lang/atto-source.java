@@ -11,5 +11,5 @@ end
 pub fnc main(): int {
   val Step step = new Step(5);
   let int d = match take! step.item over on Some(x) -> x.n, on None -> 0 end;
-  return d + step.late;
+  return match step.item over on Some(x) -> x.n + d, on None -> d end;
 }
