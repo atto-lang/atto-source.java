@@ -58,12 +58,6 @@ final class SharedTaskProgramsTest {
     }
 
     static {
-        gap("A cancelled task cleans up before it cancels its own tasks.",
-                List.of("no line 'nested cleaned'"),
-                "tasks-v1/pass/cleanup-tasks");
-        gap("SIGTERM cuts off the cleanup of a scope body that is already running.",
-                List.of("no line 'child'", "no line 'cleanup one'", "no line 'waiting'", "no line 'cleaning'"),
-                "task-scope-v1/pass/actor-stopped");
         gap("An actor cannot have both init and on_start yet.",
                 List.of("E_ACTOR_INIT_TRANSFER_UNSUPPORTED"),
                 "actor-tasks-v1/pass/restart-cleanup");

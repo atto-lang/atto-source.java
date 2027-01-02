@@ -73,8 +73,15 @@ begins.
 - **End of the trial:** 100 finished messages and 60 seconds without a failure, or the
   version is promoted.
 
-The kept state is charged to the actor. It is given up when the actor itself needs the
-memory, and that is reported. It is not given up for another actor.
+The kept state is charged to the actor. Before an allocation fails because memory is short,
+kept states are given up, and each one is reported:
+
+- **The actor has reached its own limit:** its own kept state goes.
+- **All actors together have reached the limit of the runtime:** kept states of any actor go,
+  the oldest first. If all of them would not be enough, none goes and the allocation fails.
+  The state that another upgrade keeps is such an allocation too.
+
+An actor that is already on its way back to its kept state still gets it.
 
 ## Changed messages
 

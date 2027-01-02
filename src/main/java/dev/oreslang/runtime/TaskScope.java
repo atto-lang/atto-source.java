@@ -292,6 +292,14 @@ public final class TaskScope implements AutoCloseable {
         }
     }
 
+    /**
+     * The code that owns the scope was cancelled: cancel the children it has now. The scope
+     * stays open, because the cleanup of that code may start tasks and wait for them.
+     */
+    public void cancelChildren() {
+        cancellation.cancelChildren("owning task cancelled");
+    }
+
     public boolean isCancellationRequested() {
         return cancellation.isCancelled();
     }

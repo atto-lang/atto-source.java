@@ -197,8 +197,8 @@ public final class EventSourcedActorSourceV1 {
 
     /**
      * What a file with an event-sourced actor offers to the files that import it: a class with
-     * the same name, which names one actor and makes commands for it (atto-spec,
-     * architecture/actor-transactions-v1.md). The library file std.distributed.transaction
+     * the same name, which names one actor, and makes commands for it and questions for its state
+     * (atto-spec, architecture/actor-transactions-v1.md). The library file std.distributed.transaction
      * sends them. Any other source stays as it is. The rules are those of
      * event_sourced_calls.rs in atto-source.cranelift: change them together.
      */
@@ -223,40 +223,93 @@ public final class EventSourcedActorSourceV1 {
             + ";\nimport module transaction as atto_transaction from std.distributed.transaction;\n");
         StringBuilder arms = new StringBuilder();
         if (type.isEnum()) {
-            if (actor.open() && !isPublicEnum(source, command))
+            if (actor.open() && !isPublic(source, "enum", command))
                 throw new IllegalArgumentException("E_EVENT_SOURCED_CALL: " + name + " is public, so its commands must be too: define pub enum " + command);
-            List<String> cases = new ArrayList<>();
             arms.append("    do match atto_command over\n");
+            int cases = 0;
             for (EventSourcedTypeV1.Case one : type.cases()) {
-                String number = "" + (cases.size() + 1);
-                cases.add(one.name() + braces(one.fields().stream().map(field -> field.name() + ": " + shown(field.type())).toList()));
+                String number = "" + ++cases;
                 arms.append("      on ").append(command).append('.').append(one.name()).append(braces(one.fields().stream().map(EventSourcedTypeV1.Field::name).toList()))
                     .append(" -> { ").append(made(number.length() + ":" + number, one.fields())).append(" }\n");
             }
             arms.append("    end\n");
-            out.append("define ").append(visible).append("enum ").append(command).append(" { ").append(String.join(", ", cases)).append(" }\n");
+            out.append(shown(visible, command, type));
         } else arms.append("    ").append(made("", List.of(new EventSourcedTypeV1.Field("atto_command", type)))).append('\n');
         String stored = name + "." + actor.field();
+        String to = actor.namespace().length() + ":" + actor.namespace() + stored.length() + ":" + stored;
+        StringBuilder state = new StringBuilder();
+        state(source, actor, analysis.types().get(actor.state()), to, out, state);
         return out.append("""
             define %sclass %s as
               val String atto_key;
               pub static fnc ref_for(String key): %s { return new %s(key); }
               pub fnc command(%s atto_command): atto_transaction.ActorCommand {
-                const atto_to = "%d:%s%d:%s" + atto_transaction.item(self.atto_key);
+                const atto_to = "%s" + atto_transaction.item(self.atto_key);
             %s  }
-            end
-            """.formatted(visible, name, name, name, type.isEnum() ? command : shown(type), actor.namespace().length(), actor.namespace(),
-                stored.length(), stored, arms)).toString();
+            %send
+            """.formatted(visible, name, name, name, type.isEnum() ? command : shown(type), to, arms, state)).toString();
     }
 
-    private static boolean isPublicEnum(String source, String name) {
+    /**
+     * Adds the type of the state for the importers, and the method that asks for it. It adds
+     * nothing if the actor is public and its state is not.
+     */
+    private static void state(String source, Actor actor, EventSourcedTypeV1 type, String to, StringBuilder out, StringBuilder method) {
+        String visible = actor.open() ? "pub " : "", name = type.cases().isEmpty() ? shown(type) : actor.state();
+        StringBuilder made = new StringBuilder();
+        if (type.cases().isEmpty()) made.append("  return ").append(read("atto_text", type)).append(";\n");
+        else {
+            if (actor.open() && !isPublic(source, type.isRecord() ? "record" : "enum", name)) return;
+            made.append("  const atto_parts = atto_transaction.items(atto_text);\n");
+            if (type.isRecord()) {
+                // A class, because programs have no records. Nobody can change its fields.
+                out.append("define ").append(visible).append("class ").append(name).append(" as\n");
+                List<String> values = new ArrayList<>();
+                for (EventSourcedTypeV1.Field field : type.cases().get(0).fields()) {
+                    out.append("  pub val ").append(shown(field.type())).append(' ').append(field.name()).append(";\n");
+                    values.add(read("atto_parts.get(" + values.size() + ")", field.type()));
+                }
+                out.append("end\n");
+                made.append("  return new ").append(name).append('(').append(String.join(", ", values)).append(");\n");
+            } else {
+                out.append(shown(visible, name, type));
+                int cases = 0;
+                for (EventSourcedTypeV1.Case one : type.cases()) {
+                    List<String> values = new ArrayList<>();
+                    for (EventSourcedTypeV1.Field field : one.fields())
+                        values.add(field.name() + ": " + read("atto_parts.get(" + (values.size() + 1) + ")", field.type()));
+                    String value = name + "." + one.name() + braces(values) + ";";
+                    // The runtime gives no other number.
+                    made.append(++cases == type.cases().size() ? "  return " + value + "\n"
+                        : "  if atto_parts.get(0) == \"" + cases + "\" do return " + value + " fi\n");
+                }
+            }
+        }
+        out.append("fnc atto_state(String atto_text): ").append(name).append(" {\n").append(made).append("}\n");
+        method.append("""
+              pub fnc state(): atto_transaction.ActorState<%s> {
+                return new atto_transaction.ActorState<%s>("%s" + atto_transaction.item(self.atto_key), atto_state);
+              }
+            """.formatted(name, name, to));
+    }
+
+    private static String read(String text, EventSourcedTypeV1 type) {
+        return type.equals(INT) ? "atto_transaction.number(" + text + ")" : type.equals(BOOL) ? text + " == \"true\"" : text;
+    }
+
+    /** Whether the file has "define pub KIND NAME" or "pub define KIND NAME". */
+    private static boolean isPublic(String source, String kind, String name) {
         List<Token> tokens = new Lexer(source).scan();
         for (int i = 2; i + 1 < tokens.size(); i++)
-            if (word(tokens.get(i), "enum") && word(tokens.get(i + 1), name)
+            if (word(tokens.get(i), kind) && word(tokens.get(i + 1), name)
                     && (word(tokens.get(i - 1), "pub") && word(tokens.get(i - 2), "define") || word(tokens.get(i - 1), "define") && word(tokens.get(i - 2), "pub"))) return true;
         return false;
     }
     private static String braces(List<String> parts) { return parts.isEmpty() ? "" : " { " + String.join(", ", parts) + " }"; }
+    private static String shown(String visible, String name, EventSourcedTypeV1 type) {
+        return "define " + visible + "enum " + name + " { " + String.join(", ", type.cases().stream().map(one ->
+            one.name() + braces(one.fields().stream().map(field -> field.name() + ": " + shown(field.type())).toList())).toList()) + " }\n";
+    }
     private static String shown(EventSourcedTypeV1 type) { return type.equals(STRING) ? "String" : type.text(); }
 
     /** The command as text: the actor, the number of the case, and its fields in stored order, each with its length. */

@@ -1,6 +1,7 @@
 package dev.oreslang.runtime.persistence;
 
 import dev.oreslang.runtime.ActorRuntime;
+import dev.oreslang.runtime.persistence.EventSourcedActorV1.Reply;
 import dev.oreslang.runtime.persistence.EventSourcedActorV1.Status;
 import dev.oreslang.runtime.persistence.EventSourcedJournalV2.JournalError;
 import dev.oreslang.runtime.persistence.EventSourcedTransactionV1.Command;
@@ -19,7 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 
 /**
- * Commands that a program sends to its event-sourced actors, and the answers, as text. This
+ * What a program asks of its event-sourced actors, and the answers, as text. This
  * is the other side of std.distributed.transaction in the shared library. The rules are those
  * of EventSourcedCallsV1.hpp in atto-source.llvm: change them together.
  *
@@ -28,7 +29,11 @@ import java.util.concurrent.locks.LockSupport;
  * too: the namespace, the actor type, the key, the number of the case if the command is an
  * enum, and the fields in stored order.
  *
- * <p>An answer is "committed", "refused", "conflict", "fault", "unavailable" or "unknown", then
+ * <p>"read" has no operation ID, and each of its items is only the namespace, the actor type
+ * and the key. The answer is "read", an empty item, and one item for each actor: the number of
+ * the case if the state is an enum, and the fields in stored order.
+ *
+ * <p>The answer to a command is "committed", "refused", "conflict", "fault", "unavailable" or "unknown", then
  * a reason or an empty item, and then two items for each refusal: the number of the command,
  * from 0, and its reason.
  *
@@ -54,6 +59,7 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         int waiting;
         Open(EventSourcedActorV1 actor) { this.actor = actor; }
     }
+    /** A read has no operation and no commands. */
     private record Request(boolean one, String operation, List<Name> names, List<Object> commands,
                            CompletableFuture<String> answer, long end) {}
 
@@ -135,8 +141,19 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
             throw ending;
         }
         List<EventSourcedActorV1> actors = taken.stream().map(one -> one.actor).toList();
+        List<String> shown = new ArrayList<>();
         CompletionStage<Result> result;
-        if (request.one()) {
+        if (request.operation() == null) {
+            List<EventSourcedActorV1> different = actors.stream().distinct().toList();
+            result = EventSourcedReadV1.read(first, different).thenApply(replies -> {
+                for (Reply reply : replies)
+                    if (reply.status() != Status.COMMITTED)
+                        return new Result(reply.status() == Status.STALE ? Status.STALE : Status.UNAVAILABLE, -1, reply.detail(), List.of(), List.of());
+                for (int i = 0; i < actors.size(); i++)
+                    shown.add(shown(programs.get(request.names().get(i).type()).stateType(), replies.get(different.indexOf(actors.get(i))).state()));
+                return new Result(Status.COMMITTED, -1, "", List.of(), List.of());
+            });
+        } else if (request.one()) {
             result = actors.get(0).submit(request.operation(), request.commands().get(0)).thenApply(reply ->
                 new Result(reply.status(), -1, reply.detail(), List.of(reply), reply.status() == Status.REFUSED ? List.of(0) : List.of()));
         } else {
@@ -152,7 +169,8 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
                 if (one.actor.stopped()) open.remove(request.names().get(i), one);
             }
             if (error != null) request.answer().complete(status("unknown", EventSourcedActorV1.code(error)));
-            else if (!again(done) || closed || System.nanoTime() - request.end() >= 0) request.answer().complete(text(done));
+            else if (!again(done) || closed || System.nanoTime() - request.end() >= 0)
+                request.answer().complete(shown.isEmpty() ? text(done) : status("read", "") + String.join("", shown));
             // Two programs that want the same actors must not try in step.
             else first.later(ThreadLocalRandom.current().nextInt(5, 61), () -> onStore(request.answer(), () -> start(runtime, request)));
         }));
@@ -210,6 +228,15 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         };
     }
 
+    private static String shown(EventSourcedTypeV1 type, Object state) {
+        if (type.cases().isEmpty()) return item(item("" + state));
+        EventSourcedValueV1 value = (EventSourcedValueV1) state;
+        StringBuilder out = new StringBuilder();
+        if (type.isEnum()) out.append(item("" + (type.cases().indexOf(type.named(value.name())) + 1)));
+        for (Object field : value.values()) out.append(item("" + field));
+        return item(out.toString());
+    }
+
     private static String status(String word, String reason) { return item(word) + item(reason); }
     static String item(String text) { return text.codePointCount(0, text.length()) + ":" + text; }
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("INVALID_REQUEST"); }
@@ -238,6 +265,17 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
 
     private Request read(String text, CompletableFuture<String> answer) {
         List<String> parts = items(text);
+        long end = System.nanoTime() + PATIENCE;
+        if (!parts.isEmpty() && parts.get(0).equals("read")) {
+            List<Name> names = new ArrayList<>();
+            for (String part : parts.subList(1, parts.size())) {
+                List<String> name = items(part);
+                if (name.size() != 3) throw invalid();
+                names.add(name(name));
+            }
+            if (names.isEmpty() || names.size() > EventSourcedJournalV2.MAX_STREAMS) throw new IllegalArgumentException("INVALID_READ");
+            return new Request(false, null, names, List.of(), answer, end);
+        }
         boolean one = !parts.isEmpty() && parts.get(0).equals("submit");
         if (parts.size() < 2 || !one && !parts.get(0).equals("commit") || one && parts.size() != 3) throw invalid();
         List<Name> names = new ArrayList<>();
@@ -245,17 +283,22 @@ public final class EventSourcedCallsV1 implements AutoCloseable {
         for (String part : parts.subList(2, parts.size())) command(part, names, commands);
         // Before opening anything: a transaction with these is refused anyway.
         if (names.isEmpty() || names.size() > EventSourcedJournalV2.MAX_STREAMS) throw new IllegalArgumentException("INVALID_TRANSACTION");
-        return new Request(one, parts.get(1), names, commands, answer, System.nanoTime() + PATIENCE);
+        return new Request(one, parts.get(1), names, commands, answer, end);
+    }
+
+    /** From the first three items. */
+    private Name name(List<String> parts) {
+        Name name = new Name(new Type(parts.get(0), parts.get(1)), parts.get(2));
+        if (!programs.containsKey(name.type())) throw new IllegalArgumentException("UNKNOWN_ACTOR_TYPE");
+        first.stream(parts.get(0), parts.get(1), parts.get(2)); // Checks the key.
+        return name;
     }
 
     private void command(String text, List<Name> names, List<Object> commands) {
         List<String> parts = items(text);
         if (parts.size() < 4) throw invalid();
-        Name name = new Name(new Type(parts.get(0), parts.get(1)), parts.get(2));
-        EventSourcedProgramV1 program = programs.get(name.type());
-        if (program == null) throw new IllegalArgumentException("UNKNOWN_ACTOR_TYPE");
-        first.stream(parts.get(0), parts.get(1), parts.get(2)); // Checks the key.
-        EventSourcedTypeV1 type = program.commandType();
+        Name name = name(parts);
+        EventSourcedTypeV1 type = programs.get(name.type()).commandType();
         int at = 3;
         Object command;
         if (type.cases().isEmpty()) command = scalar(type, parts.get(at++));
