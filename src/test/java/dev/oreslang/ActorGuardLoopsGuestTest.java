@@ -164,6 +164,22 @@ final class ActorGuardLoopsGuestTest {
         }
     }
 
+    @Test void rowsAreSortedInAGuard() throws Exception {
+        String source = "pub define inverted class Row as pub let int id; pub let String name; end\n"
+                + program("let InvertedArray<Row> rows = new InvertedArray<Row>();", """
+                self.handle_state(critical-write |s| -> {
+                  s.rows.push(5 - m, "r");
+                  s.rows.sort_by_key(|r| -> r.id);
+                  if m == 2 do s.rows.sort_by_key(|r| -> 0 - r.id); s.rows.remove_at(7); fi
+                });
+                stdio.println(self.handle_state(critical-read |s| -> { let int t = 0; for (const r of s.rows) { set t <- t * 10 + r.id; } return t; }));
+                """);
+        for (String program : List.of(source, source.replace("define actor", "define serial actor"))) {
+            output(program, List.of("4", "24"),
+                    List.of("actor Worker restarted after a failure: array/list/tuple index 7 outside length 2"));
+        }
+    }
+
     private static void refused(String turn, String reason) {
         var failure = assertThrows(IllegalArgumentException.class,
                 () -> OresCompiler.parseAndTypeCheck(program(NUMBERS, turn)), turn);
