@@ -42,6 +42,24 @@ final class BareInvocationRootParserTest {
                 () -> Parser.parseStrictAtto(prefix + "return Actor.pipe 1,2; }"));
     }
 
+    @Test void positionalExpressionsBeforeLabelsStayAtTheCurrentDepth() {
+        for (String[] forms : List.of(
+                new String[]{"add a :b", "add(a, :b)"},
+                new String[]{"add getA() b: 2", "add(getA(), b: 2)"},
+                new String[]{"add a + 1 b=2", "add(a + 1, b=2)"},
+                new String[]{"add getA(a: 4) b: 2", "add(getA(a: 4), b: 2)"},
+                new String[]{"add (add a: 2 b=2) :b", "add(add(a: 2,b=2), :b)"},
+                new String[]{"add a: (add a: 2 b=2) :b", "add(a: add(a: 2,b=2), :b)"})) {
+            assertEquals(Parser.parseStrictAtto(source("return " + forms[1] + ";")),
+                    Parser.parseStrictAtto(source("return " + forms[0] + "\n")), forms[0]);
+        }
+        for (String malformed : List.of("add a b==2;", "add a b=;", "add a b: 2 c;",
+                "add getA(a: 4);", "add a + 1\nb: 2;")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> Parser.parseStrictAtto(source("return " + malformed)), malformed);
+        }
+    }
+
     @Test void namedLineUsesOrdinaryCallArguments() {
         for (String[] pair : List.of(
                 new String[]{"connect host: \"api.com\" port: 443", "connect(host: \"api.com\", port: 443)"},

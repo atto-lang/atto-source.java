@@ -105,6 +105,43 @@ class NamedMemberArgumentGuestTest {
     }
 
     @Test
+    void bareGenericAndModuleCallsBind() throws Exception {
+        assertEquals(7, run("return pick second: 7 first=\"x\";"));
+        assertEquals(8, run("return Arith.sub b=1 a: 9;"));
+        assertEquals(7, run("const b = new Box(1, 2); return b.pick right=\"x\" left: 7;"));
+    }
+
+    @Test
+    void bareSuspendingCallAwaitsArgumentOnce() throws Exception {
+        assertEquals(8, program("""
+                async fnc nine(): int { await process.sleep_async(1); return say(9); }
+                pub suspends fnc main(): int { return later b: say(1) a=await nine(); }
+                """));
+        assertEquals("19", out.toString());
+    }
+
+    @Test
+    void actorReceiverExecutesBareMethodCall() throws Exception {
+        assertEquals(1, program("""
+                define actor Worker as
+                  mtd sub(int a, int b): int { return a - b; }
+                  mtd receive(ActorMail<int> mail): void {
+                    const n = self.sub b=1 a: mail.value;
+                    stdio.stdout.write(n);
+                    self.end();
+                  }
+                end
+                pub async fnc main(): int {
+                  const worker = spawn Worker();
+                  worker.send(9);
+                  await process.sleep_async(300);
+                  return 1;
+                }
+                """));
+        assertEquals("8", out.toString());
+    }
+
+    @Test
     void argumentsAreEvaluatedInSourceOrder() throws Exception {
         assertEquals(123, run("const b = new Box(1, 0); return b.mix(b: say(3), a: say(2));"));
         assertEquals(12, run("const b = new Box(second: say(5) - 3, first: say(4) - 3); return b.first * 10 + b.second;"));

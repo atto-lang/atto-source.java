@@ -125,6 +125,22 @@ class DefaultArgumentGuestTest {
     }
 
     @Test
+    void bareCallsUseOnlyOmittedDefaults() throws Exception {
+        assertEquals(42, program("""
+                fnc read(string host? = "api", bool enabled? = true, int port): int {
+                    if (host eq "api" && enabled) { return port; }
+                    return 0;
+                }
+                pub fnc main(): int {
+                    const port=42;
+                    const off=read enabled: false :port;
+                    return off + (read :port);
+                }
+                """));
+        assertEquals(3, program(DECLARATIONS + "pub async fnc main(): int { return await (wait_for a: 1); }"));
+    }
+
+    @Test
     void writtenArgumentsRunOnceInWrittenOrder() throws Exception {
         assertEquals(1051, run("return combine(c: Some(say(\"c\", 1)), b: say(\"b\", 5));"));
         assertEquals("cb", out.toString());

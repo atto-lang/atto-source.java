@@ -9204,8 +9204,25 @@ public final class TypeChecker {
                 fn = new Function(withBody, mutability, fn.async(), fn.result(), fn.effects());
             }
             if (fn.parameters().size() != expanded.size()) {
-                throw new IllegalArgumentException("call arity mismatch: " + calleeLabel(call.callee())
-                        + " takes " + fn.parameters().size() + " argument(s), got " + expanded.size());
+                String arity = "call arity mismatch: " + calleeLabel(call.callee())
+                        + " takes " + fn.parameters().size() + " argument(s), got " + expanded.size();
+                // Arity resolution already failed. For a single visible declaration
+                // report the offending label rather than the resulting count.
+                if (DirectNamedCallV1.hasNamed(call) && call.callee() instanceof Ast.NameExpr name
+                        && env.lookup(name.name()) == null && !lexicalMethodOwnsCallName(call, env, name.name())
+                        && Parser.ROOT_MODULE.equals(unqualifiedFunctionOwners.get(name.name()))
+                        && !importedFunctions.containsKey(name.name())
+                        && functions.containsKey(name.name()) && functions.get(name.name()).size() == 1) {
+                    Ast.FunctionDecl target = findSingleFunction(name.name());
+                    if (DirectNamedCallV1.direct(call, target)) {
+                        try {
+                            DirectNamedCallV1.bind(call, target, named -> supportsLexicalPun(named, env));
+                        } catch (IllegalArgumentException invalid) {
+                            throw new IllegalArgumentException(invalid.getMessage() + "; " + arity, invalid);
+                        }
+                    }
+                }
+                throw new IllegalArgumentException(arity);
             }
             for (int i = 0; i < fn.parameters().size(); i++) {
                 ExpandedCallArgument argument = expanded.get(i);

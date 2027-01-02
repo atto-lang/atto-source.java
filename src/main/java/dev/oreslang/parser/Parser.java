@@ -14156,14 +14156,39 @@ public final class Parser {
                 || (next.type() == COLON && adjacent(first, next)));
     }
 
-    // Bounded literal-led direct and one-member invocation in explicit
-    // statement/group roots. Leave identifier-led, generic and signed-first
-    // ambiguities to the existing expression grammar until qualified.
+    // Look only for a label at the call's own depth. This keeps labels inside
+    // a grouped call from reclassifying an ordinary expression as a bare call.
+    // The ordinary argument parser below still parses the positional expression.
+    private boolean hasPositionalPrefix(int start) {
+        Token first = tokens.get(start);
+        if (!labelGaps.contains(first) || tokens.get(start - 1).line() != first.line()) return false;
+        switch (first.type()) {
+            case IDENT, INT, FLOAT, STRING, TRUE, FALSE, LPAREN, SELF, NEW -> {}
+            default -> { return false; }
+        }
+        int depth = 0;
+        for (int i = start; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.line() != first.line()) return false;
+            if (depth == 0 && i > start && startsNamedLineItem(i, 0)) return true;
+            switch (token.type()) {
+                case LPAREN, LBRACKET, LBRACE -> depth++;
+                case RPAREN, RBRACKET, RBRACE -> { if (--depth < 0) return false; }
+                case COMMA, EQUAL -> { if (depth == 0) return false; }
+                case SEMICOLON, EOF -> { return false; }
+                default -> {}
+            }
+        }
+        return false;
+    }
+
     private Ast.Expr parseBareInvocationRoot(boolean grouped) {
         if (commaBodyMode && !grouped) return parseExpression();
         int root = current;
         boolean prefixNew = check(NEW) && checkNext(IDENT);
-        if (!prefixNew && !check(IDENT)) return parseExpression();
+        boolean selfMember = check(SELF) && checkNext(DOT) && root + 2 < tokens.size()
+                && tokens.get(root + 2).type() == IDENT;
+        if (!prefixNew && !selfMember && !check(IDENT)) return parseExpression();
         boolean virtualNew = root + 2 < tokens.size() && tokens.get(root + 1).type() == DOUBLE_COLON
                 && tokens.get(root + 2).type() == NEW;
         int last = prefixNew ? root + 1 : root;
@@ -14178,10 +14203,7 @@ public final class Parser {
             while (start > 0 && tokens.get(start - 1).line() == head.line()) start--;
             if (first.column() > tokens.get(start).column()) indent = first.column();
         }
-        boolean mixed = first.line() == head.line() && labelGaps.contains(first)
-                && java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
-                && startsNamedLineItem(last + 2, 0);
-        if (mixed || startsNamedLineItem(last + 1, indent)) {
+        if (startsNamedLineItem(last + 1, indent) || hasPositionalPrefix(last + 1)) {
             Token.Type end = grouped ? RPAREN : SEMICOLON;
             Ast.Expr result;
             if (prefixNew || virtualNew) {
@@ -14200,6 +14222,15 @@ public final class Parser {
                 result = parseOrdinaryCall(target, end, head, true);
             }
             if (!(check(end) || (!grouped && (check(EOF) || isImplicitNewlineTerminator())))) {
+                int at = check(COMMA) ? current + 1 : current;
+                Token extra = tokens.get(at);
+                boolean anotherLabel = extra.type() == IDENT && at + 1 < tokens.size()
+                        && (tokens.get(at + 1).type() == EQUAL || tokens.get(at + 1).type() == COLON);
+                if ((check(COMMA) || labelGaps.contains(extra)) && extra.line() == previous().line()
+                        && !anotherLabel && switch (extra.type()) {
+                    case IDENT, STRING, INT, FLOAT, TRUE, FALSE, NEW, SELF, LPAREN -> true;
+                    default -> false;
+                }) throw error(extra, "E_NAMED_ORDER: positional arguments cannot follow named arguments");
                 throw error(peek(), "E_NAMED_LINE: expected another label or end of call");
             }
             return result;
@@ -16755,21 +16786,28 @@ public final class Parser {
                 continue;
             }
             // `label: value` and `label = value` mean the same. A call argument never assigns.
-            if (check(IDENT) && (checkNext(COLON) || checkNext(EQUAL))) {
+            // In a bare call, `a :b` supplies positional a followed by shorthand b.
+            if (check(IDENT) && (checkNext(EQUAL) || (checkNext(COLON)
+                    && (!namedLine || adjacent(peek(), tokens.get(current + 1)))))) {
                 namedStarted = true;
                 String name = advance().lexeme();
                 advance(); // The lookahead proved the named argument separator.
                 if (!seenLabels.add(name)) {
-                    throw error(previous(), "duplicate named argument '" + name + "'");
+                    throw error(previous(), "E_NAMED_DUPLICATE: duplicate named argument '" + name + "'");
                 }
+                if (check(terminator) || check(COMMA) || check(EOF) || check(RBRACE)
+                        || (namedLine && previous().line() != peek().line()))
+                    throw error(peek(), "E_NAMED_MISSING: expected expression for named argument '" + name + "'");
                 args.add(new Ast.NamedArgExpr(name, parseCallArgumentValue(true)));
                 continue;
             }
             if (namedStarted) {
-                throw error(peek(), "positional arguments cannot follow named arguments");
+                throw error(peek(), "E_NAMED_ORDER: positional arguments cannot follow named arguments");
             }
             args.add(parseCallArgumentValue(false));
         } while (namedLine ? moreNamedItems(argumentLine, indent) : match(COMMA));
+        if (namedLine && !namedStarted)
+            throw error(peek(), "E_NAMED_LINE: expected a named argument after the positional expression");
         return List.copyOf(args);
     }
 

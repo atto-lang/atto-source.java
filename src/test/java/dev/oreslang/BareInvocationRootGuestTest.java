@@ -99,6 +99,35 @@ final class BareInvocationRootGuestTest {
         }
     }
 
+    @Test void namedBindingDiagnostics() {
+        for (String[] invalid : List.of(
+                new String[]{"combine a=4 c: 2", "E_NAMED_UNKNOWN"},
+                new String[]{"combine :a :b c: 2", "E_NAMED_UNKNOWN"},
+                new String[]{"combine :a a=2 :b", "E_NAMED_DUPLICATE"},
+                new String[]{"combine a: 4 a=2", "E_NAMED_DUPLICATE"},
+                new String[]{"combine a=4", "E_NAMED_MISSING"},
+                new String[]{"combine :a b=", "E_NAMED_MISSING"},
+                new String[]{"combine a=4 2", "E_NAMED_ORDER"},
+                new String[]{"combine a=4, 2", "E_NAMED_ORDER"},
+                new String[]{"combine(a=4, 2);", "E_NAMED_ORDER"})) {
+            String text = source("val a=4; val b=2; return " + invalid[0] + "\n");
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> OresCompiler.parseAndTypeCheckStrictAtto(text), invalid[0]);
+            assertTrue(error.getMessage().contains(invalid[1]), invalid[0] + " " + error.getMessage());
+        }
+    }
+
+    @Test void positionalAndNestedCallGuests() {
+        String prefix = """
+                fnc combine(int a, int b): int { return a*10+b; }
+                fnc getA(): int { return 4; }
+                pub fnc main(): int { val a=4; val b=2;
+                """;
+        for (String call : List.of("combine a :b", "combine getA() b: 2", "combine a - 1 + 1 b=2",
+                "combine (combine a: 0 b=4) :b", "combine a: (combine a: 0 b=4) :b"))
+            assertEquals(42L, runSource(prefix + "return " + call + "\n}"), call);
+    }
+
     @Test void namedRootGuests() {
         for (String body : List.of("return combine b=2 a: 4\n",
                 "return combine a: combine(0,1) + 3 b=2;",
