@@ -30,9 +30,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           echo "SOURCE_HEAD=$(git rev-parse HEAD)"
           echo "SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
-          test "$(git hash-object contracts/actor-counter-identical-source-v1/corpus.json)" = 526595b444aaf761dc75c44ad9b39a08d45341aa
-          test "$(git hash-object tools/actor-counter-parity.mjs)" = cefef62458f8e50790ee40a49d9cf21ac1d676ef
-          test "$(git hash-object tests/actor-counter-parity.test.mjs)" = f3cf178210d45e0a3dd1c588cea8c2ce2c5be240
+          test "$(git hash-object contracts/actor-counter-identical-source-v1/corpus.json)" = 51f03f88d5bb1e0019629538f6e4276824785739
+          test "$(git hash-object tools/actor-counter-parity.mjs)" = aad7a157c621c893b3c95b5b7b31068ad0d718ff
+          test "$(git hash-object tests/actor-counter-parity.test.mjs)" = 833b7e21cc998642d9a4fdd3b1b40564b313b4d6
       - name: Run source-integrity and lifecycle-spoofing tests (NOT guest execution)
         shell: bash
         run: |
