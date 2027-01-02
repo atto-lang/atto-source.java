@@ -25,6 +25,8 @@ public final class Parser {
     public static final String IMPORTS_NAMESPACE = "$imports$";
     /** Marker for `use default namespace(n);`, resolved against the source path. */
     public static final String DERIVED_NAMESPACE_PREFIX = "$default$";
+    /** Path-dependent, like a folder header. Never group two unresolved file headers. */
+    public static final String FILE_NAMESPACE = DERIVED_NAMESPACE_PREFIX + "file";
     // One unspellable root preserves tuple evaluation and callable arity.
     public static final String TUPLE_PIPE_PATTERN_ROOT = "$tuple_pipe_pattern$";
     public static boolean isTuplePipePatternRoot(Ast.Expr expression) {
@@ -1026,12 +1028,19 @@ public final class Parser {
         String namespace = null;
         boolean useNamespaceHeader = isContextualIdentifier("use");
         boolean derivedNamespace = false;
+        boolean fileNamespace = false;
         if (useNamespaceHeader) {
             advance();
-            derivedNamespace = match(DEFAULT);
+            if (isContextualIdentifier("file")) {
+                advance();
+                fileNamespace = true;
+            } else derivedNamespace = match(DEFAULT);
             consume(NAMESPACE, "expected 'namespace' after file-root 'use'");
         }
-        if (derivedNamespace) {
+        if (fileNamespace) {
+            consume(SEMICOLON, "use file namespace must end with ';'");
+            namespace = FILE_NAMESPACE;
+        } else if (derivedNamespace) {
             // `use default namespace;` / `use default namespace(n);` derives
             // the namespace from the last n folders of the package-relative
             // source path. The parser has no path, so it records the depth and
