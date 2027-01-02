@@ -602,6 +602,8 @@ public final class OwnershipChecker {
     private Ast.FunctionDecl linkedGenericFunction(String name, Ast.CallExpr call, Scope scope) {
         List<Ast.FunctionDecl> candidates = linkedGenericFunctions.get(name);
         boolean infers = !call.typeArgumentsPresent();
+        // `f::compose g` is such a call too, and always moves its functions. Nobody can write a take! there.
+        if (name.startsWith("$")) return null;
         if (candidates == null || !infers && call.typeArguments().isEmpty()
                 || call.typeArguments().stream().anyMatch(ref -> ref.name().equals("$infer$"))) return null;
         int arity = syntacticCallArgumentTypes(call.arguments(), scope).size();
