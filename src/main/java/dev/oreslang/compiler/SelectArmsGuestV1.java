@@ -60,7 +60,7 @@ public final class SelectArmsGuestV1 {
         need(" ");
         String comparison = eat("== ") ? "==" : eat("< ") ? "<" : ">";
         if (comparison.equals(">")) need("> ");
-        String right = end(" then return ");
+        String right = end(" do return ");
         return "if (" + left + " " + comparison + " " + right + ") return " + end("; fi\n") + ";";
     }
 
