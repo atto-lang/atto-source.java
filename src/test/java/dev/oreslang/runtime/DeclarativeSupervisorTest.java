@@ -227,7 +227,7 @@ final class DeclarativeSupervisorTest {
     }
 
     @Test
-    void delayedRestartWakesAndStopFencesPendingTimer() throws Exception {
+    void delayedRestartWakesWithExponentialBackoff() throws Exception {
         var program = DeclarativeSupervisor.compile(fixture("single.atto").replace("max_restarts: 1", "max_restarts: 3"));
         try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
             var language = load(context);
@@ -244,11 +244,28 @@ final class DeclarativeSupervisorTest {
                 assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(50L << ordinal));
                 current(children, "Worker").ready().get(5, TimeUnit.SECONDS);
             }
-            current(children, "Worker").send(0L);
-            await(() -> children.restartEvents() == 3, "last retry admitted");
             root.stop();
             assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
-            assertEquals(3, children.starts("Worker"));
+        }
+    }
+
+    @Test
+    void stopFencesPendingTimer() throws Exception {
+        var program = DeclarativeSupervisor.compile(fixture("single.atto"));
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            // Keep the retry pending for longer than the entire test timeout.
+            var delay = Duration.ofMinutes(1);
+            var root = language.actors().spawnShared(policy, program.link(bindings(language), policy,
+                    children, delay, delay));
+            root.ready().get(5, TimeUnit.SECONDS);
+            current(children, "Worker").send(0L);
+            await(() -> children.restartEvents() == 1, "retry admitted");
+            root.stop();
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(1, children.starts("Worker"));
             assertTrue(children.current("Worker").isEmpty());
         }
     }
