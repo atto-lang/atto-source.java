@@ -33,7 +33,7 @@ define module stream_io as
     pub susp fnc read(): Result<Option<T>, int> {
       try {
         val step = await self.items.next();
-        match step.item over
+        match take! step.item over
           on Some(value) -> { return Ok(Some(take! value)); }
           on None -> { return Ok(None); }
         end
