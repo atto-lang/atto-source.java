@@ -44,7 +44,7 @@ final class WritingLoopReadTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "for (borrow! mut r of rows) { r.add(r.n); }",
+        "for (borrow! mut r of rows) { val int n = r.n; r.add(n); }",
         "for (borrow! mut r of rows) { r.add(others[0].n + others.size); }",
         "for (borrow! mut r of rows) { r.add(1); } val int k = rows[0].n;",
         "for (const r of rows) { val int k = r.n + rows[0].n + rows.size; }",

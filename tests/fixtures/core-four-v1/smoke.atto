@@ -41,35 +41,40 @@ pub fnc main(): int {
   if num.wrapping_mul(7, -6) != -42; do
     return 13;
   fi
-  if !cell.may_borrow_shared(0) || cell.may_borrow_exclusive(-1); do
+  if !cell.can_borrow_read(0, false) || cell.can_borrow_read(0, true); do
     return 10;
   fi
-  if cell.may_borrow_shared(9223372036854775807); do
+  if cell.can_borrow_read(65535, false) || cell.can_borrow_read(-1, false); do
     return 14;
   fi
-  // Saturation prevents a NEW shared loan but does not revoke existing owner read.
-  if !cell.may_owner_read(9223372036854775807); do
+  // A full count prevents a new shared loan, but the owner may still read.
+  if !cell.can_owner_read(65535, false); do
     return 24;
   fi
-  if cell.may_borrow_shared(-2) || cell.may_destroy(-1); do
+  if !cell.can_borrow_write(0, false) || cell.can_borrow_write(1, false) || cell.can_borrow_write(0, true); do
     return 15;
   fi
-  // These are conservative Cell borrow-state *policy* checks.
-  // The actual owner/loan proof is provided by compiler-negative tests.
-  if !cell.is_valid_state(-1) || cell.is_valid_state(-2); do
+  if cell.readers_after_acquire(3, false) != 4 || cell.readers_after_acquire(65535, false) != -1; do
+    return 25;
+  fi
+  if cell.readers_after_release(3, false) != 2 || cell.readers_after_release(0, false) != -1; do
+    return 26;
+  fi
+  // These check the policy only. Compiler-negative tests prove owners and loans.
+  if !cell.valid_loan_state(0, true) || cell.valid_loan_state(1, true) || cell.valid_loan_state(-1, false); do
     return 19;
   fi
-  if !cell.may_owner_read(0) || !cell.may_owner_read(3) || cell.may_owner_read(-1); do
+  if !cell.can_owner_read(3, false) || cell.can_owner_read(0, true); do
     return 20;
   fi
-  if !cell.may_owner_write(0) || cell.may_owner_write(1) || cell.may_owner_write(-1); do
+  if !cell.can_owner_write(0, false) || cell.can_owner_write(1, false) || cell.can_owner_write(0, true); do
     return 21;
   fi
-  if !cell.may_move_owner(0) || cell.may_move_owner(1) || cell.may_move_owner(-1); do
+  if !cell.can_move_owner(0, false) || cell.can_move_owner(1, false) || cell.can_move_owner(0, true); do
     return 22;
   fi
-  if !cell.may_suspend_unpinned(0) || cell.may_suspend_unpinned(1) ||
-     cell.may_suspend_unpinned(-1); do
+  if !cell.can_suspend_unpinned(0, false) || cell.can_suspend_unpinned(1, false) ||
+     cell.can_suspend_unpinned(0, true); do
     return 23;
   fi
   if num.saturating_neg(-9223372036854775808) != 9223372036854775807; do

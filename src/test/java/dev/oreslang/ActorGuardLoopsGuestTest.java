@@ -47,17 +47,19 @@ final class ActorGuardLoopsGuestTest {
     /** Ordinary and serial actors give the same output. */
     private void check(String state, String turn, List<String> output, List<String> reports) throws Exception {
         String ordinary = program(state, turn);
-        for (String program : List.of(ordinary, ordinary.replace("define actor", "define serial actor"))) {
-            var out = new ByteArrayOutputStream();
-            var err = new ByteArrayOutputStream();
-            int status = LinkedProgramRunner.runWithInput(Files.writeString(temp.resolve("main.atto"), program),
-                    IsolatePolicy.developer(), RuntimePermissions.denyAll(), PermissionCheckMode.RUNTIME,
-                    ExecutionProfile.serverJit(), Set.of(), Map.of(),
-                    new ByteArrayInputStream(new byte[0]), out, err).exitStatus();
-            assertEquals(output, out.toString(StandardCharsets.UTF_8).lines().toList(), err::toString);
-            assertEquals(reports, err.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("actor ")).toList());
-            assertEquals(0, status);
-        }
+        for (String program : List.of(ordinary, ordinary.replace("define actor", "define serial actor"))) output(program, output, reports);
+    }
+
+    private void output(String program, List<String> output, List<String> reports) throws Exception {
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        int status = LinkedProgramRunner.runWithInput(Files.writeString(temp.resolve("main.atto"), program),
+                IsolatePolicy.developer(), RuntimePermissions.denyAll(), PermissionCheckMode.RUNTIME,
+                ExecutionProfile.serverJit(), Set.of(), Map.of(),
+                new ByteArrayInputStream(new byte[0]), out, err).exitStatus();
+        assertEquals(output, out.toString(StandardCharsets.UTF_8).lines().toList(), err::toString);
+        assertEquals(reports, err.toString(StandardCharsets.UTF_8).lines().filter(line -> line.startsWith("actor ")).toList());
+        assertEquals(0, status);
     }
 
     private static final String NUMBERS = "let Array<int> a = new Array<int>(); let int n = 0;";
@@ -126,6 +128,40 @@ final class ActorGuardLoopsGuestTest {
                 stdio.println(total);
                 """, List.of("1", "4"),
                 List.of("actor Worker restarted after a failure: array/list/tuple index 9 outside length 0"));
+    }
+
+    /** Numbers and text alone live in a smaller store; a guard over them may loop all the same. */
+    @Test void stateOfNumbersAlone() throws Exception {
+        check("let int n = 0; let bool odd = false; let String text = \"\";", """
+                self.handle_state(critical-write |s| -> {
+                  let int k = 0;
+                  while k < m do set k <- k + 1; s.n = s.n + k; done
+                  for (let int i = 0; i < 1000; i++) { s.odd = !s.odd; }
+                  s.text = s.text + "x";
+                });
+                stdio.println(to_string(self.handle_state(critical-read |s| -> s.n)) + self.handle_state(critical-read |s| -> s.text)
+                    + to_string(self.handle_state(critical-read |s| -> { let int t = 0; loop { set t <- t + 1; if t > s.n do break; fi } return t; })));
+                """, List.of("1x2", "4xx5", "10xxx11"), List.of());
+    }
+
+    /** No other message runs before a guard ends, so a loop there may hold a row, also across an inner loop. */
+    @Test void rowsAreLentToALoop() throws Exception {
+        String source = "pub define inverted class Row as pub let int id; pub let int sum; end\n"
+                + program("let InvertedArray<Row> rows = new InvertedArray<Row>(); let int n = 0;", """
+                self.handle_state(critical-write |s| -> {
+                  s.rows.push(m, 0);
+                  for (borrow! mut r of s.rows) { for (let int i = 0; i < 3; i++) { r.sum = r.sum + r.id; } s.n = s.n + 1; }
+                });
+                const int all = self.handle_state(critical-read |s| -> {
+                  let int t = 0;
+                  for (const r of s.rows) { let int i = 0; while i < 2 do set i <- i + 1; set t <- t + r.sum; done }
+                  return t;
+                });
+                stdio.println(to_string(all) + " " + to_string(self.handle_state(critical-read |s| -> s.n)));
+                """);
+        for (String program : List.of(source, source.replace("define actor", "define serial actor"))) {
+            output(program, List.of("6 1", "24 3", "60 6"), List.of());
+        }
     }
 
     private static void refused(String turn, String reason) {

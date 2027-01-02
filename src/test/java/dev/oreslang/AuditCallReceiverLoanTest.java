@@ -113,12 +113,20 @@ final class AuditCallReceiverLoanTest {
                 """)));
     }
 
+    /** atto-spec language/implicit-argument-borrow-v1.md, resolution step 2. */
     @Test
-    void twoPhaseMutableReceiverAllowsNestedReadOnlyMethodArgument() {
+    void mutableReceiverIsLentBeforeItsArguments() {
+        mustReject("""
+                fnc invalid() -> int {
+                  val Counter p = new Counter();
+                  return p.increment_by(p.read_count());
+                }
+                """);
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(BASE + """
                 fnc valid() -> int {
                   val Counter p = new Counter();
-                  return p.increment_by(p.read_count());
+                  val int count = p.read_count();
+                  return p.increment_by(count);
                 }
                 """)));
     }

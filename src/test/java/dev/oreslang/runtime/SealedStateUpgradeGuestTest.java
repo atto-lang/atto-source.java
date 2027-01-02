@@ -45,6 +45,15 @@ final class SealedStateUpgradeGuestTest {
                 .replace("copy!! ", authority.isEmpty() ? "" : "copy!! ") + MAIN; // only leased state wants the copy spelled out
     }
 
+    /** The same actor, adding in a loop. */
+    private static String looping(String source) {
+        String changed = source.replaceAll("set s.count <- s.count \\+ add \\+ (\\d+);", "for (let int i = 0; i < add + $1; i++) { s.count = s.count + 1; }");
+        assertNotEquals(source, changed);
+        return changed;
+    }
+
+    private static String form(String source, String name) { return name.equals("loop") ? looping(source) : source; }
+
     private static String block(String label) {
         return "state { let int count = 0; let bool ready = false; val String label = \"" + label + "\"; }";
     }
@@ -72,12 +81,13 @@ final class SealedStateUpgradeGuestTest {
     @Test void everyFormOfAStateDeclarationCarriesIntoEveryOther() throws Exception {
         record Form(String name, String state, String authority) { }
         List<Form> forms = List.of(new Form("block", block("%s"), ""),
-                new Form("using", block("%s"), USING));
+                new Form("using", block("%s"), USING),
+                new Form("loop", block("%s"), USING)); // a loop in a guard keeps the state in fields
         try (var host = new AttoActorCohortGuestTest.Host()) {
             for (Form from : forms) for (Form to : forms) {
                 String pair = from.name() + "-" + to.name();
-                var v1 = host.link(pair + "-1.atto", counter("serial actor", from.state().formatted("first"), from.authority(), 0));
-                var v2 = host.link(pair + "-2.atto", counter("serial actor", to.state().formatted("second"), to.authority(), 100));
+                var v1 = host.link(pair + "-1.atto", form(counter("serial actor", from.state().formatted("first"), from.authority(), 0), from.name()));
+                var v2 = host.link(pair + "-2.atto", form(counter("serial actor", to.state().formatted("second"), to.authority(), 100), to.name()));
                 var before = v1.upgradeIdentity("Counter");
                 assertEquals("atto.actor.state.v1|Counter|0:count:int:mut|1:ready:bool:mut|2:label:String:let|",
                         before.stateDescriptor(), pair);
@@ -96,6 +106,7 @@ final class SealedStateUpgradeGuestTest {
     /** Actors that are not serial keep their schema, or gain a field with a literal value. */
     @Test void actorsThatAreNotSerialUpgradeToo() throws Exception {
         String v2Source = counter("actor", block("second"), USING, 100);
+        String looping = looping(v2Source);
         String v3Source = v2Source.replace("val String label", "let int bonus = 7; val String label")
                 .replace("-> s.count)", "-> s.count + s.bonus)");
         assertNotEquals(v2Source, v3Source);
@@ -103,6 +114,7 @@ final class SealedStateUpgradeGuestTest {
             var v1 = host.link("v1.atto", counter("actor", block("first"), USING, 0));
             var v2 = host.link("v2.atto", v2Source);
             var v3 = host.link("v3.atto", v3Source);
+            var v4 = host.link("v4.atto", looping);
             assertEquals(java.util.Set.of("count", "ready", "bonus", "label"),
                     v3.upgradeIdentity("Counter").constantInitializedFields());
             var ref = spawn(host, v1);
@@ -111,6 +123,12 @@ final class SealedStateUpgradeGuestTest {
             assertEquals(1063, tell(ref, 1));
             assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v3));
             assertEquals(2143, tell(ref, 1), "106 + 1 + 100, plus the new bonus 7");
+            ref = spawn(host, v1);
+            assertEquals(53, tell(ref, 5));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v4), "a version that loops");
+            assertEquals(1063, tell(ref, 1));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ref, v2));
+            assertEquals(2083, tell(ref, 2));
         }
     }
 

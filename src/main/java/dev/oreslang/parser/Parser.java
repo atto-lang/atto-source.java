@@ -511,6 +511,23 @@ public final class Parser {
         return tokens.get(open + 1).lexeme().equals("critical") && (mode.equals("read") || mode.equals("write"));
     }
 
+    /** Whether a guard of the actor being parsed has a loop or a {@code let} local. */
+    private boolean guardsNeedFields() {
+        for (int at = current; at < tokens.size() && tokens.get(at).type() != ACTOR; at++) {
+            if (!actorGuardAt(at)) continue;
+            int depth = 0;
+            do {
+                switch (tokens.get(at).type()) {
+                    case LPAREN -> depth++;
+                    case RPAREN -> depth--;
+                    case FOR, WHILE, LOOP, LET -> { return true; }
+                    default -> { }
+                }
+            } while (depth > 0 && ++at < tokens.size());
+        }
+        return false;
+    }
+
     private boolean guardWrites(int open) {
         return tokens.get(open + 3).lexeme().equals("write");
     }
@@ -4610,8 +4627,10 @@ public final class Parser {
                     sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
+                wide |= !prefix.durable() && !inspectMachines && methods.isEmpty() && guardsNeedFields();
                 if (wide) {
                     // The sealed region holds numbers, text and owned slots that start empty.
+                    // Its guards have no loops and no locals that change.
                     // Every other block becomes private fields, which only a guard can reach.
                     if (!methods.isEmpty())
                         throw error(previous(), "a state block with these types must come before the actor's methods");
@@ -8685,7 +8704,7 @@ public final class Parser {
         // Legacy statement syntax remains accepted during migration.
         if (match(MATCH)) {
             // Canonical bare match is a discarded value, not a callable exit.
-            if (canonicalAttoSource) {
+            if (canonicalAttoSource || firstArmIsExpression()) {
                 Ast.Expr value = parseValueMatch();
                 match(SEMICOLON);
                 return new Ast.ExprStmt(value);
@@ -10685,6 +10704,18 @@ public final class Parser {
         } finally {
             delimitedSubjectEnd = saved;
         }
+    }
+
+    /** Whether the first arm of the match whose subject starts here is an expression, as in {@code on 1 -> 5}. */
+    private boolean firstArmIsExpression() {
+        for (int at = current; at + 1 < tokens.size(); at++) {
+            switch (tokens.get(at).type()) {
+                case ARROW -> { return tokens.get(at + 1).type() != LBRACE; }
+                case SEMICOLON, END, EOF -> { return false; }
+                default -> { }
+            }
+        }
+        return false;
     }
 
     private Ast.MatchStmt parseMatch(boolean procedural) {

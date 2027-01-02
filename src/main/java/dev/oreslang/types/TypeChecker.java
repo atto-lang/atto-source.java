@@ -16850,9 +16850,9 @@ public final class TypeChecker {
             return switch (member) {
                 case "size" -> Primitive.INT;
                 case "add", "push" -> new Function(List.of(list.element()), Primitive.VOID);
-                case "set" -> new Function(List.of(Primitive.INT, list.element()), Primitive.VOID);
+                case "set", "insert" -> new Function(List.of(Primitive.INT, list.element()), Primitive.VOID);
                 case "pop" -> new Function(List.of(), new Named("Option", List.of(list.element())));
-                case "reserve", "erase_swap" -> new Function(List.of(Primitive.INT), Primitive.VOID);
+                case "reserve", "erase_swap", "remove_at" -> new Function(List.of(Primitive.INT), Primitive.VOID);
                 case "snapshot" -> new Function(List.of(Primitive.INT), list.element());
                 case WITH_CAPACITY -> new Function(List.of(Primitive.INT), list);
                 case "get" -> throw new IllegalArgumentException("E_INVERTED_ESCAPE: a stored row has no object of"
@@ -19018,16 +19018,19 @@ public final class TypeChecker {
                 && isInverted(klass);
     }
 
-    /** `rows.push(1, 2)` gives the fields of a new row, when its class has no constructor of its own. */
+    /** `rows.push(1, 2)` and `rows.insert(0, 1, 2)` give the fields of a new row, when its class has no constructor of its own. */
     private Ast.CallExpr pushFieldValues(Ast.CallExpr call, Ast.MemberExpr member, Type receiver,
                                          Env env, Set<String> generics, Type self) {
-        if (!member.member().equals("push") && !member.member().equals("add")
+        boolean inserts = member.member().equals("insert");
+        if (!inserts && !member.member().equals("push") && !member.member().equals("add")
+                || inserts && call.arguments().isEmpty()
                 || !(receiver instanceof ListType list) || !isInverted(list.element())
                 || DirectNamedCallV1.hasNamed(call.arguments())) return null;
         Ast.ClassDecl klass = findClass(((Named) deref(list.element())).name());
-        int given = call.arguments().size();
+        List<Ast.Expr> fields = call.arguments().subList(inserts ? 1 : 0, call.arguments().size());
+        int given = fields.size();
         if (klass.constructor() != null || given == 1 && (klass.fields().size() != 1
-                || deref(typeOf(call.arguments().getFirst(), env, generics, self)) instanceof Named whole
+                || deref(typeOf(fields.getFirst(), env, generics, self)) instanceof Named whole
                         && findClass(whole.name()) == klass)) return null;
         if (given != klass.fields().size()) {
             throw new IllegalArgumentException("E_INVERTED_PUSH: " + member.member() + " expects one " + klass.name()
@@ -19036,11 +19039,12 @@ public final class TypeChecker {
         List<Ast.Expr> values = new ArrayList<>();
         for (Ast.FieldDecl field : klass.fields()) {
             requireClassMemberVisible(field.visibility(), klass, "field", field.name());
-            values.add(new Ast.NamedArgExpr(field.name(), call.arguments().get(values.size())));
+            values.add(new Ast.NamedArgExpr(field.name(), fields.get(values.size())));
         }
+        Ast.Expr row = new Ast.NewExpr(
+                new Ast.TypeRef(klass.name(), List.of(), !klass.genericParameters().isEmpty()), values, isStruct(klass));
         Ast.CallExpr whole = call.rewrite(call.callee(), call.typeArguments(), call.typeArgumentsPresent(),
-                List.of(new Ast.NewExpr(new Ast.TypeRef(klass.name(), List.of(), !klass.genericParameters().isEmpty()),
-                        values, isStruct(klass))));
+                inserts ? List.of(call.arguments().getFirst(), row) : List.of(row));
         extensionCalls.put(call, whole);
         return whole;
     }

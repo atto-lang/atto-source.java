@@ -67,7 +67,7 @@ class ReceiverReturnGuestTest {
     @Test
     void chainsTakeLabelsDefaultsAndReadsOfTheObject() throws Exception {
         assertEquals(11, main("const mut c = new C(4); c.add(1).add(times: 2, by: 3); return c.v;"));
-        assertEquals(10, main("const mut c = new C(4); c.add(1).add(c.v); return c.v;"));
+        assertEquals(10, main("const mut c = new C(4); c.add(1); const v = c.v; c.add(v).add(0); return c.v;"));
     }
 
     @Test

@@ -40,7 +40,6 @@ public final class CoreLibrarySources {
             "numeric.atto",
             "protocols.atto",
             "collections.atto",
-            "cell.atto",
             "ptr.atto",
             "atomic.atto");
 
@@ -195,11 +194,19 @@ public final class CoreLibrarySources {
     private static final Set<String> MOVED_CORE_IMPORTS = Set.of(
             "ores.core/slice", "ores.core/slice.atto", "ores.core/iter", "ores.core/iter.atto",
             "ores.core/math", "ores.core/math.atto", "ores.core/hash", "ores.core/hash.atto",
+            "ores.core/cell", "ores.core/cell.atto",
             "ores.core/error", "ores.core/error.atto",
             "ores.core/borrow_admission", "ores.core/borrow_admission.atto");
 
     /** These need no operating system, so they moved from std to alloc. Old imports still work. */
     private static final Set<String> MOVED_TO_ALLOC = Set.of("db_pool", "data_pool");
+
+    /**
+     * For these, std.x and atto.std/x give the shared module, and std/x the older module of
+     * this compiler: an Assert whose functions answer with a bool, and the compute descriptors.
+     */
+    private static final Set<String> SHARED_BEFORE_OLDER = Set.of(
+            "atto.std/assert", "atto.std/assert.atto", "atto.std/compute", "atto.std/compute.atto");
 
     private static String movedToAlloc(String importPath) {
         for (String prefix : new String[]{"std/", "atto.std/", "ores.std/"}) {
@@ -261,7 +268,7 @@ public final class CoreLibrarySources {
         boolean v1 = stem != null && V1_UNITS.get(selected.layer()).contains(stem);
         if (selected.v1Root()) {
             // atto.core/<x> and atto.std/<x> also name every pre-v1 legacy
-            // module that is not a v1 unit (e.g. atto.std/assert).
+            // module that is not a v1 unit (e.g. atto.std/trace).
             return v1 || !legacyHasAttoAlias(importPath);
         }
         if (!v1) return sharedName(selected.layer(), selected.rest()) != null && !STD_SOURCES.contains(
@@ -297,6 +304,7 @@ public final class CoreLibrarySources {
 
     /** atto.core/<x> or atto.std/<x> naming an existing legacy module. */
     private static boolean legacyHasAttoAlias(String importPath) {
+        if (SHARED_BEFORE_OLDER.contains(importPath)) return false;
         try {
             if (importPath.startsWith("atto.core/"))
                 return CORE_SOURCES.contains(canonicalCoreRelativePath(importPath));

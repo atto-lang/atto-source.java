@@ -443,6 +443,12 @@
       "output_sha256": "71f955ad9dac19614bbb65c10334c6076eb5a1bb169e6f25abe2bfcd35e9b33c"
     },
     {
+      "source": "stdlib/core/cell.atto",
+      "output": "library/core/cell.atto",
+      "source_sha256": "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4",
+      "output_sha256": "ad35ecf72ce0898cee0e406363281bd602c1fb788fb3c2fd579ee8f25420b1f4"
+    },
+    {
       "source": "stdlib/core/cmp.atto",
       "output": "library/core/cmp.atto",
       "source_sha256": "1b3e3fcc85d2abf34c0cf0402b617959e3367ef34bfa82baba76e2a9a70e11a5",
@@ -945,6 +951,12 @@
       "output": "library/core/zset_weights.atto",
       "source_sha256": "fca896c88c1f55d45d6f4e07ed00f62ecbfdfd18d00b23e19af00e9f1a7aa1dd",
       "output_sha256": "fca896c88c1f55d45d6f4e07ed00f62ecbfdfd18d00b23e19af00e9f1a7aa1dd"
+    },
+    {
+      "source": "stdlib/std/assert.atto",
+      "output": "library/std/assert.atto",
+      "source_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e",
+      "output_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e"
     },
     {
       "source": "stdlib/std/async_io.atto",
