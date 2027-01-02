@@ -146,7 +146,7 @@ final class RealtimePrimitiveValueMatchTest {
             String variant = source.replace("val bool hit", binding);
             var artifact = assertDoesNotThrow(() -> compile(variant, 2, 100, 2), binding);
             assertThrows(IllegalArgumentException.class, () -> compile(
-                    variant.replace("return hit ||", "set hit = false; return hit ||"), 2, 100, 2),
+                    variant.replace("return hit ||", "set hit <- false; return hit ||"), 2, 100, 2),
                     "fixed root reassignment must remain denied: " + binding);
             assertEquals(2, artifact.classfileReport().verifiedMethods());
             String generated = java.nio.file.Files.readString(

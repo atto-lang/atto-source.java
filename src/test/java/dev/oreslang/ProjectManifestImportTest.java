@@ -463,7 +463,7 @@ final class ProjectManifestImportTest {
     }
 
     @Test
-    void actorCallsAnImportWithoutQualifier() throws Exception {
+    void actorCallsAnImportedFunctionByItsPlainName() throws Exception {
         Path app = temp.resolve("actor-bare-import");
         Files.createDirectories(app);
         Files.writeString(app.resolve("helper.ores"), """

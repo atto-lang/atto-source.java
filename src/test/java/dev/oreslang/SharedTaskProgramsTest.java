@@ -57,23 +57,18 @@ final class SharedTaskProgramsTest {
     }
 
     static {
-        gap("A function cannot have susp defer yet: atto-source.java#4371.",
-                List.of("parse error"),
-                "tasks-v1/pass/cleanup-tasks-limit", "tasks-v1/pass/long-cleanup-in-function",
-                "tasks-v1/pass/stopped-cleanup-tasks", "actor-tasks-v1/pass/stopped-cleanup",
-                "task-scope-v1/pass/cleanup");
-        gap("Needs atto-source.java#4371. With it, a cancelled task still cleans up before it cancels its own tasks.",
-                List.of("parse error", "no line 'nested cleaned'"),
+        gap("A cancelled task cleans up before it cancels its own tasks.",
+                List.of("no line 'nested cleaned'"),
                 "tasks-v1/pass/cleanup-tasks");
-        gap("SIGTERM ends the program without its cleanup: atto-source.java#4371.",
-                List.of("no line 'closed'", "no line 'receive heard'", "no line 'body'", "no 'Plain is done'"),
-                "tasks-v1/pass/stopped-during-cleanup", "task-scope-v1/pass/cleanup-scopes-main",
-                "task-scope-v1/pass/cleanup-scopes",
-                "task-scope-v1/pass/stopped", "actor-pools-v1/pass/stopped-mail");
-        gap("Needs atto-source.java#4371. With it, SIGTERM still cuts off the cleanup of a scope body that is already running.",
-                List.of("no line 'child'", "no line 'cleanup one'", "no line 'waiting'",
-                        "no line 'cleaning'"),
+        gap("SIGTERM cuts off the cleanup of a scope body that is already running.",
+                List.of("no line 'child'", "no line 'cleanup one'", "no line 'waiting'", "no line 'cleaning'"),
                 "task-scope-v1/pass/actor-stopped");
+        gap("Rarely, SIGTERM cancels the task of a scope before its body, which then goes on.",
+                List.of("'late'"),
+                "task-scope-v1/pass/cleanup-scopes-main");
+        gap("Rarely, the program ends before a task that was cancelled after the cleanup of its parent.",
+                List.of("no line 'inner closed'"),
+                "actor-tasks-v1/pass/stopped-cleanup");
         gap("handle_state cannot use an ActorRef that is in the state yet.",
                 List.of("critical-state body admits only bounded scalar expressions"),
                 "actor-tasks-v1/pass/sends", "task-scope-v1/pass/actors", "task-scope-v1/pass/isolated",
@@ -81,9 +76,6 @@ final class SharedTaskProgramsTest {
         gap("An actor cannot have both init and on_start yet.",
                 List.of("E_ACTOR_INIT_TRANSFER_UNSUPPORTED"),
                 "actor-tasks-v1/pass/restart-cleanup");
-        gap("tear_down cannot wait yet.",
-                List.of("actor tear_down cannot await"),
-                "actor-tasks-v1/pass/hooks", "actor-tasks-v1/pass/main-fails-tear-down");
         gap("Only HTTP actors can be unary here. The receive of this one also returns its reply, which is not valid Atto.",
                 List.of("unary actor modifier requires HTTP"),
                 "tasks-v1/pass/mixed");
@@ -93,9 +85,6 @@ final class SharedTaskProgramsTest {
         gap("Accepted here. atto-spec does not say whether a task of an actor can make a channel.",
                 List.of("nothing was thrown"),
                 "actor-tasks-v1/reject/channel");
-        gap("Accepted here: fields outside of state { } are refused in a later step.",
-                List.of("nothing was thrown"),
-                "actor-tasks-v1/reject/plain-field");
         gap("Accepted here: the task takes n. atto-spec wants that refused, or written with take!.",
                 List.of("nothing was thrown"),
                 "task-scope-v1/reject/capture-local");

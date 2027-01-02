@@ -189,8 +189,12 @@ class AttoDurableKeyedActorsGuestTest {
 
         /** The store without the faults, which are not for several processes. */
         Host shared(String process, java.time.Duration lease) throws Exception {
+            return shared(process, lease, real);
+        }
+
+        Host shared(String process, java.time.Duration lease, SharedDurableActorStore sharedStore) throws Exception {
             table.close();
-            table = new AttoDurableKeyedActorsV1(real, storage, "tenant", "test", "Counter", ActorRuntime.ActorKind.SHARED,
+            table = new AttoDurableKeyedActorsV1(sharedStore, storage, "tenant", "test", "Counter", ActorRuntime.ActorKind.SHARED,
                     IsolatePolicy.developer(), table.shardCount(), nodes, (key, id, value) ->
                     outputs.computeIfAbsent(key, k -> Collections.synchronizedList(new ArrayList<>())).add(id + "=" + value))
                     .share(process, lease);
@@ -414,6 +418,61 @@ class AttoDurableKeyedActorsGuestTest {
             assertTrue(System.nanoTime() < deadline, "timed out");
             for (Host host : hosts) host.table.shareShards().get(60, TimeUnit.SECONDS);
         }
+    }
+
+    @Test void transferAfterGuestExecutionFencesTheFirstCommitAttempt() throws Exception {
+        var lease = java.time.Duration.ofMinutes(2);
+        Host old = new Host(COUNTER, 1);
+        Host next = new Host(COUNTER, 1).shared("next", lease);
+        var denied = new java.util.concurrent.CompletableFuture<String>();
+        var owner = new java.util.concurrent.atomic.AtomicReference<String>();
+
+        // Use the existing guest, scheduler and stores. Interpose only to move
+        // the shard at the exact boundary between a completed receive and its save.
+        var api = SharedDurableActorStore.class;
+        var boundary = (SharedDurableActorStore) java.lang.reflect.Proxy.newProxyInstance(
+                api.getClassLoader(), new Class<?>[] {api}, (self, method, args) -> {
+                    // The scheduler appends a unique incarnation to the display name.
+                    if (method.getName().equals("activate") && args.length == 2)
+                        owner.set(((SharedDurableActorStore.ShardClaim) args[1]).process());
+                    boolean move = method.getName().equals("commitTurn")
+                            && args[0] instanceof DurableActorStore.Turn turn
+                            && turn.consumedDeliveryId().equals("m2");
+                    try {
+                        if (move) {
+                            next.real.leave("tenant", "test", "Counter", java.util.Objects.requireNonNull(owner.get()));
+                            // Claim the shard without opening the key. The actor epoch still matches.
+                            var claims = next.real.share("tenant", "test", "Counter", "handoff", 1, lease, List.of());
+                            if (claims.claims().size() != 1) throw new IllegalStateException("transfer failed");
+                        }
+                        var result = method.invoke(old.real, args);
+                        if (move) denied.completeExceptionally(new AssertionError("old owner saved m2"));
+                        return result;
+                    } catch (java.lang.reflect.InvocationTargetException invoked) {
+                        var cause = invoked.getCause();
+                        if (move && cause instanceof IllegalStateException
+                                && cause.getMessage().contains("no longer owns")) denied.complete(cause.getMessage());
+                        else if (move) denied.completeExceptionally(cause);
+                        throw cause;
+                    } catch (Throwable failure) {
+                        if (move) denied.completeExceptionally(failure);
+                        throw failure;
+                    }
+                });
+        old.shared("old", lease, boundary);
+        assertEquals(1, old.table.shareShards().get(60, TimeUnit.SECONDS).size());
+        old.tell("k", "m1", 5L);
+        old.awaitOut("k", "m1/0=5");
+        old.tell("k", "m2", 6L);
+        denied.get(60, TimeUnit.SECONDS);
+        var address = new DurableActorStore.Address("tenant", "test", "Counter", "k");
+        assertEquals(List.of("m2"), next.real.unread(address).stream().map(DurableActorStore.Inbound::deliveryId).toList());
+        next.real.leave("tenant", "test", "Counter", "handoff");
+        until(() -> next.out("k").size() >= 1, next);
+        next.tell("k", "m3", 8L);
+        next.awaitOut("k", "m2/0=11", "m3/0=19");
+        assertEquals(List.of("m1/0=5"), old.out("k"));
+        assertTrue(next.real.unread(address).isEmpty());
     }
 
     @Test void processesShareTheShards() throws Exception {

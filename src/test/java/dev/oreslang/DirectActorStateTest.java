@@ -191,6 +191,42 @@ final class DirectActorStateTest {
         return output.toString(StandardCharsets.UTF_8);
     }
 
+    private static final String SERIAL_VALUE = """
+            define serial actor Counter as
+              state { let int count: 5; }
+              receive(ActorMail<int> input): void {
+                if input.value == 0; do self.end(); return; fi
+                val result = handle_state(critical-write |view| -> {
+                  view.count = view.count + input.value * 2;
+                  view.count;
+                });
+                self.send(result);
+                return;
+              }
+            end
+            """;
+
+    @Test void bareGuardReturnsTheCommittedScalarAndRetainsItForTheNextMail() throws Exception {
+        admitted(SERIAL_VALUE);
+        assertEquals("11|19", run(SERIAL_VALUE));
+    }
+
+    @Test void aBareValueGuardRequiresAnOwnedSerialScalarLoan() {
+        for (String invalid : new String[] {
+                SERIAL_VALUE.replace("serial actor", "actor"),
+                SERIAL_VALUE.replace("let int", "val int"),
+                SERIAL_VALUE.replace(": void {", ": void using state.read {"),
+                SERIAL_VALUE.replace("val result", "let result"),
+                SERIAL_VALUE.replace("|view|", "|input|"),
+                SERIAL_VALUE.replace("input.value * 2", "input"),
+                SERIAL_VALUE.replace("input.value * 2", "self.count"),
+                SERIAL_VALUE.replace("view.count;", "view;"),
+                SERIAL_VALUE.replace("view.count;", "self.send(1); view.count;"),
+                SERIAL_VALUE.replace("view.count;", "await process.sleep_async(1); view.count;"),
+                SERIAL_VALUE.replace("val result = ", "val result = || -> ")
+        }) assertThrows(IllegalArgumentException.class, () -> OresCompiler.parseAndTypeCheck(invalid), invalid);
+    }
+
     @Test void everyGuardedFormOfOneCounterAgrees() throws Exception {
         String block = """
                 define actor Counter as

@@ -20,7 +20,7 @@ final class ReusableScalarSlotV1Test {
         assertNotNull(OresCompiler.compileReusableScalarSlotV1(source));
     }
     @Test void invalidSlotsAreRejectedBeforePromotion() {
-        for (String body : new String[] {"val x = deref! p; return x;", "p = null; return 42;",
+        for (String body : new String[] {"val x = deref! p; return x;", "set p <- null; return 42;",
             "ref! p to a; ref! p to a; unref! p; return 42;",
             "ref! p to a; unref! p; unref! p; return 42;", "ref! p to a; return 42;",
             "return p;", "ref ! p to a; unref! p; return 42;",

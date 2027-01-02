@@ -32,7 +32,7 @@ final class ContextualIntGuestTest {
             "return Scale::(2).other(7);",
             "const x = Scale::(2); return x;",
             "const x = Scale::(2); const x = x; return x.apply(7);",
-            "const x = Scale::(2); const y = x; y = 3; return x.apply(7);",
+            "const x = Scale::(2); const y = x; set y <- 3; return x.apply(7);",
             "return Scale::(unknown=2).apply(7);",
             "return Scale::(2).apply([7);",
             "return atto_context_v1_member(2,7);",

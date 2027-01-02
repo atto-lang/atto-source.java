@@ -332,6 +332,9 @@ public final class CheckedI32PrimitiveCompiler {
 
     private Range expression(Ast.Expr e, Map<String,Range> locals, int depth) {
         if (depth > 64 || e == null) throw deny("expression missing or too deep");
+        // `set a <- b`: a 32-bit value has no owner, so the arrow copies it.
+        if (e instanceof Ast.RuntimeCallExpr arrow && arrow.operation().equals("$binding_transfer")
+                && arrow.arguments().size() == 1) return expression(arrow.arguments().getFirst(), locals, depth + 1);
         if (e instanceof Ast.LiteralExpr lit) {
             Object value = lit.value();
             if (value instanceof Boolean b) return new Range(b ? 1 : 0, b ? 1 : 0);

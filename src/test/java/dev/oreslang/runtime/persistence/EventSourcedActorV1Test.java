@@ -74,7 +74,7 @@ final class EventSourcedActorV1Test {
         "return Ok([\"x\"]);",
         "return Ok(command);",
         "return Err(1);",
-        "let int x = 1; x = 2; return Ok([x]);",
+        "let int x = 1; set x <- 2; return Ok([x]);",
         "while (true) { return Ok([1]); }",
         "if (command > 0) { return Ok([1]); }",
         "return Ok([1]); return Ok([2]);",

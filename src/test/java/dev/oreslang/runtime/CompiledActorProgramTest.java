@@ -23,7 +23,9 @@ final class CompiledActorProgramTest {
     @TempDir Path root;
     private int programs;
 
-    private record Result(int status, List<String> lines, String errors) { }
+    private record Result(int status, String stdout, String errors) {
+        List<String> lines() { return stdout.lines().toList(); }
+    }
 
     private static final String RETURNED_TASK = """
             define class Item as
@@ -240,7 +242,7 @@ final class CompiledActorProgramTest {
                     throw failure.getCause() instanceof Exception cause ? cause : failure;
                 }
             }, new PrintStream(out, false, StandardCharsets.UTF_8), new PrintStream(err, false, StandardCharsets.UTF_8));
-            return new Result(status, out.toString(StandardCharsets.UTF_8).lines().toList(), err.toString(StandardCharsets.UTF_8));
+            return new Result(status, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
         }
     }
 
@@ -251,6 +253,96 @@ final class CompiledActorProgramTest {
                 () -> ActorProgramAotCompiler.compile(entry, Map.of(), classes));
         assertTrue(refusal.getMessage().contains(reason), refusal::toString);
         assertFalse(Files.exists(classes), "a refused program leaves no files");
+    }
+
+
+    private static final String SUPERVISED = """
+            define actor Step as
+              receive(ActorMail<int> mail): void {
+                self.send(mail.value + 9);
+                self.end();
+                return;
+              }
+            end
+            pub async routine main(): void {
+              val first = spawn Step() under workers;
+              await first.get_ready();
+              val second = spawn Step() with { supervisor = workers; resources { mailbox_capacity = 1; } };
+              await second.get_ready();
+              first.send(28);
+              val mid = (await first.outputs.next()).value.unwrap();
+              second.send(mid.value);
+              val result = (await second.outputs.next()).value.unwrap();
+              stdio.stdout.write(result.value);
+              await first.get_done();
+              await second.get_done();
+              val closed = await first.outputs.next();
+              stdio.stdout.write(closed.done);
+              stdio.stdout.write(closed.value.is_none());
+              return;
+            }
+            """;
+
+    @Test
+    void workerStreamsResumeTheMainFrameAndCloseWithoutInventingAValue() throws Exception {
+        for (String kind : List.of("define actor", "define serial actor")) {
+            Result result = run(SUPERVISED.replace("define actor", kind));
+            assertEquals(0, result.status(), result.errors());
+            assertEquals("46truetrue", result.stdout());
+            assertEquals("", result.errors());
+        }
+    }
+
+    @Test
+    void supervisedSpawnRetainsTheVmMailboxCeiling() throws Exception {
+        Result result = run(SUPERVISED.replace("mailbox_capacity = 1", "mailbox_capacity = 8193"));
+        assertEquals(1, result.status());
+        assertTrue(result.errors().contains("E_SPAWN_QUOTA"), result.errors());
+        assertEquals("", result.stdout());
+    }
+
+    @Test
+    void checkedWorkerStartupAndStateSurviveRepeatedOutputWaits() throws Exception {
+        Result result = run("""
+                define serial actor Accumulate as
+                  state { let int count = 0; }
+                  private init(int seed): void using state.write {
+                    self.handle_state(critical-write |s| -> { set s.count <- seed; });
+                  }
+                  receive(ActorMail<int> mail): void using state.write {
+                    val int add = mail.value;
+                    val int n = self.handle_state(critical-write |s| -> { set s.count <- s.count + add; return s.count; });
+                    self.send(n);
+                    return;
+                  }
+                end
+                pub async routine main(): void {
+                  val worker = spawn Accumulate(3) under workers;
+                  await worker.get_ready();
+                  worker.send(4);
+                  val first = (await worker.outputs.next()).value.unwrap();
+                  stdio.stdout.write(first.value);
+                  worker.send(35);
+                  val second = (await worker.outputs.next()).value.unwrap();
+                  stdio.stdout.write(second.value);
+                  stop! worker;
+                  await worker.get_done();
+                  return;
+                }
+                """);
+        assertEquals(0, result.status(), result.errors());
+        assertEquals("742", result.stdout());
+        assertEquals("", result.errors());
+    }
+
+    @Test
+    void producerWithAnOutputTypeOutsideTheCompiledAbiIsRefusedBeforeEmission() throws Exception {
+        refused("""
+                define actor Mismatch as
+                  receive(ActorMail<int> mail): void { self.send(true); return; }
+                end
+                pub fnc main(): int { val worker = spawn Mismatch() under workers; return 0; }
+                """, "static type mismatch INT/BOOL");
     }
 
     /** %s stands where a message fails. */
@@ -1035,7 +1127,7 @@ final class CompiledActorProgramTest {
         refused("define actor A as\n  receive(ActorMail<int> mail): void { return; }\n  tear_down(): void { return; }\nend" + main,
                 "tear_down of A");
         refused("define actor A as\n  receive(ActorMail<int> mail): void { return; }\n  susp on_start(): void { await sleep(1ms); }\nend" + main,
-                "must be synchronous");
+                "on_start of A, which waits");
         refused("susp fnc yes(): bool { return true; }\npub susp fnc main(): int { val bool b = true && await yes(); return 0; }\n",
                 "waiting on the right of &&");
         refused("pub fnc main(): int { val a = spawn Missing(); return 0; }\n", "Missing");
