@@ -146,6 +146,8 @@ final class ForeignModuleQualifier {
             case Ast.ExternalActorMethodDecl value -> rewriteExternalActorMethodDecl(value, scope);
             case Ast.SingletonDecl value -> rewriteSingletonDecl(value, scope);
             case Ast.EnumDecl value -> rewriteEnumDecl(value, scope);
+            case Ast.CapabilityDecl value -> throw new IllegalArgumentException(
+                    "E_SURFACE_NOT_LOWERED: capability " + value.name() + " has no checked lowering on this backend");
         };
     }
 
@@ -418,7 +420,8 @@ final class ForeignModuleQualifier {
         return new Ast.StateContainerDecl(node.name(),
                 node.visibility(),
                 stateFields,
-                methods);
+                methods,
+                node.identityFields());
     }
 
     private Ast.VirtualActorDecl rewriteVirtualActorDecl(Ast.VirtualActorDecl node, Set<String> scope) {

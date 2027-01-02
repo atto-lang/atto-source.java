@@ -110,7 +110,32 @@ public final class Ast {
      */
     public sealed interface Decl permits FunctionDecl, ClassDecl, InterfaceDecl, FieldDecl,
             TypeAliasDecl, StateContainerDecl, VirtualActorDecl, GpuActorDecl, StandaloneActorDecl,
-            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl { }
+            ExternalActorMethodDecl, EnumDecl, SingletonDecl, AttachedActorStateDecl, CapabilityDecl { }
+
+    /** One {@code name expression} line of a capability declaration. */
+    public record CapabilityProperty(String name, Expr value) {
+        public CapabilityProperty {
+            java.util.Objects.requireNonNull(name, "capability property");
+            java.util.Objects.requireNonNull(value, "capability property value");
+        }
+    }
+
+    /**
+     * OSF-05: {@code define [pub] capability Name for a.b.c as ... end}. The
+     * resource path names host resource kinds, so a segment may be a
+     * reserved word. Parsed only: TypeChecker rejects it with
+     * E_SURFACE_NOT_LOWERED until capability checking exists here.
+     */
+    public record CapabilityDecl(String name, Visibility visibility, List<String> resourcePath,
+                                 List<CapabilityProperty> properties) implements Decl {
+        public CapabilityDecl {
+            java.util.Objects.requireNonNull(name, "capability name");
+            java.util.Objects.requireNonNull(visibility, "capability visibility");
+            resourcePath = List.copyOf(resourcePath);
+            properties = List.copyOf(properties);
+            if (resourcePath.isEmpty()) throw new IllegalArgumentException("capability resource path");
+        }
+    }
 
     /**
      * Parsed singleton for the opt-in semantic check-only path. No runtime or
@@ -193,14 +218,25 @@ public final class Ast {
         }
     }
 
+    /**
+     * {@code identityFields} are the plain members outside the one
+     * {@code state { }} block (atto-spec open-surface-forms Q4, OSF-04). They
+     * are parsed only: SurfaceFormsGate rejects a container that has any.
+     */
     public record StateContainerDecl(String name, Visibility visibility,
                                      List<ProtectedStateField> stateFields,
-                                     List<ProtectedMethod> methods) implements Decl {
+                                     List<ProtectedMethod> methods,
+                                     List<ProtectedStateField> identityFields) implements Decl {
         public StateContainerDecl {
             java.util.Objects.requireNonNull(name, "container name");
             java.util.Objects.requireNonNull(visibility, "visibility");
             stateFields = List.copyOf(stateFields);
             methods = List.copyOf(methods);
+            identityFields = List.copyOf(identityFields);
+        }
+        public StateContainerDecl(String name, Visibility visibility,
+                                  List<ProtectedStateField> stateFields, List<ProtectedMethod> methods) {
+            this(name, visibility, stateFields, methods, List.of());
         }
     }
 
@@ -357,6 +393,30 @@ public final class Ast {
             arguments = List.copyOf(arguments);
         }
         public static TypeRef simple(String name) { return new TypeRef(name, List.of(), false); }
+        /**
+         * GCG-11 parametric bundles (atto-spec language/parametric-bundles-inference-v1.md).
+         * {@code <type=int, size=5>} is BUNDLE over named parameters;
+         * {@code T with {size=6}} is BUNDLE_WITH over T and named parameters;
+         * {@code infer X} / {@code infer X from T} is INFER_BINDER over X and T.
+         * Parsed only: SurfaceFormsGate rejects them until bundles are checked.
+         */
+        public static final String BUNDLE = "$bundle$";
+        public static final String BUNDLE_WITH = "$bundle_with$";
+        public static final String INFER_BINDER = "$infer_binder$";
+        /** {@code size=infer}: a seeded formal the literal's shape decides. */
+        public static final String SEEDED_INFER = "$seeded_infer$";
+        public static TypeRef bundle(List<TypeRef> namedParameters) {
+            return new TypeRef(BUNDLE, namedParameters, false);
+        }
+        public static TypeRef bundleWith(TypeRef base, List<TypeRef> namedParameters) {
+            List<TypeRef> arguments = new java.util.ArrayList<>();
+            arguments.add(base);
+            arguments.addAll(namedParameters);
+            return new TypeRef(BUNDLE_WITH, arguments, false);
+        }
+        public static TypeRef inferBinder(String binder, TypeRef source) {
+            return new TypeRef(INFER_BINDER, source == null ? List.of(simple(binder)) : List.of(simple(binder), source), false);
+        }
         /** The result {@code : this}: the method gives back the object it was called on. */
         public static TypeRef receiver() { return simple("$this"); }
         public boolean isReceiver() { return name.equals("$this"); }
@@ -1991,7 +2051,97 @@ public final class Ast {
             MatchExpr, TryExpr, TypeTestExpr, PatternTestExpr, CastExpr, CaptureExpr, SpreadExpr, NamedArgExpr,
             CallExpr, RuntimeCallExpr, MemberExpr, IndexExpr, NewExpr, AwaitExpr, TaskExpr, TrapExpr, ChannelOpExpr, DynamicSelectExpr, SelectExpr,
             ListExpr, ComprehensionExpr, TupleExpr, ObjectExpr, LambdaExpr, LocalAggregateConstructExpr,
-            TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr { }
+            TypedEmptyAggregateExpr, ContextualEmptyMapExpr, MapLiteralExpr, UnloweredSurfaceExpr { }
+
+    /**
+     * Surface forms atto-spec ratified on 2026-12-31 that this backend parses
+     * but does not yet check or lower. The parser builds them so that syntax
+     * is decided here; TypeChecker rejects each with E_SURFACE_NOT_LOWERED
+     * and names the form, so none of them is silently accepted.
+     */
+    public sealed interface UnloweredSurfaceExpr extends Expr
+            permits PatternValueExpr, ContextualConstructExpr, BundleLiteralExpr,
+                    CapabilityArgExpr, TupleSelectExpr, SupervisorSpawnExpr {
+        /** The source form, for diagnostics. */
+        String form();
+    }
+
+    /**
+     * GCG-05: a first-class Pattern value: {@code on 5}, {@code is int},
+     * {@code implements Foo} (as {@code pattern}), or {@code regex! digits}
+     * (as {@code regex}, with a null pattern).
+     */
+    public record PatternValueExpr(Pattern pattern, Expr regex) implements UnloweredSurfaceExpr {
+        public PatternValueExpr {
+            if ((pattern == null) == (regex == null))
+                throw new IllegalArgumentException("a Pattern value is either a pattern or a regex! operand");
+        }
+        public String form() { return regex != null ? "regex! Pattern value" : "Pattern value"; }
+    }
+
+    /**
+     * GCG-13: contextual nominal construction. {@code make {x: 10}} builds a
+     * value and {@code new {x: 10}} a reference of the unique expected
+     * nominal owner; {@code make Particle {...}} names it ({@code owner}).
+     */
+    public record ContextualConstructExpr(boolean reference, TypeRef owner, List<ObjectField> fields)
+            implements UnloweredSurfaceExpr {
+        public ContextualConstructExpr { fields = List.copyOf(fields); }
+        public String form() { return (reference ? "new" : "make") + " {...} contextual construction"; }
+    }
+
+    /** How a GCG-12 literal names its bundle. */
+    public enum BundleClause { WITH, AS, PREFIX }
+
+    /**
+     * GCG-12: a collection literal specialized by a compile-time bundle:
+     * {@code [1, 2] with {type=int, size=2}}, {@code [..] with T},
+     * {@code [..] as <type=int, size=2>}, {@code T[1, 2]} and
+     * {@code Array<T>[1, 2]}. Runtime copy-update stays {@link WithExpr}.
+     */
+    public record BundleLiteralExpr(Expr literal, BundleClause clause, TypeRef bundle)
+            implements UnloweredSurfaceExpr {
+        public BundleLiteralExpr {
+            java.util.Objects.requireNonNull(literal, "bundle literal");
+            java.util.Objects.requireNonNull(clause, "bundle clause");
+            java.util.Objects.requireNonNull(bundle, "bundle");
+        }
+        public String form() { return "bundle-specialized literal"; }
+    }
+
+    /** OSF-03: {@code f(using authority)} passes a capability to a {@code using} formal. */
+    public record CapabilityArgExpr(Expr capability) implements UnloweredSurfaceExpr {
+        public CapabilityArgExpr { java.util.Objects.requireNonNull(capability, "capability argument"); }
+        public String form() { return "using capability argument"; }
+    }
+
+    /** OSF-01: {@code t.0}, a literal tuple element selection counted from 0. */
+    public record TupleSelectExpr(Expr tuple, int index) implements UnloweredSurfaceExpr {
+        public TupleSelectExpr {
+            java.util.Objects.requireNonNull(tuple, "tuple");
+            if (index < 0) throw new IllegalArgumentException("tuple index");
+        }
+        public String form() { return "tuple element selection t.N"; }
+    }
+
+    /** One section of spawn options, {@code init { a = 1; }}: its keys and values in order. */
+    public record SpawnOptionSection(String name, List<ObjectField> entries) {
+        public SpawnOptionSection {
+            if (!java.util.Set.of("schedule", "resources", "init").contains(name))
+                throw new IllegalArgumentException("unknown spawn option section " + name);
+            entries = List.copyOf(entries);
+        }
+    }
+
+    /** OSF-07: {@code self.spawn_actor(child, ...) with { init {...} resources {...} }}. */
+    public record SupervisorSpawnExpr(CallExpr call, List<SpawnOptionSection> sections)
+            implements UnloweredSurfaceExpr {
+        public SupervisorSpawnExpr {
+            java.util.Objects.requireNonNull(call, "spawn_actor call");
+            sections = List.copyOf(sections);
+        }
+        public String form() { return "self.spawn_actor(...) with { ... } spawn options"; }
+    }
 
     /** Statically named local aggregate constructor; not a dynamic object allocation.
      *  Deliberately retained until checked identity/layout and backend lowering exist.

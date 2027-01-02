@@ -89,6 +89,10 @@ final class ImportGraph {
         }
 
         String raw = imported.path().replace('\\', '/');
+        // `+src/durable/ids` names a unit from the project root (atto-spec
+        // GCG-03, language/static-imports-v2.md); unit ids are root-relative.
+        boolean projectRoot = raw.startsWith("+");
+        if (projectRoot) raw = raw.substring(1);
         Path parent = Path.of(unitId).getParent();
         Path candidatePath = raw.startsWith(".")
                 ? (parent == null ? Path.of(raw) : parent.resolve(raw)).normalize()
@@ -98,6 +102,10 @@ final class ImportGraph {
         candidate = ImportRules.selectSourceUnit(normalizedUnitId, candidate, available::contains);
         rejectSelfImport(normalizedUnitId, imported.path(), candidate);
         if (available.contains(candidate)) return candidate;
+        if (projectRoot) {
+            throw new IllegalArgumentException("project import '" + imported.path() + "' from '" + unitId
+                    + "' does not resolve to a supplied source unit");
+        }
         if (raw.startsWith(".")) {
             throw new IllegalArgumentException("relative import '" + imported.path() + "' from '" + unitId
                     + "' does not resolve to a supplied Oreslang/mixed source unit");

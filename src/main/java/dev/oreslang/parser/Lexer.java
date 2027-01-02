@@ -111,6 +111,11 @@ public final class Lexer {
             case ';' -> add(SEMICOLON); case ':' -> add(match(':') ? DOUBLE_COLON : match('=') ? COLON_ASSIGN : COLON); case '?' -> add(match('=') ? FALLIBLE_BIND : QUESTION); case '@' -> annotationOrPipeTemplate(); case '`' -> template(); case '+' -> add(PLUS);
             case '*' -> add(STAR); case '%' -> add(PERCENT); case '|' -> pipeOrRawString(); case '&' -> add(AMP);
             case '^' -> add(CARET); case '~' -> add(TILDE); case '•' -> add(BULLET);
+            case '$' -> {
+                if (!isAtEnd() && isIdentPart(source.codePointAt(current)))
+                    throw error("unexpected character '$'");
+                add(DOLLAR);
+            }
             case '⧖', '∂' -> add(SUSPENDS);
             case '-' -> add(match('>') ? ARROW : MINUS);
             // AttoLang !eq is a single contiguous inequality token. Use the
@@ -142,7 +147,13 @@ public final class Lexer {
             case '\r' -> { match('\n'); newline(); }
             case '\n' -> newline();
             case '"', '\'' -> string(c);
-            case '#' -> symbol();
+            case '#' -> {
+                if (peek() == '!' && peekNext() == '[') {
+                    advance();
+                    advance();
+                    add(INNER_ATTRIBUTE_OPEN);
+                } else symbol();
+            }
             default -> {
                 if (isDigit(c)) number();
                 else if (isIdentStart(source.codePointAt(start))) {
@@ -378,6 +389,14 @@ public final class Lexer {
         // literals and exponents. Never normalize malformed input in the
         // parser or let other grammar productions admit it accidentally.
         decimalDigits("integer");
+        // A tuple element index after '.' is a decimal integer, so `t.0.1`
+        // is `t . 0 . 1`, not `t . 0.1` (atto-spec open-surface-forms Q1).
+        boolean tupleIndex = !tokens.isEmpty() && tokens.getLast().type() == DOT
+                && start > 0 && source.charAt(start - 1) == '.';
+        if (tupleIndex && !isIdentPart(peek())) {
+            add(INT);
+            return;
+        }
         boolean floating = false;
         if (peek() == '.' && isDigit(peekNext())) {
             floating = true;

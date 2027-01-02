@@ -488,6 +488,7 @@ public final class TypeChecker {
      * projection could silently discard the metadata.
      */
     private static void rejectUnloweredCheckedEffects(Ast.Program program) {
+        SurfaceFormsGate.checkDeclarations(program);
         for (Ast.ModuleDecl module : program.modules())
             for (Ast.Decl declaration : module.declarations())
                 if (declaration instanceof Ast.AttachedActorStateDecl)
@@ -5988,6 +5989,17 @@ public final class TypeChecker {
     }
 
     private Type typeOfImpl(Ast.Expr expr, Env env, Set<String> generics, Type self) {
+        if (expr instanceof Ast.UnloweredSurfaceExpr surface) {
+            if (surface instanceof Ast.TupleSelectExpr select
+                    && typeOf(select.tuple(), env, generics, self) instanceof Tuple tuple
+                    && tuple.kind() == TupleKind.TUPLE && select.index() >= tuple.elements().size()) {
+                throw new IllegalArgumentException("E_TUPLE_INDEX_RANGE: tuple of " + tuple.elements().size()
+                        + " elements has no element " + select.index());
+            }
+            throw SurfaceFormsGate.notLowered(surface.form());
+        }
+        if (expr instanceof Ast.RuntimeCallExpr dropped && dropped.operation().equals("drop"))
+            throw SurfaceFormsGate.notLowered("drop! early cleanup");
         if (expr instanceof Ast.ClosedRecurExpr) {
             if (currentFunction == null || !currentFunction.name().equals("main")
                     || currentClassOwner != null || currentActorKind != Ast.ActorKind.NONE
@@ -21348,6 +21360,7 @@ public final class TypeChecker {
     }
 
     private Type resolve(Ast.TypeRef ref, Set<String> generics, Type self, boolean allowNullMarker) {
+        if (ref != null && SurfaceFormsGate.mentionsBundle(ref)) throw SurfaceFormsGate.notLowered("parametric bundle or infer binder type");
         if (ref == null) return Unknown.INSTANCE;
         if (ref.name().equals("ReturnOf")) return resolveReturnOf(ref, generics, self);
         if (ref.name().equals("_")) {

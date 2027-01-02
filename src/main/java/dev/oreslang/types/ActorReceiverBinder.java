@@ -430,9 +430,10 @@ public final class ActorReceiverBinder {
         String name = method.name();
         // init is a privileged, one-shot actor bootstrap operation. An external
         // attachment cannot manufacture a pre-publication state permit, nor
-        // return a raw actor identity through an ordinary callable slot. Only the
-        // explicit `external mtd` form is bound, and it stays non-executable.
-        if (name.equals("init") && !method.runtimeExternal()) {
+        // return a raw actor identity through an ordinary callable slot. The
+        // earlier `external mtd` marker is historical (atto-spec OSF-10) and the
+        // parser rejects it, so no source form binds an attached init.
+        if (name.equals("init")) {
             throw new IllegalArgumentException(
                     "external actor init is reserved for one-shot actor-owned initialization; "
                             + "namespace receiver methods cannot implement init");
