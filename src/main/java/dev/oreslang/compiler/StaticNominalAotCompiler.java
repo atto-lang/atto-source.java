@@ -2652,10 +2652,15 @@ public final class StaticNominalAotCompiler {
             Map<String, String> copies = new LinkedHashMap<>();
             int id = nextLocal++;
             var lowered = HttpScalarGuardAotCompiler.lower(callable.owner.ast, op, name -> {
-                Local local = locals.get(name);
-                if (local == null || !scalar(local.type)) return null;
-                String copy = copies.computeIfAbsent(local.code, code -> "c" + id + "_" + copies.size());
-                return new HttpScalarGuardAotCompiler.Scalar(local.type == TEXT ? "String" : local.type == INT ? "int" : "bool", copy);
+                String mail = SealedScalarState.mailName(name);
+                Local local = locals.get(mail == null ? name : mail);
+                if (local == null || mail != null && local.type.kind != Kind.MAIL) return null;
+                Type type = mail == null ? local.type : local.type.element;
+                if (!scalar(type)) return null;
+                String from = mail == null ? local.code
+                        : expression(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), false, 0).code;
+                String copy = copies.computeIfAbsent(from, code -> "c" + id + "_" + copies.size());
+                return new HttpScalarGuardAotCompiler.Scalar(type == TEXT ? "String" : type == INT ? "int" : "bool", copy);
             });
             Type type = switch (lowered.type()) {
                 case "String" -> TEXT;

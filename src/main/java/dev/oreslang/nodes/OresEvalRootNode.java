@@ -9731,7 +9731,11 @@ public final class OresEvalRootNode extends RootNode {
                 return object.ownedState.execute(runtime, env::lookup, this::validOwnedStateValue,
                         value -> new OptionValue(true, value), new OptionValue(false, null));
             }
-            return object.sealed.execute(runtime, env::lookup);
+            return object.sealed.execute(runtime, name -> {
+                String mail = dev.oreslang.runtime.SealedScalarState.mailName(name);
+                return mail == null ? env.lookup(name)
+                        : eval(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), env);
+            });
         }
 
         private void emitPipeValue(SourceTask task, Ast.CallExpr call, Env env, SourceValueCont continuation) {

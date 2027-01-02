@@ -203,6 +203,18 @@ public final class SealedScalarState implements AutoCloseable {
         return expression instanceof Ast.MemberExpr member && member.receiver() instanceof Ast.NameExpr name && name.name().equals(binder);
     }
 
+    /** The value of a received mail, captured before the guard runs as {@code NAME.value}; null for anything else. */
+    public static String mailValue(Ast.Expr expression, String binder, java.util.Set<String> locals) {
+        return expression instanceof Ast.MemberExpr member && member.member().equals("value")
+                && member.receiver() instanceof Ast.NameExpr mail && !mail.name().equals(binder)
+                && !mail.name().equals("self") && !locals.contains(mail.name()) ? mail.name() + ".value" : null;
+    }
+
+    /** The mail that a capture named {@code NAME.value} reads, or null for a plain name. */
+    public static String mailName(String capture) {
+        return capture.endsWith(".value") ? capture.substring(0, capture.length() - ".value".length()) : null;
+    }
+
     /** Whole-number division, the one library call a critical body may make. */
     private static boolean isDivTrunc(Ast.Expr expression, String binder, java.util.Set<String> locals) {
         return expression instanceof Ast.CallExpr call && call.origin() == Ast.CallOrigin.DIRECT
@@ -244,6 +256,12 @@ public final class SealedScalarState implements AutoCloseable {
                 String type = locals.get(name.name());
                 if (type == null) type = normalize(outer.apply(name.name()));
                 if (!scalar(type)) throw denied("critical capture must be a proven owned scalar: " + name.name());
+                return type;
+            }
+            String mail = mailValue(expression, binder, locals.keySet());
+            if (mail != null) {
+                String type = normalize(outer.apply(mail));
+                if (!scalar(type)) throw denied("critical capture must be a proven owned scalar: " + mail);
                 return type;
             }
             if (isField(expression, binder)) {
@@ -335,6 +353,8 @@ public final class SealedScalarState implements AutoCloseable {
             if (expression instanceof Ast.LiteralExpr literal) return literal.value();
             if (expression instanceof Ast.NameExpr name)
                 return locals.containsKey(name.name()) ? locals.get(name.name()) : captures.get(name.name());
+            String mail = mailValue(expression, binder, locals.keySet());
+            if (mail != null) return captures.get(mail);
             if (isField(expression, binder)) {
                 String name = ((Ast.MemberExpr) expression).member();
                 if (staged.containsKey(name)) return staged.get(name);

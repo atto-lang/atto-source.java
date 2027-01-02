@@ -6794,14 +6794,19 @@ public final class TypeChecker {
                     return resolve(plan.result(), generics, self);
                 }
                 String result = dev.oreslang.runtime.SealedScalarState.resultType(currentInstanceMethodOwner, runtime, name -> {
-                    Env.Binding binding = env.lookup(name);
-                    if (binding == null) return null;
-                    Type type = binding.type();
+                    String mail = dev.oreslang.runtime.SealedScalarState.mailName(name);
+                    Env.Binding binding = env.lookup(mail == null ? name : mail);
+                    if (binding == null || mail != null && !(binding.type() instanceof Named owner && owner.name().equals("ActorMail")))
+                        return null;
+                    Type type = mail == null ? binding.type()
+                            : typeOf(new Ast.MemberExpr(new Ast.NameExpr(mail), "value"), env, generics, self);
                     if (type == Primitive.INT) {
                         // The checked guard may return a capture or use it in
                         // int arithmetic. Erased numeric types cannot attest
                         // an exact source width in the closed AOT profile.
-                        if (closedAotNominals && !"int".equals(strictNumericName(env.lookupStrictSourceType(name))))
+                        Ast.TypeRef source = env.lookupStrictSourceType(mail == null ? name : mail);
+                        if (mail != null) source = source == null || source.arguments().size() != 1 ? null : source.arguments().getFirst();
+                        if (closedAotNominals && (source == null || !"int".equals(strictNumericName(source))))
                             return null;
                         return "int";
                     }
