@@ -47,6 +47,17 @@ final class SourceTypedActorRequestGuestTest {
             }
             """;
 
+    @Test @Timeout(20)
+    void namedDeadlineIsCheckedAndZeroSettlesWithoutAdmission() throws Exception {
+        String timed = SOURCE.replace("reader.request(new Ping(42))", "reader.ask(new Ping(42), timeout_ms: 5000)")
+                .replace("reader.request(new Probe(true))", "reader.ask(new Probe(true), timeout_ms: 0)")
+                .replace("!second.unwrap()", "!second.is_err()");
+        assertEquals(42, run(timed));
+        for (String invalid : new String[]{"timeout_ms: true", "5000", "timeout: 5000"})
+            assertThrows(IllegalArgumentException.class, () ->
+                    LinkedProgramRunner.validate(write(timed.replace("timeout_ms: 5000", invalid)), Map.of()));
+    }
+
     private Path write(String source) throws Exception {
         return Files.writeString(temporary.resolve("main.atto"), source);
     }
@@ -209,15 +220,16 @@ final class SourceTypedActorRequestGuestTest {
         return Files.readString(Path.of("src/test/resources/actor-api-v1", name + ".atto"));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped"})
+    @org.junit.jupiter.params.ParameterizedTest(name = "askAndReplyUseCorrelatedOwnedRequests {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped", "deadline"})
     @Timeout(45)
     void askAndReplyUseCorrelatedOwnedRequests(String name) throws Exception {
         assertEquals(42, run(fixture(name)));
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"reject-bare-handler", "reject-reply-type", "reject-request-type"})
+    @org.junit.jupiter.params.ParameterizedTest(name = "refuseInvalidMail {0}")
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"reject-bare-handler", "reject-request-type", "reject-reply-type",
+            "reject-timeout-type", "reject-timeout-positional"})
     void refuseInvalidMail(String name) throws Exception {
         var file = write(fixture(name));
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(file, Map.of()));

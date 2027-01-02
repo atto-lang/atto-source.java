@@ -3889,10 +3889,46 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean settled;
         private boolean retainedReceive;
         private boolean answeredByStop;
+        private long started;
+        private long budget;
+        private boolean abandoned;
+        private boolean attempted;
+
+        private void arm(long millis) {
+            if (millis < 0 || millis > Integer.MAX_VALUE) {
+                failSend("Invalid request timeout_ms");
+                return;
+            }
+            if (millis == 0) {
+                failReply("Request timed out");
+                return;
+            }
+            budget = millis * 1_000_000L;
+            started = System.nanoTime();
+            var driver = MonotonicTimerDriver.shared();
+            long handle = driver.armAfter(budget, () -> failReply("Request timed out"));
+            result.whenCompleteRuntime((ignored, failure) -> {
+                driver.cancel(handle);
+                if (result.isCancelled()) abandon();
+            });
+        }
         private SourceReplyPacket value;
 
+        private synchronized void abandon() {
+            abandoned = true;
+            if (value != null) value.close();
+            value = null;
+        }
+
         private synchronized boolean stage(SourceReplyPacket reply) {
-            if (settled || value != null || result.isDone()) return false;
+            if (attempted) return false;
+            attempted = true;
+            // A lost caller cannot make an otherwise valid reply crash the actor.
+            if (abandoned || result.isCancelled()) {
+                reply.close();
+                return true;
+            }
+            if (settled || result.isDone()) return false;
             value = Objects.requireNonNull(reply, "source reply");
             return true;
         }
@@ -3901,6 +3937,11 @@ public final class ActorRuntime implements AutoCloseable {
             if (settled) return null;
             settled = true;
             SourceRequestOutcome outcome;
+            if (budget != 0 && System.nanoTime() - started >= budget) {
+                abandoned = true;
+                commit = send = false;
+                diagnostic = "Request timed out";
+            }
             if (commit && value != null) outcome = new SourceRequestOutcome(true, value, null);
             else {
                 if (value != null) value.close();
@@ -3915,7 +3956,7 @@ public final class ActorRuntime implements AutoCloseable {
                 outcome.value().close();
         }
         private synchronized void retainReceive() {
-            if (retainedReceive || settled) throw new IllegalStateException("invalid source reply retention");
+            if (retainedReceive || (settled && !abandoned)) throw new IllegalStateException("invalid source reply retention");
             retainedReceive = true;
         }
         private void retireEnvelope() {
@@ -3943,8 +3984,14 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public OresFuture<SourceRequestOutcome> sourceRequest(ActorRef<Object> ref, Object packet) {
+        return sourceRequest(ref, packet, null);
+    }
+
+    public OresFuture<SourceRequestOutcome> sourceRequest(ActorRef<Object> ref, Object packet, Long timeoutMs) {
         SourceReplyReceipt receipt = new SourceReplyReceipt();
         try {
+            if (timeoutMs != null) receipt.arm(timeoutMs);
+            if (receipt.result.isDone()) return ownCurrentActorFuture(receipt.result);
             if (currentActor.get() != null && currentActor.get().ref == ref)
                 throw new IllegalStateException("serial self-request cannot complete");
             sendRouted(ref, packet, null, null, receipt);
