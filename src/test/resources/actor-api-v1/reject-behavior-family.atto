@@ -1,0 +1,25 @@
+define enum Mode { Open, Closed }
+define enum OtherMode { Open, Closed }
+
+define serial actor Gate as
+    receive(ActorMail<int> mail) -> void {
+        if mail.value == 1 do
+            self.become(Mode.Open);
+        fi
+        if mail.value == 2 do
+            if self.is_behavior(Mode.Open) do self.become(OtherMode.Closed); fi
+        fi
+        if mail.value == 3 do
+            if self.is_behavior(Mode.Closed) do self.end(); fi
+        fi
+    }
+end
+
+pub susp fnc main() -> int {
+    val gate = await spawn Gate();
+    gate.send(1);
+    gate.send(2);
+    gate.send(3);
+    await gate.get_done();
+    return 42;
+}

@@ -179,6 +179,7 @@ public final class TypeChecker {
             java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private Ast.ActorKind currentActorKind = Ast.ActorKind.NONE;
     private Ast.ClassDecl currentClassOwner;
+    private final java.util.IdentityHashMap<Ast.ClassDecl, String> behaviorEnums = new java.util.IdentityHashMap<>();
     // Compiler-owned lexical instance context, never synthesized from a variable
     // merely named self (constructors and static methods do not qualify).
     private Ast.ClassDecl currentInstanceMethodOwner;
@@ -8185,13 +8186,26 @@ public final class TypeChecker {
                 boolean actorSelf = currentActorKind != Ast.ActorKind.NONE
                         && member.receiver() instanceof Ast.NameExpr selfName
                         && selfName.name().equals("self");
-                if (actorSelf && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout", "pipe_to_self").contains(member.member())) {
+                if (actorSelf && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout", "pipe_to_self", "become", "is_behavior").contains(member.member())) {
                     if (currentActorKind != Ast.ActorKind.SHARED || currentClassOwner == null
                             || currentClassOwner.actorConcurrency().transport() != Ast.ActorTransport.GENERIC
                             || !currentClassOwner.actorConcurrency().serialReceive() || call.typeArgumentsPresent())
                         throw new IllegalArgumentException("E_ACTOR_TIMER: expected trusted serial local actor");
                     conditionalCalls.effect(call, "an actor timer operation");
                     var args = call.arguments();
+                    if (member.member().equals("become") || member.member().equals("is_behavior")) {
+                        if (args.size() != 1 || nominalEnums == null
+                                || !(typeOf(args.getFirst(), env, generics, self) instanceof Named type))
+                            throw new IllegalArgumentException("E_ACTOR_BEHAVIOR: expected an enum value");
+                        var variant = nominalEnums.caseOrNull(type.name());
+                        String family = variant == null ? type.name() : variant.owner();
+                        var declaration = nominalEnums.enums().get(family);
+                        if (declaration == null || !declaration.parameters().isEmpty()
+                                || declaration.cases().stream().anyMatch(v -> v.payload() != null)
+                                || !family.equals(behaviorEnums.computeIfAbsent(currentClassOwner, ignored -> family)))
+                            throw new IllegalArgumentException("E_ACTOR_BEHAVIOR: use one fieldless enum per actor");
+                        return member.member().equals("become") ? Primitive.VOID : Primitive.BOOL;
+                    }
                     if (member.member().equals("pipe_to_self")) {
                         if (args.size() != 3 || !(typeOf(args.getFirst(), env, generics, self) instanceof Named future)
                                 || !future.name().equals("Future"))

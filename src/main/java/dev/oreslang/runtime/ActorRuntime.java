@@ -11355,6 +11355,11 @@ public final class ActorRuntime implements AutoCloseable {
         synchronized (cell.lifecycleLock) {
             if (cell.finalized || cell.sealing || cell.stopped.get() || cell.restart != null)
                 throw new IllegalStateException("actor timer owner is retiring");
+            if (operation.equals("become")) {
+                cell.behaviorMode = (NominalEnumValue) args.getFirst();
+                return null;
+            }
+            if (operation.equals("is_behavior")) return args.getFirst().equals(cell.behaviorMode);
             if (cell.timers == null) cell.timers = new ActorMailTimers(ActorMailTimers.MONOTONIC,
                     cell.dispatcher(), alarm -> postAlarm(cell, alarm), cell.lastTimerId);
             if (operation.equals("pipe_to_self"))
@@ -14199,10 +14204,12 @@ public final class ActorRuntime implements AutoCloseable {
         /** Separate control-lane quota; never borrow user mailbox headroom. */
         private int queuedContinuations;
         private long nextUserMessageSequence;
+        private NominalEnumValue behaviorMode;
         private volatile ActorMailTimers timers;
         private long lastTimerId;
 
         private void retireTimersLocked() {
+            behaviorMode = null;
             if (timers != null) timers.close();
             timers = null;
         }
