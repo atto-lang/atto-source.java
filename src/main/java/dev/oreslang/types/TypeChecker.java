@@ -15675,16 +15675,18 @@ public final class TypeChecker {
                 && nominalEnums.enums().containsKey(enumSubject.name())) {
             NominalEnumRegistry.EnumType enumeration =
                     nominalEnums.requireEnum(enumSubject.name());
-            return enumeration.cases().stream().allMatch(enumCase ->
-                    patterns.stream().map(each -> variantPattern(each, subject)).anyMatch(pattern ->
-                            pattern instanceof Ast.ConstructorPattern constructor
-                                    && constructor.constructor().equals(enumCase.qualifiedName())
-                                    && enumConstructorCoversPayload(
-                                            constructor,
-                                            enumCase,
-                                            enumSubject,
-                                            generics,
-                                            self)));
+            return enumeration.cases().stream().allMatch(enumCase -> {
+                List<Ast.ConstructorPattern> arms = patterns.stream().map(each -> variantPattern(each, subject))
+                        .filter(Ast.ConstructorPattern.class::isInstance).map(Ast.ConstructorPattern.class::cast)
+                        .filter(arm -> arm.constructor().equals(enumCase.qualifiedName())).toList();
+                if (arms.stream().anyMatch(arm -> enumConstructorCoversPayload(
+                        arm, enumCase, enumSubject, generics, self))) return true;
+                // Several arms for one variant cover it together, as Side(Some(n)) and Side(None) do.
+                return enumCase.payload() != null && patternsProvablyExhaustive(
+                        arms.stream().filter(arm -> arm.arguments().size() == 1)
+                                .map(arm -> arm.arguments().getFirst()).toList(),
+                        variantPayload(enumCase, enumSubject), generics, self, depth + 1);
+            });
         }
 
         // Finite unions are exhaustively covered when every alternative is

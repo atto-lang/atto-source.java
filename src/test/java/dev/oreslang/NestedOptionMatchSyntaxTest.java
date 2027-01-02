@@ -164,6 +164,10 @@ final class NestedOptionMatchSyntaxTest {
                 + " on Some(Ok(Some(v))) -> v, on Some(Ok(None)) -> 1, on Some(Err(e)) -> 2, on None -> 3 end; }");
         accepts(enums + "fnc value(Shape s): int { return match s over on Side(Some(n)) -> n, on Side(None) -> 2,"
                 + " on Paint(Color.red) -> 3, on Paint(Color.green) -> 4, on Dot -> 5 end; }");
+        assertTrue(rejects(enums + "fnc value(Shape s): int { return match s over on Side(Some(n)) -> n,"
+                + " on Paint(c) -> 3, on Dot -> 5 end; }").getMessage().contains("non-exhaustive"));
+        assertTrue(rejects(enums + "fnc value(Shape s): int { return match s over on Side(n) -> 1,"
+                + " on Paint(Color.red) -> 3, on Dot -> 5 end; }").getMessage().contains("non-exhaustive"));
         for (String arms : new String[]{
                 "on Ok(None) -> 1, on Ok(None) -> 3, on Ok(Some(v)) -> v, on Err(e) -> 2",
                 "on Ok(Some(v)) -> v, on Ok(Some(w)) -> 3, on Ok(None) -> 1, on Err(e) -> 2"}) {
