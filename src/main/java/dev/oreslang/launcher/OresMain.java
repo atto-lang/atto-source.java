@@ -89,6 +89,14 @@ public final class OresMain {
     }
 
     private static int runForExitStatus(String[] args) throws Exception {
+        final int pthreads;
+        try {
+            var taken = PthreadsOption.take(args);
+            pthreads = taken.threads();
+            args = taken.rest();
+        } catch (IllegalArgumentException bad) {
+            throw new UsageException(bad.getMessage());
+        }
         if (args.length > 0 && "--machine-v1".equals(args[0])) return MachineV1.run(args);
         if (args.length > 0 && "--select-arms-v1".equals(args[0])) {
             int status = SelectArmsCliV1.run(args);
@@ -271,7 +279,7 @@ public final class OresMain {
         // List profiles are opt-in. Preserve the existing LLVM build for all other inputs.
         if (args.length > 0 && args[0].equals("build")) {
             if (ListBuildCommand.handles(args))
-                return ListBuildCommand.run(args);
+                return ListBuildCommand.run(args, pthreads);
             return DeviceBuildCommand.run(args);
         }
         // Advisory compiler-source inspection never executes guest code and
