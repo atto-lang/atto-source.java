@@ -9161,10 +9161,13 @@ public final class ActorRuntime implements AutoCloseable {
 
     ActorHandle<Object> spawnDirectorSourceChild(ActorKind kind, IsolatePolicy policy,
                                                 SupervisorStrategy.SourceSlot slot, String actorType,
-                                                Map<String, Long> startup) {
+                                                Map<String, Long> startup, List<Long> arguments) {
         ActorCell<?> parent = currentActor.get();
         if (parent == null) throw new IllegalStateException("Director source child requires a parent turn");
-        ActorRef<Object> ref = spawnCodeActor(kind, policy, slot.installed(), actorType, slot, startup);
+        if (!startup.isEmpty() && !arguments.isEmpty()) throw new IllegalArgumentException("mixed startup schemas");
+        var packet = arguments.isEmpty() ? StartupArguments.named(startup)
+                : captureStartupArguments(List.copyOf(arguments));
+        ActorRef<Object> ref = spawnCodeActor(kind, policy, slot.installed(), actorType, slot, false, false, packet);
         slot.bind(ref.generation());
         return new ActorHandle<>(ref, parent.ref.id());
     }

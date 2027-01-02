@@ -2,6 +2,11 @@ package dev.oreslang;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.runtime.DeclarativeSupervisor;
+import dev.oreslang.runtime.OresContext;
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Source;
+import java.util.concurrent.TimeUnit;
 import dev.oreslang.types.TypeChecker;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -51,6 +56,41 @@ final class NativeSupervisorTest {
                 SOURCE.replace("int starting", "String starting"),
                 SOURCE.replace("Root as", "Worker as"))) {
             assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(bad)), bad);
+        }
+    }
+
+    private static DeclarativeSupervisor.Tree evaluate(Context context, String source) {
+        context.eval(Source.newBuilder(OresLanguage.ID, source, "native.atto").buildLiteral());
+        context.enter();
+        try {
+            var owner = (DeclarativeSupervisor.Owner) OresContext.get(null).linkedCodeUnit("native.atto");
+            return owner.supervision().orElseThrow();
+        } finally { context.leave(); }
+    }
+
+    @Test void normalEvaluationStartsAndReplaysConstructor() throws Exception {
+        try (var context = Context.newBuilder(OresLanguage.ID).build()) {
+            var tree = evaluate(context, SOURCE);
+            var children = tree.children();
+            assertTrue(tree.root().ready().isDone());
+            var original = children.current("Worker", Object.class).orElseThrow();
+            assertTrue(original.ready().isDone());
+            original.send(1L);
+            assertEquals(42L, original.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+            original.send(0L);
+            assertTrue(original.awaitTermination(5, TimeUnit.SECONDS));
+            long start = System.nanoTime();
+            while (children.starts("Worker") < 2) {
+                if (System.nanoTime() - start > TimeUnit.SECONDS.toNanos(5)) fail("missing replacement");
+                Thread.sleep(1);
+            }
+            var replacement = children.current("Worker", Object.class).orElseThrow();
+            assertNotSame(original, replacement);
+            replacement.ready().get(5, TimeUnit.SECONDS);
+            replacement.send(1L);
+            assertEquals(42L, replacement.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+            tree.root().stop();
+            assertTrue(tree.root().awaitTermination(5, TimeUnit.SECONDS));
         }
     }
 }

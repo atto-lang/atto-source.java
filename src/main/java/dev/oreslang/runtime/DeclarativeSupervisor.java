@@ -21,6 +21,13 @@ import java.util.function.LongSupplier;
 public final class DeclarativeSupervisor {
     private DeclarativeSupervisor() { }
 
+    /** Trusted host observation of a linked code unit. Never exposed to DATA. */
+    public interface Owner {
+        java.util.Optional<Tree> supervision();
+    }
+
+    public record Tree(ActorRuntime.ActorRef<Object> root, SupervisorStrategy.Children children) { }
+
     /** Immutable source plan. Compilation needs no actor handles or runtime. */
     public static final class Program {
         private final Map<String, SupervisorDecl> declarations;
@@ -89,11 +96,10 @@ public final class DeclarativeSupervisor {
                     specs.add(new SupervisorStrategy.ChildSpec<>(c.name(), ActorRuntime.ActorKind.SHARED,
                             isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), nested));
                 } else {
-                    if (!c.arguments().isEmpty()) throw new IllegalArgumentException("positional startup requires native lowering");
                     var executor = allowed.get(c.name());
                     if (executor == null) throw new IllegalArgumentException("unavailable child " + c.name());
-                    specs.add(SupervisorStrategy.ChildSpec.source(c.name(), ActorRuntime.ActorKind.SHARED,
-                            isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), executor, c.name()));
+                    specs.add(SupervisorStrategy.ChildSpec.positional(c.name(), ActorRuntime.ActorKind.SHARED,
+                            isolation, SupervisorStrategy.Restart.valueOf(c.restart().name()), executor, c.name(), c.arguments()));
                 }
             }
             return SupervisorStrategy.declarative(SupervisorStrategy.Mode.valueOf(d.mode().name()), d.limit(), Duration.ofMillis(d.millis()),
