@@ -171,6 +171,48 @@ final class DeclarativeSupervisorTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"group", "suffix"})
+    @Timeout(90)
+    void repeatedGroupRecovery(String mode) throws Exception {
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var tree = fixture(mode + ".atto").replace("#permanent", "#transient")
+                    .replace("max_restarts: 1", "max_restarts: 16");
+            var root = language.actors().spawnShared(policy, DeclarativeSupervisor.link(
+                    tree, bindings(language), policy, children, () -> 0L));
+            root.ready().get(10, TimeUnit.SECONDS);
+            var original = current(children, "Worker").watch();
+            boolean group = mode.equals("group");
+            for (int wave = 0; wave < 16; wave++) {
+                var before = NAMES.stream().map(name -> current(children, name)).toList();
+                before.get(group && wave >= 8 ? 2 : 1).send(0L);
+                for (int i = 0; i < NAMES.size(); i++) {
+                    String name = NAMES.get(i);
+                    var old = before.get(i);
+                    boolean replace = i > 0 || group;
+                    if (replace) {
+                        await(() -> children.current(name).filter(ref -> ref != old).isPresent(), "replacement " + name);
+                        assertTrue(old.awaitTermination(5, TimeUnit.SECONDS));
+                    } else assertSame(old, current(children, name));
+                    var live = current(children, name);
+                    live.ready().get(5, TimeUnit.SECONDS);
+                    live.send(1L);
+                    assertEquals(42L, live.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                    assertEquals(replace ? wave + 2 : 1, children.starts(name));
+                }
+                assertEquals(2L, original.reason());
+                assertEquals(wave + 1, children.restartEvents());
+            }
+            current(children, "Worker").send(0L);
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertInstanceOf(SupervisorStrategy.RestartIntensityExceededException.class, root.failure().orElseThrow());
+            assertEquals(16, children.restartEvents());
+        }
+    }
+
     @Test
     void siblingsShareRestartBudget() throws Exception {
         try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
