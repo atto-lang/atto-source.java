@@ -34,6 +34,8 @@ import dev.oreslang.runtime.NominalEnumValue;
 import dev.oreslang.runtime.AtomicI64Cell;
 import dev.oreslang.runtime.ShardedCounter;
 import dev.oreslang.runtime.ActorRuntime;
+import dev.oreslang.runtime.DeclarativeSupervisor;
+import dev.oreslang.runtime.SupervisorStrategy;
 import dev.oreslang.runtime.AsyncRuntime;
 import dev.oreslang.runtime.OresFuture;
 import dev.oreslang.runtime.ChannelRuntime;
@@ -508,7 +510,7 @@ public final class OresEvalRootNode extends RootNode {
     }
 
     private static final class Evaluator
-            implements ActorRuntime.ActorCodeExecutor {
+            implements ActorRuntime.ActorCodeExecutor, DeclarativeSupervisor.Owner {
         private final Ast.Program program;
         private final OresContext context;
         private final String codeUnitId;
@@ -2432,6 +2434,37 @@ public final class OresEvalRootNode extends RootNode {
             }
         }
 
+        private volatile DeclarativeSupervisor.Tree tree;
+
+        @Override public java.util.Optional<DeclarativeSupervisor.Tree> supervision() {
+            return java.util.Optional.ofNullable(tree);
+        }
+
+        private void startSupervision() {
+            var plan = DeclarativeSupervisor.checkedTree(program).orElse(null);
+            if (plan == null) return;
+            if (context.vm().isRootSchedulerCurrent() || ActorRuntime.currentActorKind() != null)
+                throw new IllegalStateException("supervisor startup requires a host initialization boundary");
+            context.requireCapability(IsolatePolicy.Capability.ACTOR_SPAWN, "supervisor startup");
+            context.requireCapability(IsolatePolicy.Capability.SHARED_MEMORY, "shared supervisor");
+            var bindings = new LinkedHashMap<String, ActorRuntime.ActorCodeExecutor>();
+            for (String name : plan.requiredActors()) {
+                requireSupportedActorExecutionPolicy(requireLocalActorClass(name));
+                bindings.put(name, this);
+            }
+            var children = new SupervisorStrategy.Children();
+            var policy = context.isolatePolicy();
+            var factory = plan.link(bindings, policy, children, java.time.Duration.ZERO, java.time.Duration.ZERO);
+            var root = context.actors().spawnShared(policy, factory);
+            try {
+                context.runRootMain(root::ready);
+                tree = new DeclarativeSupervisor.Tree(root, children);
+            } catch (RuntimeException | Error failure) {
+                root.stop();
+                throw failure;
+            }
+        }
+
         private synchronized Object initialize() {
             if (startupPhase == StartupPhase.READY) return null;
             if (startupPhase == StartupPhase.INITIALIZING) {
@@ -2461,6 +2494,7 @@ public final class OresEvalRootNode extends RootNode {
                         }
                     }
                 }
+                startSupervision();
                 startupPhase = StartupPhase.READY;
                 return last;
             } catch (RuntimeException | Error failure) {

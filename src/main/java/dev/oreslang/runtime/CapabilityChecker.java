@@ -191,7 +191,8 @@ public final class CapabilityChecker {
                     checkActorStatements(fn.body(), actorPolicy,
                             fn.actorKind() != Ast.ActorKind.NONE);
                 } else if (declaration instanceof Ast.SupervisorDecl) {
-                    throw new IllegalArgumentException("supervisor execution requires native lowering");
+                    require(policy, IsolatePolicy.Capability.ACTOR_SPAWN, "supervisor startup");
+                    require(policy, IsolatePolicy.Capability.SHARED_MEMORY, "shared supervisor");
                 } else if (declaration instanceof Ast.ClassDecl klass) {
                     IsolatePolicy actorPolicy = actorPolicy(klass.actorKind(), policy);
                     if (klass.actorKind() == Ast.ActorKind.SHARED) {

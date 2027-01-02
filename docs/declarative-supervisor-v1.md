@@ -1,11 +1,19 @@
 # Declarative supervisor recovery on Java
 
-Use `OresCompiler.compileSupervised(source)` for a single file containing
-ordinary declarations followed by a tree of supervisors. The compiler checks
-the ordinary code and resolves each spawned actor to a local, concrete,
-non-generic shared actor with an explicit `receive(ActorMail<T> m)` handler
-and no constructor or startup arguments. Imports are outside this profile.
-The ordinary parser still rejects supervisor declarations.
+Ordinary Java evaluation accepts local supervisors interleaved with actors
+and routines. The compiler checks the full tree before initialization. After
+module initialization the evaluator binds the local actor code and waits for
+the root READY before main. Both shared memory and actor spawn permissions
+are required. Each code unit can declare one tree. Imports, public supervisor
+exports, nonlocal children and arbitrary startup expressions are unsupported.
+
+Child spawns can pass up to 64 signed decimal integer literals to a matching
+actor `init` hook. For example, `await self.spawn_actor(Worker(42), restart: #permanent);`
+requires a single int parameter. Each incarnation gets the same immutable
+argument values. Nested supervisors take no arguments.
+
+The following tree assumes local Worker and Sink actors with explicit
+`receive(ActorMail<T> m)` handlers.
 
 ```atto
 define supervisor Workers as
@@ -28,6 +36,10 @@ define supervisor Service as
 end
 ```
 
+## Separate host linking
+
+The older `OresCompiler.compileSupervised(source)` API accepts ordinary code
+followed by a supervisor suffix and zero-argument child spawns.
 The host loads `unit.actorSource()` in its language context and supplies
 a trusted map from permitted actor names to the linked executors for that
 source. Compilation does not spawn anything. Link once per live tree with
@@ -70,7 +82,7 @@ immediate recovery. The host is responsible for authorizing those bindings.
   A monotonic timer wakes the supervisor to recheck readiness and retirement.
   Shutdown cancels the timer. A timer callback cannot create a child.
 
-The supervisor suffix is limited to 65,536 UTF-16 units. It requires one
+The separately loaded supervisor suffix is limited to 65,536 UTF-16 units. It requires one
 connected acyclic tree up to 32 supervisors deep. Each declaration has one
 brace-delimited policy and a startup block with 1–256 distinct child names,
 explicit restart modes and zero-argument spawns. A supervisor has one owner

@@ -98,12 +98,18 @@ public final class SupervisorStrategy {
                 Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType,
                 Map<String, Long> startup) {
             return new ChildSpec<>(name, kind, policy, restart,
-                    new SourceChild(executor, actorType, ActorRuntime.startupSnapshot(kind, startup)));
+                    new SourceChild(executor, actorType, ActorRuntime.startupSnapshot(kind, startup), List.of()));
+        }
+
+        static ChildSpec<Object> positional(String name, ActorRuntime.ActorKind kind, IsolatePolicy policy,
+                Restart restart, ActorRuntime.ActorCodeExecutor executor, String actorType, List<Long> arguments) {
+            return new ChildSpec<>(name, kind, policy, restart,
+                    new SourceChild(executor, actorType, Map.of(), List.copyOf(arguments)));
         }
     }
 
     private record SourceChild(ActorRuntime.ActorCodeExecutor executor, String actorType,
-                               Map<String, Long> startup)
+                               Map<String, Long> startup, List<Long> arguments)
             implements ActorRuntime.BehaviorFactory<Object> {
         private SourceChild {
             Objects.requireNonNull(executor, "executor");
@@ -365,8 +371,11 @@ public final class SupervisorStrategy {
         long retainedStartupBytes() {
             long bytes = 0;
             for (ChildSpec<?> spec : specs) {
-                if (spec.factory() instanceof SourceChild source)
+                if (spec.factory() instanceof SourceChild source) {
                     bytes = Math.addExact(bytes, Long.BYTES * (long) source.startup().size());
+                    if (!source.arguments().isEmpty())
+                        bytes = Math.addExact(bytes, 32L + 24L * source.arguments().size());
+                }
             }
             return bytes;
         }
@@ -499,7 +508,7 @@ public final class SupervisorStrategy {
                     sourceSlots[index] = slot;
                 }
                 handle = context.runtime().spawnDirectorSourceChild(
-                        spec.kind(), spec.policy(), slot, source.actorType(), source.startup());
+                        spec.kind(), spec.policy(), slot, source.actorType(), source.startup(), source.arguments());
             } else {
                 handle = context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
             }
