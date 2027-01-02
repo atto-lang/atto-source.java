@@ -3876,7 +3876,7 @@ public final class Parser {
         boolean inverted = matchContextualIdentifier("inverted");
         consume(STRUCT, "expected struct");
         String name = consumeTypeDeclarationName("expected struct name");
-        if (check(LT)) throw error(peek(), "E_STRUCT: a struct has no type parameters yet; use a class");
+        List<String> generics = parseGenericParameters();
         List<Ast.TypeRef> interfaces = match(IMPLEMENTS, IMPL) ? parseTypeRefList() : List.of();
         consume(AS, "expected 'as' after " + name);
         boolean braces = match(LBRACE);
@@ -3914,9 +3914,23 @@ public final class Parser {
         List<Ast.Annotation> markers = new ArrayList<>();
         markers.add(new Ast.Annotation(dev.oreslang.types.TypeChecker.STRUCT, List.of()));
         if (inverted) markers.add(new Ast.Annotation(INVERTED, List.of()));
-        return new Ast.ClassDecl(name, visibility, false, Ast.ActorKind.NONE, List.of(), List.of(), interfaces,
+        return new Ast.ClassDecl(name, visibility, false, Ast.ActorKind.NONE, generics, List.of(), interfaces,
                 List.copyOf(fields.values()), null, List.of(),
                 new Ast.ActorConcurrency(Ast.ActorTransport.GENERIC, 1, 1), List.of(), markers);
+    }
+
+    /** `Two<int> { value: 1 }`: the type arguments of a struct literal, and then its first field. */
+    private boolean genericStructLiteralAhead() {
+        if (!check(LT) || !adjacent(previous(), peek())) return false;
+        int depth = 0;
+        for (int i = current; i + 3 < tokens.size() && i - current <= 256; i++) {
+            Token.Type type = tokens.get(i).type();
+            if (type == LT) depth++;
+            else if (type == GT && --depth == 0) {
+                return tokens.get(i + 1).type() == LBRACE && tokens.get(i + 3).type() == COLON;
+            } else if (type == SEMICOLON || type == LBRACE || type == RBRACE || type == EOF) return false;
+        }
+        return false;
     }
 
     private boolean nominalStructLiteral(String name) {
@@ -3927,7 +3941,7 @@ public final class Parser {
     }
 
     /** `P{y: 2, x: 1}`: the values are computed in the order in which they are written. */
-    private Ast.Expr parseNominalStructLiteral(String name) {
+    private Ast.Expr parseNominalStructLiteral(String name, List<Ast.TypeRef> types) {
         consume(LBRACE, "expected '{' after " + name);
         java.util.LinkedHashMap<String, Ast.Expr> values = new java.util.LinkedHashMap<>();
         while (!check(RBRACE)) {
@@ -3939,7 +3953,7 @@ public final class Parser {
             if (!match(COMMA)) break;
         }
         consume(RBRACE, "expected '}' after struct literal");
-        return new Ast.NewExpr(Ast.TypeRef.simple(name), List.copyOf(values.values()), true);
+        return new Ast.NewExpr(new Ast.TypeRef(name, types, false), List.copyOf(values.values()), true);
     }
 
     private void rejectUnimplementedInvertedAggregate() {
@@ -14664,7 +14678,9 @@ public final class Parser {
                     expr = new Ast.MemberExpr(expr, member);
                 }
             } else if (expr instanceof Ast.NameExpr name && check(LBRACE) && nominalStructLiteral(name.name())) {
-                expr = parseNominalStructLiteral(name.name());
+                expr = parseNominalStructLiteral(name.name(), List.of());
+            } else if (expr instanceof Ast.NameExpr name && genericStructLiteralAhead()) {
+                expr = parseNominalStructLiteral(name.name(), parseCallTypeArguments());
             } else if (expr instanceof Ast.NameExpr name && check(LBRACE)
                     && rootAggregateShapes.containsKey(name.name())) {
                 // `Point{ x: 3 }` for a root define struct/record: the same checked
