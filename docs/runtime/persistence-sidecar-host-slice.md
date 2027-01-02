@@ -133,6 +133,27 @@ operation ID, and then changes its state once. The receiver function runs on the
 turn, so it must not block. `publishing_account.atto`, next to the first example, is a
 complete actor.
 
+### One commit over several actors
+
+```java
+EventSourcedTransactionV1.commit("transfer-17", List.of(
+    new Command(alice, withdraw5), new Command(bob, deposit5))).thenAccept(result -> ...);
+```
+
+All of the actors change or none does, also after a crash, and no reader of the file sees
+only some of it. The rules are in atto-spec, `architecture/actor-transactions-v1.md`.
+
+- The actors can have different types, but they must use the same `EventSourcedJournalV2`.
+  There can be 64, and the limits of one command hold for all of them together.
+- If one actor says no, the result is `REFUSED` and no actor changes. `refusals` lists
+  everyone that said no. This answer is stored and final, like the refusal of one command.
+- Retry with the same operation ID, actors and commands, in any order.
+- Each actor takes part when its earlier commands are done, and waits until the commit is
+  stored. The actors are taken in a fixed order, so transactions never wait for each other
+  in a circle.
+- An actor that has a new owner, or has stopped, stops the transaction. The other
+  actors go on. After `OUTCOME_UNKNOWN` all of them are stopped.
+
 ### What happens to a command
 
 1. Call `decide`.
@@ -195,7 +216,8 @@ source does not matter.
 
 `EventSourcedActorV1Test` covers the compiler and the runtime. `EventSourcedJournalV2Test`
 compares stored files with the rows that the Rust journal wrote, and covers damaged files
-and failed commits. `DurableActorCrashTest` runs the example in its own process, kills it
+and failed commits. `EventSourcedTransactionV1Test` does both for
+commits over several actors, and kills a program that moves money. `DurableActorCrashTest` runs the example in its own process, kills it
 with SIGKILL between the steps and at random moments, and recovers in a new process. To
 repeat a random run, pass `-Ddurable.crash.seed=N -Ddurable.crash.kills=N`.
 
