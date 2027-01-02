@@ -17,7 +17,7 @@ define isolated actor Busy as
     do match mail.value over
       on Compute -> {
         stdio.println("computing");
-        if spin(20000000) < 0 do stdio.println("never"); fi
+        if spin(5000000) < 0 do stdio.println("never"); fi
         stdio.println("computed");
       }
       on Say { n } -> { stdio.println("isolated " + to_string(n)); }

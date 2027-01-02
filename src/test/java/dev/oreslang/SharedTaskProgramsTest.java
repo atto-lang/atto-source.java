@@ -237,11 +237,12 @@ final class SharedTaskProgramsTest {
         String name = wanted.getFirst().substring(0, wanted.getFirst().indexOf('='));
         long count = Long.parseLong(wanted.getFirst().substring(name.length() + 1));
         var named = Pattern.compile(Pattern.quote(name) + "(-\\d+)*");
+        var before = Thread.getAllStackTraces().keySet(); // a program that was given up may still have some
         var seen = new java.util.concurrent.atomic.AtomicLong();
         var watcher = Thread.ofPlatform().daemon().start(() -> {
             while (seen.get() < count && !Thread.currentThread().isInterrupted()) {
                 seen.accumulateAndGet(Thread.getAllStackTraces().keySet().stream()
-                        .filter(thread -> named.matcher(thread.getName()).matches()).count(), Math::max);
+                        .filter(thread -> named.matcher(thread.getName()).matches() && !before.contains(thread)).count(), Math::max);
                 java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
             }
         });

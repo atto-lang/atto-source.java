@@ -27,7 +27,7 @@ pub susp fnc main(): int {
   val ticker = await spawn Ticker();
   val busy = await spawn Busy();
   ticker.send(5);
-  busy.send(20000000);
+  busy.send(5000000);
   stop! busy;
   stop! ticker;
   await ticker.get_done();

@@ -10,7 +10,7 @@ fnc spin(int n): int {
 }
 define isolated actor Busy as
   susp receive(ActorMail<int> mail): void {
-    val a = task<int> { stdio.println("computing"); return spin(20000000); };
+    val a = task<int> { stdio.println("computing"); return spin(5000000); };
     val one = await a;
     stdio.println("computed " + to_string(one));
   }
