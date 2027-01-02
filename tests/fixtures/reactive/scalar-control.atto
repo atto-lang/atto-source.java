@@ -1,0 +1,40 @@
+// Control only. The guest stages both arms before publishing a sample.
+// A failing update is separate from the Signal fixture's non-atomic batch.
+define class Samples as
+    pub let int input_value = 0;
+    pub let int twice = 0;
+    pub let int triple = 0;
+    pub let int observed = 0;
+    pub let int publications = 0;
+end
+
+fnc sample(mut Samples state, int candidate): bool {
+    try {
+        val left = candidate * 2;
+        val right = candidate * 3;
+        val total = left + right;
+        set state.input_value <- candidate;
+        set state.twice <- left;
+        set state.triple <- right;
+        set state.observed <- state.observed * 1000 + total;
+        set state.publications <- state.publications + 1;
+        return true;
+    } catch (Error e) {
+        return false;
+    }
+}
+
+pub fnc main(): int {
+    val state = new Samples();
+    if !sample(borrow! state, 10) do return 11; fi
+    if state.observed neq 50 || state.publications neq 1 do return 12; fi
+    // The first multiply fits. The second overflows a checked signed int.
+    if sample(borrow! state, 4000000000000000000) do return 13; fi
+    if state.input_value neq 10 || state.twice neq 20 || state.triple neq 30 do return 14; fi
+    if state.observed neq 50 || state.publications neq 1 do return 15; fi
+    if !sample(borrow! state, 20) do return 16; fi
+    if state.input_value neq 20 || state.twice neq 40 || state.triple neq 60 do return 17; fi
+    // Exactly [50, 100]. An intermediate 70 would be an extra publication.
+    if state.observed neq 50100 || state.publications neq 2 do return 18; fi
+    return 42;
+}

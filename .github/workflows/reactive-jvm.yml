@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'tools/reactive-jvm/**'
+      - 'tests/fixtures/reactive/**'
       - '.github/workflows/reactive-jvm.yml'
 permissions:
   contents: read
@@ -18,7 +19,16 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+      - name: Verify source revision and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD 'HEAD^{tree}'
+          test "$(git hash-object tests/fixtures/reactive/reactive-diamond.atto)" = 49ebddb9a32213fb1ab97f638bb8308d449335bb
       - uses: graalvm/setup-graalvm@aa9f8f0403ea5923f3136e7d965d41f98c28ac37
         with:
           java-version: '25'
@@ -46,3 +56,20 @@ jobs:
           native-image --no-fallback -Ob -cp classes ReactiveGuest reactive-guest
           test "$(./reactive-guest)" = 42
           echo "Native projection returned 42"
+      - name: Execute the Signal diamond from the same class on JVM and Native Image
+        run: |
+          set -euo pipefail
+          guest=tests/fixtures/reactive/reactive-diamond.atto
+          cmp "$guest" atto-spec/conformance/reactive-diamond.atto
+          mkdir diamond
+          ./attoc-jvm < "$guest" > diamond/ReactiveGuest.class
+          sha256sum diamond/ReactiveGuest.class
+          printf '42\n' > expected
+          java -Xint -Xverify:all -cp diamond ReactiveGuest > baseline
+          cmp expected baseline
+          java -Xverify:all -cp diamond ReactiveGuest > optimized
+          cmp baseline optimized
+          native-image --no-fallback -Ob -cp diamond ReactiveGuest diamond-native
+          ./diamond-native > actual
+          cmp baseline actual
+          echo "Verified Signal diamond on JVM and Native Image"
