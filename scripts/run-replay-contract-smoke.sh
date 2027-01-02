@@ -110,55 +110,80 @@ mvn -B -ntp -DskipTests package >"$tmpdir/build.log" 2>&1 || {
   echo "COMPILER_BUILD_FAILED" >&2
   exit 1
 }
-# Compile/typecheck the linked AttoLang guest and its imported replay library
-# without running main. A failed check must stop before any guest receipt.
-mvn -B -ntp -q -DskipTests exec:java \
-  -Dexec.args="--check examples/native-replay-stream-contract.atto" \
-  >"$tmpdir/check.log" 2>"$tmpdir/check.err" || {
-  cat "$tmpdir/check.log" >&2
-  cat "$tmpdir/check.err" >&2
-  echo "GUEST_COMPILATION_CHECK_FAILED" >&2
-  exit 1
-}
-# --check must never run main or emit a replay receipt on either stream.
-if LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/check.log" ||
-   LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/check.err"; then
-  cat "$tmpdir/check.log" "$tmpdir/check.err" >&2
-  echo "GUEST_CHECK_EXECUTED_MAIN" >&2
-  exit 1
-fi
-mvn -B -ntp -q -DskipTests exec:java \
-  -Dexec.args="examples/native-replay-stream-contract.atto" \
-  >"$tmpdir/guest.log" 2>"$tmpdir/guest.err" || {
-  cat "$tmpdir/guest.log" >&2
-  cat "$tmpdir/guest.err" >&2
-  echo "GUEST_EXECUTION_FAILED" >&2
-  exit 1
-}
-# The exact eighty receipts must be emitted in order by the real guest.
-# Reject malformed, embedded, extra, duplicated or explicit FAIL markers.
-# Maven's unrelated informational output is allowed, but never a spoofed marker.
-if LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/guest.err"; then
-  cat "$tmpdir/guest.err" >&2
-  echo "GUEST_STDERR_RECEIPT_MARKER" >&2
-  exit 1
-fi
-if ! LC_ALL=C awk '
-  /REPLAY-/ {
-    if ($0 ~ /^REPLAY-PASS\|[A-Za-z0-9-]+$/ || $0 == "REPLAY-CONTRACT-DONE") {
-      print
-    } else {
-      invalid = 1
-    }
+run_replay_guest() {
+  local input="$1" receipt="$2"
+  # Compile/typecheck the linked AttoLang guest and its imported replay library
+  # without running main. A failed check must stop before any guest receipt.
+  mvn -B -ntp -q -DskipTests exec:java \
+    -Dexec.args="--check $input" \
+    >"$tmpdir/check.log" 2>"$tmpdir/check.err" || {
+    cat "$tmpdir/check.log" >&2
+    cat "$tmpdir/check.err" >&2
+    echo "GUEST_COMPILATION_CHECK_FAILED" >&2
+    exit 1
   }
-  END { if (invalid) exit 1 }
-' "$tmpdir/guest.log" >"$tmpdir/observed"; then
-  cat "$tmpdir/guest.log" >&2
-  echo "MALFORMED_GUEST_RECEIPT" >&2
-  exit 1
-fi
-if ! diff -u "$tmpdir/expected" "$tmpdir/observed"; then
-  echo "GUEST_RECEIPT_MISMATCH" >&2
-  exit 1
-fi
-echo "JAVA_GUEST_REPLAY_CONTRACT_PASS (80/80 actual guest receipts)"
+  # --check must never run main or emit a replay receipt on either stream.
+  if LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/check.log" ||
+     LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/check.err"; then
+    cat "$tmpdir/check.log" "$tmpdir/check.err" >&2
+    echo "GUEST_CHECK_EXECUTED_MAIN" >&2
+    exit 1
+  fi
+  mvn -B -ntp -q -DskipTests exec:java \
+    -Dexec.args="$input" \
+    >"$tmpdir/guest.log" 2>"$tmpdir/guest.err" || {
+    cat "$tmpdir/guest.log" >&2
+    cat "$tmpdir/guest.err" >&2
+    echo "GUEST_EXECUTION_FAILED" >&2
+    exit 1
+  }
+  # The exact eighty receipts must be emitted in order by the real guest.
+  # Reject malformed, embedded, extra, duplicated or explicit FAIL markers.
+  # Maven's unrelated informational output is allowed, but never a spoofed marker.
+  if LC_ALL=C grep -Fq 'REPLAY-' "$tmpdir/guest.err"; then
+    cat "$tmpdir/guest.err" >&2
+    echo "GUEST_STDERR_RECEIPT_MARKER" >&2
+    exit 1
+  fi
+  if ! LC_ALL=C awk '
+    /REPLAY-/ {
+      if ($0 ~ /^REPLAY-PASS\|[A-Za-z0-9-]+$/ || $0 == "REPLAY-CONTRACT-DONE") {
+        print
+      } else {
+        invalid = 1
+      }
+    }
+    END { if (invalid) exit 1 }
+  ' "$tmpdir/guest.log" >"$tmpdir/observed"; then
+    cat "$tmpdir/guest.log" >&2
+    echo "MALFORMED_GUEST_RECEIPT" >&2
+    exit 1
+  fi
+  if ! diff -u "$tmpdir/expected" "$tmpdir/observed"; then
+    echo "GUEST_RECEIPT_MISMATCH" >&2
+    exit 1
+  fi
+  echo "$receipt (80/80 actual guest receipts)"
+}
+
+run_replay_guest examples/native-replay-stream-contract.atto JAVA_GUEST_REPLAY_CONTRACT_PASS
+
+# Reuse all eighty assertions through the canonical alloc registry, exercising
+# its new_window export separately from the legacy relative-path window alias.
+python3 - examples/native-replay-stream-contract.atto "$tmpdir/canonical.atto" <<'PYTHON'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text()
+replacements = {
+    "import class ReplayWindow from '../stdlib/replay_stream.atto';": 'import class ReplayWindow from "atto.alloc/replay_stream";',
+    "import fnc window from '../stdlib/replay_stream.atto';": 'import fnc new_window from "atto.alloc/replay_stream";',
+}
+for old, new in replacements.items():
+    if source.count(old) != 1:
+        raise SystemExit("replay fixture import drift")
+    source = source.replace(old, new)
+if source.count("= window(") != 2:
+    raise SystemExit("replay fixture factory drift")
+Path(sys.argv[2]).write_text(source.replace("= window(", "= new_window("))
+PYTHON
+run_replay_guest "$tmpdir/canonical.atto" JAVA_GUEST_REPLAY_CANONICAL_ALLOC_PASS
