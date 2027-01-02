@@ -5178,8 +5178,23 @@ public final class ActorRuntime implements AutoCloseable {
         if (cell == null) return null;
         synchronized (cell.lifecycleLock) {
             PendingRestart restart = cell.restart;
-            if (restart == null) return cell.ref.terminationCause.get();
+            if (restart == null) {
+                Throwable ended = cell.ref.terminationCause.get();
+                return ended != null ? ended : cell.unwindingPanic;
+            }
             return restart.cleanupPanic != null ? restart.cleanupPanic : restart.cause;
+        }
+    }
+
+    /**
+     * A receive or task of the current actor is ending with a panic, which no
+     * code of the actor can take. The actor itself fails a little later.
+     */
+    public void noteCurrentActorPanic(Throwable panic) {
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null) return;
+        synchronized (cell.lifecycleLock) {
+            if (cell.unwindingPanic == null) cell.unwindingPanic = panic;
         }
     }
 
@@ -13967,6 +13982,8 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean programActor;
         /** Its state can undo a failed step, so that it can restart. Own turn only. */
         private boolean restartable;
+        /** A panic on its way out of this incarnation, before the restart or the end begins. */
+        private Throwable unwindingPanic;
         /** A failed incarnation that is being replaced. Guarded by lifecycleLock. */
         private PendingRestart restart;
         /** When this actor failed within the last {@link #RESTART_WINDOW_NANOS}. Own turn only. */
@@ -14663,6 +14680,7 @@ public final class ActorRuntime implements AutoCloseable {
                 codeActorState = created;
                 turnFence++; // the cleanup may have left continuations of its own
                 if (restart == pending) restart = null;
+                unwindingPanic = null;
             }
             // The abandoned messages count as handled, so that a drain can finish.
             for (long sequence : abandoned) markMessageProcessed(sequence);
