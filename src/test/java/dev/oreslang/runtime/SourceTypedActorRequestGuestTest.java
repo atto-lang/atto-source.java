@@ -235,7 +235,7 @@ final class SourceTypedActorRequestGuestTest {
 
     @org.junit.jupiter.params.ParameterizedTest(name = "askAndReplyUseCorrelatedOwnedRequests {0}")
     @org.junit.jupiter.params.provider.ValueSource(strings = {"typed-ask", "correlated", "stopped", "deadline", "mailbox",
-            "timers", "timer-after", "timer-periodic", "timer-idle"})
+            "timers", "timer-after", "timer-periodic", "timer-idle", "pipe-self"})
     @Timeout(45)
     void askAndReplyUseCorrelatedOwnedRequests(String name) throws Exception {
         assertEquals(42, run(fixture(name)));
@@ -244,7 +244,7 @@ final class SourceTypedActorRequestGuestTest {
     @org.junit.jupiter.params.ParameterizedTest(name = "refuseInvalidMail {0}")
     @org.junit.jupiter.params.provider.ValueSource(strings = {"reject-bare-handler", "reject-request-type", "reject-reply-type",
             "reject-timeout-type", "reject-timeout-positional", "reject-mailbox-zero", "reject-mailbox-drop",
-            "reject-mailbox-duplicate", "reject-mailbox-type", "reject-timer-type", "reject-timer-name"})
+            "reject-mailbox-duplicate", "reject-mailbox-type", "reject-timer-type", "reject-timer-name", "reject-pipe-source", "reject-pipe-mail"})
     void refuseInvalidMail(String name) throws Exception {
         var file = write(fixture(name));
         assertThrows(IllegalArgumentException.class, () -> LinkedProgramRunner.validate(file, Map.of()));

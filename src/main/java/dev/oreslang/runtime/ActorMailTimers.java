@@ -27,6 +27,11 @@ final class ActorMailTimers {
         final long interval;
         final boolean repeating;
         long handle;
+        OresFuture.RuntimeWaiterRegistration<?> registration;
+        void retire(Clock clock) {
+            if (registration != null) registration.detach();
+            if (handle != 0) clock.cancel(handle);
+        }
         Alarm(long id, Object key, long interval, Object payload, boolean repeating) {
             this.id = id;
             this.key = key;
@@ -74,6 +79,28 @@ final class ActorMailTimers {
         return id;
     }
 
+    synchronized long pipe(OresFuture<?> source, long success, long failure) {
+        if (closed || alarms.size() >= MAX_TIMERS)
+            throw new RejectedExecutionException("actor completion quota exhausted");
+        long id = Math.incrementExact(last);
+        var pending = new Alarm(id, id, 0, success, false);
+        alarms.put(id, pending);
+        last = id;
+        try {
+            pending.registration = source.whenCompleteRuntimeCancellable((ignored, error) -> {
+                var ready = new Alarm(id, id, 0, error == null ? success : failure, false);
+                synchronized (this) {
+                    if (!alarms.replace(id, pending, ready)) return;
+                }
+                wake(ready);
+            });
+        } catch (RuntimeException refused) {
+            alarms.remove(id, pending);
+            throw refused;
+        }
+        return id;
+    }
+
     private void install(Alarm alarm) {
         // Register first. Failed replacement leaves the previous timer live.
         alarm.handle = clock.arm(alarm.interval, () -> wake(alarm));
@@ -89,7 +116,7 @@ final class ActorMailTimers {
             alarm = alarms.values().stream().filter(a -> a.id == id).findFirst().orElse(null);
         if (alarm == null) return false;
         alarms.remove(alarm.key);
-        if (alarm.handle != 0) clock.cancel(alarm.handle);
+        alarm.retire(clock);
         return true;
     }
 
@@ -136,7 +163,7 @@ final class ActorMailTimers {
 
     synchronized void close() {
         closed = true;
-        for (Alarm alarm : alarms.values()) if (alarm.handle != 0) clock.cancel(alarm.handle);
+        for (Alarm alarm : alarms.values()) alarm.retire(clock);
         alarms.clear();
     }
 }

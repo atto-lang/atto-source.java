@@ -8185,13 +8185,23 @@ public final class TypeChecker {
                 boolean actorSelf = currentActorKind != Ast.ActorKind.NONE
                         && member.receiver() instanceof Ast.NameExpr selfName
                         && selfName.name().equals("self");
-                if (actorSelf && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout").contains(member.member())) {
+                if (actorSelf && java.util.Set.of("send_after", "send_every", "set_timer", "cancel_timer", "set_receive_timeout", "pipe_to_self").contains(member.member())) {
                     if (currentActorKind != Ast.ActorKind.SHARED || currentClassOwner == null
                             || currentClassOwner.actorConcurrency().transport() != Ast.ActorTransport.GENERIC
                             || !currentClassOwner.actorConcurrency().serialReceive() || call.typeArgumentsPresent())
                         throw new IllegalArgumentException("E_ACTOR_TIMER: expected trusted serial local actor");
                     conditionalCalls.effect(call, "an actor timer operation");
                     var args = call.arguments();
+                    if (member.member().equals("pipe_to_self")) {
+                        if (args.size() != 3 || !(typeOf(args.getFirst(), env, generics, self) instanceof Named future)
+                                || !future.name().equals("Future"))
+                            throw new IllegalArgumentException("E_ACTOR_PIPE: expected Future, success mail and failure mail");
+                        Named owner = new Named("ActorRef", List.of(nominalClassType(currentClassOwner)));
+                        requireAssignable(Primitive.INT, actorMailboxPayloadType(owner), "pipe mail");
+                        for (int i = 1; i <= 2; i++)
+                            requireAssignable(typeOf(args.get(i), env, generics, self), Primitive.INT, "pipe mail");
+                        return Primitive.INT;
+                    }
                     boolean named = member.member().equals("set_timer");
                     boolean cancel = member.member().equals("cancel_timer");
                     if (args.size() != (cancel ? 1 : named ? 3 : 2))
