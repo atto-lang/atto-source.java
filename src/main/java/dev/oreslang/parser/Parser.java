@@ -511,18 +511,29 @@ public final class Parser {
         return tokens.get(open + 1).lexeme().equals("critical") && (mode.equals("read") || mode.equals("write"));
     }
 
-    /** Whether a guard of the actor being parsed has a loop or a {@code let} local. */
-    private boolean guardsNeedFields() {
+    /** Calls that the sealed store runs itself. */
+    private static final java.util.Set<String> SEALED_STORE_CALLS =
+            java.util.Set.of("Some", "None", "Ok", "Err", "div_trunc");
+
+    /**
+     * Whether a guard of the actor being parsed has a loop, a {@code let} local or a call.
+     * With {@code slots}, a guard that is only one call stays in the sealed store, which lends an owned slot to it.
+     */
+    private boolean guardsNeedFields(boolean slots) {
         for (int at = current; at < tokens.size() && tokens.get(at).type() != ACTOR; at++) {
             if (!actorGuardAt(at)) continue;
             int depth = 0;
+            int open = at;
+            boolean block = tokens.get(at + 8).type() == LBRACE;
             do {
                 switch (tokens.get(at).type()) {
                     case LPAREN -> depth++;
                     case RPAREN -> depth--;
-                    case FOR, WHILE, LOOP, LET -> { return true; }
+                    case FOR, WHILE, LOOP, LET, NEW -> { return true; }
                     default -> { }
                 }
+                if (at > open && (block || !slots) && tokens.get(at).type() == IDENT && tokens.get(at + 1).type() == LPAREN
+                        && !SEALED_STORE_CALLS.contains(tokens.get(at).lexeme())) return true;
             } while (depth > 0 && ++at < tokens.size());
         }
         return false;
@@ -4709,7 +4720,8 @@ public final class Parser {
                     sealedStateFields.add(new Ast.ProtectedStateField(fieldName, type, initializer, binding));
                 }
                 consume(RBRACE, "unterminated sealed actor state container");
-                wide |= !prefix.durable() && !inspectMachines && methods.isEmpty() && guardsNeedFields();
+                wide |= !prefix.durable() && !inspectMachines && methods.isEmpty() && guardsNeedFields(sealedStateFields.stream()
+                        .anyMatch(field -> !dev.oreslang.runtime.SealedOwnedState.scalar(field.type())));
                 if (wide) {
                     // The sealed region holds numbers, text and owned slots that start empty.
                     // Its guards have no loops and no locals that change.

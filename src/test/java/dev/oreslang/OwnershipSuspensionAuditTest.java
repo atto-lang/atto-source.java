@@ -98,7 +98,7 @@ final class OwnershipSuspensionAuditTest {
     }
 
     @Test void owningOperationsCannotUpgradeBorrowedData() {
-        for (String operation : new String[]{"rt copy", "share!", "rt take"}) {
+        for (String operation : new String[]{"share!", "rt take"}) {
             reject(BOX + "fnc bad(): void { val Box box = new Box(); val view = rt borrow box; val result = " + operation + " view; return; }", operation);
         }
     }

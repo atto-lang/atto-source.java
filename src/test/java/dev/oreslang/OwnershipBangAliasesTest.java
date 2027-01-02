@@ -270,12 +270,12 @@ final class OwnershipBangAliasesTest {
     void bangCopyAndShareCannotCloneMoveOnlyOwners() {
         String source = """
                 define class Item as
-                  pub val int value = 42;
+                  pub val Array<int> value = [42];
                 end
                 fnc main(): int {
                   val Item item = new Item();
                   val Item cloned = %s;
-                  return cloned.value;
+                  return cloned.value[0];
                 }
                 """;
         for (String operation : new String[]{"copy", "share"}) {

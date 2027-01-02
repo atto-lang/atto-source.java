@@ -316,9 +316,12 @@ public final class TypeChecker {
         private final Ast.Program program;
         private final Map<Ast.Expr, RequestCallFact> resolved;
         private final Set<Ast.ClassDecl> actors;
-        private RequestEffectFacts(Ast.Program program, Map<Ast.Expr, RequestCallFact> resolved,
-                                   Set<Ast.ClassDecl> actors) {
+        private final Set<Ast.ForOfStmt> sequenceLoops;
+        private RequestEffectFacts(Ast.Program program, TypeChecker checker) {
+            Map<Ast.Expr, RequestCallFact> resolved = checker.requestCallFacts;
+            Set<Ast.ClassDecl> actors = checker.requestEffectActors;
             this.program = program;
+            this.sequenceLoops = checker.sequenceLoops;
             this.resolved = java.util.Collections.unmodifiableMap(new IdentityHashMap<>(resolved));
             Set<Ast.ClassDecl> identity = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
             identity.addAll(actors);
@@ -327,6 +330,8 @@ public final class TypeChecker {
         public boolean belongsTo(Ast.Program checked) { return checked == program; }
         public Set<Ast.ClassDecl> actors() { return actors; }
         public RequestCallFact site(Ast.Expr expression) { return resolved.get(expression); }
+        /** Whether the loop reads an array in memory, so that no step of it waits. */
+        public boolean overSequence(Ast.ForOfStmt loop) { return sequenceLoops.contains(loop); }
         // Site identities differ between two builds of the same source, so compare what they resolve to.
         @Override public boolean equals(Object other) {
             return this == other || other instanceof RequestEffectFacts facts && program.equals(facts.program)
@@ -337,9 +342,24 @@ public final class TypeChecker {
     }
 
     private boolean linkedRequestEffects;
+    /** Records what each call may do: for linked files, and for guards that call something. */
+    private boolean recordsCallEffects;
+    /** The effect of answering a message in its own turn. */
+    public static final String REPLY_EFFECT = "checked correlated reply stage";
     private final Map<Ast.Expr, Type> requestExpressionTypes = new IdentityHashMap<>();
     private final Map<Ast.Expr, RequestCallFact> requestCallFacts = new IdentityHashMap<>();
     private final Set<Ast.ClassDecl> requestEffectActors = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<Ast.ForOfStmt> sequenceLoops = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+
+    private void followGuardedCalls(Ast.Program program) {
+        recordsCallEffects |= dev.oreslang.ast.SealedActorState.hasGuardedCalls(program);
+    }
+
+    /** What IncrementalCompiler proves for linked files, for a program that is checked alone. */
+    private void proveGuards(Ast.Program program) {
+        if (recordsCallEffects) dev.oreslang.compiler.SourceRequestEffectVerifier.verifyGuards(
+                program, new RequestEffectFacts(program, this));
+    }
 
     private RequestCallFact safeRequestEffect(String label) {
         return new RequestCallFact(RequestCallKind.SAFE, "", 0, label);
@@ -359,6 +379,8 @@ public final class TypeChecker {
     private RequestCallFact classifyRequestCall(Ast.CallExpr call, Env env) {
         int arity = call.arguments().size();
         if (call.arguments().stream().anyMatch(a -> a instanceof Ast.SpreadExpr)) return unknownRequestEffect("spread call");
+        if (freeVariant(call.callee(), env) != null) return safeRequestEffect("enum value");
+        if (integerIntrinsicName(call, env) != null) return safeRequestEffect("integer arithmetic");
         if (call.callee() instanceof Ast.NameExpr name) {
             if (env.lookup(name.name()) != null) return unknownRequestEffect("callable value " + name.name());
             if (lexicalMethodOwnsCallName(call, env, name.name()))
@@ -400,7 +422,7 @@ public final class TypeChecker {
         }
         if (receiver instanceof Named nominal) {
             if (nominal.name().equals("ActorMail") && method.equals("respond_with") && checkedReplySites.contains(call))
-                return safeRequestEffect("checked correlated reply stage");
+                return safeRequestEffect(REPLY_EFFECT);
             Ast.ClassDecl klass = findClass(nominal.name());
             if (klass != null) return methodRequestEffect(klass, method, arity);
             if (nominal.name().equals("HttpExchange") && EXCHANGE_CALLS_WITHOUT_WAIT.contains(method))
@@ -410,6 +432,9 @@ public final class TypeChecker {
                 return safeRequestEffect("core sum operation " + method);
             if (Set.of("Array", "List", "Vector").contains(nominal.name()) && safeSequenceEffect(method))
                 return safeRequestEffect("core sequence operation " + method);
+            if (nominal.name().equals("Map") && (method.equals("size") || method.equals("has")
+                    || dev.oreslang.ast.SealedActorState.isCollectionMethod(method)))
+                return safeRequestEffect("core map operation " + method);
         }
         if (receiver instanceof ListType && safeSequenceEffect(method)) return safeRequestEffect("core sequence operation " + method);
         if ((receiver == Primitive.STRING || receiver instanceof StringLiteral)
@@ -425,7 +450,8 @@ public final class TypeChecker {
             "set_header", "add_param", "set_route", "respond", "respond_bytes", "respond_response");
 
     private static boolean safeSequenceEffect(String method) {
-        return Set.of("size", "length", "add", "set", "get", "get_copy", "pop", "remove", "clear", "is_empty", "contains").contains(method);
+        return dev.oreslang.ast.SealedActorState.isCollectionMethod(method)
+                || Set.of("size", "length", "remove", "clear", "is_empty", "contains").contains(method);
     }
 
     private RequestCallFact classifyRequestConstructor(Ast.NewExpr created, Type type) {
@@ -911,6 +937,7 @@ public final class TypeChecker {
         checker.checkedI64Arithmetic = checkedI64Arithmetic || strictAttoEquality;
         checker.checkedI32LiteralOperands = checkedI32LiteralOperands;
         checker.preludeProfile = preludeProfile;
+        checker.followGuardedCalls(program);
         checker.validateImports(program);
         checker.collect(program);
         checker.validateSealedHierarchies();
@@ -922,6 +949,7 @@ public final class TypeChecker {
         checker.requireResolvedExtensionCalls();
         if (!checker.extensionCalls.isEmpty()) return new Attempt(null, checker.extensionCalls);
         ValueConditionalEffects.check(program, checker.conditionalCalls);
+        checker.proveGuards(program);
         if (canonicalStdoutCheckOnly) {
             BufferedStdioParkingProof proof = new BufferedStdioParkingProof(
                     program, checker.canonicalStdoutSites, closedExecutable);
@@ -994,9 +1022,11 @@ public final class TypeChecker {
         ReturnCleanupChecker.check(program);
         ThreadUseChecker.check(program);
         TypeChecker checker = new TypeChecker();
+        checker.followGuardedCalls(program);
         checker.validateImports(program);
         checker.collect(program);
         checker.validate(program);
+        checker.proveGuards(program);
         OwnershipChecker.check(program);
 
         Map<String, PublicNominalOrigin> known = new LinkedHashMap<>();
@@ -1051,6 +1081,7 @@ public final class TypeChecker {
         ReturnCleanupChecker.check(source);
         ThreadUseChecker.check(source);
         TypeChecker checker = new TypeChecker();
+        checker.followGuardedCalls(source);
         checker.validateImports(source);
         checker.collect(source);
 
@@ -1087,6 +1118,7 @@ public final class TypeChecker {
             checker.putFunctionSlot(local, fn);
         }
         checker.validate(source);
+        checker.proveGuards(source);
         OwnershipChecker.check(source);
         return source;
     }
@@ -1291,7 +1323,9 @@ public final class TypeChecker {
         checker.canonicalStdoutCheckOnly = linkedSuspendingStdio;
         checker.linkedSuspendingStdio = linkedSuspendingStdio;
         checker.linkedRequestEffects = linkedRequestEffects;
+        checker.recordsCallEffects = linkedRequestEffects;
         checker.closedAotNominals = closedAotNominals;
+        checker.followGuardedCalls(program);
         checker.validateImports(program);
         checker.collect(program);
         for (Map.Entry<String, Ast.ModuleDecl> entry : linkedModules.entrySet()) {
@@ -1573,8 +1607,8 @@ public final class TypeChecker {
         BufferedStdioParkingProof typedSites = linkedSuspendingStdio && !checker.canonicalStdoutSites.isEmpty()
                 ? new BufferedStdioParkingProof(program, checker.canonicalStdoutSites, false, true)
                 : null;
-        RequestEffectFacts effects = linkedRequestEffects ? new RequestEffectFacts(program, checker.requestCallFacts,
-                checker.requestEffectActors) : null;
+        RequestEffectFacts effects = linkedRequestEffects ? new RequestEffectFacts(program, checker) : null;
+        if (!linkedRequestEffects) checker.proveGuards(program);
         return new Attempt(new TypeCheckResult(program, checker.warnings, checker.shortInferredTypeNames,
                 typedSites, effects), checker.extensionCalls);
     }
@@ -5818,6 +5852,7 @@ public final class TypeChecker {
                     && (freshIntArrayLiteral(loop.iterable()) || freshArray != null
                         && freshArray.strictFreshIntArray && freshArray.strictArrayReferences == 0);
             Type iterable = typeOf(loop.iterable(), env, generics, self);
+            if (recordsCallEffects && !loop.asyncIteration() && deref(iterable) instanceof ListType) sequenceLoops.add(loop);
             int referencesAtEntry = freshArray == null ? 0 : freshArray.strictArrayReferences;
             Map<Env.Binding, Set<String>> afterIterable = env.initializationSnapshot();
             Type element;
@@ -5968,7 +6003,7 @@ public final class TypeChecker {
 
     private Type typeOf(Ast.Expr expr, Env env, Set<String> generics, Type self) {
         Type result = typeOfImpl(expr, env, generics, self);
-        if (linkedRequestEffects) {
+        if (recordsCallEffects) {
             requestExpressionTypes.put(expr, result);
             RequestCallFact fact;
             try {
@@ -5981,7 +6016,7 @@ public final class TypeChecker {
     }
 
     private void recordRequestEffect(Ast.Expr expr, RequestCallFact fact) {
-        if (!linkedRequestEffects) return;
+        if (!recordsCallEffects) return;
         RequestCallFact previous = requestCallFacts.putIfAbsent(expr, fact);
         if (previous != null && !previous.equals(fact)) requestCallFacts.put(expr,
                 unknownRequestEffect("ambiguous checked call effect"));
@@ -7052,10 +7087,12 @@ public final class TypeChecker {
                     yield operand;
                 }
                 case "copy!!" -> {
+                    // OwnershipChecker decides which objects can be copied.
+                    if (deref(operand) instanceof Named object && findClass(object.name()) != null) yield object;
                     if (operand != Primitive.INT && operand != Primitive.BOOL
                             && !isStringLike(operand) && !(operand instanceof Types.BoolLiteral)) {
                         throw new IllegalArgumentException(
-                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an int, bool or immutable string");
+                                "E_COPY_GRAPH_UNPROVEN: copy!! requires an object, int, bool or immutable string");
                     }
                     yield operand;
                 }
@@ -7097,6 +7134,10 @@ public final class TypeChecker {
                             && borrow.target() instanceof Primitive primitive
                             && primitive != Primitive.VOID) {
                         yield primitive;
+                    }
+                    if (runtime.operation().equals("copy") && operand instanceof Borrow borrow
+                            && borrow.target() instanceof Named object && findClass(object.name()) != null) {
+                        yield object;
                     }
                     // copy! of a borrowed scalar array builds a new owned array.
                     if (runtime.operation().equals("copy")

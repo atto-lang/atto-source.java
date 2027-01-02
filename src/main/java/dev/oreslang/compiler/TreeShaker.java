@@ -768,9 +768,7 @@ public final class TreeShaker {
                         rewriteExpression(deferred.expression(), module, locals)));
             }
             if (statement instanceof Ast.BlockStmt block) {
-                return List.of(new Ast.BlockStmt(
-                        rewriteStatements(block.body(), module, new LinkedHashMap<>(locals)),
-                        block.localStreamTerminal(), block.stateGuard()));
+                return List.of(block.with(rewriteStatements(block.body(), module, new LinkedHashMap<>(locals))));
             }
             if (statement instanceof Ast.TaskScopeStmt scope) {
                 // Preserve the structured-concurrency boundary exactly. It is

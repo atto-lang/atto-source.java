@@ -144,7 +144,7 @@ final class ImplicitLocalLoanProfileV1 {
                 result.add(new Ast.BindingStmt(binding.kind(), emittedType, binding.name(),
                     init, binding.mutableReferent(), binding.inferredTypeName()));
             } else if (statement instanceof Ast.BlockStmt nested) {
-                result.add(new Ast.BlockStmt(block(nested.body(), locals, depth+1), nested.localStreamTerminal(), nested.stateGuard()));
+                result.add(nested.with(block(nested.body(), locals, depth+1)));
             } else if (statement instanceof Ast.ReturnStmt returned) {
                 // Preserve owned-return checking for a direct class alias.
                 if (returned.value() instanceof Ast.NameExpr name && locals.containsKey(name.name())

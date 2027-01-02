@@ -126,18 +126,30 @@ final class PointerlessFncOwnershipTest {
     }
 
     @Test
-    void moveOnlyCopyAndShareFailClosedUntilTheirFullContractsConverge() {
+    void aCopyNeedsFieldsThatAreValuesAndShareFailsClosed() {
+        TypeChecker.check(Parser.parse("""
+                define class Box as
+                  pub let int value = 7;
+                end
+
+                fnc good(): void {
+                  let Box box = new Box();
+                  val other = rt copy box;
+                  stdio.println(other.value + box.value);
+                  return;
+                }
+                """));
         IllegalArgumentException copied = assertThrows(
                 IllegalArgumentException.class,
                 () -> TypeChecker.check(Parser.parse("""
                         define class Box as
-                          pub let int value = 7;
+                          pub let Array<int> value = [7];
                         end
 
                         fnc bad(): void {
                           let Box box = new Box();
                           val other = rt copy box;
-                          stdio.println(other.value);
+                          stdio.println(other.value.size);
                           return;
                         }
                         """)));

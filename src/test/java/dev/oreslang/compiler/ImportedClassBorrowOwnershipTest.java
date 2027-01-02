@@ -58,10 +58,18 @@ final class ImportedClassBorrowOwnershipTest {
     }
 
     @Test
+    void aCopyOfABorrowedImportedClassIsOwned() {
+        check("""
+                fnc fresh(borrow Box view): Box { return rt copy view; }
+                pub fnc main(): int { return 42; }
+                """);
+    }
+
+    @Test
     void borrowedImportedClassCannotBePromotedToOwnedReturn() {
         IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
                 () -> check("""
-                        fnc leak(borrow Box view): Box { return rt copy view; }
+                        fnc leak(borrow Box view): Box { return view; }
                         pub fnc main(): int { return 42; }
                         """));
         assertTrue(failure.getMessage().toLowerCase().contains("borrow")

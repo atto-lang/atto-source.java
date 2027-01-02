@@ -22,9 +22,10 @@ import java.util.stream.Collectors;
  *
  * <p>No lock is taken. ActorRuntime runs at most one turn of an actor at a
  * time, and an admitted body has no suspension, early exit or nested guard. It
- * may call only a built-in Map or List method on a state field, so nothing else
- * of that actor can run before the guard ends. It may loop: a loop holds the
- * turn as it does outside a guard.
+ * may call functions and methods and create objects. The compiler then follows
+ * each call and refuses one that may wait, send, spawn or reach the actor, so
+ * nothing else of that actor can run before the guard ends. It may loop: a loop
+ * holds the turn as it does outside a guard.
  */
 public final class SealedActorState {
     private static final String PREFIX = "$state_";
@@ -32,6 +33,8 @@ public final class SealedActorState {
     public static final String BLOCK = "$StateBlock";
     /** Marks a collection method a guard calls, until {@link #lower} has checked the field's type. */
     private static final String GUARDED_CALL = "$guarded_";
+    /** The same in a critical-read guard. */
+    private static final String GUARDED_READ = "$guarded_read_";
     private static final Set<String> COLLECTIONS = Set.of("Map", "List", "Array");
     /** Built-in Map and List methods: they run to completion and call no guest code. */
     private static final Set<String> COLLECTION_READS = Set.of("get", "get_copy", "get_optional");
@@ -40,6 +43,11 @@ public final class SealedActorState {
                     "erase_swap", "insert", "remove_at", "$sort_rows");
 
     private SealedActorState() { }
+
+    /** Whether {@code method} of a built-in Map or List runs to completion and calls no guest code. */
+    public static boolean isCollectionMethod(String method) {
+        return COLLECTION_READS.contains(method) || COLLECTION_WRITES.contains(method);
+    }
 
     private static String hiddenField(String field) { return PREFIX + field; }
 
@@ -87,7 +95,19 @@ public final class SealedActorState {
             this.writable = writable;
         }
 
-        public Ast.Expr value(Ast.Expr body) { return expression(body, Set.of()); }
+        public Ast.Expr value(Ast.Expr body) {
+            Ast.Expr value = expression(body, Set.of());
+            return calls(value) ? marked(List.of(), value) : value;
+        }
+
+        /** A value that is computed inside the guard: see {@link SealedActorState#guardOf}. */
+        private Ast.Expr marked(List<Ast.Stmt> before, Ast.Expr value) {
+            List<Ast.Stmt> prefix = new ArrayList<>();
+            prefix.add(guarded(List.of()));
+            prefix.addAll(before);
+            return new Ast.MatchExpr(new Ast.LiteralExpr(true), List.of(
+                    new Ast.MatchValueArm(new Ast.WildcardPattern(), null, prefix, value)));
+        }
 
         /** A block whose last statement returns the value of the guard. */
         public Ast.Expr valueBlock(List<Ast.Stmt> body) {
@@ -102,8 +122,7 @@ public final class SealedActorState {
                 before.add(lowered instanceof Ast.BindingStmt ? lowered : guarded(List.of(lowered)));
             }
             Ast.Expr value = expression(returned.value(), locals);
-            return before.isEmpty() ? value : new Ast.MatchExpr(new Ast.LiteralExpr(true), List.of(
-                    new Ast.MatchValueArm(new Ast.WildcardPattern(), null, before, value)));
+            return before.isEmpty() && !calls(value) ? value : marked(before, value);
         }
 
         /** A body in statement position: a block, or a single assignment. */
@@ -111,7 +130,9 @@ public final class SealedActorState {
             return guarded(block(body, Set.of()));
         }
 
-        private static Ast.BlockStmt guarded(List<Ast.Stmt> body) { return new Ast.BlockStmt(body, false, true); }
+        private Ast.BlockStmt guarded(List<Ast.Stmt> body) {
+            return new Ast.BlockStmt(body, false, writable ? Ast.Hold.STATE_WRITE : Ast.Hold.STATE_READ);
+        }
 
         private List<Ast.Stmt> block(List<Ast.Stmt> body, Set<String> outer) {
             Set<String> locals = new HashSet<>(outer);
@@ -133,12 +154,12 @@ public final class SealedActorState {
                         throw refused("a local cannot reuse the guard name '" + binder + "'");
                     }
                     Ast.Expr initializer = binding.initializer() == null
-                            ? null : expression(binding.initializer(), locals);
+                            ? null : lent(binding.initializer(), locals);
                     locals.add(binding.name());
                     yield new Ast.BindingStmt(binding.kind(), binding.declaredType(), binding.name(),
                             initializer, binding.mutableReferent(), binding.inferredTypeName());
                 }
-                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals), false, nested.stateGuard());
+                case Ast.BlockStmt nested -> new Ast.BlockStmt(block(nested.body(), locals));
                 case Ast.IfStmt choice -> {
                     List<Ast.IfBranch> branches = new ArrayList<>();
                     for (Ast.IfBranch branch : choice.branches()) {
@@ -245,27 +266,53 @@ public final class SealedActorState {
                         && owner.name().equals("Integer") && !binder.equals("Integer") && !locals.contains("Integer") ->
                         new Ast.CallExpr(call.callee(),
                                 call.arguments().stream().map(argument -> expression(argument, locals)).toList());
+                // Any other call. SourceRequestEffectVerifier follows it once every file is checked.
+                case Ast.CallExpr call when call.origin() == Ast.CallOrigin.DIRECT
+                        && (call.callee() instanceof Ast.NameExpr || call.callee() instanceof Ast.MemberExpr) ->
+                        new Ast.CallExpr(expression(call.callee(), locals), call.typeArguments(),
+                                call.typeArgumentsPresent(),
+                                call.arguments().stream().map(argument -> lent(argument, locals)).toList());
+                case Ast.NewExpr created -> created.with(all(created.arguments(), locals));
+                case Ast.ObjectExpr record when record.kind() == Ast.ObjectKind.RECORD -> new Ast.ObjectExpr(
+                        record.fields().stream().map(field -> new Ast.ObjectField(
+                                field.name(), expression(field.value(), locals))).toList(),
+                        record.kind(), record.declaredFields());
+                case Ast.ListExpr list -> new Ast.ListExpr(all(list.elements(), locals), list.explicitArrayConstructor());
                 // `set x <- s.count`: an arrow only marks how the value is handed over.
                 // A copy reads its operand and runs no code of the program.
-                case Ast.RuntimeCallExpr arrow when Set.of("$binding_transfer", "copy!!").contains(arrow.operation())
-                        && arrow.arguments().size() == 1 -> new Ast.RuntimeCallExpr(arrow.operation(),
-                                List.of(expression(arrow.arguments().getFirst(), locals)));
+                case Ast.RuntimeCallExpr arrow when Set.of("$binding_transfer", "copy!!", "copy")
+                        .contains(arrow.operation()) && arrow.arguments().size() == 1 ->
+                        new Ast.RuntimeCallExpr(arrow.operation(), all(arrow.arguments(), locals));
+                case Ast.RuntimeCallExpr moved when moved.operation().equals("take") && moved.arguments().size() == 1
+                        && moved.arguments().getFirst() instanceof Ast.NameExpr name ->
+                        new Ast.RuntimeCallExpr("take", List.of(plainName(name)));
                 // The steps of `s.rows.sort_by_key(key)`.
                 case Ast.RuntimeCallExpr sort when sort.operation().startsWith("$sort_") -> new Ast.RuntimeCallExpr(
-                        sort.operation(), sort.arguments().stream().map(argument -> expression(argument, locals)).toList());
+                        sort.operation(), all(sort.arguments(), locals));
                 default -> throw unsupported(expr);
             };
         }
 
-        private Ast.Expr collectionCall(Ast.MemberExpr field, String method, List<Ast.Expr> arguments, Set<String> locals) {
-            boolean writes = COLLECTION_WRITES.contains(method);
-            if (!writes && !COLLECTION_READS.contains(method)) {
-                throw refused("'" + method + "' is not a built-in Map or List method; a guard cannot call, "
-                        + "send, spawn or suspend");
+        /** An argument or the value of a local: only these may be a loan, which then ends inside the guard. */
+        private Ast.Expr lent(Ast.Expr expr, Set<String> locals) {
+            if (expr instanceof Ast.RuntimeCallExpr loan && loan.operation().equals("borrow") && loan.arguments().size() == 1) {
+                return new Ast.RuntimeCallExpr("borrow", all(loan.arguments(), locals));
             }
-            if (writes && !writable) throw refused("critical-read cannot change a state field with '" + method + "'");
-            return new Ast.CallExpr(new Ast.MemberExpr(field, GUARDED_CALL + method),
-                    arguments.stream().map(argument -> expression(argument, locals)).toList());
+            if (expr instanceof Ast.UnaryExpr loan && loan.operator().equals("&mut")) {
+                if (!writable) throw refused("critical-read cannot lend a value for writing");
+                return new Ast.UnaryExpr("&mut", expression(loan.operand(), locals));
+            }
+            return expression(expr, locals);
+        }
+
+        private List<Ast.Expr> all(List<Ast.Expr> values, Set<String> locals) {
+            return values.stream().map(value -> expression(value, locals)).toList();
+        }
+
+        private Ast.Expr collectionCall(Ast.MemberExpr field, String method, List<Ast.Expr> arguments, Set<String> locals) {
+            boolean builtIn = COLLECTION_WRITES.contains(method) || COLLECTION_READS.contains(method);
+            return new Ast.CallExpr(new Ast.MemberExpr(field,
+                    !builtIn ? method : (writable ? GUARDED_CALL : GUARDED_READ) + method), all(arguments, locals));
         }
 
         private Ast.Expr plainName(Ast.NameExpr name) {
@@ -276,9 +323,29 @@ public final class SealedActorState {
 
         private static IllegalArgumentException unsupported(Object node) {
             return refused(node.getClass().getSimpleName()
-                    + " is not allowed inside handle_state; a guard cannot call (except a Map or List method on a "
-                    + "state field), suspend, return or nest");
+                    + " is not allowed inside handle_state; a guard cannot suspend, return, nest or create a closure");
         }
+    }
+
+    /** Whether {@code node} calls anything or creates an object. */
+    private static boolean calls(Object node) {
+        if (node instanceof Ast.CallExpr || node instanceof Ast.NewExpr) return true;
+        for (Object child : children(node)) if (calls(child)) return true;
+        return false;
+    }
+
+    /** The guard that computes the value of {@code arm}, or null: an empty block that is its first statement. */
+    public static Ast.BlockStmt guardOf(Ast.MatchValueArm arm) {
+        return !arm.prefixStatements().isEmpty() && arm.prefixStatements().getFirst() instanceof Ast.BlockStmt mark
+                && mark.stateGuard() && mark.body().isEmpty() ? mark : null;
+    }
+
+    /** Whether a guard in {@code node} calls anything, so that the calls must be followed. */
+    public static boolean hasGuardedCalls(Object node) {
+        if (node instanceof Ast.BlockStmt block && block.stateGuard() && calls(block)) return true;
+        if (node instanceof Ast.MatchValueArm arm && guardOf(arm) != null) return true;
+        for (Object child : children(node)) if (hasGuardedCalls(child)) return true;
+        return false;
     }
 
     /** Replaces each actor's sealed schema with its hidden private fields. */
@@ -421,10 +488,10 @@ public final class SealedActorState {
         if (node == null || !callsCollection(node)) return node;
         if (node instanceof Ast.MemberExpr member && member.member().startsWith(GUARDED_CALL)) {
             String field = ((Ast.MemberExpr) member.receiver()).member();
-            String method = member.member().substring(GUARDED_CALL.length());
-            if (!collections.contains(field)) {
-                throw refused("state field '" + sourceName(field) + "' of actor '" + actor.name()
-                        + "' is not declared as a built-in Map or List, so a guard cannot call '" + method + "' on it");
+            boolean reads = member.member().startsWith(GUARDED_READ);
+            String method = member.member().substring((reads ? GUARDED_READ : GUARDED_CALL).length());
+            if (reads && collections.contains(field) && COLLECTION_WRITES.contains(method)) {
+                throw refused("critical-read cannot change state field '" + sourceName(field) + "' with '" + method + "'");
             }
             return new Ast.MemberExpr(member.receiver(), method);
         }

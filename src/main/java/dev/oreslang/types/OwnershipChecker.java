@@ -160,6 +160,8 @@ public final class OwnershipChecker {
     private int mutexCriticalSectionDepth;
     /** Above zero inside a {@code handle_state} body: its loops keep the turn, so a loan may live across a round. */
     private int stateGuardDepth;
+    /** The handle_state guard being checked, if any. In a critical-read guard nothing of the actor may change. */
+    private Ast.Hold stateHold = Ast.Hold.NONE;
     private int loopDepth;
     private boolean currentAsyncGenerator;
     /** Every active try records outer roots transferred anywhere inside its body. */
@@ -3086,11 +3088,14 @@ public final class OwnershipChecker {
         }
         if (stmt instanceof Ast.BlockStmt block) {
             if (block.localStreamTerminal()) checkExplicitSuspension(scope, "stream terminal");
-            if (block.stateGuard()) stateGuardDepth++;
+            Ast.Hold outside = stateHold;
+            if (block.holdsTurn()) stateGuardDepth++;
+            if (block.stateGuard()) stateHold = block.hold();
             try {
                 checkBlock(block.body(), scope, returnType);
             } finally {
-                if (block.stateGuard()) stateGuardDepth--;
+                if (block.holdsTurn()) stateGuardDepth--;
+                stateHold = outside;
             }
             return;
         }
@@ -3715,6 +3720,8 @@ public final class OwnershipChecker {
             return;
         }
         if (stmt instanceof Ast.ForOfStmt loop) {
+            boolean changesItems = loop.mutableReferent()
+                    && !(stateHold == Ast.Hold.STATE_READ && isRootedAtActorSelf(loop.iterable(), scope));
             // Each step waits like an await, under the same rule: an actor keeps
             // its own self across the wait, and no other loan may be live.
             if (loop.asyncIteration()) checkExplicitSuspension(scope, "suspend for async iteration");
@@ -3733,15 +3740,15 @@ public final class OwnershipChecker {
             VarState elementLender = null;
             if (!loop.asyncIteration() && invertedElement(iterable.type) != null) {
                 // A stored row has no object of its own: the loop can only lend it.
-                BorrowPlace place = loop.mutableReferent()
+                BorrowPlace place = changesItems
                         ? mutableBorrowPlace(loop.iterable(), scope) : borrowPlace(loop.iterable(), scope);
-                validateBorrow(place.owner(), loop.mutableReferent());
+                validateBorrow(place.owner(), changesItems);
                 elementLender = ownershipRoot(place.owner());
-                elementType = loanType(elementType, loop.mutableReferent());
+                elementType = loanType(elementType, changesItems);
             } else if (!loop.asyncIteration() && iterable.type.isBorrow() && !iterable.type.mutableBorrow()
                     && Set.of("Array", "List").contains(concreteIterable.name())
                     && kindOfType(elementType) != ValueKind.COPY) {
-                if (loop.mutableReferent() || loop.bindingKind() != Ast.BindingKind.CONST)
+                if (changesItems || loop.bindingKind() != Ast.BindingKind.CONST)
                     throw error(E_MUTABILITY, "read-only array iteration requires a const element binding");
                 // The loop lends its current element. A loan may be read in
                 // this body, but it is neither an owner nor a return origin.
@@ -3756,7 +3763,7 @@ public final class OwnershipChecker {
             Scope loopScope = new Scope(scope);
             VarState item = new VarState(
                     elementType,
-                    loop.mutableReferent(),
+                    changesItems,
                     loop.bindingKind() == Ast.BindingKind.LET,
                     kindOfType(elementType),
                     Origin.LOCAL);
@@ -5210,6 +5217,12 @@ public final class OwnershipChecker {
                     }
 
                     int previousLoopDepth = loopDepth;
+                    Ast.Hold outside = stateHold;
+                    Ast.BlockStmt stateGuard = dev.oreslang.ast.SealedActorState.guardOf(arm);
+                    if (stateGuard != null) {
+                        stateGuardDepth++;
+                        stateHold = stateGuard.hold();
+                    }
                     loopDepth = 0;
                     try {
                         for (Ast.Stmt statement : arm.prefixStatements()) {
@@ -5227,6 +5240,10 @@ public final class OwnershipChecker {
                     // a returned borrow could outlive its pattern bindings.
                     requireOwnedDispatchResult(value, "value match");
                     result = result == null ? value : joinOwnedDispatchResults(result, value);
+                    if (stateGuard != null) {
+                        stateGuardDepth--;
+                        stateHold = outside;
+                    }
                 } finally {
                     if (lends) lentPlaces.removeLast();
                     armScope.close();
@@ -5257,6 +5274,9 @@ public final class OwnershipChecker {
                     && update.source() instanceof Ast.RuntimeCallExpr ownership
                     && (ownership.operation().equals("copy")
                             || ownership.operation().equals("take"));
+            if (nominalCopy && lends(((Ast.RuntimeCallExpr) update.source()).arguments().getFirst(), scope)) {
+                throw error(E_LIFETIME, "with cannot change a copy of a borrowed object; copy an owned object or self");
+            }
             if (!recordCopy && !nominalCopy) {
                 throw error(E_UNSUPPORTED, "with requires an owned readonly Copy record or "
                         + "explicit rt copy/take of a certified immutable scalar-field class");
@@ -5679,6 +5699,12 @@ public final class OwnershipChecker {
                             yield new ValueInfo(target, ValueKind.MOVE_ONLY, null);
                         }
                     }
+                    // `copy! point`: a new object, also from a loan. What the arrow does is decided below.
+                    if (!runtime.operation().equals("$binding_transfer") && !scope.hasLiveMutexGuard()
+                            && copiesObject(source, runtime.operation().equals("copy!!"))) {
+                        yield new ValueInfo(source.type.isBorrow() ? source.type.borrowedTarget() : source.type,
+                                ValueKind.MOVE_ONLY, null);
+                    }
                     if (containsBorrowType(source.type)) {
                         throw error(E_LIFETIME, "rt copy cannot duplicate a borrowed capability without explicit lifetime proof");
                     }
@@ -5729,8 +5755,8 @@ public final class OwnershipChecker {
                     }
                     if (copied == null) {
                         throw error(E_COPY_SHALLOW_ALIAS, "rt copy of move-only values needs a checked copy contract; "
-                                + "only immutable scalar-field product classes, arrays of Copy elements "
-                                + "and own generic fields are enabled");
+                                + "only objects whose fields are all values, arrays of Copy elements "
+                                + "and own generic fields are enabled; copy!! also copies the objects inside an object");
                     }
                     if (projected != null && projected.warnOnCopy()) {
                         copyWarnings.add("W_COPY_DISCOURAGED: rt copy of @"
@@ -8561,7 +8587,7 @@ public final class OwnershipChecker {
             if (!isCopyType(syntacticType(match.subject(), scope)))
                 collectFormattingRoots(match.subject(), scope, roots);
             for (Ast.MatchValueArm arm : match.arms()) {
-                if (!arm.prefixStatements().isEmpty()) {
+                if (arm.prefixStatements().size() > (dev.oreslang.ast.SealedActorState.guardOf(arm) == null ? 0 : 1)) {
                     throw error(E_UNSUPPORTED,
                             "value match block arms are not yet admitted directly as formatting arguments; "
                                     + "bind the owned match result first");
@@ -9514,7 +9540,7 @@ public final class OwnershipChecker {
                 BorrowPlace place = mutable
                         ? mutableBorrowPlace(unary.operand(), scope) : borrowPlace(unary.operand(), scope);
                 validateBorrow(place.owner(), mutable);
-                if (isActorConfinedBorrow(place.owner())) {
+                if (leavesActor(place.owner())) {
                     throw error(E_ACTOR_LOAN_ESCAPE, "actor self borrow cannot cross an ordinary callable boundary");
                 }
                 return;
@@ -9525,7 +9551,7 @@ public final class OwnershipChecker {
             if (!declared && arg instanceof Ast.NameExpr name) {
                 VarState state = requireState(scope, name.name());
                 requireUsable(state, name.name(), false);
-                if (isActorConfinedBorrow(state)) {
+                if (leavesActor(state)) {
                     throw error(E_ACTOR_LOAN_ESCAPE, "actor self borrow cannot cross an ordinary callable boundary");
                 }
                 if (state.kind != ValueKind.IMM_BORROW && state.kind != ValueKind.MUT_BORROW
@@ -9560,7 +9586,7 @@ public final class OwnershipChecker {
             if (isImplicitProjectedLoan(arg, param, scope)) {
                 BorrowPlace place = borrowPlace(arg, scope);
                 validateBorrow(place.owner(), false);
-                if (isActorConfinedBorrow(place.owner())) {
+                if (leavesActor(place.owner())) {
                     throw error(E_ACTOR_LOAN_ESCAPE, "actor self borrow cannot cross an ordinary callable boundary");
                 }
                 return;
@@ -9779,6 +9805,9 @@ public final class OwnershipChecker {
     private void ensureMutableReceiver(Ast.Expr receiver, Scope scope, String what) {
         if (receiver instanceof Ast.NameExpr name) {
             VarState state = requireState(scope, name.name());
+            if (stateHold == Ast.Hold.STATE_READ && isRootedAtActorSelf(name, scope)) {
+                throw error(E_MUTABILITY, "critical-read cannot change the state: " + what);
+            }
             requireUsable(state, name.name(), true, reachesPart.contains(name));
             Ast.TypeRef target = state.type.isBorrow() ? state.type.borrowedTarget() : state.type;
             if (isFrozenSharedType(target)) {
@@ -13201,6 +13230,14 @@ public final class OwnershipChecker {
         return root != null && isActorConfinedBorrow(root);
     }
 
+    /**
+     * Whether a call may not borrow {@code owner}. In a guard the state can be lent: every call there is
+     * proven to finish at once and to start no other work, and a guard cannot name the actor itself.
+     */
+    private boolean leavesActor(VarState owner) {
+        return stateHold == Ast.Hold.NONE && isActorConfinedBorrow(owner);
+    }
+
     private boolean isActorConfinedBorrow(VarState state) {
         VarState current = state;
         Set<VarState> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -14501,6 +14538,42 @@ public final class OwnershipChecker {
                 && type.name().equals("Shared") && type.arguments().size() == 1
                 && findClass("Shared") == null && !hasLocalTypeAliasNamed("Shared")
                 && withCopyEligibleClass(type.arguments().getFirst());
+    }
+
+    /** Whether the place is a loan other than the receiver, so that it does not own what it names. */
+    private boolean lends(Ast.Expr place, Scope scope) {
+        if (place instanceof Ast.NameExpr name && name.name().equals("self")) return false;
+        VarState state = place instanceof Ast.NameExpr name ? scope.lookup(name.name()) : null;
+        if (state != null && (state.kind == ValueKind.IMM_BORROW || state.kind == ValueKind.MUT_BORROW)) return true;
+        Ast.TypeRef type = receiverType(place, scope);
+        return type != null && type.isBorrow();
+    }
+
+    /** Whether {@code source} is, or lends, an object that {@code copy!} or, with {@code deep}, {@code copy!!} may copy. */
+    private boolean copiesObject(ValueInfo source, boolean deep) {
+        if (source.type == null || source.type.isBorrow() && source.borrowSource == null) return false;
+        return copiesObject(source.type.isBorrow() ? source.type.borrowedTarget() : source.type, deep, new HashSet<>());
+    }
+
+    /**
+     * An ordinary class whose fields are all values: the new object shares nothing that can change.
+     * {@code copy!!} also copies an object in a field, when that class qualifies too.
+     */
+    private boolean copiesObject(Ast.TypeRef type, boolean deep, Set<String> outer) {
+        if (type == null || type.isBorrow() || type.inferArguments() || type.isClosedAggregateType()
+                || !type.arguments().isEmpty() || hasLocalTypeAliasNamed(type.name())) return false;
+        Ast.ClassDecl klass = findClass(type.name());
+        if (klass == null || klass.actorKind() != Ast.ActorKind.NONE || klass.isAbstract() || klass.fields().isEmpty()
+                || !klass.parents().isEmpty() || !klass.genericParameters().isEmpty()
+                || hasCopyPolicy(klass.annotations(), "NoCopy")
+                || klass.methods().stream().anyMatch(method -> Set.of("copy", "copy_deep").contains(method.name()))
+                || !outer.add(type.name())) return false;
+        try {
+            return klass.fields().stream().allMatch(field -> !hasCopyPolicy(field.annotations(), "NoCopy")
+                    && (isCopyType(field.type()) || deep && copiesObject(field.type(), true, outer)));
+        } finally {
+            outer.remove(type.name());
+        }
     }
 
     /** Explicit-only nominal copy contract; classes never become implicit Copy. */
