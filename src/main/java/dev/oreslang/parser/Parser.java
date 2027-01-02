@@ -558,7 +558,7 @@ public final class Parser {
                 consume(RPAREN, "expected ')' after handle_state callback");
                 return value;
             }
-            List<Ast.Stmt> body = check(LBRACE) ? parseBlock() : List.of(new Ast.ExprStmt(parseExpression()));
+            List<Ast.Stmt> body = check(LBRACE) ? parseBlock() : List.of(expressionStatement(parseExpression()));
             consume(RPAREN, "expected ')' after handle_state callback");
             return guard.statement(body);
         } catch (IllegalArgumentException refused) {
@@ -2221,14 +2221,17 @@ public final class Parser {
 
     /** Reads {@code layer.unit}. */
     private String parseLibraryName() {
-        String layer = consume(IDENT, "expected library layer").lexeme();
+        String layer = advance().lexeme();
         consume(DOT, "expected '.' after library layer");
-        StringBuilder path = new StringBuilder(layer).append('.').append(
-                consume(IDENT, "expected library unit").lexeme());
-        while (match(DOT)) {
-            path.append('.').append(consume(IDENT, "expected library unit segment").lexeme());
-        }
+        StringBuilder path = new StringBuilder(layer).append('.').append(libraryNamePart("expected library unit"));
+        while (match(DOT)) path.append('.').append(libraryNamePart("expected library unit segment"));
         return path.toString();
+    }
+
+    /** A part of a library name may be a keyword, as in {@code core.types}. */
+    private String libraryNamePart(String message) {
+        if (peek().lexeme().matches("[a-z][a-z0-9_]*") && peek().type() != STRING) return advance().lexeme();
+        return consume(IDENT, message).lexeme();
     }
 
     /** {@code core.num} and {@code "core.num"} name the same unit as {@code "atto.core/num"}. */
@@ -2254,8 +2257,10 @@ public final class Parser {
      * Returns null and consumes nothing when the source is a file or a package.
      */
     private String matchLibraryName() {
-        if (check(IDENT) && isLibraryLayer(peek().lexeme())) return parseLibraryName();
-        if (check(STRING) && peek().lexeme().matches("(core|alloc|std)\\.[^/]*")) return advance().lexeme();
+        // After `from`, actor is a library layer. Before it, actor is the kind of a declaration.
+        if (check(IDENT) && isLibraryLayer(peek().lexeme()) || check(ACTOR) && checkNext(DOT))
+            return parseLibraryName();
+        if (check(STRING) && peek().lexeme().matches("(core|alloc|std|actor)\\.[^/]*")) return advance().lexeme();
         return null;
     }
 
@@ -8704,7 +8709,7 @@ public final class Parser {
         // Legacy statement syntax remains accepted during migration.
         if (match(MATCH)) {
             // Canonical bare match is a discarded value, not a callable exit.
-            if (canonicalAttoSource) {
+            if (canonicalAttoSource || firstArmIsExpression()) {
                 Ast.Expr value = parseValueMatch();
                 match(SEMICOLON);
                 return new Ast.ExprStmt(value);
@@ -8742,8 +8747,18 @@ public final class Parser {
             expression = Ast.IoShorthand.write(write.left(), write.right());
         }
         consumeExpressionStatementTerminator(expression, "expression statement should end with ';'");
-        return new Ast.ExprStmt(expression);
+        return expressionStatement(expression);
     }
+
+    /** A statement that is one expression; `rows.sort_by_key(key)` becomes its steps. */
+    private Ast.Stmt expressionStatement(Ast.Expr expression) {
+        // A class of this file may have a method of that name.
+        if (declaresRowSort == null) declaresRowSort = java.util.stream.IntStream.range(1, tokens.size() - 1)
+                .anyMatch(at -> tokens.get(at).lexeme().equals(RowSort.WORD) && tokens.get(at - 1).type() != DOT);
+        return declaresRowSort ? new Ast.ExprStmt(expression) : RowSort.statement(expression);
+    }
+
+    private Boolean declaresRowSort;
 
     /** At {@code >> val|let|const}: a read that declares its binding (never a shift). */
     private boolean checkIoReadBinder() {
@@ -10704,6 +10719,18 @@ public final class Parser {
         } finally {
             delimitedSubjectEnd = saved;
         }
+    }
+
+    /** Whether the first arm of the match whose subject starts here is an expression, as in {@code on 1 -> 5}. */
+    private boolean firstArmIsExpression() {
+        for (int at = current; at + 1 < tokens.size(); at++) {
+            switch (tokens.get(at).type()) {
+                case ARROW -> { return tokens.get(at + 1).type() != LBRACE; }
+                case SEMICOLON, END, EOF -> { return false; }
+                default -> { }
+            }
+        }
+        return false;
     }
 
     private Ast.MatchStmt parseMatch(boolean procedural) {
