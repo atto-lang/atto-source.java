@@ -1,0 +1,5 @@
+// exit: 18
+import enum Shelf from "../shapes/shelf.atto";
+import class Crate from "../shapes/shelf.atto";
+import fnc count from "../shapes/shelf.atto";
+pub fnc main(): int { val s = Shelf.One { crate: new Crate(9) }; return count(s) + (match s over on One { crate } -> crate.n, on Empty -> 0 end); }

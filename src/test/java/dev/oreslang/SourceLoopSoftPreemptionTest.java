@@ -72,6 +72,48 @@ final class SourceLoopSoftPreemptionTest {
                 """));
     }
 
+    /** A task may hand over its carrier in a loop while an outer loop lends it rows or objects. */
+    @Test
+    void borrowsStayValidWhenALoopHandsOver() throws Exception {
+        String output = run("""
+                define inverted class Row as pub let int a; pub let String name; end
+                define class Plain as pub let int a; constructor(int a) { self.a = a; } end
+
+                susp fnc sum(Array<Plain> xs): int {
+                  let int s = 0;
+                  for (const x of xs) { for (let int i = 0; i < 100; i++) { set s <- s + x.a; } }
+                  return s;
+                }
+
+                susp fnc work(int base): int {
+                  const mut rows = new InvertedArray<Row>();
+                  for (let int i = 0; i < 300; i++) { rows.push(base, "r"); }
+                  for (borrow! mut r of rows) { r.a = r.a + 1; }
+                  let int s = 0;
+                  for (const r of rows) { for (let int i = 0; i < 20; i++) { set s <- s + r.a; } }
+                  const mut xs = new Array<Plain>();
+                  for (let int i = 0; i < 30; i++) { xs.add(new Plain(base)); }
+                  return s + await sum(xs);
+                }
+
+                pub susp fnc main(): void {
+                  val one = task { return await work(1); };
+                  val two = task { return await work(10); };
+                  const int a = await one;
+                  const int b = await two;
+                  stdio.stdout.write(a);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(b);
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(process.descriptor.source_loop_cooperates);
+                  return;
+                }
+                """);
+        // 300 rows * 20 * (base + 1), 30 objects * 100 * base
+        assertTrue(output.startsWith("15000|96000|"), output);
+        assertTrue(Long.parseLong(output.substring("15000|96000|".length())) > 0, output);
+    }
+
     @Test
     void nestedForOfDoesNotRepeatConsumedIteratorElementsAfterCooperate() throws Exception {
         assertEquals("2400", run("""

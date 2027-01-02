@@ -63,7 +63,7 @@ public final class Ast {
     }
 
     public enum ImportKind {
-        MODULE, ACTOR, CLASS, FUNCTION, INTERFACE, CONTRACT, TRAIT, STRUCT, TYPE, TYPES, ALL,
+        MODULE, ACTOR, CLASS, FUNCTION, INTERFACE, CONTRACT, TRAIT, STRUCT, ENUM, TYPE, TYPES, ALL,
         /** FileConstants resolves these imports and removes them. */
         CONST;
 

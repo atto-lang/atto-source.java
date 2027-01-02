@@ -14932,7 +14932,8 @@ public final class OresEvalRootNode extends RootNode {
                 if (name.name().equals("stdio")) return new StdioFacade(context);
                 if (name.name().equals("std")) return new StdFacade(context);
                 if (name.name().equals("fs") || name.name().equals("File")) return new FileSystemFacade(context);
-                if (dev.oreslang.runtime.HostOperations.mayUse(name.name(), codeUnitId)) return new HostFilesFacade(context);
+                if (dev.oreslang.runtime.HostOperations.mayUse(name.name(), codeUnitId))
+                    return name.name().equals("host_fs") ? new HostFilesFacade(context) : new HostActorsFacade(context);
                 if (name.name().equals("network") || name.name().equals("net")) return new NetworkFacade(context);
                 if (name.name().equals("http")) return new HttpFacade(context);
                 if (name.name().equals(Parser.ORIGIN_CLIENT)) {
@@ -16168,6 +16169,13 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "read_line" -> (Invokable) stdin::readLine;
                     default -> throw new IllegalArgumentException("unknown stdin member " + name);
+                };
+            }
+            if (receiver instanceof HostActorsFacade) {
+                if (!name.equals("call")) throw new IllegalArgumentException("unknown host operation host_actors." + name);
+                return (Invokable) args -> {
+                    requireOne(args, "host_actors.call");
+                    return context.callEventSourced(requireString(args.getFirst(), "host_actors.call request"));
                 };
             }
             if (receiver instanceof HostFilesFacade) {
@@ -18849,7 +18857,7 @@ public final class OresEvalRootNode extends RootNode {
                     }
                     yield new ClassFacade(this, klass);
                 }
-                case ACTOR, INTERFACE, CONTRACT, TRAIT, TYPE, TYPES, CONST ->
+                case ACTOR, INTERFACE, CONTRACT, TRAIT, ENUM, TYPE, TYPES, CONST ->
                         throw new IllegalArgumentException(
                                 "import " + kind.name().toLowerCase()
                                         + " is a type-only selector and cannot be evaluated as a runtime value");
@@ -22182,6 +22190,7 @@ public final class OresEvalRootNode extends RootNode {
 
     /** What std/fs.atto of the shared library calls. See HostOperations. */
     private record HostFilesFacade(OresContext context) { }
+    private record HostActorsFacade(OresContext context) { }
     private record FileSystemFacade(OresContext context) {
         private Object readText(List<Object> args) {
             return NativeIo.readText(context, requireStringArg(args, "fs.read_text"));
