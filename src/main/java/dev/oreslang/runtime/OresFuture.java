@@ -120,6 +120,8 @@ public final class OresFuture<T> implements Future<T>, Awaitable<T> {
             this.epoch = epoch;
         }
 
+        OresFuture<T> awaited() { return owner; }
+
         private void deliver(T value, Throwable failure) {
             // The successful claim exclusively owns both fields. Move them
             // to this stack before invoking arbitrary runtime callback code.

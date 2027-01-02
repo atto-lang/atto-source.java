@@ -57,6 +57,8 @@ public final class OresScheduler implements AutoCloseable {
         OresScheduler carrierScheduler;
         ExecutionContext executionContext;
         ActorSourceTaskFrame actorFrame;
+        /** The task whose turn this is. */
+        TaskRunner<?> runner;
         Boolean schedulerCarrier;
         Boolean cancellationCleanup;
         ActorTurnWatchdog.Lease watchdogLease;
@@ -146,7 +148,22 @@ public final class OresScheduler implements AutoCloseable {
      * resume, NOT as an ordinary producer failure or a foreign-thread callback.
      * It must bypass source catch and finish its defers/guards before Done.
      */
-    public interface CleanupAwareTask<T> extends Task<T> { }
+    public interface CleanupAwareTask<T> extends Task<T> {
+        /**
+         * True while the task waits in a cleanup that its own code came to. A
+         * cancellation then waits too: the cleanup ends first, and the task is
+         * cancelled at its next wait after it. Called between its turns.
+         */
+        default boolean cleanupRunning() { return false; }
+
+        /** A task whose turns are {@code turns}, and whose cleanups are those of {@code source}. */
+        static <T> CleanupAwareTask<T> around(CleanupAwareTask<?> source, Task<T> turns) {
+            return new CleanupAwareTask<>() {
+                @Override public Step<T> resume(Resume resume) throws Exception { return turns.resume(resume); }
+                @Override public boolean cleanupRunning() { return source.cleanupRunning(); }
+            };
+        }
+    }
 
     /** Fatal failure of the physical cleanup witness; do not reclaim loans. */
     public static final class CleanupIncompleteError extends Error {
@@ -382,6 +399,8 @@ public final class OresScheduler implements AutoCloseable {
     private final AtomicReference<Throwable> physicalRetirementFailure = new AtomicReference<>();
     private volatile Runnable actorStopQuiescenceListener;
     private volatile Runnable actorRestartQuiescenceListener;
+    /** After a panic in an actor, a cleanup that already runs does not go on. */
+    private volatile boolean runningCleanupsEnd;
     private final AtomicLong watchdogOverruns = new AtomicLong();
     // Fixed-size scheduler-local host counters. No callbacks or per-event objects.
     // Counts are cumulative modulo 2^64; readers must detect wrap independently.
@@ -835,6 +854,7 @@ public final class OresScheduler implements AutoCloseable {
             Throwable firstFailure = null;
             try {
                 for (TaskRunner<?> runner : snapshot) {
+                    if (runner.partOfCleanup && !runningCleanupsEnd) continue;
                     try { runner.completion.cancel(false); }
                     catch (RuntimeException | Error failure) {
                         if (firstFailure == null) firstFailure = failure;
@@ -861,7 +881,47 @@ public final class OresScheduler implements AutoCloseable {
             actorRestartQuiescenceListener = onPhysicallyQuiescent;
             snapshot = Set.copyOf(tasks);
         }
-        for (TaskRunner<?> runner : snapshot) runner.completion.cancel(false);
+        for (TaskRunner<?> runner : snapshot) {
+            if (!runner.partOfCleanup || runningCleanupsEnd) runner.completion.cancel(false);
+        }
+        notifyActorStopQuiescent();
+    }
+
+    /**
+     * What the cleanups that already run wait for, and the tasks they started. A
+     * restart or a stop of the actor does not cancel these.
+     */
+    Set<OresFuture<?>> futuresOfRunningCleanups() {
+        if (runningCleanupsEnd) return Set.of();
+        Set<OresFuture<?>> found = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (TaskRunner<?> runner : tasks) {
+            if (runner.partOfCleanup) found.add(runner.completion);
+            else if (!runner.cleanupRunning()) continue;
+            OresFuture.RuntimeWaiterRegistration<?> waits = runner.activeAwaitRegistration.get();
+            if (waits != null) found.add(waits.awaited());
+        }
+        return found;
+    }
+
+    /**
+     * A panic: the cleanups of this actor that already run end at their next wait.
+     * A task that was cancelled before, and was left to end its cleanup, is told now.
+     */
+    void endRunningCleanups() {
+        runningCleanupsEnd = true;
+        for (TaskRunner<?> runner : Set.copyOf(tasks)) {
+            if (runner.partOfCleanup) runner.completion.cancel(false);
+            else if (runner.task instanceof CleanupAwareTask<?>) runner.requestCleanupCancellation();
+        }
+    }
+
+    /**
+     * The cleanup before a restart took too long. What still waits is dropped: its
+     * code does not run again, and its memory goes with the actor's old heap. Called
+     * on the actor's own turn, so none of its tasks runs now.
+     */
+    void dropActorTasks(Throwable reason) {
+        for (TaskRunner<?> runner : Set.copyOf(tasks)) runner.failTerminal(reason);
         notifyActorStopQuiescent();
     }
 
@@ -1154,6 +1214,8 @@ public final class OresScheduler implements AutoCloseable {
         private final java.util.function.BooleanSupplier turnAuthorized;
         private final ExecutionContext executionContext;
         private final ActorSourceTaskFrame actorFrame;
+        /** Started by a cleanup: a restart or a stop of the actor lets it run to its end. */
+        private final boolean partOfCleanup;
         /** Carrier slot that ran the previous turn; a soft placement hint only. */
         private volatile int preferredCarrier = LocalityCarrierPool.NO_PREFERENCE;
         /** A cooperate yield requeues behind runnable work, so it forfeits locality. */
@@ -1234,6 +1296,9 @@ public final class OresScheduler implements AutoCloseable {
                     ? active.id().execution() : 0L;
             // Capture from the creating logical task, not its transient carrier identity.
             this.traceContext = TraceContext.current();
+            TaskRunner<?> starter = admitting.current == OresScheduler.this ? admitting.runner : null;
+            this.partOfCleanup = starter != null && (starter.partOfCleanup || starter.cleanupRunning()
+                    || starter.cleanupCancellationInjected.get());
             this.onQuiescent = onQuiescent;
             this.timedAdmission = timedAdmission;
             this.onNotificationDrained = onNotificationDrained;
@@ -1439,6 +1504,8 @@ public final class OresScheduler implements AutoCloseable {
             state.watchdogLease = lease;
             ExecutionContext priorExecutionContext = state.executionContext;
             ActorSourceTaskFrame priorFrame = state.actorFrame;
+            TaskRunner<?> priorRunner = state.runner;
+            state.runner = this;
             state.executionContext = executionContext;
             state.actorFrame = actorFrame;
             // Only this physical turn may observe the task's active span. The
@@ -1461,7 +1528,7 @@ public final class OresScheduler implements AutoCloseable {
                 java.util.concurrent.CancellationException requested =
                         completion.deferredCancellationCause();
                 if (requested != null && !cleanupCancellationInjected.get()
-                        && task instanceof CleanupAwareTask<?>) {
+                        && task instanceof CleanupAwareTask<?> && !(cleanupRunning() && !resume.initial())) {
                     if (resume.initial()) {
                         failTerminal(requested); // no guest frames to unwind
                         return;
@@ -1593,6 +1660,7 @@ public final class OresScheduler implements AutoCloseable {
                 TraceContext.install(previousTraceContext);
                 state.watchdogLease = previousWatchdog;
                 state.actorFrame = priorFrame;
+                state.runner = priorRunner;
                 state.executionContext = priorExecutionContext;
             }
         }
@@ -1619,17 +1687,14 @@ public final class OresScheduler implements AutoCloseable {
                 // have no observation; neither counter is a duration receipt.
                 if (activeWaitEpoch != 0 && phase.get() == WAITING
                         && (!(task instanceof CleanupAwareTask<?>)
-                            || completion.deferredCancellationCause() == null
-                            || cleanupCancellationInjected.get())) {
+                            || !cancellationDue())) {
                     if (pendingResume.get() == null)
                         pendingAtLeaseRelease.incrementAndGet(activeWaitReason.id());
                     else publishedAtLeaseRelease.incrementAndGet(activeWaitReason.id());
                 }
                 executing.set(false);
             }
-            if (task instanceof CleanupAwareTask<?>
-                    && completion.deferredCancellationCause() != null
-                    && !cleanupCancellationInjected.get()) {
+            if (task instanceof CleanupAwareTask<?> && cancellationDue()) {
                 requestCleanupCancellation();
             }
             // After the guest turn has unwound, release its lifecycle
@@ -1701,8 +1766,7 @@ public final class OresScheduler implements AutoCloseable {
             try {
                 // The trusted scheduler owns this operation. The guest
                 // cannot obtain/cancel another execution's pending producer.
-                if (phase.get() != RUNNING || completion.deferredCancellationCause() != null
-                        && !cleanupCancellationInjected.get()) {
+                if (phase.get() != RUNNING || cancellationDue()) {
                     phase.compareAndSet(RUNNING, WAITING);
                     return;
                 }
@@ -1712,8 +1776,7 @@ public final class OresScheduler implements AutoCloseable {
                     failTerminal(new IllegalStateException("previous execution-owned producer was not retired"));
                     return;
                 }
-                if (phase.get() != RUNNING || completion.deferredCancellationCause() != null
-                        && !cleanupCancellationInjected.get()) {
+                if (phase.get() != RUNNING || cancellationDue()) {
                     revokeOwnedProducer();
                     // Let afterCarrierTurn inject cleanup cancellation through
                     // the saved continuation; establish a WAITING boundary.
@@ -1874,9 +1937,7 @@ public final class OresScheduler implements AutoCloseable {
             boolean duplicate;
             synchronized (pendingResume) {
                 if (epoch != activeWaitEpoch || phase.get() != WAITING
-                        || (task instanceof CleanupAwareTask<?>
-                            && completion.deferredCancellationCause() != null
-                            && !cleanupCancellationInjected.get())) return;
+                        || (task instanceof CleanupAwareTask<?> && cancellationDue())) return;
                 Resume resume = Resume.completed(value, normalized);
                 duplicate = !pendingResume.compareAndSet(null, resume);
                 // No newer epoch can install a graph edge while this gate is held.
@@ -2194,6 +2255,16 @@ public final class OresScheduler implements AutoCloseable {
             failTerminal(failure);
         }
 
+        private boolean cleanupRunning() {
+            return !runningCleanupsEnd && task instanceof CleanupAwareTask<?> source && source.cleanupRunning();
+        }
+
+        /** Was it asked to cancel, and may its code be told now? */
+        private boolean cancellationDue() {
+            return completion.deferredCancellationCause() != null
+                    && !cleanupCancellationInjected.get() && !cleanupRunning();
+        }
+
         private boolean dominatesSourceCleanupCancellation(Throwable failure) {
             // Fatal panic/host failure in a cleanup frame must not be hidden
             // behind cancellation. The source compiler's typed effect system
@@ -2212,7 +2283,7 @@ public final class OresScheduler implements AutoCloseable {
             boolean reserved = false;
             boolean prepare = false;
             synchronized (pendingResume) {
-                if (cleanupCancellationInjected.get() || cleanupResumePreparing || cleanupResumePrepared) return;
+                if (!cancellationDue() || cleanupResumePreparing || cleanupResumePrepared) return;
                 // A queued turn already owns a reservation and will revoke its
                 // old registration before selecting the authenticated cleanup
                 // payload. A RUNNING turn must finish; afterCarrierTurn retries.
