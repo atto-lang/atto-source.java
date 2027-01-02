@@ -297,7 +297,7 @@
     },
     {
       "source": "stdlib/alloc/spans.atto",
-      "output": "stdlib/alloc/spans.atto",
+      "output": "library/alloc/spans.atto",
       "source_sha256": "ea12de0a9b0fac534deab4ba0174797a1f1e0936386b200d299098066dc2d99f",
       "output_sha256": "ea12de0a9b0fac534deab4ba0174797a1f1e0936386b200d299098066dc2d99f"
     },
@@ -1124,7 +1124,7 @@
     },
     {
       "source": "stdlib/std/otlp.atto",
-      "output": "stdlib/std/otlp.atto",
+      "output": "library/std/otlp.atto",
       "source_sha256": "a7655b35647507d07cd8ab083d13d7e3948a4cf3032617b4a77c799145ed256b",
       "output_sha256": "a7655b35647507d07cd8ab083d13d7e3948a4cf3032617b4a77c799145ed256b"
     },
