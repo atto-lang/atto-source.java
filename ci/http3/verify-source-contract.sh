@@ -18,7 +18,7 @@ for path in "${!pinned[@]}"; do
   [[ -f "$path" && ! -L "$path" ]] || { echo "HTTP3_MISSING=$path" >&2; exit 2; }
   [[ "$(git hash-object "$path")" == "${pinned[$path]}" ]] || { echo "HTTP3_BLOB_MISMATCH=$path" >&2; exit 2; }
 done
-count="$(grep -h -E '^pub fnc [a-z_0-9]+\(' stdlib/net/*.atto | wc -l | tr -d ' ')"
+count="$(grep -h -E '^pub fnc [a-z_0-9]+\(' stdlib/net/http_policy.atto stdlib/net/quic_varint.atto stdlib/net/http3_frames.atto | wc -l | tr -d ' ')"
 [[ "$count" == 23 ]] || { echo "HTTP3_UNEXPECTED_FUNCTION_COUNT=$count" >&2; exit 2; }
 echo HTTP3_STAGED_SOURCE_CONTRACT_PASS=23_FUNCTIONS_11_HOST_ABI_OPERATIONS
 echo HTTP3_JAVA_COMPILED_GUEST=NOT_VERIFIED

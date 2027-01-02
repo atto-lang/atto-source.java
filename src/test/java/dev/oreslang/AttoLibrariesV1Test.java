@@ -29,7 +29,12 @@ class AttoLibrariesV1Test {
             "core_num.atto", "core_cmp.atto", "core_option_result.atto", "core_mem.atto", "core_mem_align_edges.atto",
             "alloc_arena.atto", "std_io.atto", "std_path_posix.atto", "std_path_windows.atto",
             "aliases.atto", "neg_unknown_core.atto", "neg_unknown_std.atto", "neg_traversal.atto",
-            "neg_nested.atto", "neg_private.atto", "dotted_selector.atto", "neg_unknown_dotted.atto", "neg_ores_selector.atto");
+            "neg_nested.atto", "neg_private.atto", "dotted_selector.atto", "neg_unknown_dotted.atto", "neg_ores_selector.atto",
+            "java_shared_arena_policy.atto", "java_shared_borrow_ranges.atto",
+            "java_shared_borrow_ranges_2.atto", "java_shared_borrow_ranges_3.atto",
+            "java_shared_borrow_ranges_4.atto", "java_shared_byte_budget.atto",
+            "java_shared_fs_text_policy.atto", "java_shared_stream_watermarks.atto",
+            "java_shared_alloc_text.atto", "java_shared_capacity_policy.atto");
 
     private static void requireCorpus(List<Path> cases) {
         Set<String> names = cases.stream().map(p -> p.getFileName().toString()).collect(Collectors.toSet());
