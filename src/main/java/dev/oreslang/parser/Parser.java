@@ -155,6 +155,7 @@ public final class Parser {
     }
 
     private final List<Token> tokens;
+    private java.util.Set<Token> labelGaps = java.util.Set.of();
     /** Dotted module names of this file. Template interpolations are parsed separately and need them. */
     private java.util.Set<String> modulePaths;
     private final Map<String, VerifiedQuantityUnit> dimensions = new HashMap<>();
@@ -751,9 +752,12 @@ public final class Parser {
     /** Keep the ordinary grammar while preserving blank-field semantics
      * for a named .atto unit. Legacy and unversioned inputs are unchanged. */
     public static Ast.Program parseSourceUnit(String source, String unitId) {
+        var gaps = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Token, Boolean>());
         var scanned = ContextualIntLowering.lower(
-                ClosedStructLowering.lower(ReactiveSignalLowering.scan(source)));
-        return new Parser(scanned, null, false, false, unitId.endsWith(".atto")).parseProgram();
+                ClosedStructLowering.lower(ReactiveSignalLowering.scan(source, gaps)));
+        Parser parser = new Parser(scanned, null, false, false, unitId.endsWith(".atto"));
+        parser.labelGaps = gaps;
+        return parser.parseProgram();
     }
 
     /** Explicit draft v1/v2 source grammar. This is a real parser entrypoint,
@@ -878,8 +882,9 @@ public final class Parser {
     private boolean pureConditionals;
 
     private static VerifiedConditionals parseStrictAtto(String source, boolean pureConditionals, boolean listProfile) {
-        List<Token> scanned = pureConditionals || listProfile ? new Lexer(source).scan()
-                : ReactiveSignalLowering.scan(source);
+        var gaps = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Token, Boolean>());
+        List<Token> scanned = pureConditionals || listProfile ? new Lexer(source).scanWithLabelGaps(gaps)
+                : ReactiveSignalLowering.scan(source, gaps);
         for (int i = 0; i < scanned.size(); i++) {
             Token token = scanned.get(i);
             // Admit only the exact terminal overflow catch mismatch rethrow.
@@ -892,6 +897,7 @@ public final class Parser {
         }
         if (!pureConditionals && !listProfile) scanned = ClosedStructLowering.lower(scanned);
         Parser parser = new Parser(scanned, null, true, false);
+        parser.labelGaps = gaps;
         parser.strictStaticTemplateKeys = true;
         parser.pureConditionals = pureConditionals;
         parser.listProfile = listProfile;
@@ -7548,6 +7554,24 @@ public final class Parser {
         return parseBlock(false);
     }
 
+    // Only the built-in := expression proves the key here. Never infer it from
+    // a class named Pair, a mutable slot, or an arbitrary key expression.
+    private final Map<Ast.Expr, String> pairLiteralKeys = new java.util.IdentityHashMap<>();
+
+    private Ast.Expr expandLocalPairs(Ast.Expr expr, Map<String, String> keys) {
+        if (keys.isEmpty() || !(expr instanceof Ast.CallExpr call)) return expr;
+        List<Ast.Expr> args = null;
+        for (int i = 0; i < call.arguments().size(); i++) {
+            if (!(call.arguments().get(i) instanceof Ast.NamedArgExpr named) || !named.pun()) continue;
+            String key = keys.get(named.name());
+            if (key == null) continue;
+            if (args == null) args = new ArrayList<>(call.arguments());
+            args.set(i, new Ast.NamedArgExpr(key, new Ast.MemberExpr(named.value(), "value")));
+        }
+        return args == null ? expr : call.rewrite(call.callee(), call.typeArguments(),
+                call.typeArgumentsPresent(), List.copyOf(args));
+    }
+
     private List<Ast.Stmt> parseBlock(boolean zeroArityHead) {
         consume(LBRACE, "expected '{'");
         if (zeroArityHead) consume(ARROW, "expected '->' inside zero-arity lambda");
@@ -7558,7 +7582,25 @@ public final class Parser {
         insideKeywordArm = false;
         try {
             List<Ast.Stmt> body = new ArrayList<>();
-            while (!check(RBRACE) && !check(EOF)) body.add(parseStatement());
+            Map<String, String> keys = new java.util.HashMap<>();
+            while (!check(RBRACE) && !check(EOF)) {
+                Ast.Stmt stmt = parseStatement();
+                if (stmt instanceof Ast.BindingStmt binding) {
+                    Ast.Expr value = expandLocalPairs(binding.initializer(), keys);
+                    if (value != binding.initializer()) {
+                        stmt = new Ast.BindingStmt(binding.kind(), binding.declaredType(), binding.name(),
+                                value, binding.mutableReferent(), binding.inferredTypeName());
+                    }
+                    keys.remove(binding.name());
+                    String key = pairLiteralKeys.get(value);
+                    if (key != null && binding.kind() != Ast.BindingKind.LET) keys.put(binding.name(), key);
+                } else if (!keys.isEmpty() && stmt instanceof Ast.ReturnStmt ret) {
+                    stmt = new Ast.ReturnStmt(expandLocalPairs(ret.value(), keys));
+                } else if (!keys.isEmpty() && stmt instanceof Ast.ExprStmt eval) {
+                    stmt = new Ast.ExprStmt(expandLocalPairs(eval.expression(), keys));
+                }
+                body.add(stmt);
+            }
             consume(RBRACE, "expected '}'");
             return body;
         } finally {
@@ -12280,12 +12322,15 @@ public final class Parser {
 
     /** `key := value` at the current token. The name on the left is the key itself and is never looked up. */
     private Ast.Expr parsePair() {
-        Ast.Expr key = new Ast.LiteralExpr(advance().lexeme());
+        String label = advance().lexeme();
+        Ast.Expr key = new Ast.LiteralExpr(label);
         consume(COLON_ASSIGN, "expected ':=' after the key of a pair");
         if (inlinePairLiteral()) throw pairChain();
         Ast.Expr value = parsePipeline();
         if (check(COLON_ASSIGN) || check(FAT_ARROW)) throw pairChain();
-        return newPair(List.of(), List.of(key, value));
+        Ast.NewExpr pair = newPair(List.of(), List.of(key, value));
+        pairLiteralKeys.put(pair, label);
+        return pair;
     }
 
     private IllegalArgumentException pairChain() {
@@ -14068,6 +14113,11 @@ public final class Parser {
     // Shared ordinary invocation path. Bare syntax must not bypass actor
     // factory denial, prelude product lowering or direct-call provenance.
     private Ast.Expr parseOrdinaryCall(Ast.Expr callee, Token.Type terminator, Token callSite) {
+        return parseOrdinaryCall(callee, terminator, callSite, false);
+    }
+
+    private Ast.Expr parseOrdinaryCall(Ast.Expr callee, Token.Type terminator, Token callSite,
+                                       boolean namedLine) {
         rejectUnsupportedActorFactory(callee);
         if (serialGuard != null && callee instanceof Ast.NameExpr name && name.name().equals("handle_state")
                 && actorGuardAt(current - 1) && guardWrites(current - 1)) {
@@ -14087,18 +14137,18 @@ public final class Parser {
         if (callee instanceof Ast.NameExpr sleeperName && (sleeperName.name().equals("sleeper")
                 && !declaredRootCallable("sleeper") || isStdImport(sleeperName.name(), "std.time.sleep"))) {
             return new Ast.CallExpr(new Ast.MemberExpr(new Ast.NameExpr("process"), "sleep_async"),
-                    parseCallArgumentsUntil(terminator));
+                    parseCallArgumentsUntil(terminator, namedLine));
         }
         if (callee instanceof Ast.NameExpr name) {
             directCallSites.add(java.util.Map.entry(name.name(), callSite));
             if (PRELUDE_PRODUCTS.containsKey(name.name())) {
-                List<Ast.Expr> arguments = parseCallArgumentsUntil(terminator);
+                List<Ast.Expr> arguments = parseCallArgumentsUntil(terminator, namedLine);
                 usedPreludeProducts.add(name.name());
                 return new Ast.NewExpr(new Ast.TypeRef(name.name(), List.of(),
                         !name.name().equals("Error")), arguments);
             }
         }
-        return new Ast.CallExpr(callee, lowerSuspendingWorkers(callee, parseCallArgumentsUntil(terminator)));
+        return new Ast.CallExpr(callee, lowerSuspendingWorkers(callee, parseCallArgumentsUntil(terminator, namedLine)));
     }
 
     /**
@@ -14137,20 +14187,104 @@ public final class Parser {
                 : worker;
     }
 
-    // Bounded literal-led direct and one-member invocation in explicit
-    // statement/group roots. Leave identifier-led, generic and signed-first
-    // ambiguities to the existing expression grammar until qualified.
+    // Recognize a new item only after a complete argument at the call's depth.
+    private boolean moreNamedItems(int line, int indent) {
+        if (previous().line() != line) throw error(previous(), "E_NAMED_LINE: argument spans lines");
+        return startsNamedLineItem(current, indent);
+    }
+
+    private boolean startsNamedLineItem(int at, int indent) {
+        if (at + 1 >= tokens.size()) return false;
+        Token before = tokens.get(at - 1), first = tokens.get(at), next = tokens.get(at + 1);
+        if (first.line() != next.line()) return false;
+        if (indent > 0) {
+            if (first.line() <= before.line() || first.column() != indent) return false;
+        } else if (before.line() != first.line() || !labelGaps.contains(first)) return false;
+        if (first.type() == COLON) return next.type() == IDENT && adjacent(first, next);
+        return first.type() == IDENT && (next.type() == EQUAL
+                || (next.type() == COLON && adjacent(first, next)));
+    }
+
+    // Look only for a label at the call's own depth. This keeps labels inside
+    // a grouped call from reclassifying an ordinary expression as a bare call.
+    // The ordinary argument parser below still parses the positional expression.
+    private boolean hasPositionalPrefix(int start) {
+        Token first = tokens.get(start);
+        if (!labelGaps.contains(first) || tokens.get(start - 1).line() != first.line()) return false;
+        switch (first.type()) {
+            case IDENT, INT, FLOAT, STRING, TRUE, FALSE, LPAREN, SELF, NEW -> {}
+            default -> { return false; }
+        }
+        int depth = 0;
+        for (int i = start; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.line() != first.line()) return false;
+            if (depth == 0 && i > start && startsNamedLineItem(i, 0)) return true;
+            switch (token.type()) {
+                case LPAREN, LBRACKET, LBRACE -> depth++;
+                case RPAREN, RBRACKET, RBRACE -> { if (--depth < 0) return false; }
+                case COMMA, EQUAL -> { if (depth == 0) return false; }
+                case SEMICOLON, EOF -> { return false; }
+                default -> {}
+            }
+        }
+        return false;
+    }
+
     private Ast.Expr parseBareInvocationRoot(boolean grouped) {
-        if (!canonicalAttoSource || (commaBodyMode && !grouped)
-                || peek().type() != IDENT) return parseExpression();
+        if (commaBodyMode && !grouped) return parseExpression();
         int root = current;
-        int last = root;
-        if (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
-                && tokens.get(root + 2).type() == IDENT) last = root + 2;
+        boolean prefixNew = check(NEW) && checkNext(IDENT);
+        boolean selfMember = check(SELF) && checkNext(DOT) && root + 2 < tokens.size()
+                && tokens.get(root + 2).type() == IDENT;
+        if (!prefixNew && !selfMember && !check(IDENT)) return parseExpression();
+        boolean virtualNew = root + 2 < tokens.size() && tokens.get(root + 1).type() == DOUBLE_COLON
+                && tokens.get(root + 2).type() == NEW;
+        int last = prefixNew ? root + 1 : root;
+        if (virtualNew || (root + 2 < tokens.size() && tokens.get(root + 1).type() == DOT
+                && tokens.get(root + 2).type() == IDENT)) last = root + 2;
         if (last + 1 >= tokens.size()) return parseExpression();
         Token head = tokens.get(last);
         Token first = tokens.get(last + 1);
-        if (!java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
+        int indent = 0;
+        if (first.line() > head.line()) {
+            int start = root;
+            while (start > 0 && tokens.get(start - 1).line() == head.line()) start--;
+            if (first.column() > tokens.get(start).column()) indent = first.column();
+        }
+        if (startsNamedLineItem(last + 1, indent) || hasPositionalPrefix(last + 1)) {
+            Token.Type end = grouped ? RPAREN : SEMICOLON;
+            Ast.Expr result;
+            if (prefixNew || virtualNew) {
+                if (prefixNew) advance();
+                String owner = advance().lexeme();
+                if (virtualNew) { advance(); advance(); }
+                // The compile-time Proxy form has its own validation path.
+                if (owner.equals("Proxy")) throw error(head, "Proxy requires explicit parentheses");
+                result = new Ast.NewExpr(Ast.TypeRef.simple(owner), parseCallArgumentsUntil(end, true));
+            } else {
+                Ast.Expr target = new Ast.NameExpr(advance().lexeme());
+                if (last != root) {
+                    advance();
+                    target = new Ast.MemberExpr(target, advance().lexeme());
+                }
+                result = parseOrdinaryCall(target, end, head, true);
+            }
+            if (!(check(end) || (!grouped && (check(EOF) || isImplicitNewlineTerminator())))) {
+                int at = check(COMMA) ? current + 1 : current;
+                Token extra = tokens.get(at);
+                boolean anotherLabel = extra.type() == IDENT && at + 1 < tokens.size()
+                        && (tokens.get(at + 1).type() == EQUAL || tokens.get(at + 1).type() == COLON);
+                if ((check(COMMA) || labelGaps.contains(extra)) && extra.line() == previous().line()
+                        && !anotherLabel && switch (extra.type()) {
+                    case IDENT, STRING, INT, FLOAT, TRUE, FALSE, NEW, SELF, LPAREN -> true;
+                    default -> false;
+                }) throw error(extra, "E_NAMED_ORDER: positional arguments cannot follow named arguments");
+                throw error(peek(), "E_NAMED_LINE: expected another label or end of call");
+            }
+            return result;
+        }
+        if (prefixNew || virtualNew || !canonicalAttoSource || !java.util.Set.of(INT, FLOAT, STRING, TRUE, FALSE).contains(first.type())
                 || (first.line() == head.line()
                     && first.column() <= head.column() + head.sourceLength())) return parseExpression();
         Ast.Expr callee = parsePostfix();
@@ -15886,7 +16020,9 @@ public final class Parser {
                     if (check(RPAREN)) throw error(peek(), "E_RECORD_FIELD: expected item after Record marker");
                     return parseParenthesizedRecord(true);
                 }
-                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
+                if ((startsParenthesizedRecordItem() && !startsGroupedPunCall())
+                        || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem()))
+                    return parseParenthesizedRecord(false);
             }
             Ast.Expr first = parseBareInvocationRoot(true);
             if (match(COMMA)) {
@@ -16670,11 +16806,18 @@ public final class Parser {
     }
 
     private List<Ast.Expr> parseCallArgumentsUntil(Token.Type terminator) {
+        return parseCallArgumentsUntil(terminator, false);
+    }
+
+    private List<Ast.Expr> parseCallArgumentsUntil(Token.Type terminator, boolean namedLine) {
         if (check(terminator)) return List.of();
         List<Ast.Expr> args = new ArrayList<>();
         java.util.Set<String> seenLabels = new java.util.LinkedHashSet<>();
         boolean namedStarted = false;
+        int indent = namedLine && peek().line() > previous().line() ? peek().column() : 0;
+        int argumentLine;
         do {
+            argumentLine = peek().line();
             if (check(terminator)) throw error(peek(), "empty call argument");
             if (match(ELLIPSIS)) {
                 // A record may follow a label; the type checker refuses a tuple there.
@@ -16684,7 +16827,7 @@ public final class Parser {
             if (match(COLON)) {
                 Token nameToken = consume(IDENT, "named argument shorthand requires an identifier");
                 String name = nameToken.lexeme();
-                if (!check(COMMA) && !check(terminator)) {
+                if (!namedLine && !check(COMMA) && !check(terminator)) {
                     throw error(peek(), "named argument shorthand requires a single identifier");
                 }
                 // A Pair may contribute a different key; lexical duplicate
@@ -16694,21 +16837,28 @@ public final class Parser {
                 continue;
             }
             // `label: value` and `label = value` mean the same. A call argument never assigns.
-            if (check(IDENT) && (checkNext(COLON) || checkNext(EQUAL))) {
+            // In a bare call, `a :b` supplies positional a followed by shorthand b.
+            if (check(IDENT) && (checkNext(EQUAL) || (checkNext(COLON)
+                    && (!namedLine || adjacent(peek(), tokens.get(current + 1)))))) {
                 namedStarted = true;
                 String name = advance().lexeme();
                 advance(); // The lookahead proved the named argument separator.
                 if (!seenLabels.add(name)) {
-                    throw error(previous(), "duplicate named argument '" + name + "'");
+                    throw error(previous(), "E_NAMED_DUPLICATE: duplicate named argument '" + name + "'");
                 }
+                if (check(terminator) || check(COMMA) || check(EOF) || check(RBRACE)
+                        || (namedLine && previous().line() != peek().line()))
+                    throw error(peek(), "E_NAMED_MISSING: expected expression for named argument '" + name + "'");
                 args.add(new Ast.NamedArgExpr(name, parseCallArgumentValue(true)));
                 continue;
             }
             if (namedStarted) {
-                throw error(peek(), "positional arguments cannot follow named arguments");
+                throw error(peek(), "E_NAMED_ORDER: positional arguments cannot follow named arguments");
             }
             args.add(parseCallArgumentValue(false));
-        } while (match(COMMA));
+        } while (namedLine ? moreNamedItems(argumentLine, indent) : match(COMMA));
+        if (namedLine && !namedStarted)
+            throw error(peek(), "E_NAMED_LINE: expected a named argument after the positional expression");
         return List.copyOf(args);
     }
 
@@ -17223,6 +17373,13 @@ public final class Parser {
     private boolean startsParenthesizedRecordItem() {
         return ((check(IDENT) || check(STRING)) && (checkNext(EQUAL) || checkNext(COLON)))
                 || (check(COLON) && checkNext(IDENT));
+    }
+
+    // (f :x) and (f :x, :y) are existing Records. Only a second whitespace-
+    // separated item, as in (f :x :y), rules out the Record interpretation.
+    private boolean startsGroupedPunCall() {
+        return check(IDENT) && checkNext(COLON)
+                && startsNamedLineItem(current + 1, 0) && startsNamedLineItem(current + 3, 0);
     }
 
     private boolean startsInlinePairRecordItem() {

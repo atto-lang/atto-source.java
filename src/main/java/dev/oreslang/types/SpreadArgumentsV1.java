@@ -56,10 +56,10 @@ final class SpreadArgumentsV1 {
                 if (value instanceof Ast.NamedArgExpr label) {
                     named = true;
                     if (!labels.add(label.name())) {
-                        throw new IllegalArgumentException("duplicate named argument '" + label.name() + "'");
+                        throw new IllegalArgumentException("E_NAMED_DUPLICATE: duplicate named argument '" + label.name() + "'");
                     }
                 } else if (named) {
-                    throw new IllegalArgumentException("positional arguments cannot follow named arguments");
+                    throw new IllegalArgumentException("E_NAMED_ORDER: positional arguments cannot follow named arguments");
                 }
                 written.add(value);
             }

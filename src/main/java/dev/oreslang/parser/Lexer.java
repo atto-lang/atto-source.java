@@ -63,6 +63,11 @@ public final class Lexer {
 
     public List<Token> scan() { return scan(false); }
 
+    // Strict calls need the actual gap, even after a decoded string or symbol.
+    List<Token> scanWithLabelGaps(java.util.Set<Token> gaps) {
+        return scan(false, gaps);
+    }
+
     // Only the dedicated SQL inspection unit uses this contextual boundary.
     // The full source admission preflight still runs before any tokens.
     record SqlInspectionPrefix(List<Token> tokens, int suffixStart) { }
@@ -73,6 +78,10 @@ public final class Lexer {
     }
 
     private List<Token> scan(boolean stopAtSqlInspectionSuffix) {
+        return scan(stopAtSqlInspectionSuffix, null);
+    }
+
+    private List<Token> scan(boolean stopAtSqlInspectionSuffix, java.util.Set<Token> gaps) {
         // A scan must not reuse tokens or cursors from an earlier pass.
         // This also resets partially emitted tokens after a parser-facing error.
         tokens.clear();
@@ -82,11 +91,21 @@ public final class Lexer {
         column = 1;
         startColumn = 1;
         SourceAdmissionV1.validate(source);
+        int previousEnd = 0;
         while (!isAtEnd()) {
             start = current;
             startColumn = column;
             int priorSize = tokens.size();
             scanToken();
+            if (gaps != null && tokens.size() > priorSize) {
+                Token first = tokens.get(priorSize);
+                if (start > previousEnd) {
+                    int i = previousEnd;
+                    while (i < start && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) i++;
+                    if (i == start) gaps.add(first);
+                }
+                previousEnd = current;
+            }
             if (stopAtSqlInspectionSuffix && tokens.size() == priorSize + 1
                     && tokens.getLast().type() == IDENT
                     && tokens.getLast().lexeme().equals("sql")

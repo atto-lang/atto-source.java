@@ -46,8 +46,8 @@ final class ReactiveSignalLowering {
         this.tokens = tokens;
     }
 
-    static List<Token> scan(String source) {
-        List<Token> tokens = new Lexer(source).scan();
+    static List<Token> scan(String source, Set<Token> gaps) {
+        List<Token> tokens = new Lexer(source).scanWithLabelGaps(gaps);
         // Preserve ordinary declarations, imports, user-defined generic functions
         // and strings/comments which happen to mention Signal.
         if (tokens.size() < 12 || tokens.get(0).type() != PUB || tokens.get(1).type() != FNC

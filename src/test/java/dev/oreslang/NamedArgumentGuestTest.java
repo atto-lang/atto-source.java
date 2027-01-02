@@ -48,6 +48,14 @@ class NamedArgumentGuestTest {
     }
 
     @Test
+    void bareCallPreservesEffectsAndBorrowedLists() throws Exception {
+        assertEquals(8, run("", "return sub b: say(1) a=say(9);"));
+        assertEquals("19", out.toString());
+        assertEquals(10, run("", "const List<int> l = [4]; return (look items: borrow! l n: 1) + (look items=borrow! l n=1);"));
+        refused("const List<int> l = [4]; return two b: l a: l;", "E_MOVED");
+    }
+
+    @Test
     void valuesInsideLabelsAreSeenByEveryPass() throws Exception {
         // `nine` is used, and `k` captured, only inside a label.
         assertEquals(8, run("define class C as\n pub mtd go(): int { return sub(b: 1, a: nine()); }\nend\n",

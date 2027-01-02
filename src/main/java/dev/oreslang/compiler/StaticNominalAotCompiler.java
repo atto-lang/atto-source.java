@@ -2,6 +2,7 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.ast.CallableSelector;
+import dev.oreslang.types.DirectNamedCallV1;
 import dev.oreslang.imports.ImportRules;
 import dev.oreslang.stdlib.CoreLibrarySources;
 import dev.oreslang.runtime.LinkedProgramRunner;
@@ -227,6 +228,7 @@ public final class StaticNominalAotCompiler {
     private final Map<Callable, Code> callables = new LinkedHashMap<>();
     private final Set<Callable> active = new HashSet<>();
     private final StringBuilder methods = new StringBuilder();
+    private int nextPermutation;
     private final Map<String, String> digests = new LinkedHashMap<>();
     private int statements;
     /** Null in an ordinary build, which then contains no trace of coverage. */
@@ -2724,17 +2726,51 @@ public final class StaticNominalAotCompiler {
                     throw unsupported("mutating method requires an exclusive receiver");
                 arguments.add(receiver);
             } else if (receiver != null) throw unsupported("unexpected static receiver");
+            var formals = target.parameters();
+            var plan = DirectNamedCallV1.hasNamed(args)
+                    ? DirectNamedCallV1.accepted(formals.stream().map(Ast.Param::name).toList(), args)
+                    : null;
+            var inputs = plan == null ? args : DirectNamedCallV1.sourceArguments(args);
+            boolean reordered = false;
             for (int i = 0; i < args.size(); i++) {
-                Ast.Param formal = target.parameters().get(i);
-                Value value = expression(args.get(i), false, depth + 1, code.params.get(i));
-                require(code.params.get(i), value.type);
+                int slot = plan == null ? i : plan.sourceOrder().get(i).parameterIndex();
+                reordered |= slot != i;
+                Ast.Param formal = formals.get(slot);
+                Value value = expression(inputs.get(i), false, depth + 1, code.params.get(slot));
+                require(code.params.get(slot), value.type);
                 if (lentWritable(formal, value)) {
-                    Value writable = writablePlace(args.get(i));
+                    Value writable = writablePlace(inputs.get(i));
                     require(value.type, writable.type);
                 }
                 if (formal.consuming() && value.type.reference() && value.mode != ValueMode.OWNER)
                     throw unsupported("consuming formal requires explicit owner transfer");
                 arguments.add(value);
+            }
+            if (reordered) {
+                // A static bridge keeps evaluation inside the original expression (including
+                // short-circuit branches). Java evaluates its actuals once, left to right.
+                String bridge = "$reorder" + nextPermutation++;
+                var declarations = new StringJoiner(", ");
+                var forwarded = new StringJoiner(", ");
+                if (hostType() != null) declarations.add(hostType() + " host");
+                if (receiver != null) {
+                    declarations.add(javaType(receiver.type) + " self");
+                    forwarded.add("self");
+                }
+                for (var slot : plan.sourceOrder()) {
+                    int index = slot.parameterIndex();
+                    declarations.add(javaType(code.params.get(index)) + " p" + index);
+                }
+                for (int i = 0; i < args.size(); i++) forwarded.add("p" + i);
+                Type result = waits ? future(code.result) : code.result;
+                String invoke = waits ? "call(" + frameCode(code, forwarded.toString()) + ")"
+                        : callCode(code, !tail, forwarded.toString());
+                methods.append("    private static ").append(javaType(result)).append(' ').append(bridge)
+                        .append('(').append(declarations).append(") { ")
+                        .append(result == VOID ? "" : "return ")
+                        .append(invoke).append("; }\n");
+                return new Value(result, bridge + "(" + (hostType() == null ? "" : "host, ")
+                        + join(arguments) + ")", waits ? ValueMode.OWNER : code.resultMode);
             }
             if (waits) return new Value(future(code.result), "call(" + frameCode(code, join(arguments)) + ")", ValueMode.OWNER);
             if (code.result.kind == Kind.TASK) {

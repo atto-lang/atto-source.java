@@ -14,6 +14,30 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StaticNominalAotCompilerTest {
     @TempDir Path root;
 
+    @Test
+    void namedCallsPassStringsAndNominalValuesToGeneratedClassfiles() throws Exception {
+        String source = """
+                define class Address as pub let int port = 443; end
+                fnc connect(string host, Address endpoint): int {
+                    if (host == "api.com") { return endpoint.port; }
+                    return 0;
+                }
+                pub fnc main(): int {
+                    val host = "api.com";
+                    val endpoint = new Address();
+                    return connect endpoint=endpoint :host
+                }
+                """;
+        Path entry = Files.writeString(root.resolve("main.atto"), source);
+        Path output = root.resolve("classes");
+        var generated = StaticNominalAotCompiler.compileExecutable(entry, Map.of(), output);
+        assertFalse(generated.javaSource().contains("Ast."));
+        try (var loader = new URLClassLoader(new URL[]{output.toUri().toURL()}, getClass().getClassLoader())) {
+            var main = loader.loadClass(generated.binaryName());
+            assertEquals(443L, main.getMethod("run").invoke(null));
+        }
+    }
+
     private static final String PROGRAM = """
             define class Child as
               pub let int value = 21;

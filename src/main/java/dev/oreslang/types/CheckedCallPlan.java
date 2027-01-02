@@ -386,7 +386,7 @@ public record CheckedCallPlan(
             if (slot.label() == null) {
                 if (namedStarted) {
                     throw new IllegalArgumentException(
-                            "positional argument follows named argument or record spread");
+                            "E_NAMED_ORDER: positional argument follows named argument or record spread");
                 }
                 if (slot.parameterIndex() != nextPositional++) {
                     throw new IllegalArgumentException(
@@ -516,7 +516,9 @@ public record CheckedCallPlan(
             throw new IllegalArgumentException(
                     "parameter/defaultability metadata size mismatch");
         }
-        if (inputs.size() > parameterNames.size()) {
+        // Even with excess inputs, bind labels to distinguish duplicates
+        // from unknown names. At most one value per formal can be bound.
+        if (inputs.size() > parameterNames.size() && inputs.getLast().label() == null) {
             throw new IllegalArgumentException(
                     "too many supplied arguments: expected at most "
                             + parameterNames.size() + ", got " + inputs.size());
@@ -538,7 +540,7 @@ public record CheckedCallPlan(
         Integer[] abiToSource = new Integer[parameterNames.size()];
         Arrays.fill(abiToSource, -1);
         Set<Integer> claimedTargets = new HashSet<>();
-        List<BoundSlot> bound = new ArrayList<>(inputs.size());
+        List<BoundSlot> bound = new ArrayList<>(Math.min(inputs.size(), parameterNames.size()));
         boolean namedStarted = false;
         int nextPositional = 0;
 
@@ -552,7 +554,7 @@ public record CheckedCallPlan(
             if (input.label() == null) {
                 if (namedStarted) {
                     throw new IllegalArgumentException(
-                            "positional argument follows named argument or record spread");
+                            "E_NAMED_ORDER: positional argument follows named argument or record spread");
                 }
                 target = nextPositional++;
                 if (target >= parameterNames.size()) {
@@ -565,14 +567,14 @@ public record CheckedCallPlan(
                         parameterIndexByName.get(input.label());
                 if (declared == null) {
                     throw new IllegalArgumentException(
-                            "unknown named argument '" + input.label() + "'");
+                            "E_NAMED_UNKNOWN: unknown named argument '" + input.label() + "'");
                 }
                 target = declared;
             }
 
             if (!claimedTargets.add(target)) {
                 throw new IllegalArgumentException(
-                        "duplicate binding for parameter '"
+                        "E_NAMED_DUPLICATE: duplicate binding for parameter '"
                                 + parameterNames.get(target) + "'");
             }
 
@@ -591,7 +593,7 @@ public record CheckedCallPlan(
             if (abiToSource[parameterIndex] == -1
                     && !omittable.get(parameterIndex)) {
                 throw new IllegalArgumentException(
-                        "missing required argument for parameter '"
+                        "E_NAMED_MISSING: missing required argument for parameter '"
                                 + parameterNames.get(parameterIndex) + "'");
             }
         }

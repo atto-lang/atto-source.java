@@ -94,13 +94,13 @@ final class DefaultArgumentsV1 {
             }
             if (argument instanceof Ast.NamedArgExpr named) {
                 slot = names.indexOf(named.name());
-                if (slot < 0) throw new IllegalArgumentException("unknown named argument '" + named.name() + "'");
+                if (slot < 0) throw new IllegalArgumentException("E_NAMED_UNKNOWN: unknown named argument '" + named.name() + "'");
                 byName = true;
             } else {
                 slot = position++;
             }
             if (given.contains(slot) || left.contains(slot)) {
-                throw new IllegalArgumentException("duplicate binding for parameter '" + names.get(slot) + "'");
+                throw new IllegalArgumentException("E_NAMED_DUPLICATE: duplicate binding for parameter '" + names.get(slot) + "'");
             }
             if (isHole(DirectNamedCallV1.value(argument), isBound)) {
                 if (params.get(slot).defaultValue() == null) {
@@ -120,7 +120,7 @@ final class DefaultArgumentsV1 {
             Ast.Expr value = params.get(slot).defaultValue();
             if (value == null) {
                 throw new IllegalArgumentException(
-                        label + " is missing required argument '" + names.get(slot) + "'");
+                        "E_NAMED_MISSING: " + label + " is missing required argument '" + names.get(slot) + "'");
             }
             // Each call gets its own nodes: later passes attach facts to a node, not to its value.
             written.add(byName ? new Ast.NamedArgExpr(names.get(slot), copy(value)) : copy(value));

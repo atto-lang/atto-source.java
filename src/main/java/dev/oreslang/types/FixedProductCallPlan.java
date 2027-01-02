@@ -71,7 +71,7 @@ public final class FixedProductCallPlan {
             if (label == null) {
                 if (namedStarted) {
                     throw new IllegalArgumentException(
-                            "positional argument follows named argument or record spread");
+                            "E_NAMED_ORDER: positional argument follows named argument or record spread");
                 }
                 if (target != i) {
                     throw new IllegalArgumentException(
@@ -157,20 +157,20 @@ public final class FixedProductCallPlan {
             if (input.label() == null) {
                 if (namedStarted) {
                     throw new IllegalArgumentException(
-                            "positional argument follows named argument or record spread");
+                            "E_NAMED_ORDER: positional argument follows named argument or record spread");
                 }
                 target = nextPositional++;
             } else {
                 namedStarted = true;
                 Integer declared = parameterIndexByName.get(input.label());
                 if (declared == null) {
-                    throw new IllegalArgumentException("unknown named argument '" + input.label() + "'");
+                    throw new IllegalArgumentException("E_NAMED_UNKNOWN: unknown named argument '" + input.label() + "'");
                 }
                 target = declared;
             }
             if (!claimed.add(target)) {
                 throw new IllegalArgumentException(
-                        "duplicate binding for parameter '" + parameterNames.get(target) + "'");
+                        "E_NAMED_DUPLICATE: duplicate binding for parameter '" + parameterNames.get(target) + "'");
             }
             bound.add(new BoundSlot(sourceIndex, target, input.label()));
             abiToSource[target] = sourceIndex;
@@ -178,7 +178,7 @@ public final class FixedProductCallPlan {
         for (int i = 0; i < abiToSource.length; i++) {
             if (abiToSource[i] == null) {
                 throw new IllegalArgumentException(
-                        "missing argument for parameter '" + parameterNames.get(i) + "'");
+                        "E_NAMED_MISSING: missing argument for parameter '" + parameterNames.get(i) + "'");
             }
         }
         return new FixedProductCallPlan(bound, List.of(abiToSource));

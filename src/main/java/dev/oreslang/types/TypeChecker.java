@@ -255,11 +255,20 @@ public final class TypeChecker {
     private final Set<List<Ast.Expr>> openNamedCalls =
             java.util.Collections.newSetFromMap(new IdentityHashMap<>());
 
+    private boolean supportsLexicalPun(Ast.NamedArgExpr named, Env env) {
+        // Inferred literals and concrete non-Pair locals have a checked lexical type.
+        Env.Binding local = env.lookup(named.name());
+        return (local != null && (isStringLike(local.type) || local.type == Primitive.BOOL
+                || local.type instanceof Types.BoolLiteral
+                || (local.type instanceof Types.Named type && !type.name().equals("Pair"))))
+                || DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env));
+    }
+
     /** Returns the values in parameter order and records how the labels were matched. */
     private List<Ast.Expr> bindNamedArguments(List<String> parameters, List<Ast.Expr> arguments, Env env) {
         if (!DirectNamedCallV1.hasNamed(arguments)) return arguments;
         CheckedCallPlan binding = DirectNamedCallV1.bind(parameters, arguments, named ->
-                DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env)));
+                supportsLexicalPun(named, env));
         CheckedCallPlan previous = namedBindings.putIfAbsent(arguments, binding);
         if (previous != null && !previous.equals(binding)) {
             throw new IllegalStateException("inconsistent checked named call");
@@ -9284,8 +9293,25 @@ public final class TypeChecker {
                 fn = new Function(withBody, mutability, fn.async(), fn.result(), fn.effects());
             }
             if (fn.parameters().size() != expanded.size()) {
-                throw new IllegalArgumentException("call arity mismatch: " + calleeLabel(call.callee())
-                        + " takes " + fn.parameters().size() + " argument(s), got " + expanded.size());
+                String arity = "call arity mismatch: " + calleeLabel(call.callee())
+                        + " takes " + fn.parameters().size() + " argument(s), got " + expanded.size();
+                // Arity resolution already failed. For a single visible declaration
+                // report the offending label rather than the resulting count.
+                if (DirectNamedCallV1.hasNamed(call) && call.callee() instanceof Ast.NameExpr name
+                        && env.lookup(name.name()) == null && !lexicalMethodOwnsCallName(call, env, name.name())
+                        && Parser.ROOT_MODULE.equals(unqualifiedFunctionOwners.get(name.name()))
+                        && !importedFunctions.containsKey(name.name())
+                        && functions.containsKey(name.name()) && functions.get(name.name()).size() == 1) {
+                    Ast.FunctionDecl target = findSingleFunction(name.name());
+                    if (DirectNamedCallV1.direct(call, target)) {
+                        try {
+                            DirectNamedCallV1.bind(call, target, named -> supportsLexicalPun(named, env));
+                        } catch (IllegalArgumentException invalid) {
+                            throw new IllegalArgumentException(invalid.getMessage() + "; " + arity, invalid);
+                        }
+                    }
+                }
+                throw new IllegalArgumentException(arity);
             }
             for (int i = 0; i < fn.parameters().size(); i++) {
                 ExpandedCallArgument argument = expanded.get(i);
@@ -17841,7 +17867,25 @@ public final class TypeChecker {
         if (!(call.callee() instanceof Ast.NameExpr fn) || env.lookup(fn.name()) != null
                 || lexicalMethodOwnsCallName(call, env, fn.name())) return null;
         Ast.FunctionDecl target = findFunction(fn.name(), call.arguments().size());
-        return target == null || !target.genericParameters().isEmpty() ? null : target.returnType();
+        if (target == null || target.genericParameters().isEmpty())
+            return target == null ? null : target.returnType();
+        // Preserve the actual numeric width only for a checked, direct
+        // identity body. Never infer it from the erased runtime integer.
+        if (call.origin() != Ast.CallOrigin.DIRECT || call.typeArgumentsPresent()
+                || target.async() || target.suspends() || target.trapped() || target.generator()
+                || target.genericParameters().size() != 1 || target.parameters().size() != 1
+                || target.body().size() != 1 || target.returnType() == null
+                || !(target.body().getFirst() instanceof Ast.ReturnStmt ret)
+                || !(ret.value() instanceof Ast.NameExpr read)) return null;
+        Ast.Param formal = target.parameters().getFirst();
+        String variable = target.genericParameters().getFirst();
+        if (!read.name().equals(formal.name()) || formal.type() == null
+                || !formal.type().equals(Ast.TypeRef.simple(variable))
+                || !target.returnType().equals(formal.type())
+                || (DirectNamedCallV1.hasNamed(call) && !namedBindings.containsKey(call.arguments())))
+            return null;
+        String width = strictNumericSource(parameterOrder(call.arguments()).getFirst(), env);
+        return width == null ? null : Ast.TypeRef.simple(width);
     }
 
     // The parser represents a negative literal as unary minus of a positive
@@ -17936,7 +17980,7 @@ public final class TypeChecker {
             Ast.CallExpr call, Ast.FunctionDecl target, Env env, Set<String> generics, Type self) {
         List<Ast.NamedArgExpr> checkedPuns = new ArrayList<>();
         CheckedCallPlan binding = DirectNamedCallV1.bind(call, target, named -> {
-            if (!DirectNamedCallV1.supportsLexicalPunType(strictSourceRef(named.value(), env))) return false;
+            if (!supportsLexicalPun(named, env)) return false;
             checkedPuns.add(named);
             return true;
         });

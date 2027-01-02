@@ -25,6 +25,25 @@ final class StrictAttoPrimitiveBytecodeTest {
     }
 
     @Test
+    void namedCallsReachAuditedBytecodeInFormalOrder() throws Exception {
+        String program = """
+                fnc selectFirst(i32 a, i32 b): i32 { return a; }
+                fnc pass(i32 a, i32 b): i32 { return selectFirst :b :a
+                }
+                fnc entry(): i32 { return pass b=5 a: 42
+                }
+                """;
+        var artifact = OresCompiler.compileRealtimePrimitiveStrictAtto(program, "entry", 0,
+                new RealtimePrimitiveCompiler.Budget(100, 4), root);
+        assertEquals(3, artifact.classfileReport().verifiedMethods());
+        try (var loader = new java.net.URLClassLoader(new java.net.URL[]{root.toUri().toURL()}, null)) {
+            var method = loader.loadClass(RealtimePrimitiveCompiler.CLASS_NAME).getDeclaredMethod("entry");
+            method.setAccessible(true);
+            assertEquals(42, method.invoke(null));
+        }
+    }
+
+    @Test
     void canonicalEqualityAndInequalityEmitStaticPrimitiveClassfiles() throws Exception {
         String[] operators = {"eq", "neq", "!eq", "==", "!="};
         String[] expected = {"true|false", "false|true", "false|true", "true|false", "false|true"};

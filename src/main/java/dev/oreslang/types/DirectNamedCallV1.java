@@ -28,7 +28,7 @@ public final class DirectNamedCallV1 {
         if (depth > 32 || type == null || type.inferArguments() || type.isBorrow()) return false;
         if (type.isTupleType()) return type.arguments().size() <= 64
                 && type.arguments().stream().allMatch(t -> copyType(t, depth + 1));
-        return type.arguments().isEmpty() && (type.name().equals("int") || type.name().equals("bool"));
+        return type.arguments().isEmpty() && (type.name().equals("int") || type.name().equals("i32") || type.name().equals("bool"));
     }
     public static boolean supportsLexicalPunType(Ast.TypeRef type) {
         return copyType(type, 0);
@@ -108,11 +108,11 @@ public final class DirectNamedCallV1 {
         return parameters.stream().map(Ast.Param::name).toList();
     }
     /** The binding of a call the type checker has accepted, for passes that know its parameters. */
-    static CheckedCallPlan accepted(List<String> parameters, List<Ast.Expr> arguments) {
+    public static CheckedCallPlan accepted(List<String> parameters, List<Ast.Expr> arguments) {
         return bind(parameters, arguments, pun -> true);
     }
     /** Argument {@code i} of the result fills parameter {@code i}; null when a label does not fit. */
-    static List<Ast.Expr> parameterOrder(List<Ast.Param> parameters, List<Ast.Expr> arguments) {
+    public static List<Ast.Expr> parameterOrder(List<Ast.Param> parameters, List<Ast.Expr> arguments) {
         if (!hasNamed(arguments)) return arguments;
         try {
             return abiValues(accepted(names(parameters), arguments), sourceArguments(arguments));
