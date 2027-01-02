@@ -145,4 +145,23 @@ final class GenericLoanTest {
         RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
         assertTrue(failure.getMessage().contains("E_MOVED"), failure::getMessage);
     }
+
+    /**
+     * `size_of` only reads a parameter that looks the same as the one of `keep`, so its
+     * argument is lent. That says nothing about `keep`, which gives the array on.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "fnc keep<T>(Array<T> all): Array<T> { return all; } | val b = keep(n); val c = keep(n);",
+            "define class Box<T> as pub let int k; constructor(int k) { self.k = k; } pub fnc keep(Array<T> all): Array<T> { return all; } end "
+                    + "| val box = new Box<Array<int>>(1); val b = box.keep(n); val c = box.keep(n);",
+            "fnc keep<T>(Array<T> all): T { return all.get(0); } | val b = keep(n); val c = keep(n);",
+    })
+    void anotherFunctionWithTheSameParameterDoesNotDecide(String declaration, String calls) {
+        String program = "fnc size_of(Array<Array<int>> all): int { return all.size; }\n" + declaration
+                + "\npub fnc main(): int { val Array<Array<int>> n = [[7, 2]]; val a = size_of(n); " + calls
+                + " return a + b.size + c.size; }";
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(program));
+        assertTrue(failure.getMessage().contains("E_MOVED"), failure::getMessage);
+    }
 }

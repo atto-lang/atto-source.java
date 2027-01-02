@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** std/stream, std/timer and std/observable are the shared .atto modules, reached by a plain import. */
+/** std/stream, std/timer, std/observable, std/async_io and std/stream_io are the shared .atto modules, reached by a plain import. */
 @Timeout(60)
 final class SharedStreamModulesTest {
     private static final String CALLBACKS = """
@@ -52,6 +52,38 @@ final class SharedStreamModulesTest {
                   val doubled = observable.map<int, int>(observable.from_ch<int>(ch), twice);
                   val seen = await doubled.subscribe();
                   stdio.stdout.write(await observable.values<int>(take! seen).fold<int>(0, digits));
+                }
+                """));
+    }
+
+    /** std/async_io moves items between sources and sinks that wait; std/stream_io turns a source into a stream and back. */
+    @Test
+    void sourcesThatWaitAndStreamsStandInForEachOther() throws Exception {
+        assertEquals("3|1|false|24|12", LinkedGuest.run("import module async_io from \"atto.std/async_io\";\n"
+                + "import module stream_io from \"atto.std/stream_io\";\nimport module stream from \"atto.std/stream\";\n"
+                + CALLBACKS + """
+                fnc numbers(int count): Channel<int> {
+                  val Channel<int> ch = Channel.new<int>(8);
+                  for (let int i = 1; i <= count; set i <- i + 1) do val written = try writech ch, i; done
+                  ch.close();
+                  return ch;
+                }
+                pub susp fnc main(): void {
+                  val input = new async_io.ChannelSource<int>(numbers(4));
+                  val output = new async_io.ChannelSink<int>(Channel.new<int>(4));
+                  stdio.stdout.write((await async_io.copy<int>(input, output, 3)).unwrap());
+                  stdio.stdout.write("|");
+                  stdio.stdout.write((await async_io.copy<int>(input, output, 3)).unwrap());
+                  output.close();
+                  stdio.stdout.write("|");
+                  stdio.stdout.write((await output.write(5)).unwrap());
+                  stdio.stdout.write("|");
+                  val items = stream_io.from_readable<int>(new async_io.ChannelSource<int>(numbers(2)));
+                  stdio.stdout.write(await stream.map<int, int>(take! items, twice).fold<int>(0, digits));
+                  stdio.stdout.write("|");
+                  val source = new stream_io.StreamSource<int>(stream.take<int>(stream.from_ch<int>(numbers(5)), 2));
+                  val all = (await async_io.collect<int>(source, 10)).unwrap();
+                  stdio.stdout.write(digits(all.get(0), all.get(1)));
                 }
                 """));
     }
