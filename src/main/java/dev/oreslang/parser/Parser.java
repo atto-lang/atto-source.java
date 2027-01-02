@@ -8656,8 +8656,7 @@ public final class Parser {
                 return new Ast.ExprStmt(channelOp);
             }
             if (check(NB) && (checkNext(READCH) || checkNext(WRITECH))) {
-                throw error(peek(),
-                        "do nb readch/writech would discard a pending Future; bind or await it");
+                throw error(peek(), TWO_CHANNEL_WORDS + "; 'do nb' would discard a pending Future, so bind or await it");
             }
             if (isContextualIdentifier("task") && (checkNext(LBRACE) || checkNext(LT))) {
                 // `do task { ... };` explicitly detaches a task: the
@@ -12402,8 +12401,13 @@ public final class Parser {
         return tryValueBody(body);
     }
 
+    /** do waits, nb gives a Future and try is one attempt (atto-spec decisions/2027-01-02-channel-words.md). */
+    private static final String TWO_CHANNEL_WORDS =
+            "E_CHANNEL_WORD: only one of do, nb and try can stand before a channel operation";
+
     private Ast.TryStmt parseTry(boolean value) {
         boolean braced = check(LBRACE);
+        if (check(NB) && (checkNext(READCH) || checkNext(WRITECH))) throw error(peek(), TWO_CHANNEL_WORDS);
         List<Ast.Stmt> body = braced ? parseBlock() : parseTryKeywordBody(CATCH, FINALLY, END);
         if (value) body = tryValueBody(body);
         if (!check(CATCH) && !check(FINALLY)) {
@@ -13647,6 +13651,7 @@ public final class Parser {
             if (match(READCH)) return parseChannelOperation(Ast.ChannelOperation.READ, Ast.WaitMode.NONBLOCKING);
             if (match(WRITECH)) return parseChannelOperation(Ast.ChannelOperation.WRITE, Ast.WaitMode.NONBLOCKING);
             if (match(SELECT)) return parseDynamicSelect(Ast.WaitMode.NONBLOCKING);
+            if ((check(TRY) || check(DO)) && (checkNext(READCH) || checkNext(WRITECH))) throw error(peek(), TWO_CHANNEL_WORDS);
             throw error(previous(), "'nb' must prefix readch, writech, select, or cb writech");
         }
 
