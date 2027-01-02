@@ -3055,7 +3055,50 @@ public final class OresEvalRootNode extends RootNode {
             return null;
         }
 
+        private static String integerWidth(Ast.TypeRef type) {
+            if (type == null) return null;
+            return switch (type.name()) {
+                case "i8", "i16", "i32", "u8", "u16", "u32", "int8", "int16", "int32",
+                        "uint8", "uint16", "uint32" -> type.name();
+                default -> null;
+            };
+        }
+
+        private static Object checkWidth(String width, Object value) {
+            if (width != null && value instanceof Long n && !fits(width, n)) {
+                throw dev.oreslang.runtime.GuestOrdinaryThrow.signal(
+                        dev.oreslang.runtime.GuestErrorValue.arithmeticOverflow());
+            }
+            return value;
+        }
+
+        // Resolve names in the current lexical frame. Never evaluate the
+        // operands a second time when checking intermediate results.
+        private static String arithmeticWidth(Ast.Expr expression, Env env) {
+            if (expression instanceof Ast.NameExpr name) {
+                Slot slot = env.lookupSlot(name.name());
+                return slot == null ? null : slot.integerWidth;
+            }
+            if (expression instanceof Ast.UnaryExpr unary && unary.operator().equals("-"))
+                return arithmeticWidth(unary.operand(), env);
+            if (expression instanceof Ast.BinaryExpr binary && switch (binary.operator()) {
+                case "+", "-", "*" -> true;
+                default -> false;
+            }) {
+                String left = arithmeticWidth(binary.left(), env);
+                return left != null ? left : arithmeticWidth(binary.right(), env);
+            }
+            return null;
+        }
+
+        private Object checkedBinary(Ast.BinaryExpr expression, Env env, Object left, Object right) {
+            Object result = binary(expression.operator(), left, right);
+            if (!(result instanceof Long)) return result;
+            return checkWidth(arithmeticWidth(expression, env), result);
+        }
+
         private Object admitDeclaredValue(Ast.TypeRef declared, Object value) {
+            checkWidth(integerWidth(declared), value);
             if (declared != null && declared.name().equals("Future") && value instanceof OresFuture<?> future) {
                 SourceTaskHandles.projectLegacy(future, context);
                 return value;
@@ -3080,7 +3123,10 @@ public final class OresEvalRootNode extends RootNode {
                     binding.declaredType(), admitDeclaredValue(binding.declaredType(), value));
             Ast.ClassDecl view = staticClassView(binding.declaredType());
             if (view == null) view = staticClassView(binding.initializer(), env);
-            env.define(binding.name(), value, binding.kind(), view);
+            String width = integerWidth(binding.declaredType());
+            if (binding.declaredType() == null && value instanceof Long)
+                width = arithmeticWidth(binding.initializer(), env);
+            env.define(binding.name(), value, binding.kind(), view, width);
         }
 
         private Ast.ClassDecl objectDestructureStaticClassView(
@@ -3353,7 +3399,8 @@ public final class OresEvalRootNode extends RootNode {
                         param.name(),
                         value,
                         param.mutable() ? Ast.BindingKind.LET : Ast.BindingKind.VAL,
-                        readonlyTarget != null ? null : staticClassView(param.type()));
+                        readonlyTarget != null ? null : staticClassView(param.type()),
+                        integerWidth(param.type()));
             }
             env.define(
                     "arguments",
@@ -7929,9 +7976,8 @@ public final class OresEvalRootNode extends RootNode {
                                     continuation.accept(
                                             t,
                                             failure == null
-                                                    ? unaryValue(
-                                                            unary.operator(),
-                                                            value)
+                                                    ? checkWidth(arithmeticWidth(unary, env),
+                                                            unaryValue(unary.operator(), value))
                                                     : null,
                                             failure));
                     return;
@@ -8042,10 +8088,7 @@ public final class OresEvalRootNode extends RootNode {
                                             } else {
                                                 try {
                                                     Object result =
-                                                            binary(
-                                                                    binary.operator(),
-                                                                    left,
-                                                                    right);
+                                                            checkedBinary(binary, env, left, right);
                                                     continuation.accept(
                                                             t2,
                                                             result,
@@ -14608,7 +14651,8 @@ public final class OresEvalRootNode extends RootNode {
                 }
             }
             if (expr instanceof Ast.UnaryExpr unary) {
-                return unaryValue(unary.operator(), eval(unary.operand(), env));
+                Object result = unaryValue(unary.operator(), eval(unary.operand(), env));
+                return checkWidth(arithmeticWidth(unary, env), result);
             }
             if (expr instanceof Ast.BinaryExpr binary) {
                 if (binary.operator().equals("pipe")) {
@@ -14628,7 +14672,7 @@ public final class OresEvalRootNode extends RootNode {
                 if (binary.operator().equals("|") && left instanceof Boolean lb && right instanceof Boolean rb) {
                     return lb || rb;
                 }
-                return binary(binary.operator(), left, right);
+                return checkedBinary(binary, env, left, right);
             }
             if (expr instanceof Ast.TypeTestExpr test) {
                 Object value = eval(test.value(), env);
@@ -20095,7 +20139,11 @@ public final class OresEvalRootNode extends RootNode {
                 Object value,
                 Ast.BindingKind kind,
                 Ast.ClassDecl staticClassView) {
-            insertSlot(name, new Slot(value, kind, staticClassView));
+            define(name, value, kind, staticClassView, null);
+        }
+        private void define(String name, Object value, Ast.BindingKind kind,
+                Ast.ClassDecl staticClassView, String integerWidth) {
+            insertSlot(name, new Slot(value, kind, staticClassView, integerWidth));
         }
         private void insertSlot(String name, Slot slot) {
             if (slots.isEmpty()) {
@@ -20114,7 +20162,7 @@ public final class OresEvalRootNode extends RootNode {
                 throw new IllegalArgumentException("duplicate binding " + name);
         }
         private void reserve(String name, Ast.BindingKind kind) {
-            insertSlot(name, new Slot(MISSING, kind, null));
+            insertSlot(name, new Slot(MISSING, kind, null, null));
         }
         private void initialize(String name, Object value) {
             Slot slot = slots.get(name);
@@ -20181,7 +20229,7 @@ public final class OresEvalRootNode extends RootNode {
             Slot slot = slots.get(name);
             if (slot != null) {
                 if (slot.kind != Ast.BindingKind.LET) throw new IllegalArgumentException("cannot reassign " + slot.kind.name().toLowerCase() + " binding " + name);
-                slot.value = value;
+                slot.value = Evaluator.checkWidth(slot.integerWidth, value);
                 return;
             }
             if (parent != null) { parent.assign(name, value); return; }
@@ -20342,7 +20390,7 @@ public final class OresEvalRootNode extends RootNode {
                         new Slot(
                                 captured,
                                 source.kind,
-                                source.staticClassView));
+                                source.staticClassView, source.integerWidth));
             }
             return cp;
         }
@@ -20531,10 +20579,12 @@ public final class OresEvalRootNode extends RootNode {
         private Object value;
         private final Ast.BindingKind kind;
         private final Ast.ClassDecl staticClassView;
+        private final String integerWidth;
         private Slot(
                 Object value,
                 Ast.BindingKind kind,
-                Ast.ClassDecl staticClassView) {
+                Ast.ClassDecl staticClassView, String integerWidth) {
+            this.integerWidth = integerWidth;
             this.value = value;
             this.kind = kind;
             this.staticClassView = staticClassView;

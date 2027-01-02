@@ -5048,6 +5048,16 @@ public final class TypeChecker {
                     ? actual
                     : overlayReadonlyCapabilities(actual, declaredAhead);
             requireAssignable(actual, declared, "initializer for " + binding.name());
+            if (!strictAttoEquality && binding.declaredType() != null) {
+                Long literal = contextualIntegerLiteral(binding.initializer());
+                if (literal != null) {
+                    String width = strictNumericName(binding.declaredType());
+                    if (width != null && !integerFits(width, literal)) {
+                        throw new IllegalArgumentException("E_INTEGER_RANGE: " + literal
+                                + " does not fit " + width + " in initializer for " + binding.name());
+                    }
+                }
+            }
             if (strictAttoEquality && binding.declaredType() != null) {
                 requireStrictNumericSourceAssignment(binding.declaredType(),
                         binding.initializer(), env, "initializer for " + binding.name());
