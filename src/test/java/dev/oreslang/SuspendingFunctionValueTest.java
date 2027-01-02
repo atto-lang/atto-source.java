@@ -49,7 +49,7 @@ final class SuspendingFunctionValueTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"suspending_lambdas", "suspending_streams", "lambdas_keep_objects", "probes_in_lambdas"})
+    @ValueSource(strings = {"suspending_lambdas", "suspending_streams", "lambdas_keep_objects", "probes_in_lambdas", "lends_across_waits"})
     void programsRun(String name) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         LinkedProgramRunner.run(PROGRAMS.resolve(name + ".atto"), IsolatePolicy.developer(),
@@ -113,6 +113,16 @@ final class SuspendingFunctionValueTest {
                     + "# val c = new Cell<Mutex<int>>(); val m = await c.same(new Mutex<int>(1)); return 0; # E_GENERIC_BOUND",
             "pub define class Cell as pub susp fnc same<T>(rebind T v): T { return v; } end "
                     + "# val c = new Cell(); val m = await c.same<Mutex<int>>(new Mutex<int>(1)); return 0; # E_GENERIC_BOUND",
+            // What a waiting function only borrows cannot be kept, given to a task, returned or changed.
+            "susp fnc bad((fnc(int) => int) f): fnc(int) => int { sleep(1); return f; } # return 0; # cannot return an incoming loan",
+            "susp fnc bad((fnc(int) => int) f): int { val t = task<int> { return f(1); }; return await t; } # return 0; # cannot capture borrowed",
+            "susp fnc bad(Array<int> all): int { val t = task<int> { return all.size; }; return await t; } # return 0; # cannot capture borrowed",
+            "susp fnc bad(Array<int> all): int { all.add(3); sleep(1); return all.size; } # return 0; # read-only binding",
+            // An array that the function returns is given to it, and so is one in a call that starts later.
+            "susp fnc same(Array<int> all): Array<int> { sleep(1); return all; } "
+                    + "# val Array<int> all = [1]; val b = await same(all); return all.size;  # moved",
+            "susp fnc total(Array<int> all): int { sleep(1); return all.size; } "
+                    + "# let mut Array<int> all = [1]; val t = task<int> { return await total(all); }; all.add(3); return await t; # moved",
             // A borrow that can write does not cross a wait.
             " # let mut Box b = new Box(1); await b.grow_later(); return b.get(); # E_LOAN_SUSPEND",
     })
