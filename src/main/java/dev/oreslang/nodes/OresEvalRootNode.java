@@ -17366,11 +17366,11 @@ public final class OresEvalRootNode extends RootNode {
                 return switch (name) {
                     case "get_ready" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.get_ready");
-                        return actorRef.getReady();
+                        return actorRef.getReadyForProgram();
                     };
                     case "get_done" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.get_done");
-                        return actorRef.getDone();
+                        return actorRef.getDoneForProgram();
                     };
                     case "outputs" -> actorRef.outputs();
                     case "id" -> actorRef.id();
@@ -17392,7 +17392,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "request" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
-                        actorRef.stop();
+                        context.actors().gracefulStop(actorRef); // the same as stop! actor
                         return null;
                     };
                     case "cancel" -> (Invokable) args -> {

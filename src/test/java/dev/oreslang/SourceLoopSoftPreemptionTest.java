@@ -444,8 +444,8 @@ final class SourceLoopSoftPreemptionTest {
 
                       // Cancellation must release the actual executing actor;
                       // no forced thread stop or guest-stack unwinding.
-                      greedy.stop();
-                      await greedy.get_done();
+                      greedy.cancel();
+                      val greedy_end = trap! await greedy.get_done();
                       await peer.get_done();
                       return;
                     }
@@ -621,10 +621,10 @@ final class SourceLoopSoftPreemptionTest {
                       stdio.stdout.write("|");
                       stdio.stdout.write(process.descriptor.source_loop_cooperates);
 
-                      first.stop();
-                      second.stop();
-                      await first.get_done();
-                      await second.get_done();
+                      first.cancel();
+                      second.cancel();
+                      val first_end = trap! await first.get_done();
+                      val second_end = trap! await second.get_done();
                       await peer.get_done();
                       return;
                     }
@@ -694,8 +694,8 @@ final class SourceLoopSoftPreemptionTest {
                         set i <- i + 1;
                       done
                       peer.send("stop");
-                      greedy.stop();
-                      await greedy.get_done();
+                      greedy.cancel();
+                      val greedy_end = trap! await greedy.get_done();
                       await peer.get_done();
                       stdio.stdout.write("64|");
                       stdio.stdout.write(process.descriptor.source_loop_cooperates);
@@ -863,9 +863,9 @@ final class SourceLoopSoftPreemptionTest {
                           peer.send("stop");
                         """);
                 for (int i = 0; i < greedy; i++)
-                    source.append("  g").append(i).append(".stop();\n");
+                    source.append("  g").append(i).append(".cancel();\n");
                 for (int i = 0; i < greedy; i++)
-                    source.append("  await g").append(i).append(".get_done();\n");
+                    source.append("  val end").append(i).append(" = trap! await g").append(i).append(".get_done();\n");
                 source.append("""
                           await peer.get_done();
                           stdio.stdout.write("64|");

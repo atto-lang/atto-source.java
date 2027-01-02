@@ -260,28 +260,90 @@ final class ActorWaitingHooksTest {
                 """, "down", "failed");
     }
 
+    /** A stop is graceful: the start ends, accepted mail is handled, then the actor tears down. */
     @Test
-    void aStopCancelsAStartThatStillWaits() throws Exception {
+    void bothStopsLetAStartThatWaitsEnd() throws Exception {
+        for (String stop : List.of("stop! w;", "w.stop();"))
+            for (String wait : List.of("", "await process.sleep_async(100);"))
+                prints("""
+                        define actor Worker as
+                          susp on_start(): void {
+                            try { await process.sleep_async(300); stdio.println("started"); } finally { stdio.println("start cleanup"); }
+                          }
+                          receive(ActorMail<int> mail): void { stdio.println("mail"); }
+                          susp tear_down(): void { await process.sleep_async(1); stdio.println("down"); }
+                        end
+                        pub susp fnc main(): int {
+                          val w = spawn Worker();
+                          w.send(1);
+                          %s
+                          %s
+                          val ready = trap! await w.get_ready();
+                          if ready.is_err() { stdio.println("never ready"); }
+                          await w.get_done();
+                          stdio.println("done");
+                          return 7;
+                        }
+                        """.formatted(wait, stop), "started", "start cleanup", "mail", "down", "done");
+    }
+
+    @Test
+    void bothStopsHandleTheMailThatWasAccepted() throws Exception {
+        for (String stop : List.of("stop! w;", "w.stop();"))
+            prints("""
+                    define serial actor Worker receives int as
+                      susp receive(ActorMail<int> mail): void { await process.sleep_async(20); stdio.println("mail"); return; }
+                      tear_down(): void { stdio.println("down"); return; }
+                    end
+                    pub susp fnc main(): int {
+                      val w = await spawn Worker();
+                      w.send(1);
+                      w.send(2);
+                      w.send(3);
+                      await process.sleep_async(30);
+                      %s
+                      await w.get_done();
+                      stdio.println("done");
+                      return 7;
+                    }
+                    """.formatted(stop), "mail", "mail", "mail", "down", "done");
+    }
+
+    /** Unlike a stop, cancel() ends an actor that never comes back from its receive, and main can catch that. */
+    @Test
+    void cancelEndsAnEndlessReceive() throws Exception {
         prints("""
-                define actor Worker as
-                  susp on_start(): void {
-                    try { await process.sleep_async(600000); } finally { stdio.println("start cleanup"); }
-                  }
-                  receive(ActorMail<int> mail): void { stdio.println("mail"); }
-                  susp tear_down(): void { await process.sleep_async(1); stdio.println("down"); }
+                define serial actor Busy receives int as
+                  receive(ActorMail<int> mail): void { let int i = 0; while true { set i <- i + 1; } return; }
+                end
+                pub susp fnc main(): int {
+                  val w = await spawn Busy();
+                  w.send(1);
+                  await process.sleep_async(50);
+                  w.cancel();
+                  val last = trap! await w.get_done();
+                  do match last over on Err(e) -> { stdio.println(e.message); } on _ -> { stdio.println("fine"); } end
+                  return 7;
+                }
+                """, "actor Busy was cancelled");
+    }
+
+    @Test
+    void anActorStoppedRightAfterItsSpawnStillStarts() throws Exception {
+        prints("""
+                define serial actor Worker receives int as
+                  on_start(): void { stdio.println("started"); return; }
+                  receive(ActorMail<int> mail): void { return; }
+                  tear_down(): void { stdio.println("down"); return; }
                 end
                 pub susp fnc main(): int {
                   val w = spawn Worker();
-                  w.send(1);
-                  await process.sleep_async(200);
-                  w.stop();
-                  val ready = trap! await w.get_ready();
-                  do match ready over on Ok -> { stdio.println("ready"); } on Err(e) -> { stdio.println(e.message); } end
-                  val over_now = trap! await w.get_done();
+                  stop! w;
+                  await w.get_done();
                   stdio.println("done");
                   return 7;
                 }
-                """, "start cleanup", "actor Worker stopped before it was ready", "done");
+                """, "started", "down", "done");
     }
 
     @Test
