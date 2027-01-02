@@ -2,10 +2,10 @@ fnc scalar(bool first): int {
     let int count = 0;
     val int result = sync task<int> {
         do if first then
-            count = 2;
+            set count <- 2;
             return 40;
         fi
-        count = 3;
+        set count <- 3;
         return 39;
     };
     return result + count;
@@ -14,12 +14,12 @@ fnc scalar(bool first): int {
 fnc tagged(bool first): int {
     let int count = 0;
     let Option<int> state = None;
-    state = sync task<Option<int>> {
+    set state <- sync task<Option<int>> {
         do if first then
-            count = 2;
+            set count <- 2;
             return Some(40);
         fi
-        count = 3;
+        set count <- 3;
         return Some(39);
     };
     return state.unwrap() + count;

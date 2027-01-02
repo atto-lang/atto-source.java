@@ -46,7 +46,7 @@ verify_blob() {
     exit 65
   fi
 }
-verify_blob c22a8841b868cd89dd4cb720435d9585fbbb05cc "$guest"
+verify_blob bb9060177d40cf8908e616295d87cb1c44f4825c "$guest"
 verify_blob 6a1b9b940f10e4b273ae2b02be5cfff5e0572afc "$pinned/src/otel.ores"
 verify_blob bb007125dff7b207f34acdde22f91f61283db256 "$oracle"
 verify_blob cc5a82761a5188f1a2ed4f9ec67e566ddfed7f45 "$pinned/tools/telemetry-check/Cargo.lock"
@@ -129,7 +129,7 @@ test "$(sha256sum "$output/guest.stdout.jsonl" | cut -d' ' -f1)" = "$stdout_dige
   printf 'runtime=%s\n' "$mode"
   printf 'source_sha=%s\n' "$EXPECTED_SOURCE_SHA"
   printf 'source_tree_sha=%s\n' "$source_tree"
-  printf 'pinned_fixture_git_blob=%s\n' c22a8841b868cd89dd4cb720435d9585fbbb05cc
+  printf 'pinned_fixture_git_blob=%s\n' bb9060177d40cf8908e616295d87cb1c44f4825c
   printf 'pinned_library_git_blob=%s\n' 6a1b9b940f10e4b273ae2b02be5cfff5e0572afc
   printf 'executable_sha256=%s\n' "$(sha256sum "$executable" | cut -d' ' -f1)"
   if [[ "$mode" == jvm ]]; then

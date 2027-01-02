@@ -55,7 +55,7 @@ final class TaskCaptureAdmissionIdentityTest {
                 pub async fnc main(): void {
                   let int counter = 1;
                   let Future<int> child = task {
-                    counter = counter + 1;
+                    set counter <- counter + 1;
                     return counter;
                   };
                   stdio.stdout.write(await child);

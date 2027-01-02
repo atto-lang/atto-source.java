@@ -43,7 +43,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                   child.cancel();
@@ -116,7 +116,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                     child.cancel();
@@ -177,7 +177,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = mutex.lock();
-                      seen = g.value;
+                      set seen <- g.value;
                     }
                   }
                   child.cancel();
@@ -351,7 +351,7 @@ final class SourceTaskCancelTest {
                     }
                     let mut int n = 0;
                     loop {
-                      n = n + 1;
+                      set n <- n + 1;
                     }
                     return;
                   };
@@ -360,7 +360,7 @@ final class SourceTaskCancelTest {
                     rt cooperate;
                     block {
                       val g = flag.lock();
-                      started = g.value;
+                      set started <- g.value;
                     }
                   }
                   child.cancel();
@@ -428,7 +428,7 @@ final class SourceTaskCancelTest {
                     let Future<int> fast = task {
                       return armed;
                     };
-                    winner = await Future.first([fast, slow]);
+                    set winner <- await Future.first([fast, slow]);
                   }
                   stdio.stdout.write("|winner=");
                   stdio.stdout.write(winner);

@@ -167,8 +167,8 @@ class BorrowReportV1Test {
     void forAndWhileLoopsExportACfgWithABackEdge() {
         String report = BorrowReportV1.report(CLASS
                 + "fnc get(C c): int { return c.x; }\n"
-                + "pub fnc sum(int n): int { let int s = 0; for (let int i = 0; i < n; i = i + 1) { s = s + i; } return s; }\n"
-                + "pub fnc main(): int { val c = new C(); let int k = 0; while k < 3 { k = k + get(c); } return k; }\n",
+                + "pub fnc sum(int n): int { let int s = 0; for (let int i = 0; i < n; set i <- i + 1) { set s <- s + i; } return s; }\n"
+                + "pub fnc main(): int { val c = new C(); let int k = 0; while k < 3 { set k <- k + get(c); } return k; }\n",
                 "loop.atto", SHA);
         for (String fn : new String[] {"sum", "main"}) {
             String record = line(report, fn);
@@ -193,8 +193,8 @@ class BorrowReportV1Test {
     @Test
     void loopsThatNeedBreakOrMoveOnlyCountersStayOutsideTheProfile() {
         String report = BorrowReportV1.report(CLASS
-                + "pub fnc forever(): int { let int k = 0; while true { k = k + 1; if k > 3 then return k; fi } return 0; }\n"
-                + "pub fnc rebind(): int { let C c = new C(); c = new C(); return c.x; }\n",
+                + "pub fnc forever(): int { let int k = 0; while true { set k <- k + 1; if k > 3 then return k; fi } return 0; }\n"
+                + "pub fnc rebind(): int { let C c = new C(); set c <- new C(); return c.x; }\n",
                 "noloop.atto", SHA);
         assertTrue(line(report, "forever").contains("mirUnavailable"), report);
         assertTrue(line(report, "rebind").contains("mirUnavailable"), report);
@@ -205,10 +205,10 @@ class BorrowReportV1Test {
         String report = BorrowReportV1.report(CLASS
                 + "fnc get(C c): int { return c.x; }\n"
                 + "pub fnc once(): int { val int n = 3; loop { val c = new C(); break; } return n; }\n"
-                + "pub fnc skip(int n): int { let int s = 0; for (let int i = 0; i < n; i = i + 1) {"
-                + " val c = new C(); if i > 2 then continue; fi s = s + get(c); } return s; }\n"
+                + "pub fnc skip(int n): int { let int s = 0; for (let int i = 0; i < n; set i <- i + 1) {"
+                + " val c = new C(); if i > 2 then continue; fi set s <- s + get(c); } return s; }\n"
                 + "pub fnc stop(): int { let int k = 0; while true { val c = new C();"
-                + " if k > 3 then break; fi k = k + get(c); } return k; }\n",
+                + " if k > 3 then break; fi set k <- k + get(c); } return k; }\n",
                 "jump.atto", SHA);
         for (String fn : new String[] {"once", "skip", "stop"}) {
             String record = line(report, fn);
@@ -234,7 +234,7 @@ class BorrowReportV1Test {
     @Test
     void jumpsOutsideTheProfileFailClosed() {
         String report = BorrowReportV1.report(CLASS
-                + "pub fnc spin(): int { let int k = 0; loop { k = k + 1; } return k; }\n",
+                + "pub fnc spin(): int { let int k = 0; loop { set k <- k + 1; } return k; }\n",
                 "spin.atto", SHA);
         assertTrue(line(report, "spin").contains("mirUnavailable"), report);
     }

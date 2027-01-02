@@ -9,5 +9,5 @@ define class Parcel as
 end
 fnc read(Parcel p): int { return p.value; }
 pub fnc main(): int {
-  let mut b = new Parcel(); let t <- b.tag; b = new Parcel(); return t.value;
+  let mut b = new Parcel(); let t <- b.tag; set b <- new Parcel(); return t.value;
 }

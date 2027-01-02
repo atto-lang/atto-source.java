@@ -12,7 +12,7 @@ fnc twice(rebind (fnc(int) => int) f): fnc(int) => int { return |int n| : int ->
 fnc apply((fnc(int) => int) f, int n): int { return f(n) + f(n + 1); }
 fnc latest(): fnc(string) => int {
   let mut Shelf inner = new Shelf(["x"]);
-  return |string t| : int -> { val int before = inner.size(); set inner = new Shelf([t, t + "!"]); return before * 10 + inner.size(); };
+  return |string t| : int -> { val int before = inner.size(); set inner <- new Shelf([t, t + "!"]); return before * 10 + inner.size(); };
 }
 pub fnc main(): int {
   val t = titles(new Shelf(["a", "b"]));

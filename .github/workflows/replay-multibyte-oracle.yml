@@ -31,7 +31,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object formal/ReplayMultibyteOracle.mjs)" = 1eec524146ec4c93f443c9d39a6aa95bbd0f07b7
-          test "$(git hash-object stdlib/replay_stream.atto)" = 86a042b83bf8897f506351c27515c6e4ddd41016
+          test "$(git hash-object stdlib/replay_stream.atto)" = 7d8283b3adf2d6970994747e47ec668ba765bf6e
           node --version
           timeout 30s node formal/ReplayMultibyteOracle.mjs | tee "$RUNNER_TEMP/replay-multibyte.txt"
           grep -Fx 'ATTO_REPLAY_MULTIBYTE_ORACLE_PASS states=252 transitions=12920 mutants=9' "$RUNNER_TEMP/replay-multibyte.txt"

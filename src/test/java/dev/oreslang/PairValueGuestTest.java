@@ -95,9 +95,9 @@ final class PairValueGuestTest {
                   let Array<int> items = [1, 2, 3];
                   val list := take! items;
                   let sum = 0;
-                  for (let int i = 0; i < 20; i = i + 1) {
+                  for (let int i = 0; i < 20; set i <- i + 1) {
                     val box := new Box(i);
-                    sum = sum + unpack(take! box);
+                    set sum <- sum + unpack(take! box);
                   }
                   val nested = outer := (inner := 6);
                   if text.value != "ab" || !yes.value || nested.value.key != "inner" do return 99; fi
@@ -124,8 +124,8 @@ final class PairValueGuestTest {
                 fnc value_of<T>(rebind Pair<T> p): Option<T> { return Some(take! p.value); }
                 fnc longest(Array<Pair<int>> items): int {
                   let best = 0;
-                  for (let int i = 0; i < items.size; i = i + 1) {
-                    if items[i].value > best do best = items[i].value; fi
+                  for (let int i = 0; i < items.size; set i <- i + 1) {
+                    if items[i].value > best do set best <- items[i].value; fi
                   }
                   return best;
                 }
@@ -146,11 +146,11 @@ final class PairValueGuestTest {
                 }
                 fnc answer(): int {
                   let sum = 0;
-                  for (let int i = 0; i < 100; i = i + 1) {
+                  for (let int i = 0; i < 100; set i <- i + 1) {
                     val p = filled(i);
                     let Array<int> more = [i];
                     val q := take! more;
-                    sum = sum + p.value.size + q.value.size;
+                    set sum <- sum + p.value.size + q.value.size;
                   }
                   return sum;
                 }"""));
@@ -272,8 +272,8 @@ final class PairValueGuestTest {
                 }"""));
         refused(BOX + main("val w := new Box(3); val z = take! w.value; val y = take! w.value; return z.n;"), "E_MOVED");
         refused(BOX + main("val w := new Box(3); val z = take! w.value; return w.value.n;"), "E_MOVED");
-        refused(BOX + main("val w := new Box(3); let s = 0; for (let int i = 0; i < 2; i = i + 1) "
-                + "{ val z = take! w.value; s = s + z.n; } return s;"), "E_MOVED");
+        refused(BOX + main("val w := new Box(3); let s = 0; for (let int i = 0; i < 2; set i <- i + 1) "
+                + "{ val z = take! w.value; set s <- s + z.n; } return s;"), "E_MOVED");
         refused(BOX + "fnc out(Pair<Box> p): Box { return take! p.value; }\n"
                 + main("val w := new Box(3); val z = out(w); return z.n;"), "is lent to this function");
         refused(main("val w := 3; val k = take! w.key; return 1;"), "cannot rt take");

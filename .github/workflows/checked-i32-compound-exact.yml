@@ -83,9 +83,9 @@ jobs:
           actual="$(node formal/CheckedI32DirectedCallGraphReference.mjs)"
           printf '%s\n' "$actual"
           test "$actual" = '{"cases":393216,"accepted":23568,"rejected":369648,"mutantMismatch":12552}'
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = a1a13139e74635ec885c95bad4b30479031320d0
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = 78230a02eae44fcaa8951b62efad0b0a88f5ce95
-          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = 4f2eb40f816cd947fd25b1d39d78714c8dbd78c6
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32LoopAccumulatorTest.java)" = 10730baa231463430c3ab2d2cad19212e549b766
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32StridedLoopTest.java)" = a2480165bdfad179e565660ff8d31d8b3010b159
+          test "$(git hash-object src/test/java/dev/oreslang/CheckedI32UnitLoopTest.java)" = aec7fce5d8f48e4a96495e47a8c51d1c71a712b9
           test "$(git hash-object src/test/java/dev/oreslang/compiler/CheckedI32StridePlanDifferentialTest.java)" = 6debedb9ded41820456f3cdb08ab07cedf708245
           test "$(git hash-object docs/ALLOCATION_DOMAINS.md)" = 78711587c98e14f667d8d64d432c0e378e45a63d
           test "$(git hash-object src/main/java/dev/oreslang/runtime/ActorNativeArena.java)" = 8d0e8102781d8979a5a9d96215fb26cb43c28757

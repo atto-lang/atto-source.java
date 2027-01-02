@@ -113,7 +113,7 @@ pub async routine main(): void {
       let string payload = "";
       if output.value == "VALUE"; do
         val content = (await worker.outputs.next()).value.unwrap();
-        payload = content.value;
+        set payload <- content.value;
       fi
       await socket.write_resp2_hex_async(output.value, payload);
     else
