@@ -1,0 +1,10 @@
+define supervisor Service as
+    policy{strategy: #one_for_all, max_restarts: 1, within_ms: 10000}
+    async on_start() -> void {
+        await self.spawn_actor(Worker(), restart: #permanent);
+        await self.spawn_actor(Sink(), restart: #permanent);
+    }
+    on_panic(ActorFailure f) -> Decision {
+        return #restart;
+    }
+end

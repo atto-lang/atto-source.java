@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/main/java/dev/oreslang/**/Actor*'
       - 'src/main/java/dev/oreslang/nodes/OresEvalRootNode.java'
+      - 'src/main/java/dev/oreslang/compiler/OresCompiler.java'
       - 'src/main/java/dev/oreslang/parser/**'
       - 'src/main/java/dev/oreslang/types/**'
       - 'src/test/java/dev/oreslang/**/ActorInit*'

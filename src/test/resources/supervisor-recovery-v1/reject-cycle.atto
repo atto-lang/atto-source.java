@@ -1,0 +1,6 @@
+define supervisor Root as
+    policy{strategy: #one_for_one, max_restarts: 1, within_ms: 10000}
+    async on_start() -> void {
+        await self.spawn_supervisor(Root(), restart: #permanent);
+    }
+end

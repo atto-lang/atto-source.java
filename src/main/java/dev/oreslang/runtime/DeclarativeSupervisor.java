@@ -5,6 +5,9 @@ import dev.oreslang.parser.Token;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Set;
+import dev.oreslang.runtime.SupervisorStrategy.Decision;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -13,7 +16,7 @@ import java.util.function.LongSupplier;
 import static dev.oreslang.parser.Token.Type.*;
 
 /**
- * Opt-in linker for one closed, declarative supervisor unit. No arbitrary
+ * Compiler and host linker for a closed tree of declarative supervisors. No arbitrary
  * hook evaluation. The embedding host controls both the available linked
  * actors and the isolation policy. Parsing never starts or publishes a child.
  */
@@ -28,27 +31,119 @@ public final class DeclarativeSupervisor {
         tokens = new Lexer(source).scan();
     }
 
-    /** Keys are permitted source actor type names. Each child is shared and has no init arguments. */
+    private record Child(String name, boolean supervisor, SupervisorStrategy.Restart restart) { }
+    private record Declaration(String name, SupervisorStrategy.Mode mode, int limit, long millis,
+                               List<Child> children, Decision failure, Decision quota) { }
+
+    /** Immutable source plan. Compilation needs no actor handles or runtime. */
+    public static final class Program {
+        private final Map<String, Declaration> declarations;
+        private final String root;
+
+        private Program(LinkedHashMap<String, Declaration> declarations) {
+            this.declarations = Map.copyOf(declarations);
+            Set<String> roots = new HashSet<>(declarations.keySet());
+            for (var d : declarations.values()) {
+                for (var c : d.children()) {
+                    if (c.supervisor() && !roots.remove(c.name())) {
+                        throw new IllegalArgumentException("missing or multiply owned supervisor " + c.name());
+                    }
+                    if (!c.supervisor() && declarations.containsKey(c.name())) {
+                        throw new IllegalArgumentException("supervisor used as actor " + c.name());
+                    }
+                }
+            }
+            if (roots.size() != 1) throw new IllegalArgumentException("expected one supervisor root");
+            root = roots.iterator().next();
+            if (count(root, 1) != declarations.size()) throw new IllegalArgumentException("disconnected cycle");
+        }
+
+        private int count(String name, int depth) {
+            if (depth > 32) throw new IllegalArgumentException("supervisor depth exceeds 32");
+            int total = 1;
+            for (var child : declarations.get(name).children()) {
+                if (child.supervisor()) total += count(child.name(), depth + 1);
+            }
+            return total;
+        }
+
+        public String rootName() { return root; }
+
+        public Set<String> requiredActors() {
+            var names = new HashSet<String>();
+            for (var declaration : declarations.values()) {
+                for (var child : declaration.children()) {
+                    if (!child.supervisor()) names.add(child.name());
+                }
+            }
+            return Set.copyOf(names);
+        }
+
+        public Set<String> supervisorNames() { return declarations.keySet(); }
+
+        /** Backoff belongs to the embedding host. Zero durations preserve immediate recovery. */
+        public SupervisorStrategy.SupervisorFactory<Object> link(
+                Map<String, ActorRuntime.ActorCodeExecutor> allowed, IsolatePolicy isolation,
+                SupervisorStrategy.Children children, Duration base, Duration cap) {
+            if (base.isNegative() || cap.compareTo(base) < 0 || cap.compareTo(Duration.ofDays(1)) > 0) {
+                throw new IllegalArgumentException("expected 0 <= base <= cap <= 1 day");
+            }
+            return bind(root, Map.copyOf(allowed), isolation, children, System::nanoTime,
+                    base.toNanos(), cap.toNanos());
+        }
+
+        private SupervisorStrategy.SupervisorFactory<Object> bind(
+                String name, Map<String, ActorRuntime.ActorCodeExecutor> allowed, IsolatePolicy isolation,
+                SupervisorStrategy.Children children, LongSupplier clock, long base, long cap) {
+            var d = declarations.get(name);
+            var specs = new ArrayList<SupervisorStrategy.ChildSpec<?>>();
+            for (var c : d.children()) {
+                if (c.supervisor()) {
+                    var nested = bind(c.name(), allowed, isolation, new SupervisorStrategy.Children(), clock, base, cap);
+                    specs.add(new SupervisorStrategy.ChildSpec<>(c.name(), ActorRuntime.ActorKind.SHARED,
+                            isolation, c.restart(), nested));
+                } else {
+                    var executor = allowed.get(c.name());
+                    if (executor == null) throw new IllegalArgumentException("unavailable child " + c.name());
+                    specs.add(SupervisorStrategy.ChildSpec.source(c.name(), ActorRuntime.ActorKind.SHARED,
+                            isolation, c.restart(), executor, c.name()));
+                }
+            }
+            return SupervisorStrategy.declarative(d.mode(), d.limit(), Duration.ofMillis(d.millis()),
+                    specs, clock, children, new SupervisorStrategy.Recovery(d.failure(), d.quota(), base, cap));
+        }
+    }
+
+    public static Program compile(String source) {
+        var parser = new DeclarativeSupervisor(Objects.requireNonNull(source));
+        var declarations = new LinkedHashMap<String, Declaration>();
+        while (!parser.eat(EOF)) {
+            var d = parser.declaration();
+            if (declarations.putIfAbsent(d.name(), d) != null) {
+                throw new IllegalArgumentException("duplicate supervisor " + d.name());
+            }
+        }
+        return new Program(declarations);
+    }
+
     public static SupervisorStrategy.SupervisorFactory<Object> link(
             String source, Map<String, ActorRuntime.ActorCodeExecutor> allowed,
             IsolatePolicy isolation, SupervisorStrategy.Children children) {
-        return link(source, allowed, isolation, children, System::nanoTime);
+        return compile(source).link(allowed, isolation, children, Duration.ZERO, Duration.ZERO);
     }
 
     static SupervisorStrategy.SupervisorFactory<Object> link(
             String source, Map<String, ActorRuntime.ActorCodeExecutor> allowed,
             IsolatePolicy isolation, SupervisorStrategy.Children children, LongSupplier clock) {
-        return new DeclarativeSupervisor(Objects.requireNonNull(source))
-                .declaration(Map.copyOf(allowed), isolation, children, clock);
+        var program = compile(source);
+        return program.bind(program.root, Map.copyOf(allowed), isolation, children, clock, 0, 0);
     }
 
-    private SupervisorStrategy.SupervisorFactory<Object> declaration(
-            Map<String, ActorRuntime.ActorCodeExecutor> allowed, IsolatePolicy isolation,
-            SupervisorStrategy.Children children, LongSupplier clock) {
+    private Declaration declaration() {
         take(DEFINE);
         eat(PUB);
         word("supervisor");
-        take(IDENT);
+        String supervisor = take(IDENT).lexeme();
         take(AS);
         word("policy");
         take(LBRACE);
@@ -84,19 +179,19 @@ public final class DeclarativeSupervisor {
         take(RPAREN);
         if (!eat(ARROW)) take(COLON);
         take(VOID);
-        take(LBRACE);
-        var specs = new ArrayList<SupervisorStrategy.ChildSpec<?>>();
+        Token.Type close = body();
+        var specs = new ArrayList<Child>();
         var names = new HashSet<String>();
-        while (!eat(RBRACE)) {
+        while (!eat(close)) {
             if (specs.size() >= DirectorInventory.MAX_CHILDREN) throw error("too many children");
             take(AWAIT);
             take(SELF);
             take(DOT);
-            word("spawn_actor");
+            boolean nested = tokens.get(cursor).lexeme().equals("spawn_supervisor");
+            word(nested ? "spawn_supervisor" : "spawn_actor");
             take(LPAREN);
             String name = take(IDENT).lexeme();
-            var executor = allowed.get(name);
-            if (executor == null || !names.add(name)) throw error("unavailable or duplicate child " + name);
+            if (!names.add(name)) throw error("duplicate child " + name);
             take(LPAREN);
             take(RPAREN);
             take(COMMA);
@@ -109,13 +204,65 @@ public final class DeclarativeSupervisor {
                 default -> throw error("unknown restart mode");
             };
             take(RPAREN);
-            take(SEMICOLON);
-            specs.add(SupervisorStrategy.ChildSpec.source(name, ActorRuntime.ActorKind.SHARED,
-                    isolation, restart, executor, name));
+            if (close == RBRACE) take(SEMICOLON);
+            else eat(SEMICOLON);
+            specs.add(new Child(name, nested, restart));
+        }
+        if (specs.isEmpty()) throw error("expected at least one child");
+        Decision failure = Decision.DEFAULT;
+        Decision quota = Decision.DEFAULT;
+        if (tokens.get(cursor).lexeme().equals("on_panic")) {
+            word("on_panic");
+            take(LPAREN);
+            word("ActorFailure");
+            String binder = take(IDENT).lexeme();
+            take(RPAREN);
+            if (!eat(ARROW)) take(COLON);
+            word("Decision");
+            close = body();
+            String condition = null;
+            Decision selected = null;
+            if (eat(IF)) {
+                take(LPAREN);
+                word(binder);
+                take(DOT);
+                word("kind");
+                take(EQUAL_EQUAL);
+                condition = symbol();
+                if (!condition.equals("quota_exceeded") && !condition.equals("failure")) {
+                    throw error("unsupported failure kind");
+                }
+                take(RPAREN);
+                take(LBRACE);
+                selected = decision(RBRACE);
+                take(RBRACE);
+            }
+            Decision fallback = decision(close);
+            take(close);
+            failure = "failure".equals(condition) ? selected : fallback;
+            quota = "quota_exceeded".equals(condition) ? selected : fallback;
         }
         take(END);
-        take(EOF);
-        return SupervisorStrategy.supervisor(mode, limit, Duration.ofMillis(millis), specs, clock, children);
+        return new Declaration(supervisor, mode, limit, millis, List.copyOf(specs), failure, quota);
+    }
+
+    private Token.Type body() {
+        if (eat(DOUBLE_COLON)) return END;
+        take(LBRACE);
+        return RBRACE;
+    }
+
+    private Decision decision(Token.Type close) {
+        take(RETURN);
+        Decision result = switch (symbol()) {
+            case "default" -> Decision.DEFAULT;
+            case "stop" -> Decision.STOP;
+            case "escalate" -> Decision.ESCALATE;
+            default -> throw error("unknown panic decision");
+        };
+        if (close == RBRACE) take(SEMICOLON);
+        else eat(SEMICOLON);
+        return result;
     }
 
     private String symbol() {

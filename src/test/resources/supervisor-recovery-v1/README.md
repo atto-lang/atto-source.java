@@ -17,3 +17,15 @@ restricted profile uses unique child types and zero-argument constructors.
 The files specify expected observations. Backend results require a separate
 execution record. The Java companion executes linked guest handlers under
 host CONTROL and does not imply general source hook support.
+
+## Ordered startup and panic decisions
+
+For `nested.atto`, wait for Root readiness and check that Workers, its Worker
+and the independent Sink are already ready. Send zero to Worker. Its parent
+escalates exactly once. Root replaces Workers and its Worker, retaining the
+same Sink. Send 1 to the new Worker to obtain 42. A second failure inside
+the window exhausts Root's budget. For `stop.atto`, the same failure leaves
+Worker stopped and Sink unchanged, consuming no restart budget.
+
+Both cases use the same linked actor types. Reject cyclic ownership and
+unsupported decision symbols before admitting any child.

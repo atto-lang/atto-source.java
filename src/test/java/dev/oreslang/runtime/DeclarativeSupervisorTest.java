@@ -1,7 +1,11 @@
 package dev.oreslang.runtime;
 
 import dev.oreslang.OresLanguage;
+import dev.oreslang.compiler.OresCompiler;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +34,11 @@ final class DeclarativeSupervisorTest {
     }
 
     private static OresContext load(Context context) throws IOException {
-        context.eval(Source.newBuilder(OresLanguage.ID, fixture("actors.atto"), "actors.atto").buildLiteral());
+        return load(context, fixture("actors.atto"));
+    }
+
+    private static OresContext load(Context context, String actorSource) {
+        context.eval(Source.newBuilder(OresLanguage.ID, actorSource, "actors.atto").buildLiteral());
         context.enter();
         try { return OresContext.get(null); }
         finally { context.leave(); }
@@ -145,7 +153,7 @@ final class DeclarativeSupervisorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"parens", "duplicate", "unknown", "zero-window", "foreign", "duplicate-child", "trailing"})
+    @ValueSource(strings = {"parens", "duplicate", "unknown", "zero-window", "foreign", "duplicate-child", "trailing", "cycle", "decision"})
     void rejectBeforeRegistration(String name) throws Exception {
         try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
             var language = load(context);
@@ -157,6 +165,187 @@ final class DeclarativeSupervisorTest {
                     DeclarativeSupervisor.link(source, available, IsolatePolicy.developer(), children));
             assertEquals(baseline, language.actors().actorMemoryBytes());
             for (String child : NAMES) assertTrue(children.current(child).isEmpty());
+        }
+    }
+
+    @Test
+    void nestedPanicRestartsOnlyTheDirectChildAndChargesOnlyTheParent() throws Exception {
+        var unit = OresCompiler.compileSupervised(fixture("actors.atto") + fixture("nested.atto"));
+        var program = unit.supervision();
+        assertEquals("Root", program.rootName());
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context, unit.actorSource());
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var root = language.actors().spawnShared(policy, program.link(bindings(language), policy,
+                    children, Duration.ZERO, Duration.ZERO));
+            root.ready().get(5, TimeUnit.SECONDS);
+            var workers = current(children, "Workers");
+            var sink = current(children, "Sink");
+            var inner = children.nested("Workers").orElseThrow();
+            var old = current(inner, "Worker");
+            for (var ref : List.of(workers, sink, old)) assertTrue(ref.ready().isDone());
+            old.send(0L);
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+            assertInstanceOf(ActorRuntime.ActorChildFailureException.class, workers.failure().orElseThrow());
+            await(() -> children.starts("Workers") == 2, "new supervisor");
+            current(children, "Workers").ready().get(5, TimeUnit.SECONDS);
+            assertSame(sink, current(children, "Sink"));
+            assertEquals(1, children.restartEvents());
+            assertEquals(0, inner.restartEvents());
+            var fresh = current(children.nested("Workers").orElseThrow(), "Worker");
+            assertNotSame(old, fresh);
+            assertThrows(RuntimeException.class, () -> old.send(1L));
+            fresh.send(1L);
+            assertEquals(42L, fresh.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+            fresh.send(0L);
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertInstanceOf(SupervisorStrategy.RestartIntensityExceededException.class, root.failure().orElseThrow());
+            assertEquals(1, children.restartEvents());
+        }
+    }
+
+    @Test
+    void stopOverridesPermanentWithoutChargingTheGroup() throws Exception {
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var root = language.actors().spawnShared(policy, DeclarativeSupervisor.link(
+                    fixture("stop.atto"), bindings(language), policy, children));
+            root.ready().get(5, TimeUnit.SECONDS);
+            var sink = current(children, "Sink");
+            current(children, "Worker").send(0L);
+            await(() -> children.current("Worker").isEmpty(), "stopped child");
+            sink.send(1L);
+            assertEquals(42L, sink.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+            assertSame(sink, current(children, "Sink"));
+            assertEquals(0, children.restartEvents());
+            root.stop();
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void delayedRestartWakesAndStopFencesPendingTimer() throws Exception {
+        var program = DeclarativeSupervisor.compile(fixture("single.atto").replace("max_restarts: 1", "max_restarts: 3"));
+        try (Context context = Context.newBuilder(OresLanguage.ID).build()) {
+            var language = load(context);
+            var children = new SupervisorStrategy.Children();
+            var policy = IsolatePolicy.developer();
+            var root = language.actors().spawnShared(policy, program.link(bindings(language), policy,
+                    children, Duration.ofMillis(50), Duration.ofMillis(100)));
+            root.ready().get(5, TimeUnit.SECONDS);
+            for (int ordinal = 0; ordinal < 2; ordinal++) {
+                long start = System.nanoTime();
+                current(children, "Worker").send(0L);
+                int expected = ordinal + 2;
+                await(() -> children.starts("Worker") == expected, "timer fired");
+                assertTrue(System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(50L << ordinal));
+                current(children, "Worker").ready().get(5, TimeUnit.SECONDS);
+            }
+            current(children, "Worker").send(0L);
+            await(() -> children.restartEvents() == 3, "last retry admitted");
+            root.stop();
+            assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(3, children.starts("Worker"));
+            assertTrue(children.current("Worker").isEmpty());
+        }
+    }
+
+    @Test
+    void combinedSourceRequiresLocalDefinitionsAndRejectsInvalidTrees() throws Exception {
+        String source = "// define supervisor Bogus as end\r\n" + fixture("actors.atto").replace("\n", "\r\n");
+        String tree = fixture("nested.atto");
+        var program = OresCompiler.compileSupervised(source + tree);
+        assertEquals(source, program.actorSource());
+        assertEquals(java.util.Set.of("Worker", "Sink"), program.supervision().requiredActors());
+        for (String bad : List.of(
+                tree.replace("Worker()", "Missing()"),
+                tree.replace("spawn_supervisor(Workers()", "spawn_actor(Workers()"),
+                tree.replace("spawn_supervisor(Workers()", "spawn_supervisor(Nonexistent()"),
+                tree.replace("f.kind", "wrong.kind"),
+                tree.replace("#failure", "#cancelled"),
+                tree.replace("return #default;", "return #stop; return #escalate;"),
+                tree + tree, tree + fixture("reject-cycle.atto").replace("Root", "Disconnected"))) {
+            assertThrows(IllegalArgumentException.class, () -> OresCompiler.compileSupervised(source + bad));
+        }
+        assertThrows(IllegalArgumentException.class, () -> OresCompiler.compileSupervised(source));
+    }
+
+    private static volatile CountDownLatch entered;
+    private static volatile CountDownLatch release;
+    private static volatile boolean rejectInit;
+
+    @ParameterizedTest
+    @ValueSource(strings = {"initialFailure", "replacementFailure", "success"})
+    void readyGatesLaterChildrenAndFailureUnwinds(String scenario) throws Exception {
+        boolean fail = scenario.equals("initialFailure");
+        rejectInit = false;
+        entered = new CountDownLatch(1);
+        release = new CountDownLatch(1);
+        var policy = IsolatePolicy.developer();
+        var children = new SupervisorStrategy.Children();
+        var mode = SupervisorStrategy.Restart.PERMANENT;
+        var first = new SupervisorStrategy.ChildSpec<Object>("first", ActorRuntime.ActorKind.SHARED,
+                policy, mode, ctx -> {
+                    entered.countDown();
+                    if (!release.await(5, TimeUnit.SECONDS) || rejectInit) throw new IllegalStateException("init rejected");
+                    return (m, turn) -> {};
+                });
+        var later = new SupervisorStrategy.ChildSpec<Object>("later", ActorRuntime.ActorKind.SHARED,
+                policy, mode, ctx -> (m, turn) -> { throw new IllegalStateException("recover group"); });
+        var reject = new SupervisorStrategy.ChildSpec<Object>("reject", ActorRuntime.ActorKind.SHARED,
+                policy, mode, ctx -> { throw new IllegalStateException("init failed"); });
+        var defaults = SupervisorStrategy.Decision.DEFAULT;
+        var factory = SupervisorStrategy.declarative(SupervisorStrategy.Mode.ONE_FOR_ALL, 1, Duration.ofSeconds(1),
+                fail ? List.of(first, reject, later) : List.of(first, later), System::nanoTime, children,
+                new SupervisorStrategy.Recovery(defaults, defaults, 0, 0));
+        try (var runtime = new ActorRuntime()) {
+            var root = runtime.spawnShared(policy, factory);
+            var ready = root.ready();
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertFalse(ready.isDone());
+                assertEquals(0, children.starts("later"));
+            } finally {
+                release.countDown();
+            }
+            if (fail) {
+                assertThrows(java.util.concurrent.ExecutionException.class, () -> ready.get(5, TimeUnit.SECONDS));
+                assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+                assertEquals(0, children.starts("later"));
+                assertEquals(0, children.restartEvents());
+            } else {
+                ready.get(5, TimeUnit.SECONDS);
+                var old = current(children, "later");
+                assertTrue(old.ready().isDone());
+                entered = new CountDownLatch(1);
+                release = new CountDownLatch(1);
+                rejectInit = scenario.equals("replacementFailure");
+                old.send(1L);
+                try {
+                    assertTrue(entered.await(5, TimeUnit.SECONDS));
+                    assertEquals(2, children.starts("first"));
+                    assertEquals(1, children.starts("later"));
+                    assertTrue(children.current("later").isEmpty());
+                } finally {
+                    release.countDown();
+                }
+                if (rejectInit) {
+                    assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+                    assertTrue(root.failure().isPresent());
+                    assertFalse(root.failure().get() instanceof SupervisorStrategy.RestartIntensityExceededException);
+                    assertEquals(1, children.starts("later"));
+                    assertEquals(1, children.restartEvents());
+                    return;
+                }
+                await(() -> children.starts("later") == 2, "second registration after READY");
+                current(children, "later").ready().get(5, TimeUnit.SECONDS);
+                assertEquals(1, children.restartEvents());
+                root.stop();
+                assertTrue(root.awaitTermination(5, TimeUnit.SECONDS));
+            }
         }
     }
 }
