@@ -92,9 +92,11 @@ class AttoLibrariesV1Test {
         // atto.std/<legacy> reaches the pre-v1 module.
         assertFalse(CoreLibrarySources.isLayeredLibraryImport("atto.std/trace"));
         assertTrue(CoreLibrarySources.isStdImport("atto.std/trace"));
-        // The specification's module has this name; the older one is std/assert.
-        assertEquals("@atto.std/assert.atto", CoreLibrarySources.libraryUnit("atto.std/assert").unitId());
-        assertFalse(CoreLibrarySources.isLayeredLibraryImport("std/assert"));
+        // Two shared modules have the name of an older one, which stays at std/<name>.
+        for (String name : List.of("assert", "compute")) {
+            assertEquals("@atto.std/" + name + ".atto", CoreLibrarySources.libraryUnit("atto.std/" + name).unitId());
+            assertFalse(CoreLibrarySources.isLayeredLibraryImport("std/" + name));
+        }
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.libraryUnit("core/../num"));
         assertThrows(IllegalArgumentException.class,

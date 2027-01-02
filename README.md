@@ -137,8 +137,8 @@ cargo run -q --manifest-path "$T" -- --compiler . ratio --list 20   # shared fra
 
 Programs can import every file in the lock by its name in atto-common-source, for example
 `import module dag from "atto.core/dag";` or `import module tcp_policy from "atto.core/net/tcp_policy";`.
-Older modules of this compiler with the same name still win: `core/cell`, `std/compute` and `std/time`.
-For assertions both exist: `std.assert` and `atto.std/assert` give the shared module, `std/assert` the older one.
+Two names have an older module of this compiler too. `std.assert` and `atto.std/assert` give the shared module,
+and `std/assert` the older one. The same holds for `compute`.
 For extensions, variants and the lock format, see
 [shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
 <!-- shared-stdlib:end -->

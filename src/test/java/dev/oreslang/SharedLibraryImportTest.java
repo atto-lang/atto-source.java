@@ -89,4 +89,20 @@ final class SharedLibraryImportTest {
                     () -> check("import module num from \"" + name + "\";\npub fnc main(): int { return 42; }\n"), name);
         }
     }
+
+    /** An older module of this compiler is std/compute. */
+    @Test
+    void sharedComputeFunctionsRun() throws Exception {
+        assertEquals("true|false|3", LinkedGuest.run("""
+                import fnc compute_alignment_valid from std.compute;
+                import fnc compute_groups_for_axis from "atto.std/compute";
+                pub fnc main(): void {
+                  stdio.stdout.write(compute_alignment_valid(64));
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(compute_alignment_valid(48));
+                  stdio.stdout.write("|");
+                  stdio.stdout.write(compute_groups_for_axis(24, 8));
+                }
+                """));
+    }
 }

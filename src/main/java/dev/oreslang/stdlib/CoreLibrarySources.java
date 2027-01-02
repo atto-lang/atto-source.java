@@ -40,7 +40,6 @@ public final class CoreLibrarySources {
             "numeric.atto",
             "protocols.atto",
             "collections.atto",
-            "cell.atto",
             "ptr.atto",
             "atomic.atto");
 
@@ -195,6 +194,7 @@ public final class CoreLibrarySources {
     private static final Set<String> MOVED_CORE_IMPORTS = Set.of(
             "ores.core/slice", "ores.core/slice.atto", "ores.core/iter", "ores.core/iter.atto",
             "ores.core/math", "ores.core/math.atto", "ores.core/hash", "ores.core/hash.atto",
+            "ores.core/cell", "ores.core/cell.atto",
             "ores.core/error", "ores.core/error.atto",
             "ores.core/borrow_admission", "ores.core/borrow_admission.atto");
 
@@ -202,10 +202,11 @@ public final class CoreLibrarySources {
     private static final Set<String> MOVED_TO_ALLOC = Set.of("db_pool", "data_pool");
 
     /**
-     * std.assert and atto.std/assert are the module of the specification. The older
-     * Assert module, whose functions answer with a bool, keeps the name std/assert.
+     * For these, std.x and atto.std/x give the shared module, and std/x the older module of
+     * this compiler: an Assert whose functions answer with a bool, and the compute descriptors.
      */
-    private static final Set<String> SHARED_BEFORE_OLDER = Set.of("atto.std/assert", "atto.std/assert.atto");
+    private static final Set<String> SHARED_BEFORE_OLDER = Set.of(
+            "atto.std/assert", "atto.std/assert.atto", "atto.std/compute", "atto.std/compute.atto");
 
     private static String movedToAlloc(String importPath) {
         for (String prefix : new String[]{"std/", "atto.std/", "ores.std/"}) {
