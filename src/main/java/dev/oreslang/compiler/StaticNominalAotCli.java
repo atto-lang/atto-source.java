@@ -2,7 +2,7 @@ package dev.oreslang.compiler;
 
 import java.nio.file.Path;
 
-/** Offline entrypoint for the closed, synchronous nominal AOT profile. */
+/** Offline entrypoint for the closed nominal AOT profile. */
 public final class StaticNominalAotCli {
     private static final String MAP = "--coverage-map=", UNIT = "--coverage-unit=";
     private StaticNominalAotCli() { }

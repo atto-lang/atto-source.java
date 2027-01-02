@@ -11,12 +11,12 @@ set step <- 9;
 await worker.get_ready();
 ```
 
-The actor accepts an immutable snapshot. Each instance decides what to retain in its own fields.
+The actor accepts an immutable snapshot. Each instance decides what to retain in its own state.
 
 ```atto
 define actor Worker as
   init { int seed; int step; }
-  let int count;
+  state { let int count; }
 
   on_start(): void {
     const data = self.take_init();

@@ -1,0 +1,10 @@
+// exit: 42
+// The interface, a generic class and the caller are in another file.
+import module feed from "../lib/feed.atto";
+define class Steps implements feed.Feed<int> as
+  pub susp fnc next(): Result<Option<int>, int> { await sleep(1); return Err(1); }
+end
+pub susp fnc main(): int {
+  val feed.One<int> one = new feed.One<int>(7);
+  return await feed.sum(one) + await feed.sum(new Steps());
+}

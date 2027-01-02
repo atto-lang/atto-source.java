@@ -2,7 +2,7 @@
 // says: green
 import namespace base from "../shapes/lib.atto";
 define actor Keeper receives base.Color as
-  let base.Color last = base.Color.Red;
+  state { let base.Color last = base.Color.Red; }
   receive(ActorMail<base.Color> mail): void using state.read, state.write {
     val next = mail.value;
     self.handle_state(critical-write |s| -> { s.last = next; });

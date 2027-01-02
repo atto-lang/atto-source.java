@@ -1,11 +1,12 @@
-// Native Atto guest execution candidate: namespace import + structured logger.
-// This file MUST be compiled and executed by the real Atto frontend/runtime,
-// not interpreted by the source-only JavaScript contract checker.
+// Filters log records, queues them and reads them back, with the shared files
+// atto.std/log and atto.std/log_buffer.
 namespace log_smoke;
 
-import * as log from "../stdlib/log.atto";
+import module log from "atto.std/log";
+import module log_buffer from "atto.std/log_buffer";
+import * as log_sink from "../stdlib/log_sink.atto";
 
-pub routine main(): void {
+pub async routine main(): void {
   if log.enabled(20, 30); do throw! new Error("debug incorrectly enabled"); fi
   if !log.enabled(40, 30); do throw! new Error("warn incorrectly filtered"); fi
   if log.enabled(60, 70); do throw! new Error("OFF allowed an event"); fi
@@ -16,36 +17,43 @@ pub routine main(): void {
     throw! new Error("overflowing byte boundary accepted");
   fi
 
-  let mut logger = log.buffer(2, 30);
-  val ignored = log.entry(20, "guest", "debug", 0, 12, 34, 56);
-  val first = log.entry(30, "guest", "first", 0, 12, 34, 56);
-  val second = log.entry(40, "guest", "second", 0, 12, 34, 56);
-  val third = log.entry(50, "guest", "third", 0, 12, 34, 56);
-  val bad = log.entry_with_fields(30, "guest", "invalid", 0, 12, 34, 56,
+  let mut logger = log_buffer.buffer(2, 30);
+  val ignored = log_buffer.entry(20, "guest", "debug", 0, 12, 34, 56);
+  val first = log_buffer.entry(30, "guest", "first", 0, 12, 34, 56);
+  val second = log_buffer.entry(40, "guest", "second", 0, 12, 34, 56);
+  val third = log_buffer.entry(50, "guest", "third", 0, 12, 34, 56);
+  val bad = log_buffer.entry_with_fields(30, "guest", "invalid", 0, 12, 34, 56,
                                    "", "orphan", "", "");
-  if logger.offer(ignored) != 0; do throw! new Error("filtered event admitted"); fi
-  if logger.offer(bad) != 4; do throw! new Error("invalid field accepted"); fi
-  if logger.offer(first) != 1; do throw! new Error("first offer failed"); fi
-  if logger.offer(second) != 1; do throw! new Error("second offer failed"); fi
-  if logger.offer(third) != 2; do throw! new Error("full queue accepted"); fi
+  if logger.offer(take! ignored) != 0; do throw! new Error("filtered event admitted"); fi
+  if logger.offer(take! bad) != 4; do throw! new Error("invalid field accepted"); fi
+  if logger.offer(take! first) != 1; do throw! new Error("first offer failed"); fi
+  if logger.offer(take! second) != 1; do throw! new Error("second offer failed"); fi
+  if logger.offer(take! third) != 2; do throw! new Error("full queue accepted"); fi
   if logger.dropped_count() != 1; do throw! new Error("FULL counter mismatch"); fi
   if logger.pending_count() != 2; do throw! new Error("pending count mismatch"); fi
-  if logger.peek().message neq "first"; do throw! new Error("first ordering mismatch"); fi
+  if logger.peek().message != "first"; do throw! new Error("first ordering mismatch"); fi
   if !logger.ack_one(); do throw! new Error("first ACK failed"); fi
   // offer() takes ownership even when it returns FULL, so retry with a new record.
-  val retry = log.entry(50, "guest", "third", 0, 12, 34, 56);
-  // This offer must reclaim the acknowledged prefix at full capacity.
-  if logger.offer(retry) != 1; do throw! new Error("compaction failed"); fi
-  if logger.peek().message neq "second"; do throw! new Error("second ordering mismatch"); fi
+  val retry = log_buffer.entry(50, "guest", "third", 0, 12, 34, 56);
+  // The queue was full; the acknowledged record left one place.
+  if logger.offer(take! retry) != 1; do throw! new Error("a full queue did not reuse the freed place"); fi
+  if logger.peek().message != "second"; do throw! new Error("second ordering mismatch"); fi
   if !logger.ack_one(); do throw! new Error("second ACK failed"); fi
-  if logger.peek().message neq "third"; do throw! new Error("third ordering mismatch"); fi
+  if logger.peek().message != "third"; do throw! new Error("third ordering mismatch"); fi
   logger.close();
-  val late = log.entry(30, "guest", "late", 0, 12, 34, 56);
-  if logger.offer(late) != 3; do throw! new Error("close admission failed"); fi
+  val late = log_buffer.entry(30, "guest", "late", 0, 12, 34, 56);
+  if logger.offer(take! late) != 3; do throw! new Error("close admission failed"); fi
   if !logger.ack_one(); do throw! new Error("third ACK failed"); fi
   if !logger.is_drained(); do throw! new Error("closed buffer did not drain"); fi
   if logger.ack_one(); do throw! new Error("double ACK accepted"); fi
-  // Only the test harness writes a result; the std/log module itself has no IO.
+  // A text with "|" or "=" could forge a field, so the sink refuses it.
+  val forged = log_buffer.entry(30, "guest", "a|severity=FATAL", 0, 12, 34, 56);
+  val bool forged_written = await log_sink.write_record(take! forged);
+  if forged_written; do throw! new Error("a forged line was written"); fi
+  val line = log_buffer.entry_with_fields(40, "guest", "disk is slow", 0, 12, 34, 56,
+                                          "ms", "250", "", "");
+  val bool written = await log_sink.write_record(take! line);
+  if !written; do throw! new Error("the sink refused a plain record"); fi
   stdio.stdout.write("ATTO_STD_LOG_GUEST_OK");
   return;
 }

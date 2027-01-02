@@ -8,7 +8,10 @@ import java.nio.file.Path;
 
 /**
  * {@code --emit-borrow-report <source.atto>... --out <report.jsonl> [--compiler-git-sha SHA] [--cache-dir DIR]
- * [--strict-atto-standalone]}.
+ * [--strict-atto-standalone] [--link-imports]}.
+ *
+ * <p>{@code --link-imports} runs the linked compiler on a source that has imports, and
+ * reports its verdicts without graphs. Without it such a source is an error.
  *
  * <p>{@code --cache-dir} makes re-exports incremental per source file. A file's
  * report depends only on its bytes, its path, the stated git SHA, the strict
@@ -30,8 +33,8 @@ public final class BorrowReportCli {
         if (args.length == 1 && args[0].equals("--help")) {
             out.println("Usage: BorrowReportCli --emit-borrow-report <source.atto>... --out <report.jsonl>"
                     + " [--compiler-git-sha SHA] [--cache-dir DIR]"
-                    + " [--strict-atto-standalone]");
-            out.println("Each source must be standalone. This command does not link imports.");
+                    + " [--strict-atto-standalone] [--link-imports]");
+            out.println("Each source must be standalone, unless --link-imports is given.");
             return 0;
         }
         if (args.length < 4 || !args[0].equals("--emit-borrow-report")) {
@@ -41,16 +44,19 @@ public final class BorrowReportCli {
         String output = null;
         String sha = "unknown";
         boolean strictStandalone = false;
+        boolean linkImports = false;
         Path cacheDir = null;
         java.util.List<String> sources = new java.util.ArrayList<>();
         for (int i = 1; i < args.length; i++) {
             if (args[i].equals("--out") && i + 1 < args.length) output = args[++i];
             else if (args[i].equals("--compiler-git-sha") && i + 1 < args.length) sha = args[++i];
             else if (args[i].equals("--strict-atto-standalone")) strictStandalone = true;
+            else if (args[i].equals("--link-imports")) linkImports = true;
             else if (args[i].equals("--cache-dir") && i + 1 < args.length) cacheDir = Path.of(args[++i]);
             else sources.add(args[i]);
         }
-        if (output == null || sources.isEmpty()) {
+        // A cached report or the standalone profile would ignore what is imported.
+        if (output == null || sources.isEmpty() || linkImports && (cacheDir != null || strictStandalone)) {
             err.println("Invalid arguments; use --help");
             return 2;
         }
@@ -74,6 +80,10 @@ public final class BorrowReportCli {
                 }
                 String text = new String(bytes, StandardCharsets.UTF_8);
                 boolean strict = strictStandalone;
+                if (linkImports && BorrowReportV1.hasImports(text)) {
+                    report.append(BorrowReportV1.reportLinked(Path.of(source), source, gitSha));
+                    continue;
+                }
                 report.append(cache == null ? BorrowReportV1.report(text, source, gitSha, strict)
                         : cache.report(bytes, source, gitSha, strict,
                                 () -> BorrowReportV1.report(text, source, gitSha, strict)));

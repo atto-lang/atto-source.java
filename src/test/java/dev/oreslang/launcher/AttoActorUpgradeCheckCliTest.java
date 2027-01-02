@@ -23,7 +23,7 @@ final class AttoActorUpgradeCheckCliTest {
     private static String counter(String message, String fields) {
         return """
                 define actor Counter as
-                  %s
+                  state { %s }
                   receive(ActorMail<%s> mail): void { return; }
                 end
                 pub routine main(): void { return; }
@@ -61,7 +61,7 @@ final class AttoActorUpgradeCheckCliTest {
         Run computed = cli(counter("int", "let int count = 0;\n  let int seen = 1 + 1;"),
                 "--check", "--upgrade-from=" + v1, "--actor-state-manifest=" + v2);
         assertEquals(1, computed.status(), computed.err());
-        assertTrue(computed.err().contains("E_UPGRADE_FIELD_UNSOURCED: actor Counter: new field 'seen'"), computed.err());
+        assertTrue(computed.err().contains("sealed actor state initializer must be a literal"), computed.err());
         assertFalse(Files.exists(v2), "a refused upgrade writes no manifest");
 
         assertEquals(1, cli(V1, "--check", "--upgrade-from=" + dir.resolve("absent")).status());

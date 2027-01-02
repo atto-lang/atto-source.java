@@ -1,0 +1,15 @@
+// exit: 42
+// The same through an interface, a generic function and another file.
+import module jobs from "../lib/jobs.atto";
+susp fnc sum(jobs.Feed<int> feed): int {
+  let mut int total = 0;
+  for (let int i = 0; i < 2; set i <- i + 1) do set total <- total + (await feed.next()).unwrap_or(0); done
+  return total;
+}
+pub susp fnc main(): int {
+  val jobs.Ready ready = new jobs.Ready(4);
+  val int twice = await sum(ready);
+  val int once = (await jobs.first<int>(ready)).unwrap_or(0) + (await jobs.first<int>(ready)).unwrap_or(0);
+  val jobs.Job job = new jobs.Job(13);
+  return twice + once + await jobs.size_of(job) + await jobs.size_of(job);
+}

@@ -159,7 +159,7 @@ final class ActorCapabilityIsolationTest {
                 type SharedInt = SharedMutex<int>;
 
                 isoactor PrivateWorker {
-                  let SharedInt hidden;
+                  state { let SharedInt hidden; }
                 }
                 """);
 
@@ -178,7 +178,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let SharedBox hidden;
+                  state { let SharedBox hidden; }
                 }
                 """);
 
@@ -187,6 +187,31 @@ final class ActorCapabilityIsolationTest {
                 () -> CapabilityChecker.check(program, IsolatePolicy.developer()));
 
         assertTrue(error.getMessage().contains("SHARED_MEMORY"));
+    }
+
+    @Test
+    void privateActorCannotHideSharedMutexInTheSealedStateOfASerialActor() {
+        String types = """
+                type SharedInt = SharedMutex<int>;
+                define class SharedBox as
+                  let SharedMutex<int> value;
+                end
+                define class Plain as
+                  let int value;
+                end
+                """;
+        for (String field : new String[] {"SharedInt hidden", "SharedBox hidden", "Option<SharedBox> hidden = None",
+                "Plain open; let SharedBox hidden"}) {
+            for (String actor : new String[] {"define serial isoactor", "define isoactor", "define isolated actor"}) {
+                Ast.Program program = Parser.parse(types + actor + " Worker as state { let " + field
+                        + "; } receive(ActorMail<int> mail): void { return; } end");
+                SecurityException error = assertThrows(SecurityException.class,
+                        () -> CapabilityChecker.check(program, IsolatePolicy.developer()), actor + " " + field);
+                assertTrue(error.getMessage().contains("SHARED_MEMORY"), error.getMessage());
+            }
+        }
+        assertDoesNotThrow(() -> CapabilityChecker.check(
+                Parser.parse(types + "define serial isoactor Worker as state { let Plain open; } end"), IsolatePolicy.developer()));
     }
 
     @Test
@@ -253,7 +278,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let Helper helper;
+                  state { let Helper helper; }
                 }
                 """);
 
@@ -274,7 +299,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 shared actor SharedWorker {
-                  let SharedBox state;
+                  state { let SharedBox state; }
                 }
                 """);
 
@@ -294,7 +319,7 @@ final class ActorCapabilityIsolationTest {
                 end
 
                 isoactor PrivateWorker {
-                  let Node root;
+                  state { let Node root; }
                 }
                 """);
 

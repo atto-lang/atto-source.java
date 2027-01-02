@@ -509,8 +509,10 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define serial %s Worker as
-                  let int uses = 0;
-                  let String previous = "";
+                  state {
+                    let int uses = 0;
+                    let String previous = "";
+                  }
                   susp receive(ActorMail<String> mail): void {
                     if self.handle_state(critical-read |s| -> s.previous) != ""; then
                       try { http.claim(self.handle_state(critical-read |s| -> s.previous)); stdio.println("STALE TOKEN ACCEPTED"); }
@@ -568,7 +570,7 @@ class NativeHttpTest {
     void scopedDispatchReceiptBindsHandlerPurposeAndActorIncarnationAcrossPoolReuse() throws Exception {
         String output = run("""
             define serial isoactor Worker as
-              let String previous = "";
+              state { let String previous = ""; }
               susp receive(ActorMail<String> mail): void {
                 if self.handle_state(critical-read |s| -> s.previous) != ""; then
                   try {
@@ -717,8 +719,15 @@ class NativeHttpTest {
         for (String kind : List.of("actor", "isoactor")) {
             String output = run("""
                 define serial %s Worker as
-                  let bool receiving = false;
-                  val String identity = process.unique_id();
+                  state {
+                    let bool receiving = false;
+                    let String identity = "";
+                  }
+                  on_start(): void {
+                    val id = process.unique_id();
+                    self.handle_state(critical-write |s| -> { set s.identity <- id; });
+                    return;
+                  }
                   susp receive(ActorMail<String> mail): void {
                     val request = http.claim(mail.value);
                     if self.handle_state(critical-read |s| -> s.receiving); then

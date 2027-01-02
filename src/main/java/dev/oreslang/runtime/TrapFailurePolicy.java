@@ -49,6 +49,7 @@ public final class TrapFailurePolicy {
         Throwable primary = OresFuture.unwrap(failure);
         return panicType.isInstance(primary)
                 || primary instanceof LogicalStackOverflowException
+                || primary instanceof GuestFinally.CleanupPanic
                 || primary instanceof StackOverflowError;
     }
 

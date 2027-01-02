@@ -34,6 +34,39 @@ final class DoChannelSuspensionLanguageTest {
                 """));
     }
 
+    /** atto-spec decisions/2027-01-02-channel-words.md: `nb` and `nb!` are the same. */
+    @Test
+    void nbWithAndWithoutItsMarkStartsTheOperationAndGivesAFuture() throws Exception {
+        assertEquals("1|2|3", run("""
+                pub async routine main(): void {
+                  val Channel<int> ch = Channel.new<int>(1);
+                  val Future<int> first = nb readch ch;
+                  val Future<int> second = nb!  readch ch;
+                  val Future<void> sent = nb! writech ch, 1;
+                  await sent;
+                  do writech ch, 2;
+                  val int b = await second;
+                  val Future<void> last = nb writech ch, 3;
+                  val int a = await first;
+                  await last;
+                  stdio.stdout.write(a); stdio.stdout.write("|");
+                  stdio.stdout.write(b); stdio.stdout.write("|");
+                  stdio.stdout.write(readch ch);
+                  return;
+                }
+                """));
+    }
+
+    @Test
+    void onlyOneWordStandsBeforeAChannelOperation() {
+        for (String two : new String[] {
+                "do nb readch ch;", "do nb! writech ch, 1;", "do try readch ch;", "do try writech ch, 1;",
+                "val f = nb try readch ch;", "val f = try nb readch ch;", "val f = nb ! readch ch;", "val f = nb! select;"}) {
+            assertThrows(RuntimeException.class, () -> OresCompiler.parseAndTypeCheck(
+                    "pub async routine main(): void { val Channel<int> ch = Channel.new<int>(1); " + two + " return; }"), two);
+        }
+    }
+
     @Test
     void doWritechSuspendsUnderBackpressureAndResumes() throws Exception {
         assertEquals("false|41|42", run("""

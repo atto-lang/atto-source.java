@@ -23,7 +23,7 @@ public final class SealedOwnedState implements AutoCloseable {
     private final Map<String, Object> values = new LinkedHashMap<>();
     private boolean retired;
     private boolean guardedCallActive;
-    private boolean tracksSteps;
+    private StepUndo undo;
     /** The slots before the running step first changed one, or null. */
     private Map<String, Object> committed;
 
@@ -350,13 +350,20 @@ public final class SealedOwnedState implements AutoCloseable {
         }
         Object result = plan.resultField() == null ? null : values.get(plan.resultField());
         if (plan.resultField() != null && result == null) throw new IllegalStateException("uninitialized owned state projection");
-        if (tracksSteps && committed == null && !staged.isEmpty()) committed = new LinkedHashMap<>(values);
+        if (undo != null && !staged.isEmpty()) {
+            if (committed == null) committed = new LinkedHashMap<>(values);
+            staged.values().forEach(undo::adopt);
+        }
         values.putAll(staged);
         return result;
     }
 
-    /** See {@link AttoSealedStateCells#trackSteps}. Undoes which owner a slot holds, not changes inside it. */
-    public synchronized void trackSteps() { tracksSteps = true; }
+    /** See {@link AttoActorStateSteps}. */
+    public synchronized void trackSteps(StepUndo undo) {
+        this.undo = undo;
+        values.values().forEach(undo::adopt);
+    }
+    public synchronized boolean stepChanged() { return committed != null; }
     public synchronized void commitStep() { committed = null; }
     public synchronized void rollbackStep() {
         if (committed != null) values.putAll(committed);
