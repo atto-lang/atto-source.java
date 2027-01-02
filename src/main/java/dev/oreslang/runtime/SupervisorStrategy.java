@@ -181,6 +181,13 @@ public final class SupervisorStrategy {
     public static final class Children {
         private final Map<String, ActorRuntime.ActorRef<?>> current = new ConcurrentHashMap<>();
         private final Map<String, AtomicLong> starts = new ConcurrentHashMap<>();
+        private final Map<String, Children> nested = new ConcurrentHashMap<>();
+
+        /** Observe the children of a nested supervisor without acquiring management rights. */
+        public Optional<Children> nested(String name) {
+            return Optional.ofNullable(nested.get(name));
+        }
+
         private final AtomicLong restartEvents = new AtomicLong();
         private final AtomicLong staleNotices = new AtomicLong();
         private final AtomicLong incompleteCleanups = new AtomicLong();
@@ -227,6 +234,32 @@ public final class SupervisorStrategy {
     }
 
     private SupervisorStrategy() { }
+
+    /** Closed, non-suspending decisions. No guest callback runs in a failure turn. */
+    public enum Decision { DEFAULT, STOP, ESCALATE }
+
+    record Recovery(Decision failure, Decision quota, long baseNanos, long maxNanos) {
+        Recovery {
+            Objects.requireNonNull(failure);
+            Objects.requireNonNull(quota);
+            if (baseNanos < 0 || maxNanos < baseNanos) throw new IllegalArgumentException("backoff bounds");
+        }
+
+        Decision decide(ActorRuntime.ActorFailureKind kind) {
+            return switch (kind) {
+                case FAILURE -> failure;
+                case QUOTA_EXCEEDED -> quota;
+                case CANCELLED -> Decision.DEFAULT;
+                case HOST_FATAL -> Decision.ESCALATE;
+            };
+        }
+    }
+
+    static SupervisorFactory<Object> declarative(Mode mode, int limit, Duration window,
+            List<ChildSpec<?>> specs, LongSupplier clock, Children children, Recovery recovery) {
+        return new SupervisorFactory<>(mode, limit, window, specs, clock, children,
+                DEFAULT_RETIREMENT_LIMIT, Objects.requireNonNull(recovery));
+    }
 
     /**
      * A restart supervisor. Spawn it like any actor ({@code spawnShared},
@@ -289,6 +322,7 @@ public final class SupervisorStrategy {
      * immutable child specs (each with a stateless factory), not host state.
      */
     public static final class SupervisorFactory<M> implements ActorRuntime.BehaviorFactory<M> {
+        private final Recovery recovery;
         private final Mode mode;
         private final int maxRestarts;
         private final Duration window;
@@ -300,6 +334,13 @@ public final class SupervisorStrategy {
         private SupervisorFactory(Mode mode, int maxRestarts, Duration window,
                                   List<ChildSpec<?>> specs, LongSupplier clock, Children children,
                                   Duration retirementLimit) {
+            this(mode, maxRestarts, window, specs, clock, children, retirementLimit, null);
+        }
+
+        private SupervisorFactory(Mode mode, int maxRestarts, Duration window,
+                                  List<ChildSpec<?>> specs, LongSupplier clock, Children children,
+                                  Duration retirementLimit, Recovery recovery) {
+            this.recovery = recovery;
             this.retirementLimit = Objects.requireNonNull(retirementLimit, "retirementLimit");
             if (retirementLimit.isNegative() || retirementLimit.isZero()) {
                 throw new IllegalArgumentException("retirement limit must be positive");
@@ -347,7 +388,7 @@ public final class SupervisorStrategy {
         public ActorRuntime.Behavior<M> create(ActorRuntime.ActorContext<M> context) {
             Supervisor<M> supervisor = new Supervisor<>(mode, specs,
                     new SupervisorRestartWindow(maxRestarts, window.toNanos()), window, clock, children,
-                    retirementLimit);
+                    retirementLimit, recovery);
             supervisor.startAll(context);
             return supervisor;
         }
@@ -382,10 +423,20 @@ public final class SupervisorStrategy {
         private final ActorRuntime.ActorInstance<?>[] instances;
         private long inventoryEpoch;
         private volatile Inventory inventory;
+        private final Recovery recovery;
+        private int nextInitial;
+        private boolean starting;
+        private OresFuture<Void> waiting;
+        private int waitingIndex = -1;
+        private volatile long retryTimer;
+        private long retryAt;
+        private int failureOrdinal;
+        private long lastFailure;
 
         Supervisor(Mode mode, List<ChildSpec<?>> specs,
                    SupervisorRestartWindow intensity, Duration window, LongSupplier clock,
-                   Children children, Duration retirementLimit) {
+                   Children children, Duration retirementLimit, Recovery recovery) {
+            this.recovery = recovery;
             this.retirementLimit = retirementLimit;
             this.retireBy = new long[specs.size()];
             this.quarantined = new boolean[specs.size()];
@@ -402,14 +453,27 @@ public final class SupervisorStrategy {
         }
 
         void startAll(ActorRuntime.ActorContext<M> context) {
+            if (recovery != null) {
+                starting = true;
+                context.self().done().whenCompleteRuntime((unused, error) -> {
+                    if (retryTimer != 0) MonotonicTimerDriver.shared().cancel(retryTimer);
+                    if (retirementTimer != 0) MonotonicTimerDriver.shared().cancel(retirementTimer);
+                    children.current.clear();
+                    children.nested.clear();
+                });
+                start(nextInitial++, context);
+                return;
+            }
             for (int i = 0; i < specs.size(); i++) start(i, context);
             publishInventory();
         }
 
         Inventory inventory() { return inventory; }
 
+        boolean starting() { return starting; }
+
         private void publishInventory() {
-            if (pendingRestarts != 0) {
+            if (starting || waiting != null || pendingRestarts != 0) {
                 return;
             }
             if (live.length > DirectorInventory.MAX_CHILDREN || inventoryEpoch >= Long.MAX_VALUE - 1) {
@@ -445,7 +509,20 @@ public final class SupervisorStrategy {
             children.starts.computeIfAbsent(spec.name(), ignored -> new AtomicLong()).incrementAndGet();
             // Construct the child now (a nested supervisor starts its own children),
             // so a child that cannot start fails here rather than on its first mail.
-            handle.ref().ready();
+            if (recovery == null) {
+                handle.ref().ready();
+                return;
+            }
+            if (spec.factory() instanceof SupervisorFactory<?> nested) {
+                children.nested.put(spec.name(), nested.children);
+            }
+            waitingIndex = index;
+            waiting = handle.ref().ready();
+            // Completion can run inline or on another carrier. Only wake the
+            // owner. The next registration happens on its serialized turn.
+            var runtime = context.runtime();
+            var owner = context.self();
+            waiting.whenCompleteRuntime((v, error) -> runtime.recheckRestarts(owner));
         }
 
         private <C> void bindInstance(int index, ChildSpec<?> spec, ActorRuntime.ActorRef<C> ref,
@@ -466,8 +543,13 @@ public final class SupervisorStrategy {
             if (handle == null) {
                 return;
             }
+            if (index == waitingIndex) {
+                waiting = null;
+                waitingIndex = -1;
+            }
             live[index] = null; // its notices are stale from here on
             children.current.remove(specs.get(index).name(), handle.ref());
+            children.nested.remove(specs.get(index).name());
             retiring[index] = handle.ref();
             quarantined[index] = false;
             retireBy[index] = System.nanoTime() + retirementLimit.toNanos();
@@ -515,8 +597,23 @@ public final class SupervisorStrategy {
             var previous = live[failed].ref();
             live[failed] = null;
             children.current.remove(spec.name(), previous);
+            children.nested.remove(spec.name());
             if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
                 throw new FatalChildFailureException(spec.name());
+            }
+            Decision decision = recovery == null ? Decision.DEFAULT : recovery.decide(notice.failureKind());
+            // A terminal notice can beat the failed READY callback to CONTROL.
+            // Never charge another restart for an initializer that did not succeed.
+            boolean failedStartup = failed == waitingIndex
+                    && (!waiting.isDone() || waiting.isCompletedExceptionally());
+            if (recovery != null && (starting || failedStartup || notice.cleanupIncomplete()
+                    || decision == Decision.ESCALATE)) {
+                throw new ActorRuntime.ActorChildFailureException(notice);
+            }
+            if (failed == waitingIndex) {
+                waiting = null;
+                waitingIndex = -1;
+                context.runtime().recheckRestarts(context.self());
             }
             boolean cancelled = notice.failureKind() == ActorRuntime.ActorFailureKind.CANCELLED;
             boolean replace = switch (spec.restart()) {
@@ -524,13 +621,28 @@ public final class SupervisorStrategy {
                 case TRANSIENT -> !cancelled;
                 case TEMPORARY -> false;
             };
-            if (!replace) {
+            if (!replace || decision == Decision.STOP) {
                 instances[failed].end();
                 publishInventory();
                 return;
             }
-            if (!intensity.tryAcquireFast(clock.getAsLong())) {
+            long now = clock.getAsLong();
+            if (!intensity.tryAcquireFast(now)) {
                 throw new RestartIntensityExceededException(spec.name(), intensity.maxRestarts(), window);
+            }
+            if (recovery != null && recovery.baseNanos() > 0) {
+                if (now - lastFailure >= intensity.windowNanos()) failureOrdinal = 0;
+                lastFailure = now;
+                long delay = SupervisorRestartWindow.exponentialBackoffNanos(
+                        failureOrdinal, recovery.baseNanos(), recovery.maxNanos());
+                failureOrdinal = Math.min(63, failureOrdinal + 1);
+                // Overlapping failures coalesce into one pending recovery batch.
+                // Old callbacks can only request a recheck of the new deadline.
+                if (retryTimer != 0) MonotonicTimerDriver.shared().cancel(retryTimer);
+                retryAt = System.nanoTime() + delay;
+                var owner = context.self();
+                var runtime = context.runtime();
+                retryTimer = MonotonicTimerDriver.shared().armAfter(delay, () -> runtime.recheckRestarts(owner));
             }
             children.restartEvents.incrementAndGet();
             retiring[failed] = previous;
@@ -603,8 +715,27 @@ public final class SupervisorStrategy {
 
         /** Only called on a runtime wakeup, never from DATA or a child's finalizer. */
         void resumeRestarts(ActorRuntime.ActorContext<M> context, BooleanSupplier controlPending) {
-            if (pendingRestarts == 0) {
-                return;
+            if (waiting != null) {
+                if (!waiting.isDone()) return;
+                if (waiting.isCompletedExceptionally()) {
+                    throw new IllegalStateException("child startup failed: " + specs.get(waitingIndex).name());
+                }
+                waiting = null;
+                waitingIndex = -1;
+                if (starting) {
+                    if (nextInitial < specs.size()) {
+                        start(nextInitial++, context);
+                        return;
+                    }
+                    starting = false;
+                }
+                publishInventory();
+            }
+            if (pendingRestarts == 0) return;
+            if (retryTimer != 0) {
+                if (System.nanoTime() - retryAt < 0) return;
+                MonotonicTimerDriver.shared().cancel(retryTimer);
+                retryTimer = 0;
             }
             if (mode != Mode.ONE_FOR_ONE) {
                 int starts = 0;
@@ -632,6 +763,7 @@ public final class SupervisorStrategy {
                 pendingRestarts--;
                 if (specs.get(index).restart() != Restart.TEMPORARY) {
                     start(index, context);
+                    if (waiting != null) break;
                 }
             }
             armRetirementTimer(context);

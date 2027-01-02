@@ -53,9 +53,19 @@ final class SupervisorRestartWindowTest {
     }
 
     @Test
+    void disabledBudgetNeverAdmitsOrIndexesAnEmptyRing() {
+        var window = new SupervisorRestartWindow(0, 1);
+        assertFalse(window.tryAcquireFast(0));
+        assertFalse(window.tryAcquire(1).allowed());
+        assertEquals(0, window.advance(100));
+        assertEquals(2, window.suppressedCount());
+        assertEquals(Long.MAX_VALUE, window.lastRetryAfterNanos());
+    }
+
+    @Test
     void clockRollbackAndInvalidBoundsFailClosed() {
         assertThrows(IllegalArgumentException.class,
-                () -> new SupervisorRestartWindow(0, 1));
+                () -> new SupervisorRestartWindow(-1, 1));
         assertThrows(IllegalArgumentException.class,
                 () -> new SupervisorRestartWindow(4097, 1));
         assertThrows(IllegalArgumentException.class,

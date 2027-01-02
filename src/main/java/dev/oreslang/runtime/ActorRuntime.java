@@ -760,7 +760,7 @@ public final class ActorRuntime implements AutoCloseable {
     public static final class ActorChildFailureException extends RuntimeException {
         private final ActorFailureNotice notice;
 
-        private ActorChildFailureException(ActorFailureNotice notice) {
+        ActorChildFailureException(ActorFailureNotice notice) {
             super("unhandled child actor failure: " + notice.actor()
                     + "#" + notice.generation() + " " + notice.failureKind(),
                     null, false, false);
@@ -16321,7 +16321,7 @@ public final class ActorRuntime implements AutoCloseable {
                     }
                     if (startupCancelled) {
                         ref.readyFuture.failFromRuntime(terminated(ref));
-                    } else {
+                    } else if (!(behavior instanceof SupervisorStrategy.Supervisor<?> director && director.starting())) {
                         ref.readyFuture.completeFromRuntime(null);
                     }
                 }
@@ -16408,7 +16408,16 @@ public final class ActorRuntime implements AutoCloseable {
                             throw new IllegalStateException("supervised child cleanup incomplete");
                         }
                         if (behavior instanceof SupervisorStrategy.Supervisor<M> director) {
+                            boolean initial = director.starting();
                             director.resumeRestarts(context, childControl::hasPending);
+                            if (initial && !director.starting()) {
+                                boolean cancelled;
+                                synchronized (lifecycleLock) {
+                                    cancelled = stopped.get() || forceKillFenced || sealing;
+                                }
+                                if (cancelled) ref.readyFuture.failFromRuntime(terminated(ref));
+                                else ref.readyFuture.completeFromRuntime(null);
+                            }
                         }
                         processed++;
                         continue;

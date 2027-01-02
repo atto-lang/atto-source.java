@@ -201,7 +201,7 @@ public final class Lexer {
         if (isAtEnd()) throw error("unterminated quoted Symbol literal");
         advance();
         String key = dev.oreslang.runtime.OresSymbol.normalizeAndValidate(value.toString());
-        tokens.add(new Token(SYMBOL_LITERAL, key, line, startColumn));
+        tokens.add(new Token(SYMBOL_LITERAL, key, line, startColumn, quote));
     }
 
     private static boolean asciiSymbolStart(char c) {

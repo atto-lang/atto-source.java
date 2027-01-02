@@ -2,6 +2,9 @@ package dev.oreslang.compiler;
 
 import dev.oreslang.ast.Ast;
 import dev.oreslang.parser.Parser;
+import dev.oreslang.parser.Lexer;
+import dev.oreslang.parser.Token;
+import dev.oreslang.runtime.DeclarativeSupervisor;
 import dev.oreslang.runtime.CapabilityChecker;
 import dev.oreslang.runtime.IsolatePolicy;
 import dev.oreslang.types.TypeChecker;
@@ -12,6 +15,58 @@ import dev.oreslang.types.BorrowMirLoanReplayV3;
 /** Trusted compiler front-end API for build systems and isolate admission. */
 public final class OresCompiler {
     private OresCompiler() { }
+
+    /** Checked ordinary code and a separate CONTROL plan. The host still selects
+     * the root domain and supplies the linked executors. No automatic spawn. */
+    public record SupervisedUnit(String actorSource, Ast.Program actors,
+                                 DeclarativeSupervisor.Program supervision) { }
+
+    /** Closed single-file profile: ordinary declarations followed by a supervisor tree.
+     * Use token positions so strings and comments cannot introduce a declaration. */
+    public static SupervisedUnit compileSupervised(String source) {
+        var tokens = new Lexer(source).scan();
+        for (int i = 0; i + 2 < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.type() != Token.Type.DEFINE) continue;
+            Token kind = tokens.get(i + (tokens.get(i + 1).type() == Token.Type.PUB ? 2 : 1));
+            if (kind.type() != Token.Type.IDENT || !kind.lexeme().equals("supervisor")) continue;
+
+            int offset = 0;
+            for (int line = 1; line < token.line();) {
+                char ch = source.charAt(offset++);
+                if (ch == '\r') {
+                    if (source.charAt(offset) == '\n') offset++;
+                    line++;
+                } else if (ch == '\n') line++;
+            }
+            offset += token.column() - 1;
+            if (!source.startsWith("define", offset)) throw new IllegalArgumentException("invalid source position");
+            var plan = DeclarativeSupervisor.compile(source.substring(offset));
+            String ordinary = source.substring(0, offset);
+            Ast.Program checked = parseAndTypeCheck(ordinary);
+            if (!checked.imports().isEmpty()) throw new IllegalArgumentException("supervised unit requires local actors");
+            var required = new java.util.HashSet<>(plan.requiredActors());
+            for (var module : checked.modules()) {
+                if (!module.name().equals(Parser.ROOT_MODULE)) continue;
+                for (var decl : module.declarations()) {
+                    if (!(decl instanceof Ast.ClassDecl type)) continue;
+                    if (plan.supervisorNames().contains(type.name())) {
+                        throw new IllegalArgumentException("duplicate supervisor type " + type.name());
+                    }
+                    if (!required.remove(type.name())) continue;
+                    if (type.actorKind() != Ast.ActorKind.SHARED || type.isAbstract()
+                            || !type.genericParameters().isEmpty() || type.constructor() != null
+                            || !type.actorMessageContract().initInts().isEmpty()
+                            || type.methods().stream().noneMatch(m -> m.name().equals("receive"))) {
+                        throw new IllegalArgumentException("expected a concrete zero-argument shared actor " + type.name());
+                    }
+                }
+            }
+            if (!required.isEmpty()) throw new IllegalArgumentException("missing local actors " + required);
+            return new SupervisedUnit(ordinary, checked, plan);
+        }
+        throw new IllegalArgumentException("expected a supervisor declaration");
+    }
 
     /**
      * Opt-in first protected-state MIR slice. This executes the production
