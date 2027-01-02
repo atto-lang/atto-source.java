@@ -1,0 +1,31 @@
+define actor Child as
+  config { int step; bool trace; String label; }
+  receive(ActorMail<int> mail): void {
+    stdio.stdout.write(self.config.label);
+    stdio.stdout.write(self.config.trace);
+    stdio.stdout.write(self.config.step + mail.value);
+    self.end();
+    return;
+  }
+end
+define actor Parent as
+  config { int step; String label; int unrelated; }
+  susp receive(ActorMail<int> mail): void {
+    val child = spawn Child() with {
+      inherit { step; label; }
+      config { trace = true; }
+    };
+    await child.get_ready();
+    child.send(mail.value);
+    await child.get_done();
+    self.end();
+    return;
+  }
+end
+pub async routine main(): void {
+  val parent = spawn Parent() with { config { step = 2; label = "hello!"; unrelated = 8; } };
+  await parent.get_ready();
+  parent.send(40);
+  await parent.get_done();
+  return;
+}

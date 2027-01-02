@@ -17375,7 +17375,7 @@ public final class ActorRuntime implements AutoCloseable {
                             Objects.requireNonNull(created, "source actor executor returned null state");
                         } finally {
                             releaseStartup(packet);
-                            if (programActor) {
+                            if (programActor || startup.keySet().stream().anyMatch(k -> k.startsWith("config."))) {
                                 restartInputs = startup;
                                 startup = Map.of();
                             } else releaseStartup();

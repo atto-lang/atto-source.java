@@ -4315,6 +4315,7 @@ public final class Parser {
         int blockFields = 0; // those of a state block that became private fields
         List<PendingMigration> pendingMigrations = new ArrayList<>();
         List<String> initInts = new ArrayList<>();
+        var config = new java.util.LinkedHashMap<String, String>();
         Token machineStart = null;
         FlatActorMachine machine = null;
         int requestConcurrency = 1;
@@ -4351,6 +4352,27 @@ public final class Parser {
                         || mods.nonLexical || mods.trapped)
                     throw error(peek(), "a migration block cannot have modifiers or annotations");
                 pendingMigrations.add(parseActorMigration());
+                continue;
+            }
+            if (isContextualIdentifier("config") && checkNext(LBRACE)) {
+                if (!config.isEmpty() || !annotations.isEmpty() || mods.visibilitySeen || mods.async
+                        || mods.suspends || mods.generator || mods.isStatic || mods.isAbstract
+                        || mods.shared || mods.untrusted || mods.structural || mods.nonLexical || mods.trapped)
+                    throw error(peek(), "E_CONFIG_SCHEMA: duplicate or modified config");
+                advance();
+                advance();
+                while (!check(RBRACE) && !check(EOF)) {
+                    if (config.size() >= 256) throw error(peek(), "E_SPAWN_OPTION_LIMIT");
+                    String type = advance().lexeme();
+                    if (!java.util.Set.of("int", "bool", "String").contains(type))
+                        throw error(previous(), "E_CONFIG_TYPE: expected int, bool or String");
+                    String key = consume(IDENT, "expected config key").lexeme();
+                    if (config.putIfAbsent(key, type) != null)
+                        throw error(previous(), "E_CONFIG_DUPLICATE: " + key);
+                    consume(SEMICOLON, "expected ';' after config key");
+                }
+                if (config.isEmpty()) throw error(peek(), "E_CONFIG_SCHEMA: empty config");
+                consume(RBRACE, "expected '}' after config");
                 continue;
             }
             if (isContextualIdentifier("init") && checkNext(LBRACE)) {
@@ -4663,6 +4685,14 @@ public final class Parser {
         declaredGuards = null;
         if (methods.stream().anyMatch(m -> m.name().equals("take_init")))
             throw error(previous(), "E_INIT_TAKE: take_init is reserved for actor startup");
+        if (!config.isEmpty()) {
+            if (config.size() + initInts.size() > 256 || !parents.isEmpty() || !generics.isEmpty()
+                    || actorKind == Ast.ActorKind.UNTRUSTED || prefix.transport() != Ast.ActorTransport.GENERIC
+                    || prefix.durable() || !pendingMigrations.isEmpty()
+                    || fields.stream().anyMatch(f -> f.name().equals("config"))
+                    || methods.stream().anyMatch(m -> m.name().equals("init") || m.name().equals("config")))
+                throw error(previous(), "E_CONFIG_SCHEMA: unsupported actor profile");
+        }
         if (!initInts.isEmpty()) {
             if (!parents.isEmpty() || !generics.isEmpty() || prefix.transport() != Ast.ActorTransport.GENERIC
                     || actorKind == Ast.ActorKind.UNTRUSTED)
@@ -4703,7 +4733,7 @@ public final class Parser {
                 sealedStateFields, prefix.durable()
                         ? List.of(new Ast.Annotation(dev.oreslang.types.TypeChecker.DURABLE, List.of()))
                         : blockFields > 0 ? List.of(new Ast.Annotation(dev.oreslang.ast.SealedActorState.BLOCK, List.of())) : List.of(),
-                new Ast.ActorMessageContract(receives, emits, sends, initInts), migrations);
+                new Ast.ActorMessageContract(receives, emits, sends, initInts, config), migrations);
     }
 
     /** A migration block as written. It is checked once the actor's own fields and on_start are known. */
@@ -15739,6 +15769,8 @@ public final class Parser {
                 for (var group : options.groups()) {
                     for (var entry : group.entries()) {
                         if (entry instanceof GroupedSpawnOptions.InitEntry<Ast.Expr> init) {
+                            if (fields.stream().anyMatch(f -> f.name().equals(init.field())))
+                                throw error(site, "E_SPAWN_OPTION_DUPLICATE: " + init.field());
                             fields.add(new Ast.ObjectField(init.field(), init.expression(), false));
                             continue;
                         }
@@ -17532,6 +17564,8 @@ public final class Parser {
                 case "schedule" -> GroupedSpawnOptions.Section.SCHEDULE;
                 case "resources" -> GroupedSpawnOptions.Section.RESOURCES;
                 case "init" -> GroupedSpawnOptions.Section.INIT;
+                case "config" -> GroupedSpawnOptions.Section.CONFIG;
+                case "inherit" -> GroupedSpawnOptions.Section.INHERIT;
                 default -> throw error(section, "E_SPAWN_OPTION_SECTION: unknown section " + section.lexeme());
             };
             if (!seenSections.add(kind))
@@ -17561,14 +17595,20 @@ public final class Parser {
                         case "mailbox_capacity" -> GroupedSpawnOptions.ResourceKey.MAILBOX_CAPACITY;
                         default -> throw error(key, "E_SPAWN_OPTION_KEY: unknown resources key " + field);
                     };
-                    case INIT -> { }
+                    case INIT, CONFIG, INHERIT -> { }
                 }
-                consume(EQUAL, "expected '=' after spawn option key");
-                Ast.Expr value = parseExpression();
+                Ast.Expr value;
+                if (kind == GroupedSpawnOptions.Section.INHERIT) {
+                    value = new Ast.MemberExpr(new Ast.MemberExpr(new Ast.NameExpr("self"), "config"), field);
+                } else {
+                    consume(EQUAL, "expected '=' after spawn option key");
+                    value = parseExpression();
+                }
                 entries.add(switch (kind) {
                     case SCHEDULE -> new GroupedSpawnOptions.ScheduleEntry<>(scheduleKey, value);
                     case RESOURCES -> new GroupedSpawnOptions.ResourceEntry<>(resourceKey, value);
                     case INIT -> new GroupedSpawnOptions.InitEntry<>(field, value);
+                    case CONFIG, INHERIT -> new GroupedSpawnOptions.InitEntry<>("config." + field, value);
                 });
                 consume(SEMICOLON, "expected ';' after spawn option value");
             }

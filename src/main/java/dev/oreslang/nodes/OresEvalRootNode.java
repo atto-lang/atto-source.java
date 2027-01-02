@@ -1140,6 +1140,7 @@ public final class OresEvalRootNode extends RootNode {
                     + "|java.kind=" + klass.actorKind()
                     + (klass.actorMessageContract().initInts().isEmpty() ? ""
                             : "|java.initInts=" + klass.actorMessageContract().initInts())
+                    + (klass.actorMessageContract().config().isEmpty() ? "" : "|java.config=" + klass.actorMessageContract().config())
                     + (klass.actorConcurrency().serialReceive() ? "|java.serial" : "")
                     + (klass.actorConcurrency().unaryHttp() ? "|java.unaryHttp" : "")
                     + (dev.oreslang.ast.SealedActorState.overlapsReceives(klass) ? "|java.reentrant" : "")
@@ -1161,7 +1162,7 @@ public final class OresEvalRootNode extends RootNode {
         @Override
         public ActorRuntime.CrossBackendImageIds crossBackendImageIds(String actorTypeName) {
             Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
-            if (!klass.actorMessageContract().initInts().isEmpty())
+            if (!klass.actorMessageContract().initInts().isEmpty() || !klass.actorMessageContract().config().isEmpty())
                 throw new UnsupportedOperationException("cross-backend startup schema ABI is not defined");
             Ast.MethodDecl receive = findMethod(klass, CallableSelector.instance("receive", 1));
             if (receive == null || receive.parameters().size() != 1) {
@@ -1878,6 +1879,8 @@ public final class OresEvalRootNode extends RootNode {
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             saved.fields().forEach(fields::put);
             OresObject object = new OresObject(this, klass, fields);
+            if (!klass.actorMessageContract().config().isEmpty())
+                object.actorConfig = new ReadonlyRecordValue(dev.oreslang.runtime.ActorConfig.decode(klass.actorMessageContract(), inputs));
             if (!saved.owned().isEmpty()) {
                 object.ownedState = dev.oreslang.runtime.SealedOwnedState.restore(
                         klass, new OptionValue(false, null), saved.owned());
@@ -2011,8 +2014,7 @@ public final class OresEvalRootNode extends RootNode {
                     throw new SecurityException("actor startup argument runtime type or domain mismatch");
             }
             requireSupportedActorExecutionPolicy(klass, klass.actorConcurrency().unaryHttp());
-            if (!inputs.keySet().equals(java.util.Set.copyOf(klass.actorMessageContract().initInts())))
-                throw new IllegalArgumentException("E_INIT_SCHEMA: startup fields do not match actor");
+            var settings = dev.oreslang.runtime.ActorConfig.decode(klass.actorMessageContract(), inputs);
             ActorRuntime.ActorKind expectedKind = switch (klass.actorKind()) {
                 case NONE -> throw new IllegalArgumentException(
                         "source spawn target '" + actorTypeName + "' is not an actor");
@@ -2030,6 +2032,7 @@ public final class OresEvalRootNode extends RootNode {
                     effectiveFields(klass, classVisitSet());
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             OresObject object = new OresObject(this, klass, fields);
+            if (!settings.isEmpty()) object.actorConfig = new ReadonlyRecordValue(settings);
             if (dev.oreslang.runtime.SealedOwnedState.selected(klass)) {
                 object.ownedState = new dev.oreslang.runtime.SealedOwnedState(klass, new OptionValue(false, null));
             } else if (!klass.sealedStateFields().isEmpty()) object.sealed = dev.oreslang.runtime.SealedScalarState.allocate(klass);
@@ -2662,13 +2665,17 @@ public final class OresEvalRootNode extends RootNode {
                 List<Ast.ObjectField> fields = selection.init().fields();
                 for (int i = 0; i < fields.size(); i++) {
                     String name = fields.get(i).name();
+                    if (name.startsWith("config.")) {
+                        dev.oreslang.runtime.ActorConfig.encode(actor.actorMessageContract(), inputs, name, values.get(i));
+                        continue;
+                    }
                     if (!schema.contains(name)) throw new IllegalArgumentException("E_INIT_UNKNOWN: " + name);
                     if (!(values.get(i) instanceof Long || values.get(i) instanceof Integer))
                         throw new IllegalArgumentException("E_INIT_TYPE: " + name);
                     inputs.put(name, ((Number) values.get(i)).longValue());
                 }
             }
-            if (inputs.size() != schema.size()) throw new IllegalArgumentException("E_INIT_MISSING: " + schema);
+            if (!inputs.keySet().containsAll(schema)) throw new IllegalArgumentException("E_INIT_MISSING: " + schema);
             return inputs;
         }
 
@@ -2755,7 +2762,7 @@ public final class OresEvalRootNode extends RootNode {
             env.define("self", object, Ast.BindingKind.VAL);
             bindCallableArguments(env, method.parameters(), arguments, "actor " + hook);
             List<Ast.Stmt> body = method.body();
-            if (!inputs.isEmpty()) {
+            if (!declaringClass(method).actorMessageContract().initInts().isEmpty() && hook.equals("on_start")) {
                 Ast.BindingStmt take = Ast.ActorMessageContract.startupBinding(method);
                 var fields = new LinkedHashMap<String, Object>();
                 for (String key : declaringClass(method).actorMessageContract().initInts())
@@ -15627,6 +15634,11 @@ public final class OresEvalRootNode extends RootNode {
             // OresObject is final and cannot match any of the facade types below.
             if (receiver instanceof OresObject object) {
                 requireCompiledPipelineRouting(object, name);
+                if (name.equals("config") && object.actorConfig != null) {
+                    if (env == null || env.lookup("self") != object)
+                        throw new IllegalArgumentException("E_CONFIG_SCOPE: configuration belongs to self");
+                    return object.actorConfig;
+                }
                 if (object.fields.containsKey(name)) {
                     OwnedField ownedField = object.owner.findField(
                             object.klass, name, classVisitSet());
@@ -21041,6 +21053,7 @@ public final class OresEvalRootNode extends RootNode {
         private final Object allocationActorDomain;
         private final Ast.ClassDecl klass;
         private final Map<String,Object> fields;
+        private ReadonlyRecordValue actorConfig;
         private dev.oreslang.runtime.SealedScalarState sealed;
         private dev.oreslang.runtime.SealedOwnedState ownedState;
         /** Minted only by HttpDispatchSnapshot after recursively freezing configuration. */

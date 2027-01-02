@@ -23,12 +23,13 @@ final class ActorInitRestartTest {
     @Test void namedStartupReplaysBeforeRestoringCommittedState(@TempDir Path temporary) throws Exception {
         String source = """
                 define actor Counter as
+                  config { int marker; }
                   init { int seed; }
                   state { let int total; }
                   on_start(): void {
                     const data = self.take_init();
                     self.handle_state(critical-write |s| -> { s.total = data.seed; });
-                    stdio.println(data.seed);
+                    stdio.println(data.seed + self.config.marker);
                   }
                   receive(ActorMail<int> mail): void {
                     val int n = mail.value;
@@ -40,7 +41,7 @@ final class ActorInitRestartTest {
                 fnc mark(int n): int { stdio.println(n + 1); return n; }
                 pub fnc main(): int {
                   let int seed = 40;
-                  val c = spawn Counter() with { supervisor = workers; init { seed = mark(seed); } };
+                  val c = spawn Counter() with { supervisor = workers; config { marker = seed; } init { seed = mark(seed); } };
                   set seed <- 99;
                   c.send(4); c.send(100); c.send(2); c.send(3);
                   return 0;
@@ -51,7 +52,7 @@ final class ActorInitRestartTest {
         var file = Files.writeString(temporary.resolve("main.atto"), source);
         LinkedProgramRunner.run(file, IsolatePolicy.developer(), ExecutionProfile.serverJit(),
                 Set.of(), Map.of(), out, err);
-        assertEquals(List.of("41", "40", "44", "40", "46", "49"),
+        assertEquals(List.of("41", "80", "44", "80", "46", "49"),
                 out.toString(StandardCharsets.UTF_8).lines().toList(), err::toString);
     }
 
@@ -86,6 +87,7 @@ final class ActorInitRestartTest {
                 // Queued before the replacement was observed. Do not retry the
                 // faulting mail, and never require the sender to rebind.
                 address.send(2L);
+                if (restart == 0) address.send(3L);
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                 while (System.nanoTime() < deadline) {
                     var next = children.current("worker", Object.class).orElse(null);
@@ -99,7 +101,13 @@ final class ActorInitRestartTest {
                 assertTrue(previous.awaitTermination(5, TimeUnit.SECONDS));
                 worker.ready().get(5, TimeUnit.SECONDS);
                 assertSame(address, children.instance("worker", Object.class).orElseThrow());
-                assertEquals(46L + 2L * restart, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                long expected = restart == 0 ? 46L : 50L + 2L * restart;
+                assertEquals(expected, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                if (restart == 0) {
+                    assertEquals(49L, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                    address.send(1L);
+                    assertEquals(50L, worker.outputs().next().get(5, TimeUnit.SECONDS).value().value());
+                }
             }
             assertEquals(16, children.restartEvents());
             assertEquals(0, children.abandonedMail());

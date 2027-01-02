@@ -4149,6 +4149,8 @@ public final class TypeChecker {
                     }
                 }
                 List<Ast.Stmt> body = method.body();
+                if (actorStartupHook && !klass.actorMessageContract().config().isEmpty() && method.suspends())
+                    throw new IllegalArgumentException("E_INIT_PROFILE: configured startup must be synchronous");
                 if (actorStartupHook && !klass.actorMessageContract().initInts().isEmpty()) {
                     if (method.suspends())
                         throw new IllegalArgumentException("E_INIT_PROFILE: named startup requires synchronous on_start");
@@ -6911,14 +6913,24 @@ public final class TypeChecker {
                     requireAssignable(actual, expected, "actor init argument " + i);
                 }
                 var missing = new java.util.LinkedHashSet<>(actorClass.actorMessageContract().initInts());
+                var config = new java.util.LinkedHashMap<>(actorClass.actorMessageContract().config());
                 if (selection.init() != null) {
                     for (Ast.ObjectField field : selection.init().fields()) {
+                        if (!field.spread() && field.name().startsWith("config.")) {
+                            String kind = config.remove(field.name().substring(7));
+                            if (kind == null) throw new IllegalArgumentException("E_CONFIG_UNKNOWN: " + field.name());
+                            Type actual = deref(typeOf(field.value(), env, generics, self));
+                            if (actual != configType(kind) && !(kind.equals("String") && actual instanceof StringLiteral))
+                                throw new IllegalArgumentException("E_CONFIG_TYPE: expected " + kind + " for " + field.name());
+                            continue;
+                        }
                         if (field.spread() || !missing.remove(field.name()))
                             throw new IllegalArgumentException("E_INIT_UNKNOWN: " + field.name());
                         if (deref(typeOf(field.value(), env, generics, self)) != Primitive.INT)
                             throw new IllegalArgumentException("E_INIT_TYPE: expected int for " + field.name());
                     }
                 }
+                if (!config.isEmpty()) throw new IllegalArgumentException("E_CONFIG_MISSING: " + config.keySet());
                 if (!missing.isEmpty()) throw new IllegalArgumentException("E_INIT_MISSING: " + missing);
                 Type actorType = resolve(created.type(), generics, self);
                 return new Named("ActorRef", List.of(actorType));
@@ -9312,6 +9324,15 @@ public final class TypeChecker {
             return fn.result();
         }
         if (expr instanceof Ast.MemberExpr member) {
+            if (member.receiver() instanceof Ast.NameExpr who && who.name().equals("self")
+                    && member.member().equals("config") && (currentInstanceMethodOwner == null
+                    || currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE)) {
+                if (currentInstanceMethodOwner == null || currentInstanceMethodOwner.actorMessageContract().config().isEmpty())
+                    throw new IllegalArgumentException("E_CONFIG_SCOPE: no actor-local configuration");
+                Map<String, Type> members = new LinkedHashMap<>();
+                currentInstanceMethodOwner.actorMessageContract().config().forEach((k, v) -> members.put(k, configType(v)));
+                return new Record(members, true, AggregateKind.RECORD);
+            }
             if (currentInstanceMethodOwner != null && currentInstanceMethodOwner.actorKind() != Ast.ActorKind.NONE
                     && member.receiver() instanceof Ast.NameExpr receiver && receiver.name().equals("self")
                     && member.member().equals("init"))
@@ -22478,5 +22499,14 @@ public final class TypeChecker {
                 uninitializedFields.addAll(fields);
             }
         }
+    }
+
+    private static Type configType(String kind) {
+        return switch (kind) {
+            case "int" -> Primitive.INT;
+            case "bool" -> Primitive.BOOL;
+            case "String" -> Primitive.STRING;
+            default -> throw new IllegalArgumentException("E_CONFIG_TYPE: " + kind);
+        };
     }
 }

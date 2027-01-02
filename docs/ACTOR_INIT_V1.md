@@ -46,9 +46,33 @@ For a program actor, keep using the reference returned by `spawn`. For a child m
 ## Limits
 
 - Local trusted ordinary and private source actors, up to 256 required integer inputs. No positional mix, implicit defaults, base classes, generics, untrusted actors or transport actors. Existing scheduling and resource requests remain gated.
-- The example explicitly selects the built-in workers supervisor. Set `ATTO_REQUIRE_EXPLICIT_SUPERVISOR=1` to require an explicit selection in source. The shared fixture omits it to isolate startup behavior. No parent configuration is inherited.
+- The example explicitly selects the built-in workers supervisor. Set `ATTO_REQUIRE_EXPLICIT_SUPERVISOR=1` to require an explicit selection in source. The shared fixture omits it to isolate startup behavior. Parent configuration crosses only through an explicit expression or named inheritance.
 - Program actors retain one charged snapshot for their lifetime. A host supervisor retains one snapshot per named child. Each child takes a separate temporary slot during startup. Each input costs eight logical bytes.
 - Restartable named children admitted through `SupervisorStrategy.ChildSpec.source` currently require integer state. The supervisor reserves another eight logical bytes per state field for its committed copy. A code migration must fit that reservation. Counts exclude JVM object overhead. Cross-backend image identity is unavailable for this profile.
+
+## Read-only actor configuration
+
+Declare required config separately from startup inputs. A parent that declares
+a String field named label can supply it to a child with the same declaration.
+
+```atto
+val child = spawn Child() with {
+  inherit { label; }
+  config { trace = true; step = 2; }
+  init { seed = 40; }
+};
+```
+
+The child reads `self.config.label` during startup and subsequent receives.
+The child can pass it on explicitly. The parent cannot change it later.
+Undeclared, missing, repeated or differently typed keys fail before execution.
+An actor without a parent config cannot use `inherit`. Mutable actor state
+continues to use guarded access. A replacement sees the original copied values.
+
+The combined input snapshot holds at most 256 words. An int or bool config
+value uses one word. A String needs one length word plus one per four UTF-16
+code units, rounded up. Init remains integer-only. See the
+[complete example](../src/test/resources/actor-init/config.atto).
 
 ## Verification
 
