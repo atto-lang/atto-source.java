@@ -35,7 +35,7 @@ move an actor between generations.
    The candidate then restores it; it does **not** run `on_start` or field
    initializers. Executor, code image and state are published together.
    The messages that are still queued run on the candidate, in order.
-4. **Rollback.** A snapshot or restore failure, or a checkpoint over 1 MiB,
+4. **Rollback.** A snapshot or restore failure, or a checkpoint over 64 MiB,
    returns `ROLLED_BACK_MIGRATION_FAILED`, and generation N keeps serving
    with its state untouched.
 
@@ -137,6 +137,13 @@ The format is `SourceActorCheckpointCodecV1`:
 | 3 | `string` | u32 length, then UTF-8 |
 | 4 | an enum of the types above | u16 length and UTF-8 name of the case, then a tag and value for each part of its payload |
 | 5 | `ActorRef` | u32 position in a table that exists during this one upgrade |
+| 6 | `Array` of `int`, `bool`, `double`, `String` or an enum without values | one column, as below |
+| 7 | `InvertedArray` of a class with such fields | u16 number of columns, then for each, sorted by name, u16 length and UTF-8 name, and the column |
+| 8 | `double` | its 64 bits, big-endian |
+
+A column is the tag of its elements, a u32 count and the elements. For an enum, a u16
+number of cases and their names come before the elements, and each element is a u16
+position among those. The bytes are the same on LLVM and .NET.
 
 Any other field type is refused, with no silent serialization of capabilities or
 handles. A checkpoint that is stored or moved to another shard cannot hold an

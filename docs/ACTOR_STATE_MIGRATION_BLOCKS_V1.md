@@ -30,8 +30,8 @@ end
 ```
 
 - The header lists every field of the other version, in any order. Types are
-  `int`, `bool`, `String`, an enum of the same file that holds only such values,
-  and `ActorRef<Name>`.
+  `int`, `bool`, `double`, `String`, an enum of the same file that holds only such
+  values, `ActorRef<Name>`, and arrays (see below).
 - `count` above is carried, because both versions have it with the same type.
 - Every field of the version being read must be carried, used or dropped with
   `drop!`. Every field being built must be assigned or carried. In an upgrade it
@@ -39,6 +39,25 @@ end
   hot upgrade never runs `on_start`.
 - An expression may use constants, operators, `if`, and `Integer.div_trunc`,
   `rem`, `mod`, `bit_and`, `bit_or` and `bit_xor`. Nothing else can be called.
+
+## Arrays
+
+An `Array` or `InvertedArray` with the same name and type is carried, in any order of
+the fields. A new one starts without elements, unless `on_start` uses it: then the
+upgrade needs a block. In a block an array is used whole:
+
+```atto
+upgrade from (Array<String> words, InvertedArray<Row> rows, Array<int> log) as |old, s| -> {
+  s.texts = take! old.words;            // moves it, once
+  s.copy = copy! old.log;
+  s.open = new InvertedArray<Row>();    // starts empty; [] works too
+  drop! old.rows;                       // given up on purpose
+}
+```
+
+Reading an element or the size in a block is refused (`E_UPGRADE_MIGRATE_IMPURE`). The
+elements of an `Array` are `int`, `bool`, `double`, `String` or an enum without values.
+An `InvertedArray` whose class gains or loses a field has another type.
 
 ## What happens at run time
 

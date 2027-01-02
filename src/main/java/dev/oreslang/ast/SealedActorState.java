@@ -169,17 +169,29 @@ public final class SealedActorState {
             return expr instanceof Ast.AssignExpr assign ? assignment(assign, locals) : expression(expr, locals);
         }
 
-        /** Whether {@code target} is an element of a state field, such as {@code s.rows[0][1]}. */
-        private boolean stateElement(Ast.Expr target) {
-            if (!(target instanceof Ast.IndexExpr)) return false;
-            while (target instanceof Ast.IndexExpr element) target = element.receiver();
-            return target instanceof Ast.MemberExpr member
-                    && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder);
+        /**
+         * Whether {@code target} is a part of a state field, such as {@code s.rows[0][1]} or
+         * {@code s.rows[0].size}, or of a local, such as {@code row.size} in a loop over the rows.
+         * The type checker decides if that local may change what it refers to.
+         */
+        private boolean partOfState(Ast.Expr target, Set<String> locals) {
+            boolean field = false;
+            int steps = 0;
+            while (true) {
+                Ast.Expr receiver = target instanceof Ast.IndexExpr element ? element.receiver()
+                        : target instanceof Ast.MemberExpr member ? member.receiver() : null;
+                if (receiver == null) break;
+                field = target instanceof Ast.MemberExpr;
+                target = receiver;
+                steps++;
+            }
+            return target instanceof Ast.NameExpr owner
+                    && (owner.name().equals(binder) ? field && steps > 1 : locals.contains(owner.name()) && steps > 0);
         }
 
         private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
-            if (stateElement(assign.target())) {
-                if (!writable) throw refused("critical-read cannot assign an element of a state field");
+            if (partOfState(assign.target(), locals)) {
+                if (!writable) throw refused("critical-read cannot assign an element or another part of a state field");
                 return new Ast.AssignExpr(expression(assign.target(), locals), expression(assign.value(), locals));
             }
             if (assign.target() instanceof Ast.MemberExpr member
@@ -452,6 +464,23 @@ public final class SealedActorState {
         Set<String> fields = new HashSet<>();
         if (method != null) collectAssigned(method.body(), own, new HashSet<>(Set.of(method.name())), fields);
         return fields;
+    }
+
+    /** Every member name in {@code method} and in the actor's own methods it calls, under source names. */
+    static Set<String> namedMembers(Ast.MethodDecl method, Collection<Ast.MethodDecl> own) {
+        Set<String> names = new HashSet<>();
+        collectMembers(method.body(), own, new HashSet<>(Set.of(method.name())), names);
+        return names;
+    }
+
+    private static void collectMembers(Object node, Collection<Ast.MethodDecl> own, Set<String> seen, Set<String> names) {
+        if (node instanceof Ast.MemberExpr member) names.add(sourceName(member.member()));
+        String called = !(node instanceof Ast.CallExpr call) ? null : call.callee() instanceof Ast.MemberExpr member ? member.member()
+                : call.callee() instanceof Ast.NameExpr direct ? direct.name() : null;
+        if (called != null && seen.add(called)) {
+            for (Ast.MethodDecl callee : own) if (callee.name().equals(called)) collectMembers(callee.body(), own, seen, names);
+        }
+        for (Object child : children(node)) collectMembers(child, own, seen, names);
     }
 
     private static void collectAssigned(Object node, Collection<Ast.MethodDecl> own, Set<String> seen, Set<String> fields) {

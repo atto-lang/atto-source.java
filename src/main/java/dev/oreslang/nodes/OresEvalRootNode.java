@@ -466,6 +466,15 @@ public final class OresEvalRootNode extends RootNode {
         }
 
         /** An object of its own with the values the row has now. */
+        /** The elements as a checkpoint writes them: a list, or the columns of rows. */
+        private Object elements(SourceActorCheckpointCodecV1.Field field) {
+            if (isEmpty()) return field.empty();
+            if (rows == null) return List.copyOf(items);
+            Map<String, Object> columns = new LinkedHashMap<>();
+            for (SourceActorCheckpointCodecV1.Field column : field.columns()) columns.put(column.name(), rows.column(column.name()));
+            return columns;
+        }
+
         private OresObject snapshot(int index) {
             return new OresObject(rowOwner.owner, rowOwner.klass, new LinkedHashMap<>(rows.row(index)));
         }
@@ -1419,12 +1428,15 @@ public final class OresEvalRootNode extends RootNode {
                     .map(field -> new ActorMigration.Field(field.name(), field.type())).toList();
         }
 
+        /** What stands for the definition of an enum or a class in the type of a field. */
+        private static final java.util.regex.Pattern DEFINITION = java.util.regex.Pattern.compile("#[0-9a-f]{32}");
+
         private List<SourceActorCheckpointCodecV1.Field> checkpointFields(List<ActorMigration.Field> fields) {
             return fields.stream().map(field -> {
-                int digest = field.type().indexOf('#');
-                Ast.TypeRef type = ActorMigration.typeRef(digest < 0 ? field.type() : field.type().substring(0, digest));
-                if (digest >= 0 && !stateType(type).equals(field.type())) {
-                    throw new IllegalArgumentException("enum " + type.name() + " of actor field '" + field.name()
+                String named = DEFINITION.matcher(field.type()).replaceAll("");
+                Ast.TypeRef type = ActorMigration.typeRef(named);
+                if (!named.equals(field.type()) && !stateType(type).equals(field.type())) {
+                    throw new IllegalArgumentException("type " + named + " of actor field '" + field.name()
                             + "' has another definition in this version");
                 }
                 return checkpointField(field.name(), type);
@@ -1442,6 +1454,13 @@ public final class OresEvalRootNode extends RootNode {
         /** The value a block gives one field of the state it builds. {@code old} holds the fields it reads. */
         private Object migratedField(Ast.ClassDecl klass, ActorMigration block, String field, Map<String, Object> old) {
             if (!block.computed().contains(field)) return old.get(field);
+            String array = block.arrays().get(field);
+            if (array != null && !array.isEmpty()) return old.get(array);
+            if (array != null) {
+                List<ActorMigration.Field> built = block.reverse() ? block.header()
+                        : ActorMigration.fields(klass.fields(), klass.sealedStateFields());
+                return checkpointFields(built.stream().filter(each -> each.name().equals(field)).toList()).getFirst().empty();
+            }
             String name = block.function(field);
             Ast.MethodDecl function = klass.methods().stream()
                     .filter(method -> method.name().equals(name)).findFirst().orElseThrow();
@@ -1449,7 +1468,8 @@ public final class OresEvalRootNode extends RootNode {
                     ? ActorMigration.fields(klass.fields(), klass.sealedStateFields()) : block.header();
             Env env = new Env(null, false, klass, null);
             bindCallableArguments(env, function.parameters(),
-                    read.stream().map(from -> old.get(from.name())).toList(), "actor " + block.title());
+                    read.stream().filter(from -> !ActorMigration.isArray(from.type()))
+                            .map(from -> old.get(from.name())).toList(), "actor " + block.title());
             try {
                 executeBlock(function.body(), env);
             } catch (ReturnSignal signal) {
@@ -1560,7 +1580,11 @@ public final class OresEvalRootNode extends RootNode {
             Map<String, Object> values = new LinkedHashMap<>();
             state.object().fields.forEach((name, value) -> values.put(SealedActorState.sourceName(name), value));
             if (state.object().sealed != null) values.putAll(state.object().sealed.values());
-            return SourceActorCheckpointCodecV1.encode(checkpointFields(state.object().klass), values,
+            List<SourceActorCheckpointCodecV1.Field> layout = checkpointFields(state.object().klass);
+            for (SourceActorCheckpointCodecV1.Field field : layout) {
+                if (values.get(field.name()) instanceof NativeAttoSequence array) values.put(field.name(), array.elements(field));
+            }
+            return SourceActorCheckpointCodecV1.encode(layout, values,
                     actorContext.upgradeReferences().orElse(null));
         }
 
@@ -1589,7 +1613,7 @@ public final class OresEvalRootNode extends RootNode {
                 Map<String, Object> values, ActorRuntime.ActorContext<Object> actorContext) {
             Map<String, Object> fields = newActorStateFields(klass, actorContext);
             for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
-                fields.put(field.name(), values.get(SealedActorState.sourceName(field.name())));
+                fields.put(field.name(), stateValue(field.type(), values.get(SealedActorState.sourceName(field.name()))));
             }
             OresObject object = new OresObject(this, klass, fields);
             if (!klass.sealedStateFields().isEmpty()) {
@@ -1597,6 +1621,40 @@ public final class OresEvalRootNode extends RootNode {
                 object.sealed = dev.oreslang.runtime.SealedScalarState.restore(klass, actorContext, values);
             }
             return new SourceActorState(actorContext.self().id(), actorTypeName, object);
+        }
+
+        /** An array of this actor from the elements of a checkpoint; any other value as it is. */
+        private Object stateValue(Ast.TypeRef type, Object value) {
+            if (value instanceof NativeAttoSequence || !(value instanceof List<?>) && !(value instanceof Map<?, ?>)
+                    || !List.of("Array", "InvertedArray").contains(type.name())) return value;
+            NativeAttoSequence array = new NativeAttoSequence("Array");
+            if (value instanceof List<?> items) {
+                array.reserve(items.size());
+                items.forEach(array::add);
+                return array;
+            }
+            Map<?, ?> columns = (Map<?, ?>) value;
+            ClassFacade element = rowClass(type);
+            int rows = ((List<?>) columns.values().iterator().next()).size();
+            array.reserve(rows);
+            for (int row = 0; row < rows; row++) {
+                Map<String, Object> fields = new LinkedHashMap<>();
+                for (Ast.FieldDecl field : element.klass().fields()) fields.put(field.name(), ((List<?>) columns.get(field.name())).get(row));
+                array.add(new OresObject(element.owner(), element.klass(), fields));
+            }
+            return array;
+        }
+
+        /**
+         * The inverted class of an array's elements, of this file or an imported one, or null.
+         * The parser writes {@code InvertedArray<T>} as {@code Array<T>}: the class says which it is.
+         */
+        private ClassFacade rowClass(Ast.TypeRef type) {
+            String name = type.arguments().getFirst().name();
+            Ast.ClassDecl local = findClass(name);
+            // context is null when a unit is only checked: its imports are not linked.
+            ClassFacade found = local != null ? new ClassFacade(this, local) : context == null ? null : importedConstructibleClass(name);
+            return found != null && dev.oreslang.types.TypeChecker.isInverted(found.klass()) ? found : null;
         }
 
         /**
@@ -1671,8 +1729,18 @@ public final class OresEvalRootNode extends RootNode {
             return switch (field.type()) {
                 case "string" -> "String";
                 case "enum" -> enumStateType(field.shape());
-                default -> field.type();
+                case "Array" -> "Array<" + stateType(field.columns().getFirst()) + ">";
+                default -> field.columns() == null ? field.type() : classStateType(field);
             };
+        }
+
+        /** The digest covers the columns, sorted by name, and the definitions of their enums. */
+        private String classStateType(SourceActorCheckpointCodecV1.Field field) {
+            String name = ActorMigration.element(field.type());
+            StringBuilder definition = new StringBuilder("atto-state-class-v1\n").append(name).append('\n');
+            for (SourceActorCheckpointCodecV1.Field column : field.columns())
+                definition.append(column.name()).append(':').append(stateType(column)).append(',');
+            return "InvertedArray<" + name + "#" + SourceActorCheckpointCodecV1.digest(definition.append('\n').toString()).substring(0, 32) + ">";
         }
 
         /** The digest covers the cases, their tags and payloads, and the digests of the enums inside them. */
@@ -1692,15 +1760,23 @@ public final class OresEvalRootNode extends RootNode {
             return type;
         }
 
-        /** What a checkpoint writes for a field: a scalar, an enum of scalars and other enums, or a place for an actor. */
+        /** What a checkpoint writes for a field: a scalar, an enum of scalars and other enums, an array of those, or a place for an actor. */
         private SourceActorCheckpointCodecV1.Field checkpointField(String name, Ast.TypeRef type) {
             String written = ActorMigration.fieldType(type);
             if (written != null && ActorMigration.referenced(written) != null) {
                 return new SourceActorCheckpointCodecV1.Field(name, written);
             }
+            if (type != null && List.of("Array", "InvertedArray").contains(type.name()) && type.arguments().size() == 1) {
+                ClassFacade element = rowClass(type);
+                if (element == null) {
+                    return SourceActorCheckpointCodecV1.Field.array(name, checkpointField("element", type.arguments().getFirst()));
+                }
+                return SourceActorCheckpointCodecV1.Field.inverted(name, element.klass().name(), element.klass().fields().stream()
+                        .map(field -> element.owner().checkpointField(field.name(), field.type())).toList());
+            }
             if (type == null || !type.arguments().isEmpty()) {
                 throw new IllegalArgumentException(
-                        "v1 hot-upgrade checkpoint supports only scalar, enum and ActorRef actor fields");
+                        "v1 hot-upgrade checkpoint supports only scalar, enum, array and ActorRef actor fields");
             }
             NominalEnumRegistry.EnumType enumeration = nominalEnums.enums().get(type.name());
             if (enumeration == null) {
@@ -1708,6 +1784,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "int" -> "int";
                     case "bool", "boolean" -> "bool";
                     case "string", "String" -> "string";
+                    case "float" -> "double";
                     default -> throw new IllegalArgumentException(
                             "v1 hot-upgrade checkpoint does not support actor field type " + type.name());
                 });
