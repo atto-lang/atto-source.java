@@ -2582,7 +2582,60 @@ public final class OwnershipChecker {
                         .allMatch(field -> !field.spread() && cannotFail(field.value()));
     }
 
+    /** What a {@code defer} of an open block uses. It runs when the block ends, so it must still be there. */
+    private record DeferredUse(VarState owner, Set<String> fields) { }
+    private final List<DeferredUse> deferredUses = new ArrayList<>();
+    /** The local that {@code return} gives to the caller right now. */
+    private VarState returnedOwner;
+
+    private void keepForDefer(Ast.Expr deferred, Scope scope) {
+        CaptureSet used = new CaptureSet();
+        scanExpr(deferred, new HashSet<>(), scope, null, used, false);
+        for (Capture capture : used.values.values()) {
+            VarState owner = ownershipRoot(capture.source());
+            if (owner.kind != ValueKind.MOVE_ONLY) continue;
+            Set<String> fields = new HashSet<>();
+            addUsedFields(deferred, capture.name(), owner == capture.source() ? classOfReceiver(
+                    new Ast.NameExpr(capture.name()), scope) : null, fields);
+            deferredUses.add(new DeferredUse(owner, fields.contains("*") || fields.isEmpty() ? ALL : Set.copyOf(fields)));
+        }
+    }
+
+    /** The fields of the local {@code name} that {@code node} uses, or {@code *} if it may use all of it. */
+    private void addUsedFields(Object node, String name, Ast.ClassDecl klass, Set<String> found) {
+        switch (node) {
+            case null -> { }
+            case List<?> parts -> parts.forEach(part -> addUsedFields(part, name, klass, found));
+            case Ast.MemberExpr field when field.receiver() instanceof Ast.NameExpr base && base.name().equals(name) ->
+                    found.add(klass != null && findField(klass, field.member(), new LinkedHashSet<>()) != null
+                            ? field.member() : "*");
+            case Ast.MemberExpr other -> addUsedFields(other.receiver(), name, klass, found);
+            case Record record -> {
+                for (var component : record.getClass().getRecordComponents()) {
+                    try {
+                        addUsedFields(component.getAccessor().invoke(record), name, klass, found);
+                    } catch (ReflectiveOperationException unreadable) {
+                        found.add("*");
+                    }
+                }
+            }
+            // Some nodes hold the name of a local as text.
+            case String text -> { if (text.equals(name)) found.add("*"); }
+            case Map<?, ?> ignored -> found.add("*");
+            default -> { }
+        }
+    }
+
     private void checkBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
+        int outerDefers = deferredUses.size();
+        try {
+            checkOpenBlock(body, parent, returnType);
+        } finally {
+            deferredUses.subList(outerDefers, deferredUses.size()).clear();
+        }
+    }
+
+    private void checkOpenBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
         Scope scope = new Scope(parent);
         int[] livenessFuel = {32_768};
         Ast.BindingStmt loanCandidate = null;
@@ -3096,7 +3149,16 @@ public final class OwnershipChecker {
                     throw error(E_MOVE_UNPROVEN, "returning a named affine Map<K,V> requires explicit rt take");
                 }
                 if (!nominalEnums.enums().isEmpty()) markReturned(ret.value());
-                ValueInfo returned = checkExpr(ret.value(), scope, true);
+                // The caller gets the object only after the defers ran, so they may still use it.
+                Ast.Expr given = isTake(ret.value()) ? ((Ast.RuntimeCallExpr) ret.value()).arguments().getFirst() : ret.value();
+                VarState result = given instanceof Ast.NameExpr named ? scope.lookup(named.name()) : null;
+                returnedOwner = result == null ? null : ownershipRoot(result);
+                ValueInfo returned;
+                try {
+                    returned = checkExpr(ret.value(), scope, true);
+                } finally {
+                    returnedOwner = null;
+                }
                 if (containsMutexGuardType(returned.type)) {
                     throw error(E_LIFETIME, "MutexGuard values are lexical and cannot be returned from a function/routine");
                 }
@@ -3228,6 +3290,7 @@ public final class OwnershipChecker {
             if (containsMutexGuardType(value.type)) {
                 throw error(E_GUARD, "defer cannot produce a guard-bearing value");
             }
+            keepForDefer(defer.expression(), scope);
             return;
         }
         if (stmt instanceof Ast.IfStmt conditional) {
@@ -12887,6 +12950,12 @@ public final class OwnershipChecker {
             throw error(E_BORROW, "a guard cannot take '" + name + "', because a later arm may need it");
         }
         requireNotLent(root, "", "take");
+        for (DeferredUse deferred : deferredUses) {
+            if (deferred.owner() == root && root != returnedOwner && (covers(fields, ALL) || covers(deferred.fields(), ALL)
+                    || deferred.fields().stream().anyMatch(fields::contains))) {
+                throw error(E_MOVED, "cannot give away '" + name + "': a defer uses it when this block ends");
+            }
+        }
 
         if (!root.aggregateSources.isEmpty()) {
             for (VarState source : root.aggregateSources) {
