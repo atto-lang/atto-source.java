@@ -796,7 +796,7 @@ public final class SelectArmsV1 {
     }
 
     private Code branch(Code l, String op, Code r, Code yes, Code no) {
-        return helper("  if " + l.text + " " + op + " " + r.text + " then return " + yes.text + "; fi\n  return "
+        return helper("  if " + l.text + " " + op + " " + r.text + " do return " + yes.text + "; fi\n  return "
                 + no.text + ";\n", join(join(l.vars, r.vars), join(yes.vars, no.vars)));
     }
 
