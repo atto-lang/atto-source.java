@@ -25,6 +25,8 @@ public final class Parser {
     public static final String IMPORTS_NAMESPACE = "$imports$";
     /** Marker for `use default namespace(n);`, resolved against the source path. */
     public static final String DERIVED_NAMESPACE_PREFIX = "$default$";
+    /** Path-dependent, like a folder header. Never group two unresolved file headers. */
+    public static final String FILE_NAMESPACE = DERIVED_NAMESPACE_PREFIX + "file";
     // One unspellable root preserves tuple evaluation and callable arity.
     public static final String TUPLE_PIPE_PATTERN_ROOT = "$tuple_pipe_pattern$";
     public static boolean isTuplePipePatternRoot(Ast.Expr expression) {
@@ -187,6 +189,7 @@ public final class Parser {
     /** Whether the statements being read end at a "fi" of an enclosing "then" or "do". */
     private boolean insideKeywordArm;
     private boolean strictStaticTemplateKeys;
+    private boolean staticOrdinaryThrow;
     private final List<SyntaxWarning> warnings = new ArrayList<>();
     private static final java.util.Set<String> BUILTIN_OF_TYPES =
             java.util.Set.of("Map", "Array", "Tuple", "Record");
@@ -862,13 +865,25 @@ public final class Parser {
     private boolean pureConditionals;
 
     private static VerifiedConditionals parseStrictAtto(String source, boolean pureConditionals, boolean listProfile) {
+        return parseStrictAtto(source, pureConditionals, listProfile, false);
+    }
+
+    /** The offline nominal compiler lowers ordinary Error construction and throw. */
+    public static Ast.Program parseStrictStaticAot(String source) {
+        return parseStrictAtto(source, false, false, true).program();
+    }
+
+    private static VerifiedConditionals parseStrictAtto(
+            String source, boolean pureConditionals, boolean listProfile, boolean staticOrdinaryThrow) {
         List<Token> scanned = pureConditionals || listProfile ? new Lexer(source).scan()
                 : ReactiveSignalLowering.scan(source);
         for (int i = 0; i < scanned.size(); i++) {
             Token token = scanned.get(i);
             // Admit only the exact terminal overflow catch mismatch rethrow.
             // The type checker independently validates the resulting catch AST.
-            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)) {
+            if (token.type() == TRAP || token.type() == THROW && !isBoundedCaughtRethrow(scanned, i)
+                    && !(staticOrdinaryThrow && i + 2 < scanned.size() && scanned.get(i + 1).type() == NEW
+                            && scanned.get(i + 2).lexeme().equals("Error"))) {
                 throw new IllegalArgumentException("ATTO_STRICT_TYPED_TRAP_UNSUPPORTED at "
                         + token.line() + ":" + token.column()
                         + ": source trap/throw requires checked Error identity and ordinary throw lowering");
@@ -877,6 +892,7 @@ public final class Parser {
         if (!pureConditionals && !listProfile) scanned = ClosedStructLowering.lower(scanned);
         Parser parser = new Parser(scanned, null, true, false);
         parser.strictStaticTemplateKeys = true;
+        parser.staticOrdinaryThrow = staticOrdinaryThrow;
         parser.pureConditionals = pureConditionals;
         parser.listProfile = listProfile;
         Ast.Program program = parser.parseProgram();
@@ -1044,12 +1060,19 @@ public final class Parser {
         String namespace = null;
         boolean useNamespaceHeader = isContextualIdentifier("use");
         boolean derivedNamespace = false;
+        boolean fileNamespace = false;
         if (useNamespaceHeader) {
             advance();
-            derivedNamespace = match(DEFAULT);
+            if (isContextualIdentifier("file")) {
+                advance();
+                fileNamespace = true;
+            } else derivedNamespace = match(DEFAULT);
             consume(NAMESPACE, "expected 'namespace' after file-root 'use'");
         }
-        if (derivedNamespace) {
+        if (fileNamespace) {
+            consume(SEMICOLON, "use file namespace must end with ';'");
+            namespace = FILE_NAMESPACE;
+        } else if (derivedNamespace) {
             // `use default namespace;` / `use default namespace(n);` derives
             // the namespace from the last n folders of the package-relative
             // source path. The parser has no path, so it records the depth and
@@ -2812,7 +2835,7 @@ public final class Parser {
             Ast.EffectSpec effects = parseCheckedEffects();
             List<Ast.Stmt> body = parseBlock();
             return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind,
-                    generics, settleMutParameters(params, body), returnType, annotations, body, specs, effects), modifiers);
+                    generics, settleMutParameters(params, body, modifiers.suspends || modifiers.async), returnType, annotations, body, specs, effects), modifiers);
         }
 
         consume(LPAREN, "expected '(' after callable name or '=' for lambda-style declaration");
@@ -2907,7 +2930,7 @@ public final class Parser {
                 body = List.of(new Ast.ReturnStmt(new Ast.RuntimeCallExpr("borrow", List.of(field))));
             }
         }
-        return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, settleMutParameters(params, body),
+        return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, settleMutParameters(params, body, modifiers.suspends || modifiers.async),
                 returnType, annotations, body, specs, effects, lifetimeContract), modifiers);
     }
 
@@ -3477,7 +3500,7 @@ public final class Parser {
             throw error(peek(), "constructors do not declare a return type");
         }
         List<Ast.Stmt> body = parseBlock();
-        return new Ast.ConstructorDecl(mods.visibility, settleMutParameters(params, body), annotations, body);
+        return new Ast.ConstructorDecl(mods.visibility, settleMutParameters(params, body, false), annotations, body);
     }
 
     private boolean defineFollowsAfterVisibilityModifiers() {
@@ -5568,7 +5591,7 @@ public final class Parser {
             body = List.of(new Ast.ReturnStmt(new Ast.RuntimeCallExpr("borrow", List.of(field))));
         }
         return new Ast.MethodDecl(name, mods.visibility, mods.isStatic, mods.isAbstract || implicitAbstract, mods.async, mods.suspends, structural.enabled(),
-                receiverType, generics, settleMutParameters(params, body), returnType, annotations, body, effects);
+                receiverType, generics, settleMutParameters(params, body, mods.suspends || mods.async), returnType, annotations, body, effects);
     }
 
     private String parseMethodName() {
@@ -6900,12 +6923,15 @@ public final class Parser {
     /**
      * `mut T x` is an exclusive loan unless the body gives the value away with
      * `return x` or `take! x`, or keeps an HTTP exchange through its response. Then
-     * the parameter owns it, and calls must give it up.
+     * the parameter owns it, and calls must give it up. A suspending call also needs
+     * ownership because its continuation cannot retain an exclusive argument loan.
+     * Preserve Receives so the ownership checker enforces the transfer at each call.
      */
-    private static List<Ast.Param> settleMutParameters(List<Ast.Param> params, List<Ast.Stmt> body) {
+    private static List<Ast.Param> settleMutParameters(
+            List<Ast.Param> params, List<Ast.Stmt> body, boolean maySuspend) {
         if (params.stream().noneMatch(p -> p.receives() != null && p.type().isBorrow())) return params;
         return params.stream().map(p -> p.receives() != null && p.type().isBorrow()
-                        && dev.oreslang.types.OwnershipChecker.givesAway(body, p)
+                        && (maySuspend || dev.oreslang.types.OwnershipChecker.givesAway(body, p))
                 ? new Ast.Param(p.type().borrowedTarget(), p.name(), false, false, false, p.receives()) : p).toList();
     }
 
@@ -7390,6 +7416,7 @@ public final class Parser {
         List<Ast.TypeRef> params = new ArrayList<>();
         if (!check(RPAREN)) {
             do {
+                refuseSignatureOperator();
                 Ast.TypeRef paramType = parseEnclosedTypeRef();
                 if (check(IDENT)) advance(); // optional documentation-only parameter name
                 params.add(paramType);
@@ -7469,6 +7496,7 @@ public final class Parser {
         List<Ast.TypeRef> params = new ArrayList<>();
         if (check(PIPE)) return params;
         do {
+            refuseSignatureOperator();
             params.add(parsePipeListType());
             if (check(IDENT)) advance(); // optional documentation-only parameter name
         } while (match(COMMA));
@@ -8077,7 +8105,8 @@ public final class Parser {
             Ast.Expr operand = parseExpression();
             consumeExpressionStatementTerminator(operand, effect + " statement should end with ';'");
             usedPreludeProducts.add("Error");
-            String operation = strictStaticTemplateKeys && effect.equals("throw") ? "$caught_rethrow" : effect;
+            String operation = strictStaticTemplateKeys && effect.equals("throw")
+                    && !(staticOrdinaryThrow && operand instanceof Ast.NewExpr) ? "$caught_rethrow" : effect;
             return new Ast.ExprStmt(new Ast.RuntimeCallExpr(operation, List.of(operand)));
         }
         // The value-producing static select expression is not lowered yet.
@@ -16393,6 +16422,7 @@ public final class Parser {
         List<Ast.Param> params = new ArrayList<>();
         if (!check(PIPE) || looksLikePipeCallableType()) {
             do {
+                refuseSignatureOperator();
                 // Bare 'mut s' changes the local parameter binding, whereas
                 // 'borrow mut s' is a fixed, exclusive mutable-borrow view.
                 // Both shorthand forms need a contextual callable signature to

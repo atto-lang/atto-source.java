@@ -92,7 +92,7 @@ public final class HttpReceiveAotCompiler {
     private final LinkedProgramRunner.StaticSourceGraph graph;
     private final Map<Terminal, String> helperNames = new LinkedHashMap<>();
     private final Set<Terminal> activeHelpers = new HashSet<>();
-    private final Map<Helper, StaticNominalAotCompiler.Generated> pureHelpers = new LinkedHashMap<>();
+    private final Map<Helper, StaticNominalAotCompiler.Generated> linkedHelpers = new LinkedHashMap<>();
     private final StringBuilder helperCode = new StringBuilder();
     private final Map<String, String> digests = new LinkedHashMap<>();
 
@@ -277,9 +277,9 @@ public final class HttpReceiveAotCompiler {
                 stateComponent, sealed ? "\n            this.state = state;" : "", frame.fields, frame.cleanup,
                 frame.code, helperCode + hooks.replace(CODE_PLACEHOLDER, identity));
         Map<String, String> linked = new LinkedHashMap<>();
-        pureHelpers.values().forEach(p -> linked.put(p.binaryName(), p.javaSource()));
+        linkedHelpers.values().forEach(p -> linked.put(p.binaryName(), p.javaSource()));
         return new Generated(code, GENERATED_PACKAGE + "." + className, actorName, checked.sourceDigest(), digests, pc,
-                helperNames.size() + pureHelpers.size(), checked.program(), linked);
+                helperNames.size() + linkedHelpers.size(), checked.program(), linked);
     }
 
     private static boolean stateAnnotations(Ast.MethodDecl method, boolean sealed) {
@@ -377,7 +377,10 @@ public final class HttpReceiveAotCompiler {
     private boolean shadowsHttp(UnitModule owner) { return shadowsBuiltin(owner, "http"); }
 
     private boolean shadowsBuiltin(UnitModule owner, String builtin) {
-        Ast.Program program = graph.build().units().get(owner.unit).program();
+        return shadowsBuiltin(graph.build().units().get(owner.unit).program(), builtin);
+    }
+
+    static boolean shadowsBuiltin(Ast.Program program, String builtin) {
         boolean imported = program.imports().stream().anyMatch(i -> i.wildcard()
                 || builtin.equals(i.namespace())
                 || i.names().stream().anyMatch(n -> builtin.equals(ImportRules.localName(i, n))));
@@ -877,7 +880,7 @@ public final class HttpReceiveAotCompiler {
                     throw unsupported("unsupported HTTP method " + m.member());
                 }
                 Helper helper = resolve(owner, receiver, m.member(), args.size());
-                if (!type(helper.fn.returnType(), "Future", "void")) return pureHelper(helper, args, depth);
+                if (!type(helper.fn.returnType(), "Future", "void")) return linkedHelper(helper, args, depth);
                 if (args.size() != 3 || !(args.getFirst() instanceof Ast.RuntimeCallExpr move)
                         || !move.operation().equals("take") || move.arguments().size() != 1
                         || !(move.arguments().getFirst() instanceof Ast.NameExpr name))
@@ -895,20 +898,24 @@ public final class HttpReceiveAotCompiler {
             }
             throw unsupported("unsupported receive expression: " + e.getClass().getSimpleName());
         }
-        Expr pureHelper(Helper helper, List<Ast.Expr> args, int depth) {
-            var generated = pureHelpers.get(helper);
+        Expr linkedHelper(Helper helper, List<Ast.Expr> args, int depth) {
+            boolean output = type(helper.fn.returnType(), "void");
+            if (output && !receiving) throw unsupported("void linked helper outside receive");
+            var generated = linkedHelpers.get(helper);
             if (generated == null) {
-                if (pureHelpers.size() >= MAX_HELPERS) throw unsupported("pure helper graph budget");
+                if (linkedHelpers.size() >= MAX_HELPERS) throw unsupported("linked helper graph budget");
                 generated = StaticNominalAotCompiler.generateLinked(graph, helper.owner.unit,
-                        helper.owner.module.name() + "." + helper.fn.name());
-                pureHelpers.put(helper, generated);
+                        helper.owner.module.name() + "." + helper.fn.name(), output);
+                linkedHelpers.put(helper, generated);
                 digests.putAll(generated.sourceDigests());
             }
             List<String> arguments = new ArrayList<>();
-            if (generated.parameterKinds().size() != args.size()) throw unsupported("pure helper arity");
+            if (output) arguments.add("http::actorLine");
+            if (generated.parameterKinds().size() != args.size()) throw unsupported("linked helper arity");
             for (int i = 0; i < args.size(); i++)
                 arguments.add(scalar(args.get(i), scalarKind(generated.parameterKinds().get(i)), depth));
             String code = generated.binaryName() + ".run(" + String.join(", ", arguments) + ")";
+            if (output) return expr(Kind.VOID, code);
             if (generated.nominalAbi() != null)
                 return new Expr(Kind.NOMINAL, code, List.of(), generated.nominalAbi());
             return expr(scalarKind(generated.returnKind()), code);

@@ -36,6 +36,25 @@ final class DirectImplicitReceiverTest {
                 """));
     }
 
+    @Test void localCallbackBeatsSameArityMethodAndKeepsTransferredCapture() throws Exception {
+        assertEquals(42, execute("""
+                define class Item as pub let int x; end
+                fnc save(rebind Item p): (fnc(int) => int) { return |int n| -> p.x + n; }
+                define class Meter as
+                    sample(int n): int { return 99; }
+                    pub result(): int {
+                        let mut Item a = new Item(41);
+                        val sample = save(take! a);
+                        return sample(1);
+                    }
+                end
+                pub fnc main(): int {
+                    let Meter m = new Meter();
+                    return m.result();
+                }
+                """));
+    }
+
     @Test void discardedResultStillMutatesExactlyOnce() throws Exception {
         assertEquals(12, execute("""
                 define class Meter as

@@ -60,6 +60,7 @@ public final class HttpRootAotCompiler {
     private final List<Local> fields = new ArrayList<>();
     private StaticNominalAotCompiler.RootLink link;
     private int nextLabel;
+    private boolean dispatcher;
 
     private HttpRootAotCompiler(LinkedProgramRunner.StaticSourceGraph graph, String unit) {
         this.graph = graph; this.unit = unit;
@@ -92,18 +93,7 @@ public final class HttpRootAotCompiler {
 
         int missingReturn = label("throw new IllegalStateException(\"compiled root fell through\");");
         int entry = block(main.body(), 0, new LinkedHashMap<>(), missingReturn, null, result, 0);
-        StringBuilder declarations = new StringBuilder(), cleanup = new StringBuilder();
-        for (Local local : fields) {
-            declarations.append("        private ").append(local.type.reference()
-                            ? "Slot<" + link.javaType(local.type) + ">" : link.javaType(local.type))
-                    .append(' ').append(local.name).append(";\n");
-            if (local.type.reference() || local.type == TEXT)
-                cleanup.append("            ").append(local.name).append(" = null;\n");
-        }
-        StringBuilder cases = new StringBuilder();
-        new java.util.TreeMap<>(labels).forEach((id, code) ->
-                cases.append("                case ").append(id).append(" -> {\n                    ")
-                        .append(code).append("\n                }\n"));
+        String rootTask = task("Root", entry, "", "");
         String nominalMembers = link.members();
         List<String> descriptors = new ArrayList<>();
         Map<String, String> sources = new LinkedHashMap<>();
@@ -126,16 +116,62 @@ public final class HttpRootAotCompiler {
                     public static void main(String[] args) throws Exception {
                         System.exit(CompiledHttpGuest.run(args, List.of(%s), Root::new));
                     }
-                %s                    private static final class Root implements OresScheduler.CleanupAwareTask<Integer> {
+                %s%s}
+                """;
+        Map<String, String> digests = new LinkedHashMap<>();
+        graph.build().units().forEach((id, compiled) -> digests.put(id, compiled.sourceDigest()));
+        String digest = NamespaceArtifactIdentity.sourceDigest(template + new java.util.TreeMap<>(digests)
+                + rootTask + descriptors + nominalMembers);
+        String name = "HttpRoot_" + digest;
+        String binaryName = PACKAGE + "." + name;
+        addSource(sources, binaryName, template.formatted(PACKAGE, name, name,
+                String.join(", ", descriptors), nominalMembers, rootTask));
+        return new Generated(binaryName, sources, digests, labels.size(), actors.size());
+    }
+
+    /** A dispatch method uses the same suspension and cleanup lowering as main.
+     * Each lane receives its own exchange owner and a read loan of the snapshot. */
+    static String dispatchTask(LinkedProgramRunner.StaticSourceGraph graph, String unit, RootLink link,
+                               String name, Type receiver, Ast.MethodDecl method) {
+        var task = new HttpRootAotCompiler(graph, unit);
+        task.link = link;
+        task.dispatcher = true;
+        Local self = new Local("receiver", receiver, false, false);
+        Local exchange = new Local("request", EXCHANGE, false, true);
+        task.fields.add(self);
+        task.fields.add(exchange);
+        var scope = Map.of("self", self, method.parameters().getFirst().name(), exchange);
+        int finished = task.label("retireLocals(); pc = -1; return OresScheduler.done(null);");
+        int entry = task.block(method.body(), 0, scope, finished, null, VOID, 0);
+        return task.task(name, entry, ", " + link.javaType(receiver) + " self, NativeHttp.Exchange exchange",
+                " receiver = Slot.lent(self); request = new Slot<>(exchange);");
+    }
+
+    private String task(String name, int entry, String parameters, String initialize) {
+        StringBuilder declarations = new StringBuilder(), cleanup = new StringBuilder();
+        for (Local local : fields) {
+            declarations.append("        private ").append(local.type.reference()
+                            ? "Slot<" + link.javaType(local.type) + ">" : link.javaType(local.type))
+                    .append(' ').append(local.name).append(";\n");
+            if (local.type.reference() || local.type == TEXT)
+                cleanup.append("            ").append(local.name).append(" = null;\n");
+        }
+        StringBuilder cases = new StringBuilder();
+        new java.util.TreeMap<>(labels).forEach((id, code) ->
+                cases.append("                case ").append(id).append(" -> {\n                    ")
+                        .append(code).append("\n                }\n"));
+        String result = dispatcher ? "Object" : "Integer";
+        return """
+                    private static final class %s implements OresScheduler.CleanupAwareTask<%s> {
                         private final CompiledHttpGuest host;
                         private int pc = %d;
                         private boolean started, waiting;
-                        Root(CompiledHttpGuest host) { this.host = host; }
+                        %s(CompiledHttpGuest host%s) { this.host = host;%s }
                 %s        private void retireLocals() {
                 %s        }
-                        @Override public OresScheduler.Step<Integer> resume(OresScheduler.Resume resume) throws Exception {
+                        @Override public OresScheduler.Step<%s> resume(OresScheduler.Resume resume) throws Exception {
                             if (OresScheduler.cancellationCleanupTurn()) {
-                                retireLocals(); pc = -1; return OresScheduler.done(0);
+                                retireLocals(); pc = -1; return OresScheduler.done(%s);
                             }
                             if (!started) {
                                 if (!resume.initial()) throw new IllegalStateException("non-initial compiled root resume");
@@ -157,17 +193,8 @@ public final class HttpRootAotCompiler {
                             }
                         }
                     }
-                }
-                """;
-        Map<String, String> digests = new LinkedHashMap<>();
-        graph.build().units().forEach((id, compiled) -> digests.put(id, compiled.sourceDigest()));
-        String digest = NamespaceArtifactIdentity.sourceDigest(template + new java.util.TreeMap<>(digests)
-                + declarations + cleanup + cases + descriptors + nominalMembers);
-        String name = "HttpRoot_" + digest;
-        String binaryName = PACKAGE + "." + name;
-        addSource(sources, binaryName, template.formatted(PACKAGE, name, name,
-                String.join(", ", descriptors), nominalMembers, entry, declarations, cleanup, cases));
-        return new Generated(binaryName, sources, digests, labels.size(), actors.size());
+                """.formatted(name, result, entry, name, parameters, initialize, declarations, cleanup,
+                        result, dispatcher ? "null" : "0", cases);
     }
 
     private static void rejectBuiltinShadowing(Ast.Program program) {
@@ -230,7 +257,8 @@ public final class HttpRootAotCompiler {
             Value value = ret.value() == null ? new Value(VOID, "", ValueMode.COPY) : expression(ret.value(), scope, 0, result);
             require(result, value.type);
             String exit = result == VOID ? "0" : "Math.toIntExact(" + value.code + ")";
-            labels.put(id, "int exit = " + exit + "; retireLocals(); pc = -1; return OresScheduler.done(exit);");
+            labels.put(id, dispatcher ? "retireLocals(); pc = -1; return OresScheduler.done(null);"
+                    : "int exit = " + exit + "; retireLocals(); pc = -1; return OresScheduler.done(exit);");
             return id;
         }
         if (stmt instanceof Ast.BreakStmt || stmt instanceof Ast.ContinueStmt) {
@@ -313,7 +341,7 @@ public final class HttpRootAotCompiler {
     private static boolean isPrint(Ast.Expr expr) {
         return expr instanceof Ast.CallExpr call && call.callee() instanceof Ast.MemberExpr method
                 && method.receiver() instanceof Ast.NameExpr owner && owner.name().equals("stdio")
-                && method.member().equals("println");
+                && (method.member().equals("println") || method.member().equals("log"));
     }
     private static String park(int next, String expression) {
         return "pc = " + next + "; waiting = true; return OresScheduler.await(" + expression + ");";
