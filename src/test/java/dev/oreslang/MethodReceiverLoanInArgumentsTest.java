@@ -60,7 +60,7 @@ class MethodReceiverLoanInArgumentsTest {
         "return a.d.put(a.get());",
         "return a.d.put(a.put(1));",
         "return a.d.put(look(a));",
-        "return a.d.put(call((int v) => a.d.n + v));",
+        "return a.d.put(call(|int v| -> a.d.n + v));",
         "return a.put(a.d.n);",
         "return both(borrow! a.d, a.d.n);",
         "return both(borrow! a.d, a.get());",
