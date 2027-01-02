@@ -263,8 +263,13 @@ public final class SealedActorState {
                 .collect(Collectors.toSet()), actor.methods());
         List<Ast.FieldDecl> fields = new ArrayList<>();
         for (Ast.ProtectedStateField field : actor.sealedStateFields()) {
+            // A missing initializer is marked internally by a literal with no value.
+            // A lowered private field instead uses an absent initializer. Never pass
+            // this marker to the type checker as a guest null expression.
+            Ast.Expr initial = field.initializer();
+            if (initial instanceof Ast.LiteralExpr literal && literal.value() == null) initial = null;
             fields.add(new Ast.FieldDecl(hiddenField(field.name()), Ast.Visibility.PRIVATE,
-                    field.bindingKind(), field.type(), List.of(), field.initializer(), false));
+                    field.bindingKind(), field.type(), List.of(), initial, false));
         }
         return new Ast.ClassDecl(actor.name(), actor.visibility(), actor.isAbstract(), actor.actorKind(),
                 actor.genericParameters(), actor.parents(), actor.interfaces(), fields, actor.constructor(),

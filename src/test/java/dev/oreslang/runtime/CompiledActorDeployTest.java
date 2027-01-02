@@ -409,7 +409,11 @@ final class CompiledActorDeployTest {
         assertEquals(3000, running.lines().stream().map(line -> line.replaceAll(" v[12] ", " ")).distinct().count());
     }
 
-    /** One is nearly always being started, so each command meets one. */
+    /**
+     * Keep starting actors through all five promotions. Stop seals the mailbox but returns before
+     * initialization and delivery finish. Wait for retirement so slow initializers cannot build
+     * a backlog at each deployment. The 1 ms sleeps keep the producer alive for the 120 s test deadline.
+     */
     @Test void actorsThatAreJustStartingHoldNothingUp() throws Exception {
         String program = """
                 define actor Heavy as
@@ -423,10 +427,11 @@ final class CompiledActorDeployTest {
                   receive(ActorMail<int> mail): void { stdio.println("v1 " + to_string(mail.value)); return; }
                 end
                 pub susp fnc main(): int {
-                  for (let int i = 0; i < 20000; set i <- i + 1) {
+                  for (let int i = 0; i < 120000; set i <- i + 1) {
                     val heavy = spawn Heavy(i);
                     heavy.send(i);
                     stop! heavy;
+                    await heavy.get_done();
                     await sleep(1ms);
                   }
                   return 0;
@@ -436,10 +441,19 @@ final class CompiledActorDeployTest {
         var operator = running.operator("Heavy");
         await(() -> running.lines().size() > 3);
         for (int round = 0; round < 5; round++) {
-            operator.operate(0, "stage", stage(image(program.replace("v1 ", "v" + (round + 2) + " "), "Heavy")));
+            String version = "v" + (round + 2) + " ";
+            Image next = image(program.replace("v1 ", version), "Heavy");
+            operator.operate(0, "stage", stage(next));
             operator.operate(0, "canary", "--steps", "100", "--samples", "1", "--step-timeout", "20");
+            assertEquals(next.sha256(), operator.own("stable"));
+            await(() -> running.lines().getLast().startsWith(version));
         }
-        await(() -> running.lines().getLast().startsWith("v6 "));
+        // One admitted message per actor, in order, through the last promoted version.
+        var messages = running.lines();
+        for (int i = 0; i < messages.size(); i++) {
+            assertEquals(Integer.toString(i), messages.get(i).split(" ")[1], messages.get(i));
+        }
+        assertTrue(messages.getLast().startsWith("v6 "));
     }
 
     /** About twenty are always finishing their last messages, so each change of the traffic meets some. */

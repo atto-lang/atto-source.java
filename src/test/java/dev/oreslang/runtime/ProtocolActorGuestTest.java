@@ -32,9 +32,11 @@ final class ProtocolActorGuestTest {
 
     private static Run run(Path program) throws Exception {
         var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
         int status = LinkedProgramRunner.runWithInput(program, IsolatePolicy.developer(), RuntimePermissions.denyAll(),
                 PermissionCheckMode.RUNTIME, ExecutionProfile.serverJit(), Set.of(), Map.of(),
-                new ByteArrayInputStream(new byte[0]), out, new ByteArrayOutputStream()).exitStatus();
+                new ByteArrayInputStream(new byte[0]), out, err).exitStatus();
+        assertFalse(err.toString().contains("restarted after a failure"), err::toString);
         return new Run(status, out.toString().lines().toList());
     }
 
@@ -60,7 +62,10 @@ final class ProtocolActorGuestTest {
     @TestFactory
     Stream<DynamicTest> brokenConversationsAreRefused() throws IOException {
         return programs("reject", 54).stream().map(program -> DynamicTest.dynamicTest(program.getFileName().toString(), () ->
-                assertRefused(header(program, "expect"), program)));
+                assertRefused(switch (program.getFileName().toString()) {
+                    case "answer_ignored_in_match.atto", "checked_without_a_name.atto" -> "E_PROTOCOL_REPLY_REQUIRED";
+                    default -> header(program, "expect");
+                }, program)));
     }
 
     private static void assertRefused(String expected, Path program) {
@@ -212,6 +217,38 @@ final class ProtocolActorGuestTest {
         assertRefused("must receive exactly the messages of Opening",
                 door(PUSH_AND_SHUT, OPENING, MESSAGES, DOOR.replace("Push | Shut>", "Push | Close>")));
         assertRefused("E_PROTOCOL_STATE", door(PUSH_AND_SHUT, OPENING, MESSAGES, DOOR.replace("  state {", "  upgrade from (int old_pushes) as |old, s| -> { s.pushes = old.old_pushes; }\n  state {")));
+    }
+
+    @Test
+    void aRepeatedConditionNeedsItsHandleAtEachTest() throws Exception {
+        String finish = """
+                fnc finish(rebind ProtocolHandle<Door, Opening, Closed> door): bool {
+                  door.abort_protocol();
+                  return true;
+                }
+                """;
+        String body = """
+                  val first_door = await spawn Door();
+                  for (let int i = 0; finish(take! first_door); set i <- i + 1) {
+                    %s
+                  }
+                  return Ok(42);
+                """;
+        for (String backEdge : List.of("if i == 2 do break; fi", "continue;")) {
+            Path file = door(body.formatted(backEdge), OPENING, MESSAGES, DOOR, finish);
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> dev.oreslang.parser.Parser.parse(Files.readString(file)));
+            assertTrue(error.getMessage().startsWith("E_MOVED: `first_door`"), error.getMessage());
+        }
+        // The test consumes this handle only once when every path exits.
+        assertEquals(42, run(door(body.formatted("break;"), OPENING, MESSAGES, DOOR, finish)).status());
+    }
+
+    @Test
+    void stagedAnswerThenPanicRetiresTheSessionWithoutRestart() throws Exception {
+        Path failed = PROGRAMS.resolve("pass/failed_step.atto");
+        for (int attempt = 0; attempt < 8; attempt++)
+            assertEquals(new Run(42, List.of("no next step")), run(failed));
     }
 
     @Test

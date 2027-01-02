@@ -1,0 +1,6 @@
+// expect: E_MOVED: use of moved value 'c'
+import class Cell from "../types.atto";
+define actor A as
+  receive(ActorMail<Cell<int>> mail): void { stdio.println(to_string(mail.value.item)); }
+end
+pub susp fnc main(): int { val a = await spawn A(); val c = new Cell<int>(6); a.send(take! c); stdio.println(to_string(c.item)); return 0; }

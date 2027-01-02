@@ -1,0 +1,6 @@
+// expect: cannot transport class instance 'Cell' by value
+import class Cell from "../types.atto";
+define untrusted actor A as
+  receive(ActorMail<Cell<int>> mail): void { }
+end
+pub susp fnc main(): int { return 0; }

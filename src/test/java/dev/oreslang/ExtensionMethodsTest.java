@@ -303,7 +303,7 @@ final class ExtensionMethodsTest {
         String worker = """
                 import extension add_twice from "./ints.atto";
                 define actor Worker as
-                    let int n = 1;
+                    state { let int n = 1; }
                     receive(ActorMail<int> mail): void { %s }
                 end
                 pub susp fnc main(): int {

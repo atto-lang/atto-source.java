@@ -43,12 +43,16 @@ public final class CompiledActorGuest {
     private final Map<String, Registration> actors = new LinkedHashMap<>();
     private volatile boolean actorEnded, programEnded;
 
-    private CompiledActorGuest(ActorRuntime runtime, OresTimers timers, SharedCodeImageStore images,
-                               List<ActorDescriptor> descriptors, CompiledControl control, PrintStream stdout, PrintStream stderr) {
+    private CompiledActorGuest(ActorRuntime runtime, OresTimers timers, PrintStream stdout, PrintStream stderr) {
         this.runtime = runtime;
         this.timers = timers;
         this.stdout = stdout;
         this.stderr = stderr;
+    }
+
+    private CompiledActorGuest(ActorRuntime runtime, OresTimers timers, SharedCodeImageStore images,
+                               List<ActorDescriptor> descriptors, CompiledControl control, PrintStream stdout, PrintStream stderr) {
+        this(runtime, timers, stdout, stderr);
         for (ActorDescriptor descriptor : descriptors) {
             var code = Objects.requireNonNull(descriptor.installer().install(images, this));
             if (!code.codeImage().compiled()) throw new IllegalArgumentException("a compiled program needs compiled actors");
@@ -64,6 +68,35 @@ public final class CompiledActorGuest {
 
     public static int run(String[] arguments, List<ActorDescriptor> actors, Main main) throws Exception {
         return run(arguments, actors, main, utf8(FileDescriptor.out), utf8(FileDescriptor.err));
+    }
+
+    /** Host entry for a suspending scalar program with no actor declarations.
+     * Keep the full Atto int until the CLI converts it to an exit status. */
+    public static long runScalar(Main main) throws Exception {
+        if (OresScheduler.current() != null || ActorRuntime.inActorExecution())
+            throw new IllegalStateException("a carrier cannot block on a second program");
+        try (OresVM vm = OresVM.create(Runnable::run);
+             OresTimers timers = new OresTimers(vm.nioReadiness())) {
+            ActorRuntime runtime = vm.createActorRuntime(IsolatePolicy.strictFaas(),
+                    ActorRuntime.DispatcherConfig.defaults(), ActorRuntime.TurnExecutor.direct());
+            var host = new CompiledActorGuest(runtime, timers, System.out, System.err);
+            var root = vm.rootScheduler().startTracked(new CompiledFrame.Driver(runtime, main.start(host)));
+            try {
+                return (long) root.result().get();
+            } catch (InterruptedException interrupted) {
+                root.cancel("program host interrupted");
+                throw interrupted;
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = OresFuture.unwrap(failure);
+                if (cause instanceof Exception exception) throw exception;
+                if (cause instanceof Error error) throw error;
+                throw failure;
+            } finally {
+                // Leave the VM and its timer driver alive through child and
+                // root cleanup, even if the host was interrupted during a wait.
+                root.getDone().join();
+            }
+        }
     }
 
     private static PrintStream utf8(FileDescriptor descriptor) {
@@ -124,6 +157,15 @@ public final class CompiledActorGuest {
             if (!actor.code().signature().equals(signature))
                 throw new IllegalArgumentException("it uses actor " + name + " as " + signature + ", and this program has " + actor.code().signature());
         });
+    }
+
+    /** A compiled task begins where it was created. The immediate caller takes
+     * its handle and joins the child through CompiledFrame.awaitTask. */
+    public TaskHandle<Object> startTask(CompiledFrame child) {
+        var driver = new CompiledFrame.Driver(runtime, child);
+        return ActorRuntime.inActorExecution()
+                ? runtime.startTrackedActorTask(driver)
+                : OresScheduler.requireCurrent().startTracked(driver);
     }
 
     /** Runs a receive that can wait. Until it ends, a serial actor takes no other message. */

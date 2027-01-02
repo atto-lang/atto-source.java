@@ -25,6 +25,200 @@ final class CompiledActorProgramTest {
 
     private record Result(int status, List<String> lines, String errors) { }
 
+    private static final String RETURNED_TASK = """
+            define class Item as
+              pub let int x;
+            end
+            susp fnc later(rebind Item item): int { await process.sleep_async(5); return item.x; }
+            fnc start(): Future<int> {
+              let mut Item a = new Item(42);
+              return task { return later(take! a); };
+            }
+            pub susp fnc main(): int {
+              val int n = await start();
+              return n;
+            }
+            """;
+
+    @Test
+    void taskOwnsTheItemWhenItsCreatorReturns() throws Exception {
+        assertEquals(42, run(RETURNED_TASK).status());
+        assertEquals(31, run(RETURNED_TASK.replace("Item(42)", "Item(31)").replace("task {", "task<int> {")).status());
+        refused(RETURNED_TASK.replace("return task { return later(take! a); };",
+                "val Future<int> f = task<int> { return later(take! a); }; val stale = a.x; return f;"), "E_MOVED");
+        refused(RETURNED_TASK.replace("later(take! a)", "later(borrow! a)"), "E_OWNERSHIP");
+    }
+
+    @Test
+    void implicitReceiverKeepsItsLexicalTargetBesideAnAwaitedTask() throws Exception {
+        Result result = run("""
+                susp fnc finish(int n): int { await process.sleep_async(1); return n + 1; }
+                fnc launch(int n): Future<int> { return task { return finish(n); }; }
+                fnc offset(int n): int { return 999; }
+                define class Meter as
+                  offset(int n): int { return n + 2; }
+                  pub read_offset(int n): int { return offset(n); }
+                end
+                pub susp fnc main(): int {
+                  val meter = new Meter();
+                  val int n = meter.read_offset(39);
+                  val int answer = await launch(n);
+                  return answer;
+                }
+                """);
+        assertEquals(42, result.status(), result::errors);
+    }
+
+    @Test
+    void aSerialReceiveCanWaitForItsOwnScheduledChild() throws Exception {
+        Files.writeString(root.resolve("math.atto"), """
+                define pub module math as
+                  susp fnc calculate(int n): int { await process.sleep_async(1); return n + 3; }
+                  pub fnc launch(int n): Future<int> { return task { return calculate(n); }; }
+                end
+                """);
+        Result result = run("""
+                import module math from "./math.atto";
+                define serial actor Worker as
+                  susp receive(ActorMail<int> mail): void {
+                    val int n = await math.launch(mail.value);
+                    stdio.println(to_string(n));
+                    return;
+                  }
+                end
+                pub fnc main(): int {
+                  val w = spawn Worker();
+                  w.send(15); w.send(21);
+                  return 0;
+                }
+                """);
+        assertEquals(0, result.status(), result::errors);
+        assertEquals(List.of("18", "24"), result.lines());
+    }
+
+    @Test
+    void returnedTaskPropagatesChildFailureAfterSuspending() throws Exception {
+        String source = RETURNED_TASK.replace("return item.x;", "throw! new Error(\"child failure\");");
+        Result result = run(source);
+        assertEquals(1, result.status());
+        assertTrue(result.errors().contains("child failure"), result::errors);
+    }
+
+    @Test
+    void scalarEntryPreservesTheFullReturnValueAndRefusesANestedBlockingHost() throws Exception {
+        long answer = CompiledActorGuest.runScalar(host -> new CompiledFrame() {
+            @Override protected Object turn(Object in) {
+                assertNotNull(OresScheduler.current());
+                assertThrows(IllegalStateException.class,
+                        () -> CompiledActorGuest.runScalar(unused -> CompiledFrame.of(() -> 0L)));
+                return 1L << 40;
+            }
+        });
+        assertEquals(1L << 40, answer);
+    }
+
+    @Test
+    void scalarEntryPropagatesTheOriginalChildFailure() {
+        var error = new IllegalArgumentException("child failed");
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> CompiledActorGuest.runScalar(host -> new CompiledFrame() {
+                    @Override protected Object turn(Object in) {
+                        return awaitTask(host.startTask(CompiledFrame.of(() -> { throw error; })));
+                    }
+                }));
+        assertSame(error, failure);
+    }
+
+    @Test
+    void interruptedHostDrainsTheScheduledChildBeforeClosingTheVm() {
+        var caller = Thread.currentThread();
+        var cleaned = new java.util.concurrent.atomic.AtomicBoolean();
+        var handle = new java.util.concurrent.atomic.AtomicReference<TaskHandle<Object>>();
+        assertThrows(InterruptedException.class, () -> CompiledActorGuest.runScalar(host -> new CompiledFrame() {
+            @Override protected Object turn(Object in) {
+                var root = OresScheduler.requireCurrent();
+                handle.set(host.startTask(new CompiledFrame() {
+                    @Override protected Object turn(Object ignored) {
+                        assertSame(root, OresScheduler.requireCurrent());
+                        if (pc++ == 0) {
+                            caller.interrupt();
+                            return suspend(host.sleep(60000));
+                        }
+                        cleaned.set(true);
+                        return null;
+                    }
+                    @Override protected Object failed(Throwable failure) {
+                        assertTrue(OresScheduler.cancellationCleanupTurn());
+                        return suspend(host.sleep(1));
+                    }
+                }));
+                return awaitTask(handle.get());
+            }
+        }));
+        assertTrue(cleaned.get());
+        assertTrue(handle.get().getDone().isDone());
+    }
+
+    @Test
+    void cancelledCallerWaitsForItsChildAndLeavesASiblingRunning() throws Exception {
+        var started = new OresFuture<Void>();
+        var release = new OresFuture<Void>();
+        var cleaned = new java.util.concurrent.atomic.AtomicBoolean();
+        var child = new java.util.concurrent.atomic.AtomicReference<TaskHandle<Object>>();
+        int status = CompiledActorGuest.run(new String[0], List.of(), host -> new CompiledFrame() {
+            TaskHandle<Object> owner, sibling;
+
+            @Override protected Object turn(Object in) {
+                switch (pc++) {
+                    case 0 -> {
+                        OresScheduler pool = OresScheduler.requireCurrent();
+                        sibling = host.startTask(new CompiledFrame() {
+                            @Override protected Object turn(Object ignored) {
+                                return pc++ == 0 ? await(release) : 29L;
+                            }
+                        });
+                        owner = host.startTask(new CompiledFrame() {
+                            @Override protected Object turn(Object ignored) {
+                                child.set(host.startTask(new CompiledFrame() {
+                                    @Override protected Object turn(Object ignored) {
+                                        assertSame(pool, OresScheduler.requireCurrent());
+                                        if (pc++ == 0) {
+                                            started.completeFromRuntime(null);
+                                            return suspend(host.sleep(60000));
+                                        }
+                                        cleaned.set(true);
+                                        return null;
+                                    }
+                                    @Override protected Object failed(Throwable failure) {
+                                        assertTrue(OresScheduler.cancellationCleanupTurn());
+                                        return suspend(host.sleep(1));
+                                    }
+                                }));
+                                return awaitTask(child.get());
+                            }
+                        });
+                        return await(started);
+                    }
+                    case 1 -> {
+                        assertTrue(owner.cancel());
+                        return await(owner.getDone());
+                    }
+                    case 2 -> {
+                        assertInstanceOf(TaskHandle.Cancelled.class, in);
+                        assertTrue(cleaned.get());
+                        assertTrue(child.get().getDone().isDone());
+                        assertFalse(child.get().cancel());
+                        assertFalse(sibling.isCancellationRequested());
+                        release.completeFromRuntime(null);
+                        return await(sibling.getDone());
+                    }
+                    default -> { return ((TaskHandle.Success<?>) in).value(); }
+                }
+            }
+        });
+        assertEquals(29, status);
+    }
+
     @SuppressWarnings("unchecked")
     private Result run(String source) throws Exception {
         Path entry = Files.writeString(root.resolve("program" + programs + ".atto"), source);
@@ -719,6 +913,59 @@ final class CompiledActorProgramTest {
                 """);
         assertEquals(List.of("ready", "ready", "129", "main ends"), result.lines());
         assertEquals("actor Worker restarted after a failure: after the wait\n", result.errors());
+    }
+
+    /** State and the messages of a step commit together (atto-spec chapter 18, "Commit"). */
+    @Test
+    void messagesOfAFailedStepAreNotDelivered() throws Exception {
+        Result result = run("""
+                define actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); }
+                end
+                define actor Relay as
+                  state { let int seen = 0; }
+                  susp receive(ActorMail<int> mail): void using state.write {
+                    val int n = mail.value;
+                    val sink = spawn Sink();
+                    self.handle_state(critical-write |s| -> { set s.seen <- n; });
+                    sink.send(n * 10);
+                    if n eq 2 do throw! new Error("two"); fi
+                    await sleep(1ms);
+                    sink.send(n * 10 + 1);
+                    if n eq 3 do throw! new Error("three"); fi
+                  }
+                end
+                pub susp fnc main(): int {
+                  val r = spawn Relay();
+                  for (let int i = 1; i < 4; set i <- i + 1) { r.send(i); await sleep(100ms); }
+                  return 0;
+                }
+                """);
+        assertEquals(List.of("sink 10", "sink 11", "sink 30"), result.lines());
+        assertEquals("actor Relay restarted after a failure: two\nactor Relay restarted after a failure: three\n", result.errors());
+        assertEquals(0, result.status());
+    }
+
+    /** main has ended, and the restart is the last thing that happens. */
+    @Test
+    void aRestartedActorCanSendAfterMain() throws Exception {
+        Result result = run("""
+                define actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); }
+                end
+                define actor Relay as
+                  state { let int starts = 0; }
+                  on_start(): void using state.write {
+                    val int n = self.handle_state(critical-write |s| -> { set s.starts <- s.starts + 1; return s.starts; });
+                    val sink = spawn Sink();
+                    sink.send(n);
+                  }
+                  receive(ActorMail<int> mail): void { throw! new Error("always"); }
+                end
+                pub fnc main(): int { val r = spawn Relay(); r.send(1); return 0; }
+                """);
+        assertEquals(List.of("sink 1", "sink 2"), result.lines());
+        assertEquals(0, result.status());
     }
 
     @Test

@@ -74,7 +74,7 @@ final class ActorInitTest {
     @Test void childSpawnFromActorTurn() throws Exception {
         String program = fixture().split("pub async routine main")[0] + """
                 define actor Parent as
-                  let int step = 2;
+                  state { let int step = 2; }
                   susp receive(ActorMail<int> mail): void {
                     val int current = self.handle_state(critical-read |s| -> s.step);
                     val child = spawn Worker() with { init { seed = mail.value; step = current; } };

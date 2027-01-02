@@ -45,7 +45,7 @@ final class SourceActorUpgradeTrialGuestTest {
     private final List<String> told = new CopyOnWriteArrayList<>();
     private volatile boolean failed;
 
-    private final class Code extends AttoDelegatingActorExecutorV1 {
+    private class Code extends AttoDelegatingActorExecutorV1 {
         private final String name;
 
         Code(String name, ActorRuntime.ActorCodeExecutor code) {
@@ -241,6 +241,76 @@ final class SourceActorUpgradeTrialGuestTest {
         assertEquals(6, answer(1L));
     }
 
+    @Test void whatAStartHookHasSentGoesWithItsFailure() throws Exception {
+        context.close();
+        var printed = new java.io.ByteArrayOutputStream();
+        context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).out(printed).build();
+        String hook = "receive(ActorMail<int>";
+        start(V1, V2.replace(hook, "on_start(): void { val sink = spawn Sink(); sink.send(7); throw! new Error(\"start\"); }\n\n  " + hook)
+                + """
+
+                define serial actor Sink as
+                  receive(ActorMail<int> mail): void { stdio.println("sink " + to_string(mail.value)); return; }
+                end
+                """);
+        assertEquals(5, answer(5L));
+        toV2();
+        ref.send(3L);
+        assertEquals(6, answer(1L));
+        assertEquals(7, answer(1L));
+        Thread.sleep(200); // it must not arrive later either
+        assertEquals("", printed.toString());
+    }
+
+    private static void restoreProperty(String name, String previous) {
+        if (previous == null) System.clearProperty(name);
+        else System.setProperty(name, previous);
+    }
+
+    @org.junit.jupiter.api.parallel.ResourceLock(org.junit.jupiter.api.parallel.Resources.SYSTEM_PROPERTIES)
+    @Test void mailOfAnUnfinishedStepThatTheEarlierCodeCannotReadIsCounted() throws Exception {
+        // A host latch holds the sender inside a turn while the receiver must run four turns.
+        // Neither actor may have to wait for that same carrier. Configure only this test runtime.
+        String affinity = System.getProperty("ores.actor.affinity");
+        String workers = System.getProperty("ores.runtime.actor.shared.parallelism");
+        try {
+            System.setProperty("ores.actor.affinity", "none");
+            System.setProperty("ores.runtime.actor.shared.parallelism", "2");
+            start(V1, V2.replace("ActorMail<int>", "ActorMail<String>").replace("mail.value == 3", "mail.value == \"3\"")
+                    .replace("s.count + mail.value", "s.count + 1"));
+        } finally {
+            restoreProperty("ores.runtime.actor.shared.parallelism", workers);
+            restoreProperty("ores.actor.affinity", affinity);
+        }
+        assertEquals(2, actors.dispatcherConfig().sharedParallelism());
+        assertEquals(5, answer(5L));
+        toV2();
+        var sent = new java.util.concurrent.CountDownLatch(1);
+        var commit = new java.util.concurrent.CountDownLatch(1);
+        var sender = actors.spawnProgramActor(ActorRuntime.ActorKind.SHARED, new Code("sender", v1) {
+            @Override public void receiveActor(String type, ActorRuntime.ActorOwnedGuestState state,
+                    ActorRuntime.ActorInboxMail<Object> mail, ActorRuntime.ActorContext<Object> on) throws Exception {
+                ref.send("late");
+                sent.countDown();
+                assertTrue(commit.await(10, TimeUnit.SECONDS));
+            }
+        }, "Counter", List.of(), Map.of());
+        try {
+            sender.send(1L);
+            assertTrue(sent.await(10, TimeUnit.SECONDS));
+            fail("3");
+            awaitTold("v2 back to v1, lost 0");
+            assertFalse(told.contains("v2 lost mail 1"), "its sender may still fail");
+            commit.countDown();
+            awaitTold("v2 lost mail 1");
+            assertEquals(6, answer(1L));
+        } finally {
+            commit.countDown();
+            sender.stop();
+            assertTrue(sender.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     @Test void theTrialEndsAfterReceivesAndTime() throws Exception {
         start(V1, V2);
         actors.upgradeTrial(2, Duration.ofMillis(300));
@@ -276,11 +346,13 @@ final class SourceActorUpgradeTrialGuestTest {
                 V2.replace("let int count: 0", field).replace(adds, adds + " s.text = \"" + "y".repeat(5_000) + "\";"));
         assertEquals(5, answer(5L));
         toV2();
-        // Another actor takes all memory but a little.
+        // Leave enough room to admit the scalar request, but too little to allocate
+        // the new 5,000-character field. The pressure must reach the actor heap.
+        final int mailboxRoom = 1024;
         OresFuture<Integer> taken = new OresFuture<>();
         IsolatePolicy policy = new IsolatePolicy(java.util.Set.of(IsolatePolicy.Capability.SHARED_MEMORY), limit, 16, Duration.ofSeconds(20), false);
         var other = actors.<String>spawnSharedTrusted(policy, factory -> (mail, on) -> {
-            int bytes = (int) (limit - actors.actorMemoryBytes());
+            int bytes = Math.toIntExact(limit - actors.actorMemoryBytes() - mailboxRoom);
             while (true) {
                 try { on.heap().region(bytes); break; }
                 catch (IllegalStateException full) { bytes -= 512; }
@@ -289,6 +361,8 @@ final class SourceActorUpgradeTrialGuestTest {
         });
         other.send("take");
         taken.get(10, TimeUnit.SECONDS);
+        long free = limit - actors.actorMemoryBytes();
+        assertTrue(free >= mailboxRoom && free < 5_000, "remaining bytes before send: " + free);
         assertEquals(1006, answer(1L));
         assertEquals(List.of("v2 keeps v1", "v2 keeps nothing", "v2 has no memory for it"), told);
         assertFalse(failed, "no message has failed for it");

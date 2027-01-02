@@ -7,6 +7,7 @@ public final class NativeBuildMode {
     public enum Kind { JVM, AOT, HYBRID }
     public enum ManagedReferenceMode { JVM_MANAGED, COMPRESSED32, NATIVE64 }
 
+    private static final boolean BUILDING_IMAGE = buildingImage();
     private static final Kind KIND = imageBuildKind();
     private static final ManagedReferenceMode MANAGED_REFERENCE_MODE =
             imageManagedReferenceMode();
@@ -15,7 +16,7 @@ public final class NativeBuildMode {
      * code that calls the host's JVM: in the others, Native Image does not know the types for it and the build fails.
      */
     static final boolean ISOLATE =
-            ImageInfo.inImageBuildtimeCode() && Boolean.getBoolean("atto.native.isolate");
+            BUILDING_IMAGE && Boolean.getBoolean("atto.native.isolate");
 
     private NativeBuildMode() { }
 
@@ -27,8 +28,20 @@ public final class NativeBuildMode {
         return ISOLATE && Thread.currentThread().isInterrupted();
     }
 
+    // Direct JVM applications can ship the runtime without the Native Image SDK.
+    // Only the absence of ImageInfo is optional. Propagate other linkage failures.
+    private static boolean buildingImage() {
+        try {
+            return ImageInfo.inImageBuildtimeCode();
+        } catch (NoClassDefFoundError missing) {
+            if (missing.getCause() instanceof ClassNotFoundException cause
+                    && "org.graalvm.nativeimage.ImageInfo".equals(cause.getMessage())) return false;
+            throw missing;
+        }
+    }
+
     private static Kind imageBuildKind() {
-        if (!ImageInfo.inImageBuildtimeCode()) return Kind.JVM;
+        if (!BUILDING_IMAGE) return Kind.JVM;
         String selected = System.getProperty("ores.native.build-mode");
         if ("aot".equals(selected)) return Kind.AOT;
         if ("hybrid".equals(selected)) return Kind.HYBRID;
@@ -37,7 +50,7 @@ public final class NativeBuildMode {
 
     private static ManagedReferenceMode imageManagedReferenceMode() {
         return parseManagedReferenceMode(
-                ImageInfo.inImageBuildtimeCode(),
+                BUILDING_IMAGE,
                 System.getProperty("ores.native.ref-mode"));
     }
 
