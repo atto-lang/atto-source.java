@@ -4439,8 +4439,30 @@ public final class OwnershipChecker {
             return node instanceof Record record && parts(record).stream().anyMatch(this::namesPart);
         }
 
+        /** The try value that is the whole value of a statement, so that nothing is evaluated before it. */
+        private static Ast.TryExpr wholeTryValue(Ast.Stmt stmt) {
+            Ast.Expr value = switch (stmt) {
+                case Ast.BindingStmt bound -> bound.initializer();
+                case Ast.ReturnStmt returned -> returned.value();
+                case Ast.ExprStmt only when only.expression() instanceof Ast.AssignExpr assignment -> assignment.value();
+                case Ast.ExprStmt only -> only.expression();
+                default -> null;
+            };
+            return (arrowOperand(value) instanceof Ast.Expr source ? source : value) instanceof Ast.TryExpr tried
+                    ? tried : null;
+        }
+
         private boolean before(Ast.Stmt stmt, boolean after, Exits exits) {
             if (usedWhileRunning(stmt)) return true;
+            if (wholeTryValue(stmt) instanceof Ast.TryExpr tried) {
+                boolean next = after;
+                if (stmt instanceof Ast.ExprStmt only && only.expression() instanceof Ast.AssignExpr assignment) {
+                    boolean replaced = setsReplace && assignment.target() instanceof Ast.NameExpr target
+                            && target.name().equals(name);
+                    next = !replaced && (after || names(assignment.target()));
+                }
+                return before(tried.attempt(), next, exits);
+            }
             return switch (stmt) {
                 case Ast.BreakStmt ignored -> after;
                 case Ast.ContinueStmt ignored -> after;
