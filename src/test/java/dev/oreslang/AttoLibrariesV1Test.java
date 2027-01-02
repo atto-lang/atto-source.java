@@ -90,8 +90,11 @@ class AttoLibrariesV1Test {
         assertFalse(CoreLibrarySources.isLayeredLibraryImport("ores.core/num"));
         assertFalse(CoreLibrarySources.isLayeredLibraryImport("ores.std/io"));
         // atto.std/<legacy> reaches the pre-v1 module.
-        assertFalse(CoreLibrarySources.isLayeredLibraryImport("atto.std/assert"));
-        assertTrue(CoreLibrarySources.isStdImport("atto.std/assert"));
+        assertFalse(CoreLibrarySources.isLayeredLibraryImport("atto.std/trace"));
+        assertTrue(CoreLibrarySources.isStdImport("atto.std/trace"));
+        // The specification's module has this name; the older one is std/assert.
+        assertEquals("@atto.std/assert.atto", CoreLibrarySources.libraryUnit("atto.std/assert").unitId());
+        assertFalse(CoreLibrarySources.isLayeredLibraryImport("std/assert"));
         assertThrows(IllegalArgumentException.class,
                 () -> CoreLibrarySources.libraryUnit("core/../num"));
         assertThrows(IllegalArgumentException.class,

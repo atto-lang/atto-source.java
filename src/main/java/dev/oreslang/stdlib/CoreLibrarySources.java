@@ -201,6 +201,12 @@ public final class CoreLibrarySources {
     /** These need no operating system, so they moved from std to alloc. Old imports still work. */
     private static final Set<String> MOVED_TO_ALLOC = Set.of("db_pool", "data_pool");
 
+    /**
+     * std.assert and atto.std/assert are the module of the specification. The older
+     * Assert module, whose functions answer with a bool, keeps the name std/assert.
+     */
+    private static final Set<String> SHARED_BEFORE_OLDER = Set.of("atto.std/assert", "atto.std/assert.atto");
+
     private static String movedToAlloc(String importPath) {
         for (String prefix : new String[]{"std/", "atto.std/", "ores.std/"}) {
             if (!importPath.startsWith(prefix)) continue;
@@ -261,7 +267,7 @@ public final class CoreLibrarySources {
         boolean v1 = stem != null && V1_UNITS.get(selected.layer()).contains(stem);
         if (selected.v1Root()) {
             // atto.core/<x> and atto.std/<x> also name every pre-v1 legacy
-            // module that is not a v1 unit (e.g. atto.std/assert).
+            // module that is not a v1 unit (e.g. atto.std/trace).
             return v1 || !legacyHasAttoAlias(importPath);
         }
         if (!v1) return sharedName(selected.layer(), selected.rest()) != null && !STD_SOURCES.contains(
@@ -297,6 +303,7 @@ public final class CoreLibrarySources {
 
     /** atto.core/<x> or atto.std/<x> naming an existing legacy module. */
     private static boolean legacyHasAttoAlias(String importPath) {
+        if (SHARED_BEFORE_OLDER.contains(importPath)) return false;
         try {
             if (importPath.startsWith("atto.core/"))
                 return CORE_SOURCES.contains(canonicalCoreRelativePath(importPath));

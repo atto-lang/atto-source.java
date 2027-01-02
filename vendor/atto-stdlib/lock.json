@@ -947,6 +947,12 @@
       "output_sha256": "fca896c88c1f55d45d6f4e07ed00f62ecbfdfd18d00b23e19af00e9f1a7aa1dd"
     },
     {
+      "source": "stdlib/std/assert.atto",
+      "output": "library/std/assert.atto",
+      "source_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e",
+      "output_sha256": "8aa1511440f62617e1a61f21fe9b564087637016cf8b2b825c7fc5b4adfd070e"
+    },
+    {
       "source": "stdlib/std/async_io.atto",
       "output": "library/std/async_io.atto",
       "source_sha256": "a2733e66bc386ac483b68c168e6e9edf40db8e951e8c004b0c04ce3f50c73ad5",
