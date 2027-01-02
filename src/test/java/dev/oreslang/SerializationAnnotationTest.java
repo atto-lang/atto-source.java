@@ -160,8 +160,7 @@ final class SerializationAnnotationTest {
     void rejectsFromJsonOnActorState() {
         assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse("""
                 actor Worker {
-                  @FromJson("state")
-                  let String state = "x";
+                  state { @FromJson("state") let String state = "x"; }
                 }
                 """)));
     }

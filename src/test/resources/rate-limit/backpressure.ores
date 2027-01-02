@@ -26,11 +26,11 @@ define module backpressure as
       let int chunk = denominator;
       let int multiple = 1;
       while chunk <= remainder - chunk {
-        chunk = chunk + chunk;
-        multiple = multiple + multiple;
+        set chunk <- chunk + chunk;
+        set multiple <- multiple + multiple;
       }
-      remainder = remainder - chunk;
-      quotient = quotient + multiple;
+      set remainder <- remainder - chunk;
+      set quotient <- quotient + multiple;
     }
     return quotient;
   }

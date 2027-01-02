@@ -858,7 +858,7 @@ final class SourceLoopSoftPreemptionTest {
                               stdio.stdout.write("replayed-or-reordered");
                               return;
                             fi
-                            i = i + 1;
+                            set i <- i + 1;
                           done
                           peer.send("stop");
                         """);

@@ -13,10 +13,10 @@ final class DestructureLeafPolicyV1Test {
         OresCompiler.parseAndTypeCheckStrictAtto(source(body));
     }
     @Test void siblingPolicyDoesNotLeak() {
-        assertDoesNotThrow(() -> check("const [a, let b, c] = [1, 2, 3]; b = 4;"));
-        assertThrows(IllegalArgumentException.class, () -> check("const [a, let b, c] = [1, 2, 3]; c = 4;"));
-        assertDoesNotThrow(() -> check("let [const a, b, c] = [1, 2, 3]; b = 4; c = 5;"));
-        assertThrows(IllegalArgumentException.class, () -> check("let [const a, b, c] = [1, 2, 3]; a = 4;"));
+        assertDoesNotThrow(() -> check("const [a, let b, c] = [1, 2, 3]; set b <- 4;"));
+        assertThrows(IllegalArgumentException.class, () -> check("const [a, let b, c] = [1, 2, 3]; set c <- 4;"));
+        assertDoesNotThrow(() -> check("let [const a, b, c] = [1, 2, 3]; set b <- 4; set c <- 5;"));
+        assertThrows(IllegalArgumentException.class, () -> check("let [const a, b, c] = [1, 2, 3]; set a <- 4;"));
     }
     @Test void bareMutAndExplicitLeafKinds() {
         assertDoesNotThrow(() -> Parser.parseStrictAtto(source("const [a, mut b, c] = [1,2,3];")));

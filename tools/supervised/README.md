@@ -29,3 +29,21 @@ increase compiler limits or supply a missing supervisor.
 
 This is hosted behavior. Environment access, output and scheduling stay
 outside portable core and alloc. No guest environment capability is granted.
+
+## Direct compiled execution
+
+From the Java checkout with JDK 25 and Maven, build once and run the
+shared output corpus using the production compiler and actor scheduler.
+
+```sh
+mvn -B -ntp -DskipTests compile dependency:build-classpath -Dmdep.outputFile=target/classpath.txt
+tools/supervised/run-direct.sh tools/supervised/siblings.atto
+../atto-platform-conformance/fixtures/supervised-actor-v1/check-outputs.sh "$PWD/tools/supervised/run-direct.sh"
+```
+
+The direct adapter runs each emitted main in a separate JVM without the
+compiler dependencies. Explicit worker admission and mailbox limits use
+the VM's policy, including `ATTO_WORKERS_MAX_CHILDREN`. The compiled actor
+ABI currently requires outputs of the same scalar type as the inbox.
+Use positional arguments for `init`. The adapter emits the program's own
+stdout and no synthetic lifecycle events.

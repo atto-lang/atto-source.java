@@ -260,6 +260,18 @@ public final class OwnershipChecker {
                         && checker.pendingTaskCaptures.get(task).isEmpty());
     }
 
+    /** What the linked compiler checked on this thread. */
+    static final class LinkedReport {
+        /** The callables of each file in checking order. */
+        final Map<Ast.Program, List<String>> order = new IdentityHashMap<>();
+        /** Those of the last file. If its check did not finish, the last one owns the error. */
+        List<String> last = List.of();
+        boolean finished = true;
+    }
+
+    /** Set only while {@link BorrowReportV1#reportLinked} runs the linked compiler. */
+    static final ThreadLocal<LinkedReport> LINKED_REPORT = new ThreadLocal<>();
+
     /** Called only after TypeChecker has proved which short forms create aliases. */
     public static Ast.Program check(
             Ast.Program program, Map<Ast.BindingStmt, String> validatedShortAliases) {
@@ -478,7 +490,16 @@ public final class OwnershipChecker {
                 if (linkedReads.contains(param)) checker.importedReadLoans.add(param);
             }
         }
+        LinkedReport report = LINKED_REPORT.get();
+        if (report != null) {
+            report.finished = false;
+            checker.borrowReportOrder = new ArrayList<>();
+            report.order.put(program, checker.borrowReportOrder);
+            report.last = checker.borrowReportOrder;
+            checker.borrowReportMethods = new LinkedHashMap<>();
+        }
         checker.validate(program);
+        if (report != null) report.finished = true;
         if (candidate != null && checker.visitedTypedParkingSites.size() != checker.typedParkingSites.size()) {
             throw error(E_LOAN_SUSPEND, "unvisited typed stdout runtime-parking site; linked ownership proof incomplete");
         }

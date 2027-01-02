@@ -143,10 +143,20 @@ public final class CompiledActorGuest {
     }
 
     public ActorRuntime.ActorRef<Object> spawn(String name, Object... arguments) {
+        return spawn(name, List.of(arguments), false, null);
+    }
+
+    /** Explicit supervision always uses the VM's managed workers group, also during live deployment. */
+    public ActorRuntime.ActorRef<Object> spawnWorker(String name, Integer mailboxCapacity, Object... arguments) {
+        return spawn(name, List.of(arguments), true, mailboxCapacity);
+    }
+
+    private ActorRuntime.ActorRef<Object> spawn(String name, List<Object> arguments, boolean workers, Integer mailboxCapacity) {
         Registration actor = actors.get(name);
         if (actor == null) throw new IllegalArgumentException("unknown compiled actor " + name);
-        if (actor.cohort() != null) return actor.cohort().spawn(List.of(arguments));
-        return runtime.spawnProgramActor(actor.kind(), actor.code(), name, List.of(arguments), Map.of());
+        if (actor.cohort() != null) return actor.cohort().spawn(arguments, workers, mailboxCapacity);
+        return workers ? runtime.spawnWorkersCodeActor(actor.kind(), actor.code(), name, arguments, mailboxCapacity)
+                : runtime.spawnProgramActor(actor.kind(), actor.code(), name, arguments, Map.of());
     }
 
     /** Refuses code that names an actor which this program does not have, or has with other values. */
@@ -183,10 +193,16 @@ public final class CompiledActorGuest {
     /** {@code stop! actor}: it handles what it has received, and then ends. */
     public void stop(ActorRuntime.ActorRef<Object> actor) { runtime.gracefulStop(actor); }
 
+    public void emit(Object value) { runtime.emitCurrentActorOutput(value); }
+
+    public void end() { runtime.endCurrentActor(); }
+
     /** One whole line, in the order of the calls. A reader that is slow slows its writers down. */
-    public void println(String text) {
+    public void println(String text) { write(text + "\n"); }
+
+    public void write(String text) {
         synchronized (stdout) {
-            stdout.print(text + "\n");
+            stdout.print(text);
             stdout.flush();
         }
     }

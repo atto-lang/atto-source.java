@@ -132,6 +132,21 @@ abstract class AttoDelegatingActorExecutorV1 implements ActorRuntime.ActorCodeEx
         delegate.reportCleanupFailure(type, failure);
     }
 
+    @Override public OresFuture<?> startHook(String type, ActorRuntime.ActorOwnedGuestState state) {
+        return delegate.startHook(type, state);
+    }
+
+    @Override public void startHookDone(String type, ActorRuntime.ActorOwnedGuestState state) {
+        delegate.startHookDone(type, state);
+    }
+
+    @Override public boolean tearDownWaits(String type) { return delegate.tearDownWaits(type); }
+
+    @Override public OresFuture<?> startTearDown(
+            String type, ActorRuntime.ActorOwnedGuestState state, ActorRuntime.ActorContext<Object> context) {
+        return delegate.startTearDown(type, state, context);
+    }
+
     @Override public void trialKeeps(String type, ActorRuntime.ActorCodeExecutor earlier) {
         delegate.trialKeeps(type, earlier);
     }

@@ -93,7 +93,7 @@ final class ActorStateBlockTypesGuestTest {
                 """, 0, List.of("sink 11", "sink 13"), List.of("actor Worker restarted after a failure: two"));
     }
 
-    @Test void anActorWithAnArrayEndsAtAFailure() throws Exception {
+    @Test void anActorWithAnArrayGoesOnAfterAFailure() throws Exception {
         check("""
                 
                 define actor Worker as
@@ -111,7 +111,7 @@ final class ActorStateBlockTypesGuestTest {
                   await process.sleep_async(300);
                   return 0;
                 }
-                """, 0, List.of("1"), List.of("actor Worker ended after a failure: two"));
+                """, 0, List.of("1", "2"), List.of("actor Worker restarted after a failure: two"));
     }
 
     @Test void receivesOverlapWhileOneWaits() throws Exception {
@@ -319,8 +319,8 @@ final class ActorStateBlockTypesGuestTest {
                 """, "expected Named[name=Map");
     }
 
-    @Test void tearDownThatReadsStateCannotWait() {
-        refused("""
+    @Test void tearDownThatWaitsReadsState() throws Exception {
+        check("""
                 define actor Worker as
                   state { let int count = 0; }
                   receive(ActorMail<int> mail): void using state.write {
@@ -331,8 +331,12 @@ final class ActorStateBlockTypesGuestTest {
                     stdio.println(to_string(self.handle_state(critical-read |s| -> s.count)));
                   }
                 end
-                pub fnc main(): int { return 0; }
-                """, "tear_down cannot await");
+                pub susp fnc main(): int {
+                  val w = await spawn Worker();
+                  w.send(1);
+                  return 0;
+                }
+                """, 0, List.of("1"), List.of());
     }
 
     @Test void anArrayIsNotLentToTheState() {

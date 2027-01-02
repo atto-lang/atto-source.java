@@ -94,7 +94,7 @@ pub fnc expect_near_float(
 ): TestOutcome {
   let float delta = actual - expected;
   if delta < 0.0; do
-    delta = 0.0 - delta;
+    set delta <- 0.0 - delta;
   fi
 
   if delta <= tolerance; do
@@ -193,18 +193,18 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
       break;
     } fi
     val TestCase test_case = borrow! suite.tests[case_index];
-    case_index = case_index + 1;
+    set case_index <- case_index + 1;
     let String full_name = suite_name + "/" + test_case.name;
 
     if !selected(full_name, only); do
-      filtered_count = filtered_count + 1;
+      set filtered_count <- filtered_count + 1;
       continue;
     fi
 
-    total = total + 1;
+    set total <- total + 1;
 
     if test_case.skipped; do
-      skipped_count = skipped_count + 1;
+      set skipped_count <- skipped_count + 1;
       emit_status("SKIP", full_name, test_case.skip_reason, machine);
       continue;
     fi
@@ -212,10 +212,10 @@ pub fnc run_suite(borrow TestSuite suite, borrow TestOptions options): RunSummar
     let TestOutcome outcome = test_case.body();
 
     if outcome.passed; do
-      passed_count = passed_count + 1;
+      set passed_count <- passed_count + 1;
       emit_status("PASS", full_name, "", machine);
     else
-      failed_count = failed_count + 1;
+      set failed_count <- failed_count + 1;
       emit_status("FAIL", full_name, outcome.message, machine);
 
       if fail_fast; do
@@ -301,9 +301,9 @@ pub fnc check_fuzz_int_cases(
 
   let int state = Integer.rem(seed, 2147483646);
   if state < 0; do
-    state = 0 - state;
+    set state <- 0 - state;
   fi
-  state = state + 1;
+  set state <- state + 1;
 
   let int index = 0;
   loop {
@@ -311,7 +311,7 @@ pub fnc check_fuzz_int_cases(
       break;
     } fi
 
-    state = Integer.rem(state * 48271, 2147483647);
+    set state <- Integer.rem(state * 48271, 2147483647);
     let int generated = (Integer.rem(state, 200001)) - 100000;
     let TestOutcome outcome = property(generated);
 
@@ -324,19 +324,19 @@ pub fnc check_fuzz_int_cases(
       if reduced != generated; do
         let TestOutcome smaller = property(reduced);
         if !smaller.passed; do
-          outcome = smaller;
+          set outcome <- take! smaller;
         fi
       fi
       let TestOutcome zero_case = property(0);
       if !zero_case.passed; do
-        outcome = zero_case;
+        set outcome <- take! zero_case;
       fi
       if outcome.message == ""; do
         return fail("fuzz property failed: " + property_name);
       fi
       return outcome;
     fi
-    index = index + 1;
+    set index <- index + 1;
   }
   return pass();
 }

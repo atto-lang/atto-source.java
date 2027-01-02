@@ -146,6 +146,7 @@ public final class HttpReceiveAotCompiler {
         for (Ast.MethodDecl member : actor.methods()) {
             if (member == method) continue;
             if (member.name().equals("on_start") && !hasStartup) {
+                if (member.suspends()) throw unsupported("an on_start that waits");
                 Frame init = new Frame(owner, "", false);
                 if (sealed) init.sealedActor = actor;
                 init.startup(member);

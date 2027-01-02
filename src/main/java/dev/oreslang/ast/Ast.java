@@ -1436,6 +1436,9 @@ public final class Ast {
     }
     public record ExprStmt(Expr expression) implements Stmt { }
     public record DeferStmt(Expr expression) implements Stmt {
+        /** {@code susp defer { … }}: the block may wait. */
+        public boolean waits() { return expression instanceof LambdaExpr cleanup && cleanup.suspends(); }
+
         /**
          * Bounded explicit registration factory: (|T x| -> || -> {...})(v).
          * This is a source shape, not an authorization: the type and ownership

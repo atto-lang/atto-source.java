@@ -207,7 +207,7 @@ final class ProgramActorRestartTest {
     }
 
     @Test
-    void anActorWithAnArrayInItsStateEndsAlone() throws Exception {
+    void anActorWithAnArrayInItsStateGoesOn() throws Exception {
         check("""
                 define actor Keeper as
                   state { let Array<int> items = new Array<int>(); }
@@ -223,8 +223,8 @@ final class ProgramActorRestartTest {
                   return 0;
                 }
                 """, 0,
-                List.of("1"),
-                List.of("actor Keeper ended after a failure: two"));
+                List.of("1", "2"),
+                List.of("actor Keeper restarted after a failure: two"));
     }
 
     @Test
