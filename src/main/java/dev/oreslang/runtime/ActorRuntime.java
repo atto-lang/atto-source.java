@@ -3370,7 +3370,7 @@ public final class ActorRuntime implements AutoCloseable {
             ActorId sender,
             long sequence,
             TraceParent traceParent,
-            SourceReplyReceipt sourceReply) implements AutoCloseable {
+            SourceReplyReceipt sourceReply, ActorMailTimers.Alarm timer) implements AutoCloseable {
         private static MessageEnvelope message(
                 Object value,
                 Runnable release,
@@ -3385,7 +3385,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (sequence < 0) {
                 throw new IllegalArgumentException("actor mailbox sequence cannot be negative");
             }
-            return new MessageEnvelope(value, release, null, sender, sequence, traceParent, sourceReply);
+            return new MessageEnvelope(value, release, null, sender, sequence, traceParent, sourceReply, null);
         }
 
         private static MessageEnvelope continuation(Runnable continuation) {
@@ -3400,7 +3400,7 @@ public final class ActorRuntime implements AutoCloseable {
                     Objects.requireNonNull(continuation, "continuation"),
                     null,
                     -1L,
-                    null, null);
+                    null, null, null);
         }
 
         private boolean isContinuation() {
@@ -11190,6 +11190,7 @@ public final class ActorRuntime implements AutoCloseable {
         synchronized (cell.lifecycleLock) {
             if (cell.stopped.get() || cell.finalized || cell.sealing) return ref.done();
             cell.sealing = true;
+            cell.retireTimersLocked();
             // Fence pending/unborn producers before taking the drain target.
             // They were never admitted and are not part of that watermark.
             failRejectedAsyncSends = cell.sealAsyncSendAdmission(sealedFailure);
@@ -11270,7 +11271,36 @@ public final class ActorRuntime implements AutoCloseable {
     private <M> void sendRouted(ActorRef<M> ref, M message,
             ActorPhysicalHotRouteIngressFence.Permit routePermit,
             ActorPipelineRouteSession.MailFrame pipelineFrame, SourceReplyReceipt sourceReply) {
-        admit(ref, message, routePermit, pipelineFrame, sourceReply, false);
+        admit(ref, message, routePermit, pipelineFrame, sourceReply, false, null);
+    }
+
+    public Object actorTimer(String operation, List<Object> args) {
+        var cell = currentActor.get();
+        if (cell == null || cell.kind != ActorKind.SHARED)
+            throw new IllegalStateException("actor timer requires a trusted shared turn");
+        synchronized (cell.lifecycleLock) {
+            if (cell.finalized || cell.sealing || cell.stopped.get() || cell.restart != null)
+                throw new IllegalStateException("actor timer owner is retiring");
+            if (cell.timers == null) cell.timers = new ActorMailTimers(ActorMailTimers.MONOTONIC,
+                    cell.dispatcher(), alarm -> postAlarm(cell, alarm), cell.lastTimerId);
+            if (operation.equals("cancel_timer")) return cell.timers.cancel(args.getFirst());
+            String name = operation.equals("set_timer") ? (String) args.getFirst() : null;
+            long delay = ((Number) args.get(name == null ? 0 : 1)).longValue();
+            return cell.lastTimerId = cell.timers.schedule(name, delay, args.getLast(), operation.equals("send_every"),
+                    operation.equals("set_receive_timeout"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <M> boolean postAlarm(ActorCell<M> cell, ActorMailTimers.Alarm alarm) {
+        try {
+            admit(cell.ref, (M) alarm.payload, null, null, null, true, alarm);
+            return true;
+        } catch (ActorMailboxFullException full) {
+            return false;
+        } catch (ActorTerminatedException | ActorSealedException retired) {
+            return true;
+        }
     }
 
     public record SendAck(long sequence) {}
@@ -11284,7 +11314,7 @@ public final class ActorRuntime implements AutoCloseable {
     /** Only expected admission refusals are values. Authority and type errors still fail. */
     public <M> Admission trySendResult(ActorRef<M> ref, M message) {
         try {
-            return new Admission(new SendAck(admit(ref, message, null, null, null, true)), null);
+            return new Admission(new SendAck(admit(ref, message, null, null, null, true, null)), null);
         } catch (ActorMailboxFullException full) {
             return new Admission(null, new SendFailure(1, "full"));
         } catch (ActorTerminatedException stopped) {
@@ -11300,7 +11330,7 @@ public final class ActorRuntime implements AutoCloseable {
     private <M> long admit(ActorRef<M> ref, M message,
             ActorPhysicalHotRouteIngressFence.Permit routePermit,
             ActorPipelineRouteSession.MailFrame pipelineFrame,
-            SourceReplyReceipt sourceReply, boolean acknowledgePublication) {
+            SourceReplyReceipt sourceReply, boolean acknowledgePublication, ActorMailTimers.Alarm timer) {
         requireCallerRuntimeAffinity("send messages");
         if (currentActorKind() == ActorKind.UNTRUSTED) {
             throw new SecurityException("untrusted actors cannot send actor messages");
@@ -11438,8 +11468,9 @@ public final class ActorRuntime implements AutoCloseable {
                                 "actor mailbox sequence exhausted for " + ref.id(),
                                 exhausted);
                     }
-                    envelope = MessageEnvelope.message(
-                            prepared, release, sender, sequence, mailTrace, sourceReply);
+                    if (timer != null && (cell.timers == null || !cell.timers.live(timer))) return -1;
+                    envelope = new MessageEnvelope(prepared, release, null,
+                            timer == null ? sender : ref.id(), sequence, mailTrace, sourceReply, timer);
                     if (!cell.mailbox.tryWrite(envelope)) {
                         throw new IllegalStateException(
                                 "actor mailbox credit/capacity invariant violated for " + ref.id());
@@ -14092,6 +14123,13 @@ public final class ActorRuntime implements AutoCloseable {
         /** Separate control-lane quota; never borrow user mailbox headroom. */
         private int queuedContinuations;
         private long nextUserMessageSequence;
+        private volatile ActorMailTimers timers;
+        private long lastTimerId;
+
+        private void retireTimersLocked() {
+            if (timers != null) timers.close();
+            timers = null;
+        }
         private long lastProcessedUserMessageSequence = -1L;
         private record DrainWaiter(long sequence, OresFuture<Void> completion) { }
         private static final int MAX_PENDING_DRAIN_WAITERS = 1_024;
@@ -14507,6 +14545,7 @@ public final class ActorRuntime implements AutoCloseable {
                     codeActorState = restored;
                     restartable = undoable;
                     codeGeneration++;
+                    retireTimersLocked();
                     turnFence++;
                     if (directorSourceSlot != null) {
                         directorSourceSlot.commit(ref.generation(), candidate);
@@ -14586,6 +14625,7 @@ public final class ActorRuntime implements AutoCloseable {
                         || runningUpgrade != null) return false;
                 if (again) {
                     restart = started;
+                    retireTimersLocked();
                     turnFence++;
                 }
                 pending = List.copyOf(pendingOperations);
@@ -14751,6 +14791,7 @@ public final class ActorRuntime implements AutoCloseable {
                     heap = fresh;
                 }
                 codeGeneration++;
+                retireTimersLocked();
                 turnFence++;
                 long queued = mailToFilterLocked(pending);
                 pending.heapMigrated = fresh != null;
@@ -15617,6 +15658,7 @@ public final class ActorRuntime implements AutoCloseable {
                 }
             }
             abortUpgradesLocked();
+            retireTimersLocked();
             finalized = true;
             sourceScheduler = null;
             staticSelectCursors.clear();
@@ -16767,7 +16809,11 @@ public final class ActorRuntime implements AutoCloseable {
                             }
                             boolean actorTurnFailed = false;
                             try {
-                                if (codeExecutor != null) {
+                                ActorMailTimers owner = timers;
+                                if (owner == null ? activeEnvelope.timer() != null : !owner.begin(activeEnvelope.timer())) {
+                                    // A cancelled or replaced alarm still retires through
+                                    // normal DATA accounting, without entering guest code.
+                                } else if (codeExecutor != null) {
                                     // Mail queued under generation N reaches a
                                     // restored N+1 only if the upgrade admits it;
                                     // rejected mail goes to the plan's sink.
