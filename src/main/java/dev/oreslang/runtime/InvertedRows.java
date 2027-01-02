@@ -115,6 +115,19 @@ public final class InvertedRows implements StepUndo.Part {
         dropLast();
     }
 
+    /** Row {@code order[i]} becomes row {@code i}. */
+    public void reorder(int[] order) {
+        if (order.length != size) throw new IllegalArgumentException("an order of " + order.length + " rows for " + size);
+        changing(0, size);
+        for (Object column : columns) {
+            if (column == null) continue;
+            Object old = java.lang.reflect.Array.newInstance(column.getClass().getComponentType(), size);
+            System.arraycopy(column, 0, old, 0, size);
+            for (int at = 0; at < size; at++) System.arraycopy(old, order[at], column, at, 1);
+        }
+        generation++;
+    }
+
     public void clear() {
         changing(0, size);
         Arrays.fill(columns, null);

@@ -34,15 +34,31 @@ public final class SourceTaskHandles {
         return result;
     }
 
+    private record ActorIncarnation(ActorRuntime.ActorId actor, long generation) { }
+
+    private static final Object OUTSIDE_ACTORS = new Object();
+
+    /**
+     * Where a task handle may be used: in the actor incarnation that started the
+     * task, or anywhere outside actors. A handle is an owned value, so it may
+     * move to another task of the same actor, for example inside an object that a
+     * lambda keeps. The ownership checker proves that there is one owner.
+     */
+    private static Object controlDomain() {
+        return ActorRuntime.currentActorId()
+                .<Object>map(actor -> new ActorIncarnation(actor, ActorRuntime.currentActorGeneration().orElse(0)))
+                .orElse(OUTSIDE_ACTORS);
+    }
+
     /** Mint the source composite result/control capability on the admitted task's future. */
     public static <T> OresFuture<T> registerPrincipal(TaskHandle<T> handle, Object owner) {
         OresFuture<T> future = register(handle);
-        future.mintSourceTaskPrincipal(owner, OresScheduler.currentTaskDomain());
+        future.mintSourceTaskPrincipal(owner, controlDomain());
         return future;
     }
 
     public static OresFuture<?> getReady(OresFuture<?> task, Object owner) {
-        task.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+        task.requireSourceTaskControl(owner, controlDomain());
         task.claimPrincipalResult();
         OresFuture<Object> receipt = new OresFuture<>(() -> false, () -> { });
         receipt.mintSourceTaskReceipt();
@@ -54,17 +70,17 @@ public final class SourceTaskHandles {
     }
 
     public static void cancelTask(OresFuture<?> task, Object owner) {
-        task.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+        task.requireSourceTaskControl(owner, controlDomain());
         lookup(task).cancel("cancelled");
     }
 
     public static void projectLegacy(OresFuture<?> task, Object owner) {
-        if (task.isSourceTaskPrincipal()) task.projectLegacyTaskResult(owner, OresScheduler.currentTaskDomain());
+        if (task.isSourceTaskPrincipal()) task.projectLegacyTaskResult(owner, controlDomain());
     }
 
     public static void claimAwait(OresFuture<?> future, Object owner) {
         if (future.isSourceTaskPrincipal())
-            future.requireSourceTaskControl(owner, OresScheduler.currentTaskDomain());
+            future.requireSourceTaskControl(owner, controlDomain());
         future.claimSourceResultObservation();
     }
 

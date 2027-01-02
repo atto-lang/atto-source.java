@@ -36,13 +36,39 @@ public final class TaskContext {
     // actor payload or a pointer to a mutable Span. One heap-owned SourceTask
     // captures this chain across await/carrier migration.
     private final TraceParent traceParent;
+    /** The conversations that the running task, receive or hook has begun. Null below the node that set them. */
+    private final SourceConversations conversations;
 
     private TaskContext(String key, String value, TaskContext parent, TraceParent traceParent) {
         this.key = key;
         this.value = value;
         this.parent = parent;
         this.traceParent = traceParent;
+        this.conversations = null;
         this.depth = parent == null ? 1 : parent.depth + 1;
+    }
+
+    private TaskContext(SourceConversations conversations, TaskContext parent) {
+        this.key = null;
+        this.value = null;
+        this.traceParent = null;
+        this.conversations = conversations;
+        this.parent = parent;
+        this.depth = parent == null ? 0 : parent.depth; // not a nesting of the program
+    }
+
+    /** {@code context} for a task of its own, so that a task in a task in a task keeps one of these only. */
+    public static TaskContext withConversations(TaskContext context, SourceConversations conversations) {
+        while (context != null && context.conversations != null) context = context.parent;
+        return new TaskContext(Objects.requireNonNull(conversations, "conversations"), context);
+    }
+
+    /** Those of the task, receive or hook that runs now, or null. */
+    public static SourceConversations conversations() {
+        for (TaskContext node = CURRENT.get(); node != null; node = node.parent) {
+            if (node.conversations != null) return node.conversations;
+        }
+        return null;
     }
 
     /** The context in effect on this carrier turn, or null for none. */
