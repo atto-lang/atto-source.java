@@ -33,7 +33,7 @@ public final class CounterAotCli {
                     protected int workerSlot() { return SLOT.get() == null ? 0 : SLOT.get(); }
                 }
                 public static void main(String[] args) throws Exception {
-                    var next = new AtomicInteger();
+                    var next = new AtomicInteger(1);
                     try (var workers = Executors.newFixedThreadPool(WIDTH, work -> {
                         int slot = Math.floorMod(next.getAndIncrement(), WIDTH);
                         return Thread.ofPlatform().unstarted(() -> {
@@ -100,6 +100,8 @@ public final class CounterAotCli {
     private Ast.ModuleDecl module;
     private Map<String, String> locals;
     private boolean task;
+    private int depth;
+    private final Set<String> pending = new java.util.HashSet<>();
 
     private CounterAotCli(LinkedProgramRunner.StaticSourceGraph graph) {
         this.graph = graph;
@@ -162,6 +164,7 @@ public final class CounterAotCli {
                                 + id(fn.name()) + "(" + params + ") {");
                     }
                     block(fn.body());
+                    if (!pending.isEmpty()) throw unsupported("unawaited CPU task");
                     line("}");
                 }
             }
@@ -175,7 +178,9 @@ public final class CounterAotCli {
     private void block(List<Ast.Stmt> body) {
         var outer = locals;
         locals = new HashMap<>(outer);
+        depth++;
         for (var stmt : body) statement(stmt);
+        depth--;
         locals = outer;
     }
 
@@ -184,7 +189,7 @@ public final class CounterAotCli {
             if (locals.containsKey(b.name())) throw unsupported("shadowing");
             String name = id(b.name());
             if (b.initializer() instanceof Ast.TaskExpr t) {
-                if (task || t.domain() != Ast.ExecutionDomain.CPU || b.kind() != Ast.BindingKind.VAL)
+                if (depth != 1 || task || t.domain() != Ast.ExecutionDomain.CPU || b.kind() != Ast.BindingKind.VAL)
                     throw unsupported("task");
                 task = true;
                 line("final Future<?> " + name + " = workers.submit(() -> {");
@@ -192,15 +197,19 @@ public final class CounterAotCli {
                 line("});");
                 task = false;
                 locals.put(b.name(), "future");
+                pending.add(b.name());
             } else {
                 Value v = expr(b.initializer());
                 line((b.kind() == Ast.BindingKind.LET ? "" : "final ") + "var " + name + " = " + v.code + ";");
                 locals.put(b.name(), v.type);
             }
         } else if (stmt instanceof Ast.ReturnStmt r) {
+            if (!task && !pending.isEmpty()) throw unsupported("return before await");
             line(r.value() == null ? "return;" : "return " + expr(r.value()).code + ";");
         } else if (stmt instanceof Ast.ExprStmt s) {
             if (s.expression() instanceof Ast.AwaitExpr a && !task) {
+                if (depth != 1 || !(a.expression() instanceof Ast.NameExpr n) || !pending.remove(n.name()))
+                    throw unsupported("await outside a single top-level join");
                 line(expr(a.expression()).code + ".get();");
             } else if (s.expression() instanceof Ast.RuntimeCallExpr c && c.operation().equals("throw")
                     && unit.equals(STD) && c.arguments().getFirst() instanceof Ast.NewExpr err) {

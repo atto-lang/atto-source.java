@@ -53,6 +53,23 @@ final class CounterAotCliTest {
         assertFalse(Files.exists(jar));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", "await f; await f;", "if true do await f; fi"})
+    void requiresOneUnconditionalJoin(String joins) throws Exception {
+        Path guest = Files.writeString(dir.resolve("join.atto"), """
+                import module sharded_counter as c from "atto.std/sharded_counter";
+                pub async fnc main(): void {
+                    val h = c.new_int(1);
+                    val Future<void> f = cpu task { h.add(1); return; };
+                    %s
+                    return;
+                }
+                """.formatted(joins));
+        Path jar = dir.resolve("join.jar");
+        assertThrows(RuntimeException.class, () -> CounterAotCli.compile(guest, jar));
+        assertFalse(Files.exists(jar));
+    }
+
     @Test
     void existingArtifactIsPreserved() throws Exception {
         Path jar = Files.writeString(dir.resolve("existing.jar"), "original");
