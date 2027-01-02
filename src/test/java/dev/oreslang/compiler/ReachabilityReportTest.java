@@ -12,12 +12,12 @@ final class ReachabilityReportTest {
         String source = """
                 pub fnc main(): int {
                   let int seed = 41;
-                  seed = seed + 1;
+                  set seed <- seed + 1;
                   return live(seed);
                 }
                 fnc live(int value): int {
                   let int total = value;
-                  while total < 42 { total = total + 1; }
+                  while total < 42 { set total <- total + 1; }
                   return total;
                 }
                 fnc dead(): int {
@@ -45,7 +45,7 @@ final class ReachabilityReportTest {
                 pub fnc api(int value): int { return helper(value); }
                 fnc helper(int value): int {
                   let int total = value;
-                  while total < 42 { total = total + 1; }
+                  while total < 42 { set total <- total + 1; }
                   return total;
                 }
                 """;

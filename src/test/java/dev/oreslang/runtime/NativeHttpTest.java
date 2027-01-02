@@ -530,7 +530,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
                   val handler = http.handler("Worker").pooled(1);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 8; i = i + 1) {
+                  for (let int i = 0; i < 8; set i <- i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
                     handler.dispatch(borrow! request);
@@ -616,7 +616,7 @@ class NativeHttpTest {
                 "proxy:greeting", "local-no-net", 7);
               val handler = scoped_handler.pooled(1);
               stdio.println(server.port);
-              for (let int i = 0; i < 2; i = i + 1) {
+              for (let int i = 0; i < 2; set i <- i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
                 handler.dispatch(borrow! request);
@@ -692,7 +692,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 1, 1024, 5000);
                   val handler = http.handler("Worker").pooled(1);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 3; i = i + 1) {
+                  for (let int i = 0; i < 3; set i <- i + 1) {
                     val request = await server.accept();
                     val completion = request.completion;
                     handler.dispatch(borrow! request);
@@ -735,7 +735,7 @@ class NativeHttpTest {
                   val server = http.listen("127.0.0.1", 0, 32, 1024, 5000);
                   val handler = http.handler("Worker").pooled(2);
                   stdio.println(server.port);
-                  for (let int i = 0; i < 32; i = i + 1) {
+                  for (let int i = 0; i < 32; set i <- i + 1) {
                     val request = await server.accept();
                     handler.dispatch(borrow! request);
                   }
@@ -983,7 +983,7 @@ class NativeHttpTest {
                   await firstCompleted;
                   await first.shutdown(0);
                   stdio.println("first-shutdown-completed");
-                  for (let int i = 0; i < 32; i = i + 1) {
+                  for (let int i = 0; i < 32; set i <- i + 1) {
                     val secondRequest = await second.accept();
                     handler.dispatch(borrow! secondRequest);
                   }
@@ -1318,7 +1318,7 @@ class NativeHttpTest {
             pub async routine main(): void {
               val server = http.listen("127.0.0.1", 0, 2, 1024, 5000);
               stdio.println(server.port);
-              for (let int i = 0; i < 3; i = i + 1) {
+              for (let int i = 0; i < 3; set i <- i + 1) {
                 val request = await server.accept();
                 val completion = request.completion;
                 http.handler("Hello").dispatch(borrow! request);

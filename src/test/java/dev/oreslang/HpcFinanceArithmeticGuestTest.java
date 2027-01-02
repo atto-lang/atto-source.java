@@ -43,14 +43,14 @@ final class HpcFinanceArithmeticGuestTest {
                   let result = 0.0;
                   let samples = 0.0;
                   for int i = 0; i < count; i++ {
-                    samples = samples + 1.0;
+                    set samples <- samples + 1.0;
                     val incoming = values[i];
                     if (incoming < 0.0 && result >= 0.0) ||
                        (incoming >= 0.0 && result < 0.0) {
-                      result = result * ((samples - 1.0) / samples)
+                      set result <- result * ((samples - 1.0) / samples)
                         + incoming / samples;
                     } else {
-                      result = result + (incoming - result) / samples;
+                      set result <- result + (incoming - result) / samples;
                     }
                   }
                   return result;

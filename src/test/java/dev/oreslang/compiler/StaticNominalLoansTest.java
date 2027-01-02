@@ -97,7 +97,7 @@ final class StaticNominalLoansTest {
         assertEquals(43L, run("setmoves", PARCEL + """
                 pub fnc main(): int {
                   let a = new Parcel(); let mut b = new Parcel(); b.value = 43;
-                  set a = b;
+                  set a <- b;
                   return a.value;
                 }
                 """));

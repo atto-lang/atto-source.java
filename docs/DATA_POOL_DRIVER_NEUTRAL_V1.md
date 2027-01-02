@@ -2,7 +2,7 @@
 
 Status (2026-10-20): **source policy + proposed trusted driver SPI**.
 No production PostgreSQL/CockroachDB/Redis connections are implemented by
-this document or its `std/data_pool` classes. Existing `std/db_pool` source
+this document or its `alloc/data_pool` classes. Existing `std/db_pool` source
 holds bounded local admission and protocol-session gates. Tests need
 successful Maven/Graal/LLVM CI admission before shipping.
 
@@ -38,7 +38,7 @@ exclusivity.
 
 ## Shipped source policy
 
-`std/data_pool` adds:
+`alloc/data_pool` adds:
 - `DriverCapabilities`: trusted adapter-declared support for transactions,
   bounded ordered pipelining/multiplexing, blocking operations, subscriptions,
   and topology routing. `can_serve` chooses normal (1), transaction (2),
@@ -54,7 +54,7 @@ exclusivity.
   definitely did not commit AND the complete operation is replay-safe.
   A transaction retry must rerun the *entire* transaction, not one failed
   statement. Unknown/ambiguous commit results must not be transparently retried.
-- `shard_for`: deterministic nonnegative-hash pool affinity. This is **not**
+- `part_for`: deterministic nonnegative-hash pool affinity. This is **not**
   protocol-specific Redis Cluster hash-slot routing.
 
 `std/db_pool.SessionGate` is local protocol admission accounting for an

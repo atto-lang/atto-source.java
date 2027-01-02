@@ -48,7 +48,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           fixture='contracts/dop-scalar-guest-v1/soa-int-update.atto'
           test -f "$fixture" && test ! -L "$fixture"
-          test "$(git hash-object "$fixture")" = 'aedc778e3e8dd2940600f047540c159b0129830a'
+          test "$(git hash-object "$fixture")" = 'c8b514ba3f908e67835310898d8adbaec4d99d80'
           printf 'ATTO_DOP_JAVA_HEAD=%s TREE=%s FIXTURE_BLOB=%s\n' \
             "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')" "$(git hash-object "$fixture")"
       - name: Run independent source-free JUnit evidence validator tests

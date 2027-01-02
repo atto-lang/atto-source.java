@@ -92,8 +92,8 @@ final class DataPoolStdlibTest {
                   stdio.println(retry.backoff_ms(2));
                   stdio.println(retry.backoff_ms(3));
                   stdio.println(retry.backoff_ms(4));
-                  stdio.println(pool.shard_for(7, 3));
-                  stdio.println(pool.shard_for(-1, 3));
+                  stdio.println(pool.part_for(7, 3));
+                  stdio.println(pool.part_for(-1, 3));
                   return;
                 }
                 """));

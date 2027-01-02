@@ -125,7 +125,7 @@ final class ExplicitFieldUpdateGuestTest {
             // a dangling '.' is not a place
             "pub put(mut self Box)(int v): void { set self. <- v; return; }",
             // a legacy bare write to a field is rejected the same way
-            "pub put(mut self Box)(int v): void { value = v; return; }"
+            "pub put(mut self Box)(int v): void { set value <- v; return; }"
         };
         // Nested writes need a writable referent: `set` adds no authority
         // beyond the legacy `a.b.c = v` form.

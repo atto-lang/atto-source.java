@@ -15,7 +15,7 @@ final class ValueConditionalEffectsTest {
             fnc plus(int n): int { return n + 1; }
             fnc total(int n): int {
                 let mut int sum = 0;
-                for (let mut int i = 0; i < n; i = i + 1) { sum = sum + i; }
+                for (let mut int i = 0; i < n; set i <- i + 1) { set sum <- sum + i; }
                 return sum;
             }
             define interface Shape as

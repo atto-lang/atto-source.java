@@ -106,7 +106,7 @@ final class AttoMqGuardedActorAdmissionTest {
     }
 
     @Test
-    void sealedStateMustUseTheSupportedScalarTypes() {
+    void scalarStateIsSealedAndOtherStateBecomesPrivateFields() {
         var valid = Parser.parse("""
                 define serial actor GuardedPartitionOwner as
                   state { let String ticket = "bounded scalar"; }
@@ -114,12 +114,14 @@ final class AttoMqGuardedActorAdmissionTest {
                 """);
         var actor = (Ast.ClassDecl) valid.modules().getFirst().declarations().getFirst();
         assertEquals("String", actor.sealedStateFields().getFirst().type().name());
-        var rejected = assertThrows(IllegalArgumentException.class, () -> Parser.parse("""
+        var block = (Ast.ClassDecl) Parser.parse("""
                 define serial actor GuardedPartitionOwner as
                   state { let Array<int> tickets = Array.of(1); }
                 end
-                """));
-        assertTrue(rejected.getMessage().contains("scalar int/bool/String fields"));
+                """).modules().getFirst().declarations().getFirst();
+        assertTrue(block.sealedStateFields().isEmpty());
+        assertEquals("tickets", block.fields().getFirst().name());
+        assertTrue(dev.oreslang.ast.SealedActorState.holdsBlock(block));
     }
 
     @Test

@@ -54,7 +54,7 @@ final class StrictAttoNumericFlowTest {
         rejects("""
                 pub fnc bad(i64 source): bool {
                   let i32 target = 7;
-                  target = source;
+                  set target <- source;
                   return target eq target;
                 }
                 """, "ATTO_STRICT_INCOMPATIBLE_EQUALITY_TYPES");

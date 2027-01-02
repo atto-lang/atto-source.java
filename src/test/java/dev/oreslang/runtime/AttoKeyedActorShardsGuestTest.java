@@ -52,7 +52,7 @@ final class AttoKeyedActorShardsGuestTest {
                   let int i = 0 - mail.value;
                   loop {
                     if i <= 0 then break; fi
-                    i = i - 1;
+                    set i <- i - 1;
                   }
                   self.handle_state(critical-write |s| -> { s.count = s.count + 1; });
                   self.send(self.handle_state(critical-read |s| -> s.count));

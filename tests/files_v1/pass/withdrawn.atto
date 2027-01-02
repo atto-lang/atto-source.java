@@ -1,0 +1,27 @@
+// The task that asked for these writes is cancelled soon. Most of them have not begun, and they never do.
+// flags: --allow-read=. --allow-write=.
+// before: for i in $(seq 0 199); do printf old > "w-$i"; done
+// after: old=0; for i in $(seq 0 199); do [[ "$(head -c 3 "w-$i")" == old ]] && old=$((old + 1)); done; [[ $old -ge 100 ]]
+// order: done
+import namespace fs from std.fs;
+susp fnc write(int id, String text): int {
+  await fs.write_text("w-" + to_string(id), text);
+  return 1;
+}
+pub susp fnc main(): int {
+  let String text = "0123456789abcdef";
+  for (let int i = 0; i < 16; set i <- i + 1) { set text <- text + text; }
+  try {
+    task scope {
+      for (let int i = 0; i < 200; set i <- i + 1) {
+        val int id = i;
+        val String each = text;
+        val one = task<int> { return await write(id, each); };
+      }
+      await process.sleep_async(5);
+      throw! new Error("enough");
+    }
+  } catch (Error e) { }
+  stdio.println("done");
+  return 42;
+}

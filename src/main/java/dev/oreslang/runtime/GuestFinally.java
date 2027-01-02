@@ -7,10 +7,10 @@ package dev.oreslang.runtime;
 public final class GuestFinally {
     private GuestFinally() { }
 
-    /** A panic inside an actor runs no guest cleanup. Stack exhaustion is the only panic compiled code can raise. */
+    /** A panic inside an actor runs no guest cleanup. */
     public static boolean skipped(Throwable pending) {
         return pending != null && ActorRuntime.currentActorId().isPresent()
-                && TrapFailurePolicy.isPanic(pending, LogicalStackOverflowException.class);
+                && TrapFailurePolicy.isPanic(pending, CompiledPanic.class);
     }
 
     /**
@@ -21,7 +21,7 @@ public final class GuestFinally {
     public static RuntimeException failed(Throwable pending, Throwable cleanup) {
         if (pending == null || pending == cleanup) throw raise(cleanup);
         boolean ordinary = pending instanceof RuntimeException failure
-                && TrapFailurePolicy.isTrappable(failure, LogicalStackOverflowException.class);
+                && TrapFailurePolicy.isTrappable(failure, CompiledPanic.class);
         Throwable primary = ordinary ? cleanup : pending;
         primary.addSuppressed(ordinary ? pending : cleanup);
         throw raise(primary);
@@ -30,7 +30,7 @@ public final class GuestFinally {
     /** Whether a guest {@code catch} may take {@code failure}. Two failures at once are not an ordinary error. */
     public static boolean catches(GuestOrdinaryThrow failure) {
         return failure.getSuppressed().length == 0
-                || TrapFailurePolicy.isGuestCatchable(failure, LogicalStackOverflowException.class);
+                || TrapFailurePolicy.isGuestCatchable(failure, CompiledPanic.class);
     }
 
     private static RuntimeException raise(Throwable failure) {

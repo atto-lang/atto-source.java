@@ -73,13 +73,13 @@ final class BindingMutabilityContractTest {
         accepts("""
                   val Channel<Box> inbox = Channel.new<Box>(1);
                   select {
-                    case mut job = readch(inbox) -> { job.foo = "changed"; job = new Box(); }
+                    case mut job = readch(inbox) -> { job.foo = "changed"; set job <- new Box(); }
                   }
                 """);
         rejects("""
                   val Channel<Box> inbox = Channel.new<Box>(1);
                   select {
-                    case const mut job = readch(inbox) -> { job = new Box(); }
+                    case const mut job = readch(inbox) -> { set job <- new Box(); }
                   }
                 """);
     }
@@ -126,7 +126,7 @@ final class BindingMutabilityContractTest {
                 fnc ok(): int {
                   let mut Counter counter = new Counter();
                   counter.increment();
-                  counter = new Counter();
+                  set counter <- new Counter();
                   return counter.read();
                 }
                 """)));

@@ -26,11 +26,11 @@ pub susp routine main(): void {
   } catch (err) {
     rejected = true;
   }
-  if !rejected; then panic("oversized span unexpectedly admitted"); fi
+  if !rejected; then panic(new Error("oversized span unexpectedly admitted")); fi
 
   // A rejected enqueue must leave the same actor-local span open.
-  if !span.finish("ok", 200); then panic("span was finalized on rejected enqueue"); fi
-  if span.finish("duplicate", 503); then panic("successful finish was not idempotent"); fi
+  if !span.finish("ok", 200); then panic(new Error("span was finalized on rejected enqueue")); fi
+  if span.finish("duplicate", 503); then panic(new Error("successful finish was not idempotent")); fi
   span.event("INFO", "ignored after admitted finish");
   // This checkpoint is awaited so the oracle sees a physically flushed
   // record, not just a successful admission into the bounded queue.
