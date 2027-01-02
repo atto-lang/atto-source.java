@@ -144,6 +144,36 @@ final class NestedOptionMatchSyntaxTest {
                 """).getMessage().contains("non-exhaustive"));
     }
 
+    /** Arms for one variant do not overlap when the variants inside it differ. */
+    @Test
+    void aMatchThatGivesAValueTakesNestedArmsInAnyOrder() {
+        String enums = """
+                define enum Color { red, green }
+                define enum Shape as
+                  Dot
+                  Side: Option<int>
+                  Paint: Color
+                end
+                """;
+        for (String arms : new String[]{
+                "on Ok(Some(v)) -> v, on Ok(None) -> 1, on Err(e) -> 2",
+                "on Ok(None) -> 1, on Err(e) -> 2, on Ok(Some(v)) -> v"}) {
+            accepts("fnc value(Result<Option<int>, string> r): int { return match r over " + arms + " end; }");
+        }
+        accepts("fnc value(Option<Result<Option<int>, string>> o): int { return match o over"
+                + " on Some(Ok(Some(v))) -> v, on Some(Ok(None)) -> 1, on Some(Err(e)) -> 2, on None -> 3 end; }");
+        accepts(enums + "fnc value(Shape s): int { return match s over on Side(Some(n)) -> n, on Side(None) -> 2,"
+                + " on Paint(Color.red) -> 3, on Paint(Color.green) -> 4, on Dot -> 5 end; }");
+        for (String arms : new String[]{
+                "on Ok(None) -> 1, on Ok(None) -> 3, on Ok(Some(v)) -> v, on Err(e) -> 2",
+                "on Ok(Some(v)) -> v, on Ok(Some(w)) -> 3, on Ok(None) -> 1, on Err(e) -> 2"}) {
+            assertTrue(rejects("fnc value(Result<Option<int>, string> r): int { return match r over " + arms + " end; }")
+                    .getMessage().contains("disjoint"), arms);
+        }
+        assertTrue(rejects("fnc value(Result<Option<int>, string> r): int { return match r over"
+                + " on Ok(Some(v)) -> v, on Err(e) -> 2 end; }").getMessage().contains("non-exhaustive"));
+    }
+
     @Test
     void runtimeDispatchesAllThreeStates() throws Exception {
         String code = """

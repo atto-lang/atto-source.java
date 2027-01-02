@@ -15530,6 +15530,14 @@ public final class TypeChecker {
                         return true;
                     }
                 }
+                return false;
+            }
+            // Two arms for one variant, such as Ok(Some(v)) and Ok(None), cannot both
+            // match when their payloads cannot.
+            if (a.arguments().size() != b.arguments().size()) return false;
+            for (int i = 0; i < a.arguments().size(); i++) {
+                if (patternsProvablyDisjoint(a.arguments().get(i), b.arguments().get(i),
+                        matchedPayload(a.constructor(), i, subject), generics, self)) return true;
             }
             return false;
         }
@@ -15539,6 +15547,23 @@ public final class TypeChecker {
             return !typesMayOverlap(at, bt);
         }
         return false;
+    }
+
+    /** The type of the value inside a variant of {@code subject}, or Unknown. */
+    private Type matchedPayload(String constructor, int index, Type subject) {
+        if (index != 0 || !(subject instanceof Named named)) return Unknown.INSTANCE;
+        int argument = switch (constructor) {
+            case "Some" -> named.name().equals("Option") ? 0 : -1;
+            case "Ok" -> named.name().equals("Result") ? 0 : -1;
+            case "Err" -> named.name().equals("Result") ? 1 : -1;
+            default -> -1;
+        };
+        if (argument >= 0) {
+            return argument < named.arguments().size() ? named.arguments().get(argument) : Unknown.INSTANCE;
+        }
+        NominalEnumRegistry.Case variant = nominalEnums == null ? null : nominalEnums.caseOrNull(constructor);
+        return variant == null || variant.payload() == null || !variant.owner().equals(named.name())
+                ? Unknown.INSTANCE : variantPayload(variant, named);
     }
 
     /**
