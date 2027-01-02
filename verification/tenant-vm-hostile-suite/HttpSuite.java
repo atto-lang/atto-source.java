@@ -28,21 +28,27 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Tenants that call web servers, run from Java. The guest is {@code relay.atto} of {@code tests/tenant-vm/lowered/typed} in
- * atto-source.llvm: it gets a page and posts it to another server, and where it cannot get it, it posts the reason instead.
+ * Tenants that call web servers, run from Java. The guests are {@code relay.atto} and {@code relay_waits.atto} of
+ * {@code tests/tenant-vm/lowered/typed} in atto-source.llvm: they get a page and tell another server, and where they cannot
+ * get it, they tell the reason instead. The first sends messages to the web service, and the second waits with
+ * {@code await http.get}.
  * Both servers are here. What the service itself refuses, and TLS, is tested there.
  */
 public final class HttpSuite implements AutoCloseable {
-    private static final int HTTP = 0, RELAYER = 1;
-
+    /** Whether the guest is the one that waits. It has the service after its own actors, and no arguments. */
+    private final boolean waits;
+    private final int httpKind, relayerKind;
     private final TenantVmHost host;
     private final TenantHttp service;
     private final TenantGuest guest;
     private final ActorTypes types;
     private final Server server = new Server();
 
-    private HttpSuite(Path core, Path guests) throws IOException {
-        Path built = guests.resolve("atto_typed_relay");
+    private HttpSuite(Path core, Path guests, boolean waits) throws IOException {
+        this.waits = waits;
+        httpKind = waits ? 1 : 0;
+        relayerKind = 1 - httpKind;
+        Path built = guests.resolve(waits ? "atto_typed_relay_waits" : "atto_typed_relay");
         String manifest = Files.readString(built.resolve("manifest.json")), sha256 = field(manifest, "sha256");
         host = new TenantVmHost(core, 4, 100);
         guest = host.loadGuest(built.resolve(field(manifest, "library")), sha256, GuestTrust.REVIEWED);
@@ -69,7 +75,10 @@ public final class HttpSuite implements AutoCloseable {
         if (!got.equals(want)) throw new AssertionError(what + " is " + got + ", want " + want);
     }
 
-    /** {@code /page/NAME} is a page that says NAME, and what is posted to {@code /seen/NAME} is kept. */
+    /**
+     * {@code /page/NAME} is a page that says NAME, and what is posted to {@code /seen/NAME} is kept. A guest that waits can
+     * only get pages, so it asks for {@code /seen/NAME?WHAT}, with {@code -} for a space.
+     */
     private static final class Server {
         final ServerSocket listener = new ServerSocket(0, 512, InetAddress.getLoopbackAddress());
         final Map<String, String> seen = new ConcurrentHashMap<>();
@@ -114,7 +123,8 @@ public final class HttpSuite implements AutoCloseable {
                 }
                 if (path.startsWith("/page/")) page = path.substring(6);
                 if (path.startsWith("/seen/")) {
-                    seen.put(path.substring(6), request.substring(end + 4));
+                    String[] asked = path.substring(6).split("[?]");
+                    seen.put(asked[0], asked.length > 1 ? asked[1].replace('-', ' ') : request.substring(end + 4));
                     page = "";
                 }
                 String answer = "HTTP/1.1 200 OK\r\nContent-Length: " + page.length() + "\r\n\r\n" + page;
@@ -133,14 +143,15 @@ public final class HttpSuite implements AutoCloseable {
         Tenant(String name, HttpGrant grant) {
             this.name = name;
             vm = host.open(name, guest, Duration.ofSeconds(5));
-            http = service.open(vm, HTTP, types, grant);
-            relayer = vm.spawn(RELAYER);
-            same(relayer.call(types.arguments(RELAYER, "[{\"ActorRef\": 0}]", List.of(http)), 0).status(), TenantVmStatus.OK, "the first message");
+            http = service.open(vm, httpKind, types, grant);
+            relayer = vm.spawn(relayerKind);
+            if (waits) return;
+            same(relayer.call(types.arguments(relayerKind, "[{\"ActorRef\": 0}]", List.of(http)), 0).status(), TenantVmStatus.OK, "the first message");
         }
 
         /** What the server then got, or {@code -} if nothing. */
         String relay(String from) {
-            byte[] message = types.message(RELAYER, "{\"source\": \"" + from + "\", \"to\": \"" + server.at("/seen/" + name) + "\"}");
+            byte[] message = types.message(relayerKind, "{\"source\": \"" + from + "\", \"to\": \"" + server.at("/seen/" + name) + "\"}");
             same(relayer.call(message, 0).status(), TenantVmStatus.OK, "the relayer");
             same(vm.waitIdle(Duration.ofSeconds(20)), true, "idle");
             String got = server.seen.remove(name);
@@ -223,18 +234,18 @@ public final class HttpSuite implements AutoCloseable {
         HttpScopes any = HttpScopes.allow("*");
         HttpGrant all = new HttpGrant(any);
         try (TenantVm vm = host.open("refusals", guest, Duration.ofSeconds(5))) {
-            same(refused(() -> service.open(vm, HTTP, types, new HttpGrant(HttpScopes.allow("a.com\0.b.com")))), "a text holds a NUL", "NUL");
-            String wrong = refused(() -> service.open(vm, HTTP, types, new HttpGrant(HttpScopes.allow("a.com,http://b.com"))));
+            same(refused(() -> service.open(vm, httpKind, types, new HttpGrant(HttpScopes.allow("a.com\0.b.com")))), "a text holds a NUL", "NUL");
+            String wrong = refused(() -> service.open(vm, httpKind, types, new HttpGrant(HttpScopes.allow("a.com,http://b.com"))));
             same(wrong, "\"http://b.com\" is no host, address or *", "a URL as a scope");
-            String other = refused(() -> service.open(vm, RELAYER, types, all));
+            String other = refused(() -> service.open(vm, relayerKind, types, all));
             same(other.contains("HttpCall"), true, other);
             for (HttpGrant never : List.of(limited(any, 4, Duration.ZERO, 1), limited(any, 0, Duration.ofSeconds(1), 1), limited(any, 4, Duration.ofSeconds(1), 0)))
-                same(refused(() -> service.open(vm, HTTP, types, never)), "the grant allows no call at all", "a limit of 0");
+                same(refused(() -> service.open(vm, httpKind, types, never)), "the grant allows no call at all", "a limit of 0");
             refused(() -> new TenantHttp(host, 1, Path.of("/none.pem")));
             vm.kill();
             vm.waitClosed();
             try {
-                service.open(vm, HTTP, types, all);
+                service.open(vm, httpKind, types, all);
                 throw new AssertionError("a tenant that has ended got web servers");
             } catch (TenantVmException expected) {
                 // as it should
@@ -261,10 +272,12 @@ public final class HttpSuite implements AutoCloseable {
 
     /** Throws if something is wrong. */
     static void runAll(Path core, Path guests) throws IOException, InterruptedException {
-        try (HttpSuite suite = new HttpSuite(core.toAbsolutePath(), guests)) {
-            suite.permissions();
-            suite.refusals();
-            suite.manyAtOnce();
+        for (boolean waits : new boolean[] {false, true}) {
+            try (HttpSuite suite = new HttpSuite(core.toAbsolutePath(), guests, waits)) {
+                suite.permissions();
+                if (!waits) suite.refusals();
+                suite.manyAtOnce();
+            }
         }
         System.out.println("HTTP_SUITE_PASS");
     }
