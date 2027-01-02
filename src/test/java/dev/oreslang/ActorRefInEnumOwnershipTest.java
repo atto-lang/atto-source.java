@@ -77,7 +77,7 @@ final class ActorRefInEnumOwnershipTest {
         "MIXED val n = eat_mixed(take! a); return look_mixed(a); | E_MOVED",
         "MIXED val b = a; val n = eat_mixed(take! b); return look_mixed(a); | E_MOVED",
         "MIXED val all = [take! a, take! a]; | E_MOVED",
-        "MIXED let i = 0; while i < 2 do val n = eat_mixed(take! a); i = i + 1; done | E_MOVED",
+        "MIXED let i = 0; while i < 2 do val n = eat_mixed(take! a); set i <- i + 1; done | E_MOVED",
         "val items = [1]; val a = Mixed.Peer { to: log, items: take! items }; return look_list(items); | E_MOVED",
         "MIXED val b = copy! a; | E_COPY",
         "MIXED do match a over on Mixed.Peer { to, items } -> { val n = eat_list(take! items); } on _ -> { } end | cannot take 'items' from a match that only reads 'a'",

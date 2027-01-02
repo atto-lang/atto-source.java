@@ -107,7 +107,7 @@ final class VirtualActorGuestInvocationMirV1Test {
         rejected(source.replace("await cart.add(2)", "cart.add(2)"));
         rejected(source.replace("await cart.add(2)", "await another.add(2)"));
         rejected(source.replace("await cart.add(2);", "return cart;"));
-        rejected(source.replace("await cart.add(2);", "cart = cart;"));
+        rejected(source.replace("await cart.add(2);", "set cart <- cart;"));
         rejected(source.replace("await cart.add(2);",
                 "await cart.add(2); await cart.add(3); return cart;"));
     }

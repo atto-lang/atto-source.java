@@ -198,7 +198,10 @@ public final class StaticNominalAotCompiler {
     private record InterfaceSlot(String symbol, Ast.InterfaceFunctionDecl source, List<Type> params, Type result) { }
     private static final class InterfaceLayout {
         final String name;
+        // The inherited slots retain their declaring interface's generated symbols.
+        final List<InterfaceId> ancestors = new ArrayList<>();
         final Map<String, InterfaceSlot> methods = new LinkedHashMap<>();
+        boolean resolvingParents = true;
         InterfaceLayout(String name) { this.name = name; }
     }
 
@@ -475,7 +478,11 @@ public final class StaticNominalAotCompiler {
         prepareInterfaceMethods();
         StringBuilder layouts = new StringBuilder();
         interfaces.forEach((id, layout) -> {
-            layouts.append("    private interface ").append(layout.name).append(" {\n");
+            layouts.append("    private interface ").append(layout.name);
+            if (!layout.ancestors.isEmpty())
+                layouts.append(" extends ").append(String.join(", ", layout.ancestors.stream()
+                        .map(parent -> interfaceLayout(parent).name).toList()));
+            layouts.append(" {\n");
             for (InterfaceSlot slot : layout.methods.values()) {
                 StringJoiner params = new StringJoiner(", ");
                 if (hostType() != null) params.add(hostType() + " host");
@@ -549,7 +556,9 @@ public final class StaticNominalAotCompiler {
         for (Ast.TypeRef implemented : c.interfaces()) {
             Type type = type(klass.module, implemented);
             if (type.kind != Kind.INTERFACE) throw unsupported("unsupported nominal conformance");
-            layout.contracts.add(type.contract);
+            if (!layout.contracts.contains(type.contract)) layout.contracts.add(type.contract);
+            for (InterfaceId parent : interfaceLayout(type.contract).ancestors)
+                if (!layout.contracts.contains(parent)) layout.contracts.add(parent);
         }
         for (Ast.FieldDecl field : c.fields()) {
             if (!field.annotations().isEmpty()) throw unsupported("annotated nominal field");
@@ -640,13 +649,23 @@ public final class StaticNominalAotCompiler {
         if (prior != null) return prior;
         Ast.InterfaceDecl iface = id.ast;
         if (iface.declarationKind() != Ast.InterfaceKind.INTERFACE || !iface.genericParameters().isEmpty()
-                || !iface.parents().isEmpty() || interfaces.size() >= MAX_CLASSES)
+                || interfaces.size() >= MAX_CLASSES)
             throw unsupported("unsupported nominal interface " + iface.name());
         InterfaceLayout layout = new InterfaceLayout("I" + interfaces.size());
         interfaces.put(id, layout);
         demandModule(id.module);
+        for (Ast.TypeRef parent : iface.parents()) {
+            Type base = type(id.module, parent);
+            if (base.kind != Kind.INTERFACE) throw unsupported("expected an interface parent");
+            InterfaceLayout inherited = interfaceLayout(base.contract);
+            if (inherited.resolvingParents) throw unsupported("cyclic interface inheritance");
+            if (!layout.ancestors.contains(base.contract)) layout.ancestors.add(base.contract);
+            for (InterfaceId ancestor : inherited.ancestors)
+                if (!layout.ancestors.contains(ancestor)) layout.ancestors.add(ancestor);
+        }
+        layout.resolvingParents = false;
         for (Ast.InterfaceMember member : iface.members()) {
-            if (!(member instanceof Ast.InterfaceFunctionDecl method) || method.structural()
+            if (!(member instanceof Ast.InterfaceFunctionDecl method) || method.structural() || method.suspends()
                     || !method.genericParameters().isEmpty() || !method.effects().isEmpty())
                 throw unsupported("unsupported interface member");
             List<Type> params = method.parameters().stream().map(param -> parameterType(id.module, param)).toList();
@@ -658,6 +677,17 @@ public final class StaticNominalAotCompiler {
                     method, params, result)) != null) throw unsupported("ambiguous interface method");
         }
         return layout;
+    }
+
+    private InterfaceSlot interfaceMethod(InterfaceId id, String key) {
+        InterfaceLayout layout = interfaceLayout(id);
+        InterfaceSlot declared = layout.methods.get(key);
+        if (declared != null) return declared;
+        for (InterfaceId parent : layout.ancestors) {
+            InterfaceSlot inherited = interfaceLayout(parent).methods.get(key);
+            if (inherited != null) return inherited;
+        }
+        throw unsupported("unknown checked interface method");
     }
 
     private void prepareInterfaceMethods() {
@@ -674,7 +704,9 @@ public final class StaticNominalAotCompiler {
                         .filter(method -> method.name().equals(slot.source.name()) && !method.isStatic()
                                 && method.parameters().size() == slot.params.size()
                                 && method.visibility() == Ast.Visibility.PUBLIC).toList();
-                if (candidates.size() != 1 || mutableSelf(candidates.getFirst()))
+                // The checked graph already validates inferred writers against the slot.
+                // A declared writer is valid only behind a writable interface method.
+                if (candidates.size() != 1 || mutableSelf(candidates.getFirst()) && !slot.source.mutableReceiver())
                     throw unsupported("unavailable checked interface implementation");
                 Code implementation = lower(new Callable(klass.module, klass, null, candidates.getFirst(), null));
                 if (!implementation.params.equals(slot.params) || !implementation.result.equals(slot.result))
@@ -2344,8 +2376,9 @@ public final class StaticNominalAotCompiler {
                 return invoke(method(value.type.nominal, member.member(), call.arguments().size(), false), value, call.arguments(), tail, depth);
             }
             if (value.type.kind == Kind.INTERFACE) {
-                InterfaceSlot slot = interfaceLayout(value.type.contract).methods.get(member.member() + "/" + call.arguments().size());
-                if (slot == null) throw unsupported("unknown checked interface method");
+                InterfaceSlot slot = interfaceMethod(value.type.contract, member.member() + "/" + call.arguments().size());
+                if (slot.source.mutableReceiver() && value.mode != ValueMode.OWNER)
+                    value = writablePlace(receiver);
                 List<Value> arguments = new ArrayList<>();
                 for (int index = 0; index < slot.params.size(); index++) {
                     Ast.Param formal = slot.source.parameters().get(index);
@@ -2761,6 +2794,8 @@ public final class StaticNominalAotCompiler {
     private static String join(List<Value> values) { return String.join(", ", values.stream().map(Value::code).toList()); }
     private void require(Type expected, Type actual) {
         if (expected.equals(actual)) return;
+        if (expected.kind == Kind.INTERFACE && actual.kind == Kind.INTERFACE
+                && interfaceLayout(actual.contract).ancestors.contains(expected.contract)) return;
         if (expected.kind == Kind.INTERFACE && actual.kind == Kind.NOMINAL
                 && layout(actual.nominal).contracts.contains(expected.contract)) return;
         throw unsupported("static type mismatch " + expected.kind + "/" + actual.kind);

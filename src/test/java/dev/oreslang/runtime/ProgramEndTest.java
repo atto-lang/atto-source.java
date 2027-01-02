@@ -219,7 +219,7 @@ final class ProgramEndTest {
                   let int left = n;
                   susp defer { await process.sleep_async(5); stdio.println("left " + left.to_string()); };
                   susp defer || -> { if left == 2 do return; fi await process.sleep_async(1); stdio.println("not printed"); };
-                  set left = left - 1;
+                  set left <- left - 1;
                   stdio.println("body");
                   return 42;
                 }

@@ -780,7 +780,7 @@ public final class LinkedProgramRunner {
         LinkedHashMap<String, Ast.Program> programs = new LinkedHashMap<>();
         for (Map.Entry<String, String> source : sources.entrySet()) {
             programs.put(source.getKey(), strictStandaloneAtto
-                    ? Parser.parseStrictAtto(source.getValue()) : Parser.parse(source.getValue()));
+                    ? Parser.parseStrictAtto(source.getValue()) : Parser.parseSourceUnit(source.getValue(), source.getKey()));
         }
         return programs;
     }
@@ -842,7 +842,7 @@ public final class LinkedProgramRunner {
 
         final Ast.Program program;
         try {
-            program = Parser.parse(mixed.oresSource());
+            program = Parser.parseSourceUnit(mixed.oresSource(), id);
         } catch (IllegalArgumentException malformedSource) {
             throw new SourceUnitDiagnosticException(id, "", "", malformedSource);
         }

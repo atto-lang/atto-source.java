@@ -1890,17 +1890,72 @@ public final class OresEvalRootNode extends RootNode {
             Ast.MethodDecl startup = dev.oreslang.runtime.ActorStartupProfile.init(klass, this::isNominalEnum) != null ? null
                     : findMethod(klass, CallableSelector.instance("on_start", 0));
             if (startup == null) return state;
+            if (startWaits(klass, startup)) {
+                return new SourceActorState(actorContext.self().id(), actorTypeName, object, new WaitingStart(startup, saved));
+            }
             try {
                 executeActorLifecycleMethod(object, startup, startup.name(), List.of(), Map.of());
-                // on_start gives these fields their first value, so a restart keeps the stored one.
-                for (Ast.FieldDecl field : effectiveFields(klass, classVisitSet())) {
-                    if (field.initializer() == null) fields.put(field.name(), saved.fields().get(field.name()));
-                }
+                keepStoredFields(object, saved);
                 return state;
             } catch (RuntimeException | Error failure) {
                 state.releaseState();
                 throw failure;
             }
+        }
+
+        /** on_start gives these fields their first value, so a restart keeps the stored one. */
+        private void keepStoredFields(OresObject object, CommittedState saved) {
+            for (Ast.FieldDecl field : effectiveFields(object.klass, classVisitSet())) {
+                if (field.initializer() == null) object.fields.put(field.name(), saved.fields().get(field.name()));
+            }
+        }
+
+        private boolean startWaits(Ast.ClassDecl klass, Ast.MethodDecl startup) {
+            return hookWaits(startup) && !provedSealedScalarStartup(startup) && !provedOwnedLifecycle(klass, startup);
+        }
+
+        private static void requireStarted(OresObject object) {
+            for (Map.Entry<String, Object> field : object.fields.entrySet()) {
+                if (field.getValue() == UNINITIALIZED_FIELD) {
+                    throw new IllegalStateException(
+                            "actor '" + object.klass.name()
+                                    + "' startup did not initialize field '"
+                                    + field.getKey() + "'");
+                }
+            }
+            if (object.ownedState != null) object.ownedState.requireInitialized();
+        }
+
+        @Override
+        public OresFuture<?> startHook(String actorTypeName, ActorRuntime.ActorOwnedGuestState rawState) {
+            return rawState instanceof SourceActorState state && state.start() != null
+                    ? startSourceMethodTask(state.start().hook(), state.object(), List.of()) : null;
+        }
+
+        @Override
+        public void startHookDone(String actorTypeName, ActorRuntime.ActorOwnedGuestState rawState) {
+            SourceActorState state = (SourceActorState) rawState;
+            requireStarted(state.object());
+            if (state.start().saved() != null) keepStoredFields(state.object(), state.start().saved());
+        }
+
+        @Override
+        public boolean tearDownWaits(String actorTypeName) {
+            Ast.ClassDecl klass = requireLocalActorClass(actorTypeName);
+            Ast.MethodDecl teardown = findMethod(klass, CallableSelector.instance("tear_down", 0));
+            return teardown != null && hookWaits(teardown) && !provedOwnedLifecycle(klass, teardown);
+        }
+
+        @Override
+        public OresFuture<?> startTearDown(
+                String actorTypeName,
+                ActorRuntime.ActorOwnedGuestState rawState,
+                ActorRuntime.ActorContext<Object> actorContext) {
+            SourceActorState state = tearDownState(actorTypeName, rawState, actorContext);
+            Ast.MethodDecl teardown = findMethod(state.object().klass, CallableSelector.instance("tear_down", 0));
+            // An upgrade may have brought a version without the hook.
+            return teardown == null ? OresFuture.completed(null)
+                    : startSourceMethodTask(teardown, state.object(), List.of());
         }
 
         @Override
@@ -2000,24 +2055,19 @@ public final class OresEvalRootNode extends RootNode {
                 Ast.MethodDecl startup = init != null ? init : findMethod(
                         klass, CallableSelector.instance("on_start", 0));
                 if (startup != null) {
-                    if (hookWaits(startup) && !provedSealedScalarStartup(startup)
-                            && !provedOwnedLifecycle(klass, startup)) {
-                        throw new IllegalStateException(
-                                "actor on_start cannot suspend; startup must finish before ready settles");
+                    if (startWaits(klass, startup)) {
+                        if (init != null || !inputs.isEmpty()) {
+                            throw new IllegalStateException(
+                                    "an actor start that takes values cannot wait; wait in on_start of an actor without them");
+                        }
+                        // The runtime runs it as a task, and the actor is ready after that.
+                        return new SourceActorState(
+                                actorContext.self().id(), actorTypeName, object, new WaitingStart(startup, null));
                     }
                     executeActorLifecycleMethod(object, startup, startup.name(), startupArguments, inputs);
                 }
 
-                for (Map.Entry<String, Object> field : fields.entrySet()) {
-                    if (field.getValue() == UNINITIALIZED_FIELD) {
-                        throw new IllegalStateException(
-                                "actor '" + klass.name()
-                                        + "' startup did not initialize field '"
-                                        + field.getKey() + "'");
-                    }
-                }
-
-                if (object.ownedState != null) object.ownedState.requireInitialized();
+                requireStarted(object);
                 return new SourceActorState(
                         actorContext.self().id(),
                         actorTypeName,
@@ -2522,8 +2572,7 @@ public final class OresEvalRootNode extends RootNode {
             context.actors().suspendCurrentUserMailboxUntil(exchange.mailboxCompletion(completion));
         }
 
-        @Override
-        public void tearDownActor(
+        private static SourceActorState tearDownState(
                 String actorTypeName,
                 ActorRuntime.ActorOwnedGuestState rawState,
                 ActorRuntime.ActorContext<Object> actorContext) {
@@ -2533,14 +2582,22 @@ public final class OresEvalRootNode extends RootNode {
                 throw new SecurityException(
                         "source actor tear_down does not match actor-owned state");
             }
+            return state;
+        }
+
+        @Override
+        public void tearDownActor(
+                String actorTypeName,
+                ActorRuntime.ActorOwnedGuestState rawState,
+                ActorRuntime.ActorContext<Object> actorContext) {
+            SourceActorState state = tearDownState(actorTypeName, rawState, actorContext);
             Ast.MethodDecl teardown = findMethod(
                     state.object().klass,
                     CallableSelector.instance("tear_down", 0));
             if (teardown == null) return;
             if (teardown.async() || teardown.suspends()
                     || hookWaits(teardown) && !provedOwnedLifecycle(state.object().klass, teardown)) {
-                throw new IllegalStateException(
-                        "actor tear_down cannot suspend until scheduler-owned teardown awaits are supported");
+                throw new IllegalStateException("a tear_down that waits has to run as a task");
             }
             // Deliberately bypass ordinary method lookup/call: actor tear_down
             // is not callable by guest source and can only enter from the
@@ -20888,14 +20945,25 @@ public final class OresEvalRootNode extends RootNode {
         @Override public String toString() { return CycleSafeDisplay.render(this); }
     }
 
+    /**
+     * An on_start that waits and has not run yet.
+     * @param saved what the failed incarnation left, or null for a first start
+     */
+    private record WaitingStart(Ast.MethodDecl hook, Evaluator.CommittedState saved) { }
+
     private record SourceActorState(
             ActorRuntime.ActorId ownerActorId,
             String actorTypeName,
             OresObject object,
-            StepUndo undo)
+            StepUndo undo,
+            WaitingStart start)
             implements ActorRuntime.ActorOwnedGuestState {
         private SourceActorState(ActorRuntime.ActorId ownerActorId, String actorTypeName, OresObject object) {
-            this(ownerActorId, actorTypeName, object, new StepUndo(SourceActorState::immutableParts));
+            this(ownerActorId, actorTypeName, object, null);
+        }
+
+        private SourceActorState(ActorRuntime.ActorId ownerActorId, String actorTypeName, OresObject object, WaitingStart start) {
+            this(ownerActorId, actorTypeName, object, new StepUndo(SourceActorState::immutableParts), start);
         }
 
         private static Iterable<?> immutableParts(Object value) {

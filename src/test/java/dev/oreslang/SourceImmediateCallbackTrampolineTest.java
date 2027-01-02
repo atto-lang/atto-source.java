@@ -23,7 +23,7 @@ final class SourceImmediateCallbackTrampolineTest {
                   let total = 0;
                 """);
         for (int i = 0; i < 2_048; i++) {
-            code.append("  total = total + 1;\n");
+            code.append("  set total <- total + 1;\n");
         }
         code.append("""
                   stdio.stdout.write(total);
@@ -44,7 +44,7 @@ final class SourceImmediateCallbackTrampolineTest {
                   let total = 0;
                 """);
         for (int i = 0; i < 128; i++) {
-            code.append("  total = total + (await one());\n");
+            code.append("  set total <- total + (await one());\n");
         }
         code.append("""
                   stdio.stdout.write(total);

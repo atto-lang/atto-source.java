@@ -329,6 +329,33 @@ final class SourceActorUpgradeTrialGuestTest {
         assertEquals(List.of("v2 keeps v1", "v1 keeps v1", "v2 back to v1, lost 0"), told);
     }
 
+    /** The same when it fails after a wait. What it wrote before the wait stays, as in a receive. */
+    @Test void aStartHookThatFailsAfterAWaitGivesTheActorBackToo() throws Exception {
+        String hook = "receive(ActorMail<int>";
+        start(V1, V2.replace(hook, "susp on_start(): void { self.handle_state(critical-write |s| -> { s.count = 50; });"
+                + " await process.sleep_async(20); throw! new Error(\"start\"); }\n\n  " + hook));
+        assertEquals(5, answer(5L));
+        toV2();
+        assertEquals(1007, answer(2L));
+        ref.send(3L);
+        assertEquals(51, answer(1L));
+        assertEquals(List.of("v2 keeps v1", "v1 keeps v1", "v2 back to v1, lost 0"), told);
+    }
+
+    /** What a start writes after a wait is a change, and an operator hears of it. */
+    @Test void aStartHookThatWaitsCanChangeTheState() throws Exception {
+        String hook = "receive(ActorMail<int>";
+        start(V1, V2_MORE.replace(hook, "susp on_start(): void { await process.sleep_async(20);"
+                + " self.handle_state(critical-write |s| -> { s.count = s.count + 10; }); }\n\n  " + hook));
+        assertEquals(5, answer(5L));
+        toV2();
+        ref.send(3L);
+        assertEquals(1016, answer(1L), "5, 10 from the start and 1");
+        for (int i = 0; i < 3; i++) ref.send(3L);
+        assertEquals(6, answer(1L));
+        awaitTold("v2 back to v1, lost 4"); // three starts and one message
+    }
+
     @Test void mailThatTheEarlierCodeCannotReadIsCounted() throws Exception {
         start(V1, V2.replace("ActorMail<int>", "ActorMail<String>").replace("mail.value == 3", "mail.value == \"3\"")
                 .replace("s.count + mail.value", "s.count + 1"));

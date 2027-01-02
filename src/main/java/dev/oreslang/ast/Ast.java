@@ -1049,11 +1049,20 @@ public final class Ast {
             List<Param> parameters,
             TypeRef returnType,
             EffectSpec effects,
-            boolean mutableReceiver) implements InterfaceMember {
+            boolean mutableReceiver,
+            boolean suspends) implements InterfaceMember {
         public InterfaceFunctionDecl {
             genericParameters = List.copyOf(genericParameters);
             parameters = List.copyOf(parameters);
             java.util.Objects.requireNonNull(effects, "interface checked effects");
+        }
+
+        /** A signature whose method never waits. */
+        public InterfaceFunctionDecl(String name, boolean structural,
+                                     List<String> genericParameters,
+                                     List<Param> parameters, TypeRef returnType, EffectSpec effects,
+                                     boolean mutableReceiver) {
+            this(name, structural, genericParameters, parameters, returnType, effects, mutableReceiver, false);
         }
 
         /** A signature whose method only reads its object. */

@@ -1,0 +1,40 @@
+// exit: 42
+// A generic class and a plain one, both known to the caller by the interface only.
+define pub interface Feed<T> as
+  susp next(): Result<Option<T>, int>;
+end
+
+define class Once<T> implements Feed<T> as
+  val Channel<T> queue;
+  constructor(rebind Channel<T> queue) { self.queue = take! queue; }
+  pub susp fnc next(): Result<Option<T>, int> {
+    try { return Ok(Some(readch self.queue)); } catch (e) { return Ok(None); }
+  }
+end
+
+define class Broken implements Feed<int> as
+  pub susp fnc next(): Result<Option<int>, int> { await sleep(1); return Err(1); }
+end
+
+susp fnc sum(Feed<int> source): int {
+  let mut int total = 0;
+  let mut bool more = true;
+  while more do
+    match await source.next() over
+      on Ok(item) -> {
+        if item.is_none() do set more <- false; else set total <- total + item.unwrap(); fi
+      }
+      on Err(code) -> { return -code; }
+    end
+  done
+  return total;
+}
+
+pub susp fnc main(): int {
+  val Channel<int> queue = Channel.new<int>(4);
+  writech queue, 20;
+  writech queue, 23;
+  queue.close();
+  val Once<int> once = new Once<int>(take! queue);
+  return await sum(once) + await sum(new Broken());
+}

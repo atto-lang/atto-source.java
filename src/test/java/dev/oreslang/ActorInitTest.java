@@ -122,6 +122,10 @@ final class ActorInitTest {
         assertTrue(error.getMessage().contains(diagnostic), error::getMessage);
     }
 
+    @Test void namedInputsRequireSynchronousStartup() throws Exception {
+        reject("on_start(): void {", "susp on_start(): void {", "E_INIT_PROFILE");
+    }
+
     @Test void rejectionMatrix() throws Exception {
         try (var stream = getClass().getResourceAsStream("/actor-init/reject.tsv")) {
             for (String row : new String(stream.readAllBytes(), StandardCharsets.UTF_8).lines().toList()) {

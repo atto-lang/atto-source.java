@@ -53,13 +53,13 @@ async fnc repository_role(String root): String {
       if line != "[repository]"; then
         return error("unsupported oreslang-stack.toml section");
       fi
-      section = "repository";
+      set section <- "repository";
     else
       val parts = line.split_literal("=");
       if parts.size != 2 | section != "repository" | parts[0].trim() != "role" | role != ""; then
         return error("expected exactly one [repository] role");
       fi
-      role = parts[1].trim();
+      set role <- parts[1].trim();
     fi
   }
   if role == "\"api\""; then return "api"; fi
@@ -80,7 +80,7 @@ fnc route_path(String route, String segment): String {
   fi
   let String component = segment;
   if segment.starts_with("["); then
-    component = "{" + segment.replace_literal("[", "").replace_literal("]", "") + "}";
+    set component <- "{" + segment.replace_literal("[", "").replace_literal("]", "") + "}";
   fi
   if route == "/"; then return "/" + component; fi
   return route + "/" + component;
@@ -88,7 +88,7 @@ fnc route_path(String route, String segment): String {
 
 fnc route_shape(String shape, String segment): String {
   let String component = segment;
-  if segment.starts_with("["); then component = "{}"; fi
+  if segment.starts_with("["); then set component <- "{}"; fi
   if shape == "/"; then return "/" + component; fi
   return shape + "/" + component;
 }
@@ -169,18 +169,18 @@ async fnc api_leaf(String root, String dir, String url, String kind, bool check,
       !source.contains_literal("handlers." + symbol + "(request)"); then
       return error("route must forward public String handler: " + symbol);
     fi
-    seen = seen + method + "|@" + symbol + "|";
-    rpc = rpc + "pub fnc rpc_" + symbol + "(String request) -> String {\n  return route." + symbol + "(request);\n}\n\n";
-    lambda = lambda + "pub fnc invoke_" + symbol + "(String request) -> String {\n  return rpc.rpc_" + symbol + "(request);\n}\n\n";
-    manifest = manifest + "@J|{\"kind\":\"route\",\"method\":" + quote_json(method) +
+    set seen <- seen + method + "|@" + symbol + "|";
+    set rpc <- rpc + "pub fnc rpc_" + symbol + "(String request) -> String {\n  return route." + symbol + "(request);\n}\n\n";
+    set lambda <- lambda + "pub fnc invoke_" + symbol + "(String request) -> String {\n  return rpc.rpc_" + symbol + "(request);\n}\n\n";
+    set manifest <- manifest + "@J|{\"kind\":\"route\",\"method\":" + quote_json(method) +
       ",\"path\":" + quote_json(url) +
       ",\"handler\":" + quote_json(symbol) +
       ",\"source\":" + quote_json(dir.replace_literal(root + "/", "") + "/route.ores") + "}\n";
-    count = count + 1;
+    set count <- count + 1;
   }
   if count == 0; then return error("no @ores-route declarations: " + path); fi
-  rpc = rpc + "end\n";
-  lambda = lambda + "end\n";
+  set rpc <- rpc + "end\n";
+  set lambda <- lambda + "end\n";
 
   if kind == "all" | kind == "rpc"; then
     val String status = await sync_one(dir + "/rpc.ores", rpc, check, dry);
@@ -215,7 +215,7 @@ async fnc web_leaf(String root, String dir, String url, String kind, bool check,
       fields[2] != url | !fields[3].is_identifier() | renderer != ""; then
       return error("invalid or duplicate @ores-page: " + path);
     fi
-    renderer = fields[3];
+    set renderer <- fields[3];
   }
   if renderer == "" | !source.contains_literal("pub fnc " + renderer + "(String request)"); then
     return error("page requires public String renderer: " + path);
@@ -247,12 +247,12 @@ async fnc walk(String root, String dir, String url, String shape,
   if has_leaf; then
     let String manifest = "";
     if api; then
-      manifest = await api_leaf(root, dir, url, kind, check, dry);
+      set manifest <- await api_leaf(root, dir, url, kind, check, dry);
     else
-      manifest = await web_leaf(root, dir, url, kind, check, dry);
+      set manifest <- await web_leaf(root, dir, url, kind, check, dry);
     fi
     if is_error(manifest); then return manifest; fi
-    result = "@S|" + shape + "|\n" + manifest;
+    set result <- "@S|" + shape + "|\n" + manifest;
   fi
 
   val names = await fs.list_dir_blocking(dir);
@@ -268,21 +268,21 @@ async fnc walk(String root, String dir, String url, String shape,
       val String next_shape = route_shape(shape, name);
       val String nested = await walk(root, child, next_url, next_shape, role, kind, check, dry, depth + 1);
       if is_error(nested); then return nested; fi
-      result = result + nested;
+      set result <- result + nested;
     else
       if name == "rpc.ores" | name == "lambda.ores"; then
         let bool targeted = false;
-        if kind == "all"; then targeted = true; fi
-        if kind == "rpc", name == "rpc.ores"; then targeted = true; fi
-        if kind == "lambda", name == "lambda.ores"; then targeted = true; fi
+        if kind == "all"; then set targeted <- true; fi
+        if kind == "rpc", name == "rpc.ores"; then set targeted <- true; fi
+        if kind == "lambda", name == "lambda.ores"; then set targeted <- true; fi
         let bool valid = false;
         if has_leaf; then
           if api; then
             if name == "rpc.ores" | name == "lambda.ores"; then
-              valid = true;
+              set valid <- true;
             fi
           else
-            if name == "lambda.ores"; then valid = true; fi
+            if name == "lambda.ores"; then set valid <- true; fi
           fi
         fi
         if targeted, !valid; then
@@ -309,12 +309,12 @@ fnc manifest_from_records(String role, String records): String {
       if seen_shapes.contains_literal(line); then
         return error("ambiguous dynamic route path shape: " + line);
       fi
-      seen_shapes = seen_shapes + line;
+      set seen_shapes <- seen_shapes + line;
     else
       if line.starts_with("@J|"); then
-        if count > 0; then json_rows = json_rows + ",\n"; fi
-        json_rows = json_rows + "    " + line.replace_literal("@J|", "");
-        count = count + 1;
+        if count > 0; then set json_rows <- json_rows + ",\n"; fi
+        set json_rows <- json_rows + "    " + line.replace_literal("@J|", "");
+        set count <- count + 1;
       fi
     fi
   }
