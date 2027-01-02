@@ -1,0 +1,7 @@
+// expect: E_MOVED: use of moved value 'n'
+pub susp fnc main(): int {
+  let int n = 1;
+  val a = task<void> { set n <- 2; };
+  await a;
+  return n;
+}

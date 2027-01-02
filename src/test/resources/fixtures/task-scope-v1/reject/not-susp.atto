@@ -1,0 +1,3 @@
+// expect: task scope exit is a physical-quiescence suspension point
+fnc f(): void { task scope { } }
+pub susp fnc main(): int { f(); return 42; }

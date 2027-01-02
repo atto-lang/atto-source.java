@@ -1,0 +1,2 @@
+// expect: task scope exit is a physical-quiescence suspension point
+pub susp fnc main(): int { defer { task scope { } }; return 42; }
