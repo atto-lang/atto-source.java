@@ -1581,6 +1581,8 @@ public final class TypeChecker {
     private final Map<String, Ast.ModuleDecl> linkedModuleDeclarations = new HashMap<>();
     /** Calls that a second check sees in another form: extension calls, and calls that spread a record or leave out arguments. */
     private final IdentityHashMap<Ast.Expr, Ast.Expr> extensionCalls = new IdentityHashMap<>();
+    /** Rows that a push makes without type arguments: the array gives them. */
+    private final IdentityHashMap<Ast.Expr, Named> pushedRowTypes = new IdentityHashMap<>();
     private final Set<Ast.Param> checkedDefaults = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     /** Calls that may name an active extension, on receivers whose type was unknown when they were checked. */
     private final Map<Ast.CallExpr, String> undecidedExtensionCalls = new IdentityHashMap<>();
@@ -10168,7 +10170,8 @@ public final class TypeChecker {
                 if (!created.type().arguments().isEmpty()) {
                     throw new IllegalArgumentException("inferred constructor type arguments must use an empty <> marker");
                 }
-                nominal = inferConstructedClassType(klass, arguments, env, generics, self);
+                Named row = pushedRowTypes.get(created);
+                nominal = row != null ? row : inferConstructedClassType(klass, arguments, env, generics, self);
             } else {
                 Type resolvedCreated = resolve(created.type(), generics, self);
                 if (!(resolvedCreated instanceof Named named)) {
@@ -18940,6 +18943,11 @@ public final class TypeChecker {
             throw new IllegalArgumentException("E_STRUCT: " + klass.name() + " is a struct; build it with "
                     + klass.name() + "{field: value}");
         }
+        if (!klass.genericParameters().isEmpty() && created.type().arguments().isEmpty()
+                && !created.type().inferArguments()) {
+            throw new IllegalArgumentException("E_GENERIC: write the type arguments, as in " + klass.name() + "<"
+                    + String.join(", ", klass.genericParameters()) + "> { field: value }");
+        }
         Map<String, Ast.FieldDecl> missing = new LinkedHashMap<>();
         for (Ast.FieldDecl field : klass.fields()) missing.put(field.name(), field);
         for (Ast.Expr argument : created.arguments()) {
@@ -18971,9 +18979,15 @@ public final class TypeChecker {
                 || inserts && call.arguments().isEmpty()
                 || !(receiver instanceof ListType list) || !isInverted(list.element())
                 || DirectNamedCallV1.hasNamed(call.arguments())) return null;
-        Ast.ClassDecl klass = findClass(((Named) deref(list.element())).name());
+        Named element = (Named) deref(list.element());
+        Ast.ClassDecl klass = findClass(element.name());
         List<Ast.Expr> fields = call.arguments().subList(inserts ? 1 : 0, call.arguments().size());
         int given = fields.size();
+        if (given == 1 && fields.getFirst() instanceof Ast.NewExpr made && made.type().inferArguments()
+                && findClass(made.type().name()) == klass) {
+            pushedRowTypes.put(made, element);
+            return null;
+        }
         if (klass.constructor() != null || given == 1 && (klass.fields().size() != 1
                 || deref(typeOf(fields.getFirst(), env, generics, self)) instanceof Named whole
                         && findClass(whole.name()) == klass)) return null;
