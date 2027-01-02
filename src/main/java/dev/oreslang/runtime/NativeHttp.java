@@ -1755,6 +1755,7 @@ public final class NativeHttp implements AutoCloseable {
         // hold this monitor while performing blocking socket I/O.
         boolean beginHeaders() {
             synchronized (this) {
+                if (!bodyRead || streamingBody) announceClose(raw);
                 return wirePhase.begin(committed, terminal);
             }
         }
@@ -2583,7 +2584,19 @@ public final class NativeHttp implements AutoCloseable {
             rejectOnCarrier(exchange, status);
             return;
         }
+        announceClose(raw);
         try { raw.sendResponseHeaders(status, -1); } catch (IOException ignored) { } finally { raw.close(); }
+    }
+    /**
+     * The JDK transport closes a connection whose request body was not read to its end, because
+     * drainAmount is 1, but it does not say so. A client that reuses the connection at that
+     * moment loses its next request.
+     */
+    private static void announceClose(HttpExchange raw) {
+        if (raw instanceof CarrierHttpServer.Exchange) return;
+        String length = raw.getRequestHeaders().getFirst("Content-Length");
+        if (raw.getRequestHeaders().containsKey("Transfer-Encoding") || length != null && !length.trim().equals("0"))
+            raw.getResponseHeaders().set("Connection", "close");
     }
     @Override public void close() {
         List<AutoCloseable> owned = new ArrayList<>();
