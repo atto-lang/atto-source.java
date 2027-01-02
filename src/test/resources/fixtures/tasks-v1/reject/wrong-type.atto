@@ -1,0 +1,6 @@
+// expect: but expected INT
+pub susp fnc main(): int {
+  val a = task<int> { return "text"; };
+  val n = await a;
+  return n;
+}

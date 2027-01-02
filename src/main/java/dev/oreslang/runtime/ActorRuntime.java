@@ -5417,8 +5417,23 @@ public final class ActorRuntime implements AutoCloseable {
         if (cell == null) return null;
         synchronized (cell.lifecycleLock) {
             PendingRestart restart = cell.restart;
-            if (restart == null) return cell.ref.terminationCause.get();
+            if (restart == null) {
+                Throwable ended = cell.ref.terminationCause.get();
+                return ended != null ? ended : cell.unwindingPanic;
+            }
             return restart.cleanupPanic != null ? restart.cleanupPanic : restart.cause;
+        }
+    }
+
+    /**
+     * A receive or task of the current actor is ending with a panic, which no
+     * code of the actor can take. The actor itself fails a little later.
+     */
+    public void noteCurrentActorPanic(Throwable panic) {
+        ActorCell<?> cell = currentActor.get();
+        if (cell == null) return;
+        synchronized (cell.lifecycleLock) {
+            if (cell.unwindingPanic == null) cell.unwindingPanic = panic;
         }
     }
 
@@ -14517,6 +14532,8 @@ public final class ActorRuntime implements AutoCloseable {
         private AttoActorBoundaryCheckV1 boundary;
         /** Its state can undo a failed step, so that it can restart. Own turn only. */
         private boolean restartable;
+        /** A panic on its way out of this incarnation, before the restart or the end begins. */
+        private Throwable unwindingPanic;
         /** What {@link #restartable} is once the start is over. */
         private boolean mayRestart;
         /** A failed incarnation that is being replaced. Guarded by lifecycleLock. */
@@ -15760,6 +15777,7 @@ public final class ActorRuntime implements AutoCloseable {
                     dataQuarantined = false;
                     dataHealth = DataHealth.HEALTHY;
                 }
+                unwindingPanic = null;
             }
             // What on_start sent goes out before anyone can see this actor as idle.
             if (!beginStartHook()) {

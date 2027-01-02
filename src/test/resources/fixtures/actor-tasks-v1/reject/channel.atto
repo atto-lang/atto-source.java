@@ -1,0 +1,12 @@
+// expect: source channel creation requires root capability
+// What a task of an actor does, the actor does.
+define actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    val a = task<int> {
+      val inner = task<int> { val c = Channel<int>.bounded(1); return 1; };
+      return await inner;
+    };
+    val n = await a;
+  }
+end
+pub susp fnc main(): int { val w = await spawn Worker(); stop! w; await w.get_done(); return 42; }

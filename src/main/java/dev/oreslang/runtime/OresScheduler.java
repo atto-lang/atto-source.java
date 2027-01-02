@@ -843,11 +843,11 @@ public final class OresScheduler implements AutoCloseable {
 
     Runnable sealActorStopAdmission(Runnable onPhysicallyQuiescent) {
         Objects.requireNonNull(onPhysicallyQuiescent, "onPhysicallyQuiescent");
-        final Set<TaskRunner<?>> snapshot;
+        final List<TaskRunner<?>> snapshot;
         synchronized (taskAdmissionLock) {
             if (!actorStopSealed.compareAndSet(false, true)) return () -> { };
             actorStopQuiescenceListener = onPhysicallyQuiescent;
-            snapshot = Set.copyOf(tasks);
+            snapshot = oldestFirst();
         }
         AtomicBoolean cancellationPublished = new AtomicBoolean();
         return () -> {
@@ -876,11 +876,11 @@ public final class OresScheduler implements AutoCloseable {
      * cleanup of a cancelled task may itself start one.
      */
     void cancelActorTasks(Runnable onPhysicallyQuiescent) {
-        final Set<TaskRunner<?>> snapshot;
+        final List<TaskRunner<?>> snapshot;
         synchronized (taskAdmissionLock) {
             if (actorStopSealed.get()) return;
             actorRestartQuiescenceListener = onPhysicallyQuiescent;
-            snapshot = Set.copyOf(tasks);
+            snapshot = oldestFirst();
         }
         for (TaskRunner<?> runner : snapshot) {
             if (!runner.partOfCleanup || runningCleanupsEnd) runner.completion.cancel(false);
@@ -889,14 +889,20 @@ public final class OresScheduler implements AutoCloseable {
     }
 
     /**
-     * The program has to stop: cancel every task, except what a running cleanup waits for.
      * A task is cancelled before the tasks that it started. They run on while this goes on,
      * and a scope whose tasks were all cancelled ends normally: its owner would go on after it.
      */
-    void cancelProgramTasks() {
+    private List<TaskRunner<?>> oldestFirst() {
         List<TaskRunner<?>> oldestFirst = new ArrayList<>(tasks);
         oldestFirst.sort(java.util.Comparator.comparingLong(runner -> runner.executionContext.id().execution()));
-        for (TaskRunner<?> runner : oldestFirst) {
+        return oldestFirst;
+    }
+
+    /**
+     * The program has to stop: cancel every task, except what a running cleanup waits for.
+     */
+    void cancelProgramTasks() {
+        for (TaskRunner<?> runner : oldestFirst()) {
             if (!runner.partOfCleanup) runner.completion.cancel(false);
         }
     }

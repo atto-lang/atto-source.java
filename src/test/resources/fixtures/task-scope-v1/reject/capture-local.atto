@@ -1,0 +1,6 @@
+// expect: a task cannot use `n`, which can change outside it
+pub susp fnc main(): int {
+  let int n = 1;
+  task scope { val a = task<void> { set n <- 2; }; }
+  return 42;
+}

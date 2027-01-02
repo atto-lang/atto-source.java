@@ -153,6 +153,36 @@ final class ProgramActorRestartTest {
                 List.of("actor Worker restarted after a failure: thrown", "actor Worker restarted after a failure: panicked"));
     }
 
+    /** The receive that fails has other tasks: they end without cleanup after a panic, as the receive does. */
+    @Test
+    void otherTasksCleanUpAfterAThrowInATaskButNotAfterAPanic() throws Exception {
+        check("""
+                define actor Worker as
+                  susp receive(ActorMail<int> mail): void {
+                    val int n = mail.value;
+                    val other = task<int> {
+                      try { await process.sleep_async(600000); } finally { stdio.println("cleanup " + to_string(n)); }
+                      return 1;
+                    };
+                    val fails = task<int> {
+                      await process.sleep_async(5);
+                      if n == 1 do panic! new Error("panicked"); fi
+                      throw! new Error("thrown");
+                    };
+                    val x = await fails;
+                    stdio.println("survived");
+                    val y = await other;
+                  }
+                end
+                pub susp fnc main(): int {
+                  val w = spawn Worker();
+                  w.send(1); await process.sleep_async(300); w.send(2);
+                  return 0;
+                }
+                """, 0, List.of("cleanup 2"),
+                List.of("actor Worker restarted after a failure: panicked", "actor Worker restarted after a failure: thrown"));
+    }
+
     @Test
     void onStartRunsForEveryIncarnation() throws Exception {
         check("""

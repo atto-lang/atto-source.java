@@ -287,6 +287,13 @@ final class TaskCancellation {
         return cancel(DEFAULT_REASON);
     }
 
+    /** Cancels the children of now. This authority stays live and can still get new ones. */
+    void cancelChildren(String reason) {
+        List<TaskCancellation> present;
+        synchronized (GRAPH_LOCK) { present = List.copyOf(children); }
+        for (TaskCancellation child : present) child.cancel(reason);
+    }
+
     Subscription onRevoke(Runnable hook) {
         return register(hook, true);
     }

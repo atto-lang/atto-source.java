@@ -1,0 +1,21 @@
+// flags: --carriers 1
+// flags: --carriers 4
+// exit: 1
+// order: cleanup | cleanup | cleanup | cleanup
+// says: actor Worker restarted after a failure: asked
+// says: actor Worker ended after a failure: asked
+// never: late
+// An actor that fails too often ends. The cleanup runs then as well.
+define actor Worker as
+  susp receive(ActorMail<int> mail): void {
+    if Integer.rem(mail.value, 2) == 0 do throw! new Error("asked"); fi
+    try { await process.sleep_async(600000); stdio.println("late"); } finally { stdio.println("cleanup"); }
+  }
+end
+pub susp fnc main(): int {
+  val w = await spawn Worker() under workers;
+  for (let int i = 1; i <= 8; set i <- i + 1) do w.send(i); done
+  stop! w;
+  await w.get_done();
+  return 42;
+}
