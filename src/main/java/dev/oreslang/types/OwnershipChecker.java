@@ -2828,8 +2828,9 @@ public final class OwnershipChecker {
 
     /** Trusted source-task backedges can hand off even without explicit await.
      * The runtime defers that handoff while a MutexGuard is live; untrusted
-     * actors charge fuel without implicit carrier migration. Check the outer
-     * scope, not iteration-local loans whose lexical scope ends first.
+     * actors charge fuel without implicit carrier migration. What a for loop
+     * lends to its body may stay lent: the loop holds the array in this task's
+     * own frame, which no other task can reach. Named borrows may not.
      */
     private void checkLoopBlock(List<Ast.Stmt> body, Scope parent, Ast.TypeRef returnType) {
         boolean sourceTask = currentParkingCallable instanceof Ast.FunctionDecl fn
@@ -2842,7 +2843,9 @@ public final class OwnershipChecker {
             sourceTask = true;
         }
         if (sourceTask && stateGuardDepth == 0 && mutexCriticalSectionDepth == 0 && !parent.hasLiveMutexGuard()) {
-            checkSuspensionBorrows(parent, "implicitly cooperate at a loop backedge");
+            String violation = suspensionLoanViolation(parent, "implicitly cooperate at a loop backedge", true);
+            if (violation != null) throw error(E_LOAN_SUSPEND, violation);
+            shadowEvent("SUSPEND_SAFE", null);
         }
         loopDepth++;
         try {
@@ -3678,6 +3681,7 @@ public final class OwnershipChecker {
                     kindOfType(elementType),
                     Origin.LOCAL);
             item.borrowSource = elementLender;
+            item.lentByLoop = elementLender != null;
             loopScope.define(loop.bindingName(), item);
             LoopMoves moves = new LoopMoves(before);
             openLoops.push(moves);
@@ -3843,6 +3847,10 @@ public final class OwnershipChecker {
     }
 
     private String suspensionLoanViolation(Scope scope, String operation) {
+        return suspensionLoanViolation(scope, operation, false);
+    }
+
+    private String suspensionLoanViolation(Scope scope, String operation, boolean handsOver) {
         if (scope.hasTemporaryReadLoan()) {
             return "cannot " + operation + " while a temporary invocation borrow is live";
         }
@@ -3853,6 +3861,7 @@ public final class OwnershipChecker {
         // execution lease. Ordinary user borrows (including aliases of self)
         // still cannot cross suspension.
         if (scope.visibleStates().stream().anyMatch(state -> !state.moved
+                && !(handsOver && state.lentByLoop && !isActorConfinedBorrow(state))
                 && !("self".equals(state.debugName) && (isActorConfinedBorrow(state)
                         || isSnapshotDispatcherSelf(state) || isReadOnlySuspendingSelf(state)) && state.immutableBorrows == 0 && !state.mutableBorrowed)
                 && !(state.lentFunction && state.immutableBorrows == 0 && !state.mutableBorrowed)
@@ -14730,6 +14739,8 @@ public final class OwnershipChecker {
         private boolean lentFunction;
         /** A plain parameter of a suspending callable; its loan may cross a wait. */
         private boolean lentAcrossWaits;
+        /** An element that a for loop lends to its body. */
+        private boolean lentByLoop;
         /** An arm reads it out of a local, and may wait at this lambda depth; -1 if it may not. */
         private int waitsInLambda = -1;
         /** How many of {@code immutableBorrows} are such loans, for calls that are being made. */
