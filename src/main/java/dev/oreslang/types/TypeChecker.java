@@ -8529,6 +8529,17 @@ public final class TypeChecker {
                             narrowedRequestReply, "typed request response");
                     return new Named("Result", List.of(Primitive.VOID, new Named("ReplyError", List.of())));
                 }
+                if (receiver instanceof Named watch && watch.name().equals("ActorWatch") && findClass("ActorWatch") == null) {
+                    if (call.typeArgumentsPresent() || !call.arguments().isEmpty())
+                        throw new IllegalArgumentException("E_ACTOR_WATCH: expected no arguments");
+                    conditionalCalls.effect(call, "an actor watch operation");
+                    return switch (member.member()) {
+                        case "logical_id", "incarnation", "reason" -> Primitive.INT;
+                        case "get_done" -> new Named("Future", List.of(Primitive.VOID));
+                        case "unwatch" -> Primitive.BOOL;
+                        default -> throw new IllegalArgumentException("E_ACTOR_WATCH: unknown watch operation");
+                    };
+                }
                 if (receiver instanceof Named actorRef
                         && actorRef.name().equals("ActorRef")) {
                     Ast.ClassDecl actorClass = actorClassForRef(actorRef);
@@ -8539,6 +8550,11 @@ public final class TypeChecker {
                     }
                     conditionalCalls.effect(call, "an actor operation");
                     return switch (member.member()) {
+                        case "logical_id", "incarnation", "watch" -> {
+                            if (!call.arguments().isEmpty() || findClass("ActorWatch") != null || findTypeAlias("ActorWatch") != null)
+                                throw new IllegalArgumentException("E_ACTOR_WATCH: expected no arguments and unshadowed ActorWatch");
+                            yield member.member().equals("watch") ? new Named("ActorWatch", List.of()) : Primitive.INT;
+                        }
                         case "request", "ask" -> {
                             if (!currentMaySuspend || !(member.receiver() instanceof Ast.NameExpr)
                                     || (call.arguments().size() != 1 && !(member.member().equals("ask")
