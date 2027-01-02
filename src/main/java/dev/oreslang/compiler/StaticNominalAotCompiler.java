@@ -1930,8 +1930,7 @@ public final class StaticNominalAotCompiler {
             if (attempt(tried.attempt(), depth)) throw unsupported("try body never gives its value");
             loopDepth = loops;
             tried.results().forEach(tryValues::remove);
-            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
-            java.setLength(start);
+            String code = switched(result[0], start);
             return new Value(result[0], code, mode(result[0]));
         }
         private final Map<Object, Boolean> containsTry = new IdentityHashMap<>();
@@ -1997,12 +1996,17 @@ public final class StaticNominalAotCompiler {
             // A call without a value is a statement, so its variables can stand before it.
             if (value.type == VOID) return value;
             line("yield " + value.code + ";");
-            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
-            java.setLength(start);
+            String code = switched(value.type, start);
             return new Value(value.type, code, value.mode);
         }
         private boolean reference(Ast.NameExpr name) {
             return !locals.containsKey(name.name()) || local(name.name()).type.reference();
+        }
+        /** The lines since {@code start}, which yield a value, as one Java expression. Its type is written out, so that Java can choose an overload by it. */
+        private String switched(Type type, int start) {
+            String code = "((" + javaType(type) + ") (switch (0) { default -> {\n" + java.substring(start) + "            } }))";
+            java.setLength(start);
+            return code;
         }
         /** A match that gives a value, as one Java expression, so that what stands before it runs first. */
         private Value matchValue(Ast.MatchExpr choice, int depth, Type expected) {
@@ -2014,8 +2018,7 @@ public final class StaticNominalAotCompiler {
                 if (arm.type != null) require(type(callable.module, arm.type), given);
                 return false;
             });
-            String code = "(switch (0) { default -> {\n" + java.substring(start) + "            } })";
-            java.setLength(start);
+            String code = switched(result[0], start);
             return new Value(result[0], code, mode(result[0]));
         }
         /** @return whether the loop can end, other than by leaving the function. */
@@ -2113,6 +2116,9 @@ public final class StaticNominalAotCompiler {
                     if (local.type.reference()) throw unsupported("assignment through borrowed local");
                     line(local.code + " = " + value.code + ";");
                 }
+            } else if (guardedField(assign.target()) instanceof Ast.FieldDecl field) {
+                Value place = guardedState(field, "set"); require(place.type, value.type);
+                line(place.code + ", " + value.code + ");");
             } else if (assign.target() instanceof Ast.MemberExpr access) {
                 Value owner = writablePlace(access.receiver());
                 if (owner.type.kind != Kind.NOMINAL) throw unsupported("field assignment requires writable nominal owner");
@@ -2134,6 +2140,18 @@ public final class StaticNominalAotCompiler {
                     throw unsupported("indexed replacement requires an owned element");
                 line("(" + owner.code + ").set(Math.toIntExact(" + position.code + "), " + value.code + ");");
             } else throw unsupported("unsupported assignment target");
+        }
+        /** A field of the actor's state that a guard in place uses, or null. Only a lowered guard can name one. */
+        private Ast.FieldDecl guardedField(Ast.Expr place) {
+            if (!ownsState(callable.owner) || !(place instanceof Ast.MemberExpr member) || !SealedActorState.isHidden(member.member())
+                    || !(member.receiver() instanceof Ast.NameExpr name) || !name.name().equals("self")) return null;
+            return callable.owner.ast.fields().stream().filter(field -> field.name().equals(member.member())).findFirst()
+                    .orElseThrow(() -> unsupported("unknown state field"));
+        }
+        private Value guardedState(Ast.FieldDecl field, String access) {
+            Type type = type(callable.module, field.type());
+            return copy(type, local("self").read() + ".state()." + access + (type == TEXT ? "String" : type == INT ? "Int" : "Bool")
+                    + "(" + StaticJavaAotSupport.quote(SealedActorState.sourceName(field.name())));
         }
         private Value writablePlace(Ast.Expr expr) {
             if (expr instanceof Ast.UnaryExpr unary && unary.operator().equals("&mut"))
@@ -2256,6 +2274,10 @@ public final class StaticNominalAotCompiler {
                     case "-" -> { require(INT, value.type); yield copy(INT, ARITHMETIC + "negate(" + value.code + ")"); }
                     default -> throw unsupported("unsupported unary operator");
                 };
+            }
+            if (guardedField(expr) instanceof Ast.FieldDecl field) {
+                Value place = guardedState(field, "get");
+                return copy(place.type, place.code + ")");
             }
             if (expr instanceof Ast.MemberExpr member) {
                 Value receiver = expression(member.receiver(), false, depth + 1);

@@ -178,6 +178,26 @@ final class CompiledActorDeployTest {
         assertFalse(Files.exists(running.socket));
     }
 
+    /** A guard that calls a function stands in place in the method. The state is the same, so it moves between both. */
+    @Test void aGuardMayStartAndStopCallingAFunction() throws Exception {
+        String calls = "fnc next(int n): int { return n + 1; }\n" + PROGRAM.replace(" v1 ", " v2 ").replace("set s.total <- s.total + 1;", "set s.total <- next(s.total);");
+        Running running = start(PROGRAM.replace("ROUNDS", "400"));
+        var operator = running.operator("Cart");
+        for (Image next : List.of(image(calls, "Cart"), image(PROGRAM.replace(" v1 ", " v3 "), "Cart"))) {
+            operator.operate(0, "stage", stage(next));
+            operator.operate(0, "traffic", "--percent", "100");
+            await(() -> operator.own("draining").equals("0"));
+            more(running, 100);
+            operator.operate(0, "promote");
+        }
+        assertTrue(running.process.waitFor(60, TimeUnit.SECONDS));
+        assertEquals(0, running.process.exitValue(), Files.readString(root.resolve("err0")));
+        await(() -> running.lines().size() == 8 * 400);
+        running.countWithoutGaps();
+        assertTrue(running.versions().values().stream().allMatch("v3"::equals));
+        assertTrue(running.lines().stream().anyMatch(line -> line.contains(" v2 ")));
+    }
+
     @Test void aShareCanMeanCustomers() throws Exception {
         Running running = start(PROGRAM.replace("ROUNDS", "20000"));
         var operator = running.operator("Cart");

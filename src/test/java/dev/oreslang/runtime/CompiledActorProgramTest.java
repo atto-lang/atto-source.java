@@ -1164,6 +1164,98 @@ final class CompiledActorProgramTest {
     }
 
     @Test
+    void aGuardCallsFunctionsAndHasLoops() throws Exception {
+        Files.writeString(root.resolve("lib.atto"), """
+                define pub module helps as
+                  pub fnc capped(int n, int top): int { if n > top { return top; } return n; }
+                end
+                """);
+        Result result = run("""
+                import module helps from "./lib.atto";
+                define class Tally as
+                  pub let int sum = 0;
+                  pub add(int n): void { set self.sum <- self.sum + n; }
+                end
+                fnc doubled(int n): int { return n * 2; }
+                fnc tag(String text, int n): String { return text + to_string(n); }
+                define actor Keeper as
+                  state { let int n = 4; let bool full = false; let String last = "none"; val int top = 50; }
+                  receive(ActorMail<int> mail): void using state.read, state.write {
+                    self.handle_state(critical-write |s| -> {
+                      for (let int i = 0; i < mail.value; set i <- i + 1) { set s.n <- helps.capped(s.n + doubled(i), s.top); }
+                      let mut Tally tally = new Tally();
+                      tally.add(s.n); tally.add(1);
+                      set s.full <- s.n eq s.top;
+                      set s.last <- tag("sum", tally.sum);
+                    });
+                    val String line = self.handle_state(critical-read |s| -> { val int twice = doubled(s.n); return tag(s.last + " ", twice); });
+                    stdio.println(line + " " + to_string(self.handle_state(critical-read |s| -> s.full)));
+                  }
+                end
+                pub fnc main(): int { val k = spawn Keeper(); k.send(3); k.send(5); k.send(9); return 0; }
+                """);
+        assertEquals(List.of("sum11 20 false", "sum31 60 false", "sum51 100 true"), result.lines(), result::errors);
+        assertEquals(0, result.status());
+    }
+
+    @Test
+    void whatAGuardWroteBeforeACaughtErrorStays() throws Exception {
+        Result result = run("""
+                fnc risky(int n): int { if n eq 2 { throw! new Error("no twos"); } return n; }
+                define actor Keeper as
+                  state { let int n = 0; }
+                  receive(ActorMail<int> mail): void using state.read, state.write {
+                    try { self.handle_state(critical-write |s| -> { set s.n <- s.n + 10; set s.n <- s.n + risky(mail.value); }); }
+                    catch (Error e) { stdio.println("caught " + e.message); }
+                    stdio.println(to_string(self.handle_state(critical-read |s| -> s.n)));
+                  }
+                end
+                pub fnc main(): int { val k = spawn Keeper(); k.send(1); k.send(2); k.send(3); return 0; }
+                """);
+        assertEquals(List.of("11", "caught no twos", "21", "34"), result.lines(), result::errors);
+        assertEquals(0, result.status());
+    }
+
+    @Test
+    void guardsWithCallsOfReceivesThatWaitLoseNothing() throws Exception {
+        Result result = run("""
+                fnc next(int n): int { return n + 1; }
+                define actor Keeper as
+                  state { let int n = 0; }
+                  susp receive(ActorMail<int> mail): void using state.read, state.write {
+                    val int mine = self.handle_state(critical-write |s| -> { set s.n <- next(s.n); return s.n; });
+                    await sleep(3ms);
+                    self.handle_state(critical-write |s| -> { set s.n <- next(s.n); });
+                    if mine eq 3 { await sleep(40ms); stdio.println(to_string(self.handle_state(critical-read |s| -> next(s.n)))); }
+                    return;
+                  }
+                end
+                pub fnc main(): int { val k = spawn Keeper(); k.send(1); k.send(2); k.send(3); return 0; }
+                """);
+        assertEquals(List.of("7"), result.lines(), result::errors);
+        assertEquals(0, result.status());
+    }
+
+    @Test
+    void aFailedReceiveGivesBackWhatItsGuardWrote() throws Exception {
+        Result result = run("""
+                fnc risky(int n): int { if n eq 2 { panic! new Error("twos end it"); } return n; }
+                define actor Keeper as
+                  state { let int n = 0; }
+                  on_start(): void { stdio.println("start"); }
+                  receive(ActorMail<int> mail): void using state.read, state.write {
+                    self.handle_state(critical-write |s| -> { set s.n <- s.n + 10; set s.n <- s.n + risky(mail.value); });
+                    stdio.println(to_string(self.handle_state(critical-read |s| -> s.n)));
+                  }
+                end
+                pub fnc main(): int { val k = spawn Keeper(); k.send(1); k.send(2); k.send(3); return 0; }
+                """);
+        assertEquals(List.of("start", "11", "start", "24"), result.lines());
+        assertTrue(result.errors().contains("actor Keeper restarted after a failure: twos end it"), result::errors);
+        assertEquals(0, result.status());
+    }
+
+    @Test
     void programsOutsideTheSupportedPartAreRefused() throws Exception {
         String main = "\npub fnc main(): int { val a = spawn A(); return 0; }\n";
         refused("define actor A as\n  receive(ActorMail<Array<int>> mail): void { return; }\nend" + main,
@@ -1175,5 +1267,9 @@ final class CompiledActorProgramTest {
         refused("susp fnc yes(): bool { return true; }\npub susp fnc main(): int { val bool b = true && await yes(); return 0; }\n",
                 "waiting on the right of &&");
         refused("pub fnc main(): int { val a = spawn Missing(); return 0; }\n", "Missing");
+        refused("define actor A as\n  state { let Array<int> seen = new Array<int>(); }\n  receive(ActorMail<int> mail): void using state.write {\n"
+                + "    self.handle_state(critical-write |s| -> { s.seen.push(mail.value); });\n  }\nend" + main, "state field seen of A");
+        refused("fnc later(int n): int { stdio.println(\"no\"); return n; }\ndefine actor A as\n  state { let int n = 0; }\n  receive(ActorMail<int> mail): void using state.write {\n"
+                + "    self.handle_state(critical-write |s| -> { set s.n <- later(s.n); });\n  }\nend" + main, "ACTOR_STATE_GUARD");
     }
 }

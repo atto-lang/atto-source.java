@@ -40,6 +40,17 @@ public final class CompiledScalarState implements AutoCloseable {
     public <T> T read(Function<Loan, T> block) { return region.read(view -> run(view, false, block)); }
     public <T> T write(Function<Loan, T> block) { return region.write(view -> run(view, true, block)); }
 
+    /**
+     * One field, for a guard that stands in place because it calls functions or has loops. Nothing else of the actor
+     * runs before such a guard ends, and what it wrote before an error stays, as in a program that runs from source.
+     */
+    public long getInt(String field) { return region.read(view -> view.readInt(field)); }
+    public boolean getBool(String field) { return region.read(view -> view.readBool(field)); }
+    public String getString(String field) { return region.read(view -> view.readString(field)); }
+    public void setInt(String field, long value) { region.write(view -> { view.writeInt(field, value); return null; }); }
+    public void setBool(String field, boolean value) { region.write(view -> { view.writeBool(field, value); return null; }); }
+    public void setString(String field, String value) { region.write(view -> { view.writeString(field, value); return null; }); }
+
     private static <T> T run(SealedActorStateRegion.LoanView view, boolean writable, Function<Loan, T> block) {
         Loan loan = new Loan(view, writable);
         try {
