@@ -304,6 +304,9 @@ public class EventSourcedJournalV2 implements AutoCloseable {
         });
     }
 
+    /** Fails with STALE_EPOCH if a newer owner exists. */
+    void checkOwner(byte[] stream, long epoch) { write(() -> owned(stream, epoch)); }
+
     /** The stored answer to an operation, or null if it is new. */
     Receipt find(byte[] stream, long epoch, String operation, byte[] request) {
         return write(() -> {

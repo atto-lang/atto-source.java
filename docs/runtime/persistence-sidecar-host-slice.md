@@ -189,6 +189,25 @@ pub susp fnc main(): int {
 
 #### Actors in several journals
 
+A program can also read several of these actors as they are at one moment, if the actor's file
+says `define pub record Account`. A record is a class for the program, and it cannot change
+the fields:
+
+```atto
+import class Account, BankAccount from "./bank_account.atto";
+// ...
+const now = await transaction.read([alice.state(), bob.state()]);
+do match now over
+  on Read { states } -> { stdio.println(to_string(states.get(0).balance + states.get(1).balance)); }
+  on Fault { reason } -> { stdio.println("fault " + reason); }
+  on Unavailable { reason } -> { stdio.println("unavailable " + reason); }
+end
+```
+
+A transfer is in both accounts or in none, also if they are in different journals. One question
+is for 1 to 64 actors of one type. Import the type of the state too, as here. Without that, the
+checker does not know it yet.
+
 Give `--journal` more than once, and the actors are spread over the files:
 
 ```sh
@@ -275,7 +294,8 @@ compares stored files with the rows that the Rust journal wrote, and covers dama
 and failed commits. `EventSourcedTransactionV1Test` does both for
 commits over several actors, and kills a program that moves money. `EventSourcedJournalsV1Test`
 stops transactions between journals at every step, and compares what is stored with
-atto-source.llvm. `EventSourcedProgramsTest` runs the
+atto-source.llvm. `EventSourcedReadV1Test` reads several
+actors at once, also while another program changes them. `EventSourcedProgramsTest` runs the
 programs in `src/test/resources/durable-actor/programs`, which are the same as in
 atto-source.llvm, and kills them. `DurableActorCrashTest` runs the example in its own process, kills it
 with SIGKILL between the steps and at random moments, and recovers in a new process. To

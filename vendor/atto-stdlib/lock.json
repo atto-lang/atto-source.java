@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "e1236170894c96f3e61290384427e622f40107f6",
-    "tree": "fc9ca56f1165aca46ab396d74aa775e0818d4ac3"
+    "commit": "aefc06540fe2ae81ef425e0c9724b78f5b9dfd8f",
+    "tree": "4110c8828a9a217bca7e242e4b8cf91520327374"
   },
   "units": [
     {
@@ -1003,8 +1003,8 @@
     {
       "source": "stdlib/std/distributed/transaction.atto",
       "output": "library/std/distributed/transaction.atto",
-      "source_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d",
-      "output_sha256": "27115799dca3fd4dc59213fc90f2781cbf22ce0a8a92bfc78576d3d8b74c091d"
+      "source_sha256": "97eddc3bed88ac90dc2224a938a9a17d2f641c9e211219d012fa389ac5810a1e",
+      "output_sha256": "97eddc3bed88ac90dc2224a938a9a17d2f641c9e211219d012fa389ac5810a1e"
     },
     {
       "source": "stdlib/std/env.atto",
