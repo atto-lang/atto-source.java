@@ -9207,6 +9207,16 @@ public final class TypeChecker {
                                 label);
                         channelPayloadGenerics.recordCall(currentGenericCaller, method, acceptedCallBindings, label);
                         requireSendableBindings(method.suspends(), label);
+                        // The closed AOT graph checks every implementation against this
+                        // exact slot. Keep the declared width, never the erased numeric type.
+                        if (closedAotNominals && strictAttoEquality && owner == iface
+                                && owner.parents().isEmpty() && callableGenerics.isEmpty()
+                                && method.effects().isEmpty() && !method.structural()
+                                && method.returnType().equals(Ast.TypeRef.simple("int"))) {
+                            String prior = checkedFreshMethodWidths.putIfAbsent(call, "int");
+                            if (prior != null && !prior.equals("int"))
+                                throw new IllegalStateException("checked interface result width changed");
+                        }
                         return result;
                     }
                 }

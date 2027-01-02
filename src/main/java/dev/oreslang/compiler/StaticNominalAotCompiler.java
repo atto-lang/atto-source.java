@@ -898,8 +898,8 @@ public final class StaticNominalAotCompiler {
             boolean slot = type.reference() && param.consuming();
             if (slot) frame.line("Slot<" + javaType(type) + "> owned" + i + " = new Slot<>(" + name + ");");
             if (frame.locals.putIfAbsent(param.name(), new Local(type, slot ? "owned" + i : name,
-                    slot, slot && param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
-                            || param.mutable() && !param.consuming(), false)) != null) throw unsupported("duplicate formal");
+                    slot, param.mutable() || param.type().isBorrow() && param.type().mutableBorrow()
+                            || slot && param.receives() != null && param.receives().writes(), false)) != null) throw unsupported("duplicate formal");
         }
         if (probes != null) frame.cover(probes.function(callable.body()));
         boolean fallsOff = frame.block(callable.body(), 0);
@@ -2210,7 +2210,8 @@ public final class StaticNominalAotCompiler {
                     }
                     return new Value(type, "new " + layout(klass).name + "(" + join(values) + ")", ValueMode.OWNER);
                 }
-                if (constructor.visibility() != Ast.Visibility.PUBLIC && !klass.equals(callable.owner))
+                // Like TypeChecker, keep non-public constructors private to their declaring module.
+                if (constructor.visibility() != Ast.Visibility.PUBLIC && !klass.module.equals(callable.module))
                     throw unsupported("unavailable constructor");
                 return invoke(new Callable(klass.module, klass, null, null, constructor), null, fresh.arguments(), false, depth);
             }

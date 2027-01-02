@@ -2828,7 +2828,7 @@ public final class Parser {
             Ast.EffectSpec effects = parseCheckedEffects();
             List<Ast.Stmt> body = parseBlock();
             return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind,
-                    generics, settleMutParameters(params, body), returnType, annotations, body, specs, effects), modifiers);
+                    generics, settleMutParameters(params, body, modifiers.suspends || modifiers.async), returnType, annotations, body, specs, effects), modifiers);
         }
 
         consume(LPAREN, "expected '(' after callable name or '=' for lambda-style declaration");
@@ -2923,7 +2923,7 @@ public final class Parser {
                 body = List.of(new Ast.ReturnStmt(new Ast.RuntimeCallExpr("borrow", List.of(field))));
             }
         }
-        return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, settleMutParameters(params, body),
+        return recordVisibility(new Ast.FunctionDecl(name, kind, modifiers.visibility, modifiers.async, modifiers.suspends, modifiers.generator, structural.enabled(), modifiers.nonLexical, modifiers.trapped, actorKind, generics, settleMutParameters(params, body, modifiers.suspends || modifiers.async),
                 returnType, annotations, body, specs, effects, lifetimeContract), modifiers);
     }
 
@@ -3501,7 +3501,7 @@ public final class Parser {
             throw error(peek(), "constructors do not declare a return type");
         }
         List<Ast.Stmt> body = parseBlock();
-        return new Ast.ConstructorDecl(mods.visibility, settleMutParameters(params, body), annotations, body);
+        return new Ast.ConstructorDecl(mods.visibility, settleMutParameters(params, body, false), annotations, body);
     }
 
     private boolean defineFollowsAfterVisibilityModifiers() {
@@ -5591,7 +5591,7 @@ public final class Parser {
             body = List.of(new Ast.ReturnStmt(new Ast.RuntimeCallExpr("borrow", List.of(field))));
         }
         return new Ast.MethodDecl(name, mods.visibility, mods.isStatic, mods.isAbstract || implicitAbstract, mods.async, mods.suspends, structural.enabled(),
-                receiverType, generics, settleMutParameters(params, body), returnType, annotations, body, effects);
+                receiverType, generics, settleMutParameters(params, body, mods.suspends || mods.async), returnType, annotations, body, effects);
     }
 
     private String parseMethodName() {
@@ -6923,12 +6923,15 @@ public final class Parser {
     /**
      * `mut T x` is an exclusive loan unless the body gives the value away with
      * `return x` or `take! x`, or keeps an HTTP exchange through its response. Then
-     * the parameter owns it, and calls must give it up.
+     * the parameter owns it, and calls must give it up. A suspending call also needs
+     * ownership because its continuation cannot retain an exclusive argument loan.
+     * Preserve Receives so the ownership checker enforces the transfer at each call.
      */
-    private static List<Ast.Param> settleMutParameters(List<Ast.Param> params, List<Ast.Stmt> body) {
+    private static List<Ast.Param> settleMutParameters(
+            List<Ast.Param> params, List<Ast.Stmt> body, boolean maySuspend) {
         if (params.stream().noneMatch(p -> p.receives() != null && p.type().isBorrow())) return params;
         return params.stream().map(p -> p.receives() != null && p.type().isBorrow()
-                        && dev.oreslang.types.OwnershipChecker.givesAway(body, p)
+                        && (maySuspend || dev.oreslang.types.OwnershipChecker.givesAway(body, p))
                 ? new Ast.Param(p.type().borrowedTarget(), p.name(), false, false, false, p.receives()) : p).toList();
     }
 

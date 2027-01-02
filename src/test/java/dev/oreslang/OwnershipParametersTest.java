@@ -64,6 +64,51 @@ final class OwnershipParametersTest {
                 + "pub fnc main(): void { stdio.stdout.write(answer()); return; }\n";
     }
 
+    @Test
+    void suspendingWriterOwnsItsArgumentUntilResumed() throws Exception {
+        String source = PARCEL + """
+                susp fnc later(mut P p): int {
+                  await process.sleep_async(5);
+                  set p.v <- p.v + 1;
+                  return p.v;
+                }
+                pub susp fnc main(): void {
+                  let mut P a = new P();
+                  val n = later(take! a);
+                  stdio.stdout.write(n);
+                  return;
+                }
+                """;
+        assertEquals("43", run(source));
+        var loan = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(source.replace("take! a", "borrow! a"))));
+        assertTrue(loan.getMessage().contains("E_OWNERSHIP"), loan::getMessage);
+        var reuse = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse(source.replace("write(n)", "write(a.v)"))));
+        assertTrue(reuse.getMessage().contains("E_MOVED"), reuse::getMessage);
+    }
+
+    @Test
+    void taskKeepsTransferredArgumentAfterCreatorReturns() throws Exception {
+        String source = PARCEL + """
+                susp fnc later(rebind P p): int { await process.sleep_async(5); return p.v; }
+                fnc start(): Future<int> {
+                  let mut P a = new P();
+                  val Future<int> result = task<int> { return later(take! a); };
+                  return result;
+                }
+                pub susp fnc main(): void {
+                  val answer = await start();
+                  stdio.stdout.write(answer);
+                  return;
+                }
+                """;
+        assertEquals("42", run(source));
+        var reuse = assertThrows(IllegalArgumentException.class, () -> TypeChecker.check(Parser.parse(
+                source.replace("return result;", "val stale = a.v; return result;"))));
+        assertTrue(reuse.getMessage().contains("E_MOVED"), reuse::getMessage);
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             // The body keeps the value: the caller gives it up.
