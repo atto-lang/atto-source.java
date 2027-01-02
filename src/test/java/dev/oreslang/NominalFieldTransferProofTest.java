@@ -26,8 +26,13 @@ final class NominalFieldTransferProofTest {
     @Test void returnedFieldCannotManufactureAnOwner() {
         reject("fnc bad(Parcel mut original): Leaf { return original.child; }");
     }
-    @Test void ownedArgumentCannotManufactureAnOwner() {
-        reject("fnc bad(rebind Parcel original): int { return consume(take! original.child); }");
+    @Test void aFieldOfAnOwnedArgumentCanBeTakenOnce() {
+        assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES
+                + "fnc good(rebind Parcel original): int { return consume(take! original.child); }")));
+        var twice = Parser.parse(TYPES + "fnc bad(rebind Parcel original): int {"
+                + " return consume(take! original.child) + consume(take! original.child); }");
+        var error = assertThrows(IllegalArgumentException.class, () -> OwnershipChecker.check(twice));
+        assertTrue(error.getMessage().contains("E_MOVED"), error::getMessage);
     }
     @Test void scalarReadAndWholeOwnerTransferRemainLegal() {
         assertDoesNotThrow(() -> OwnershipChecker.check(Parser.parse(TYPES
