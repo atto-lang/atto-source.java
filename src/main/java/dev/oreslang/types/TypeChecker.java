@@ -10770,8 +10770,14 @@ public final class TypeChecker {
                         if (owner instanceof Ast.RuntimeCallExpr op && op.arguments().size() == 1
                                 && (op.operation().equals("take") || op.operation().equals("borrow")))
                             owner = op.arguments().getFirst();
-                        if (owner instanceof Ast.NameExpr name) {
-                            Ast.TypeRef ref = current.lookupStrictSourceType(name.name());
+                        if (owner instanceof Ast.ListExpr literal) {
+                            if (element == Primitive.INT) {
+                                for (var value : literal.elements())
+                                    if (!exactListInt(value, current))
+                                        throw new IllegalArgumentException("E_LIST_ELEMENT: expected int literal element width");
+                            }
+                        } else if (!(owner instanceof Ast.ComprehensionExpr)) {
+                            Ast.TypeRef ref = strictSourceRef(owner, current);
                             if (ref != null && ref.isBorrow()) ref = ref.borrowedTarget();
                             if (!LIST_INT.equals(ref) && !LIST_BOOL.equals(ref))
                                 throw new IllegalArgumentException("E_LIST_ELEMENT: expected List<int> or List<bool>");
@@ -10784,6 +10790,8 @@ public final class TypeChecker {
                         throw new IllegalArgumentException("E_LIST_ELEMENT");
                     current = new Env(current);
                     current.define(generator.binder(), element, Ast.BindingKind.CONST);
+                    if (strictAttoEquality && element == Primitive.INT)
+                        current.bindings.get(generator.binder()).listIntElement = true;
                     if (fresh != null && element == Primitive.INT)
                         width = bindListWidth(fresh, generator.binder(), current);
                 } else if (clause instanceof Ast.CompWhen guard) {
@@ -10795,6 +10803,9 @@ public final class TypeChecker {
                     current, generics, self));
             if (item != Primitive.INT && item != Primitive.BOOL)
                 throw new IllegalArgumentException("E_LIST_PROJECTION");
+            if (strictAttoEquality && item == Primitive.INT
+                    && !exactListInt(comprehension.body().projection().value(), current))
+                throw new IllegalArgumentException("E_LIST_PROJECTION: expected exact int width");
             if (width != null) width.verify();
             comprehensionTypes.put(comprehension, item == Primitive.BOOL ? LIST_BOOL : LIST_INT);
             return new ListType(item);
@@ -17448,6 +17459,22 @@ public final class TypeChecker {
     private static final Ast.TypeRef LIST_BOOL =
             new Ast.TypeRef("List", List.of(Ast.TypeRef.simple("bool")), false);
 
+    // A checked generator can copy an int element into the result. This
+    // does not give it a new proof for strict numeric equality or casts.
+    private boolean exactListInt(Ast.Expr value, Env env) {
+        if (value instanceof Ast.NameExpr name) {
+            Env.Binding binding = env.lookup(name.name());
+            if (binding != null && binding.listIntElement) return true;
+        }
+        if (value instanceof Ast.BinaryExpr op && Set.of("+", "-", "*").contains(op.operator()))
+            return exactListInt(op.left(), env) && exactListInt(op.right(), env);
+        if (value instanceof Ast.UnaryExpr op && Set.of("+", "-", "~").contains(op.operator()))
+            return exactListInt(op.operand(), env);
+        if (value instanceof Ast.ConditionalExpr branch)
+            return exactListInt(branch.whenTrue(), env) && exactListInt(branch.whenFalse(), env);
+        return "int".equals(strictNumericSource(value, env));
+    }
+
     private Env.Binding freshIntList(Ast.Expr source, Env env) {
         if (!strictAttoEquality) return null;
         if (source instanceof Ast.RuntimeCallExpr op && op.arguments().size() == 1
@@ -22454,6 +22481,7 @@ public final class TypeChecker {
             private boolean exactOkInt;
             private boolean exactSumInt;
             private Map<Integer, String> strictTupleWidths = Map.of();
+            private boolean listIntElement;
             private boolean freshListInt;
             private int listReads;
             private boolean strictFreshIntArray;

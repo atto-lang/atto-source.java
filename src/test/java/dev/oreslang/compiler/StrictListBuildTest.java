@@ -86,7 +86,7 @@ public final class StrictListBuildTest {
         }
     }
 
-    private static String fixture(Path root, String id) throws Exception {
+    static String fixture(Path root, String id) throws Exception {
         String file = switch (id) {
             case "LC27" -> "inferred";
             case "LC28" -> "ownership";
@@ -140,6 +140,16 @@ public final class StrictListBuildTest {
         reject(squares("val List<int> xs = [1,2]; val result = list! for x in xs, when x eq 1, for y in xs, -> y;"),
                 "ATTO_STRICT_UNRESOLVED_NUMERIC_WIDTH");
         reject("pub fnc f(List<i32> xs): List<int> { val out = list! for x in xs, -> x; return out; }", "E_LIST_ELEMENT");
+        reject("pub fnc ident(List<i32> ys): List<i32> { return ys; } "
+                + "pub fnc f(List<i32> xs): List<int> { val out = list! for x in ident(xs), -> x; return out; }",
+                "E_LIST_ELEMENT");
+        reject("pub fnc f(i32 n): List<int> { val out = list! for x in [n], -> x; return out; }",
+                "E_LIST_ELEMENT");
+        reject("pub fnc f(List<int> xs, i32 n): List<int> { val out = list! for x in xs, when false, -> n; return out; }",
+                "E_LIST_PROJECTION");
+        reject("pub fnc f(List<int> xs, i32 n): List<int> { val out = list! for x in xs, -> n + x; return out; }",
+                "E_LIST_PROJECTION");
+        body("pub fnc f(List<int> xs, int n): List<int> { val out = list! for x in xs, -> n + x; return out; }", "f");
         reject("pub fnc f(List<int> std): List<int> { val out = std.comprehension(for x in std, -> x); return out; }",
                 "E_LIST_STD_SHADOW");
         reject("pub fnc f(List<int> xs): List<int> { return std.comprehension(for x in xs, -> x); }", "E_LIST_BUILD_CONTEXT");

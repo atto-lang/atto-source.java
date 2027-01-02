@@ -271,7 +271,14 @@ public final class OresCompiler {
         // Recheck generated statements. Original ownership and type proofs
         // belong to the source nodes and cannot certify a different tree.
         Ast.Program ordinary = Parser.parseForStrictBuild(source);
-        return TreeShaker.shake(checkStrictUnit(ordinary, false), options);
+        Ast.Program checked = checkStrictUnit(ordinary, false);
+        TreeShaker.Result result = TreeShaker.shake(checked, options);
+        if (result.program() == checked) return result;
+        // The runtime requires ownership evidence for this exact Program.
+        // Tree shaking can replace both the root and its task capture sites.
+        Ast.Program executable = checkStrictUnit(result.program(), false);
+        return new TreeShaker.Result(executable, result.retainedSymbols(), result.removedSymbols(),
+                result.compileTimeConstants(), result.rootSymbols(), result.libraryBuild(), result.semanticSymbols());
     }
 
     /** Runs the complete front-end admission policy on an already parsed program. */
