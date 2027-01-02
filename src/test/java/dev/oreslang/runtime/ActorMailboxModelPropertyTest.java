@@ -42,6 +42,25 @@ final class ActorMailboxModelPropertyTest {
 
     private static final int PLUG = -1;
 
+    @org.junit.jupiter.api.Test
+    void sourceStopReturnsBeforeBlockedTurnRetiresAndStillChecksAffinity() throws Exception {
+        var target = new Target();
+        try (var runtime = new ActorRuntime(); var other = new ActorRuntime()) {
+            var ref = runtime.spawnShared(mailboxPolicy(1), target::behavior);
+            target.plug(ref);
+            try {
+                assertThrows(IllegalArgumentException.class, () -> other.requestSourceStop(ref));
+                runtime.requestSourceStop(ref);
+                assertFalse(ref.getDone().isDone());
+                assertEquals(3L, runtime.trySendResult(ref, target.track(0, 1)).error().code());
+            } finally {
+                target.unplug();
+            }
+            ref.getDone().get(10, TimeUnit.SECONDS);
+            assertTrue(target.violations.isEmpty());
+        }
+    }
+
     private static IsolatePolicy mailboxPolicy(int messages) {
         IsolatePolicy base = IsolatePolicy.developer();
         return new IsolatePolicy(base.capabilities(), base.maxHeapBytes(), messages,

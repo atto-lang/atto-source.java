@@ -16859,6 +16859,16 @@ public final class OresEvalRootNode extends RootNode {
                 ActorRuntime.ActorRef<Object> typedRef =
                         (ActorRuntime.ActorRef<Object>) actorRef;
                 return switch (name) {
+                    case "register_name", "unregister_name", "lookup_name" -> (Invokable) args -> {
+                        requireOne(args, name);
+                        String key = (String) args.getFirst();
+                        if (name.equals("lookup_name")) {
+                            var found = context.actors().lookupName(actorRef, key);
+                            return found == null ? new ResultValue(false, new ActorRuntime.SendFailure(3L, "actor unavailable"))
+                                    : new ResultValue(true, found);
+                        }
+                        return context.actors().bindName(actorRef, key, name.equals("unregister_name"));
+                    };
                     case "logical_id" -> (Invokable) args -> { requireZero(args, name); return actorRef.generation(); };
                     case "incarnation" -> (Invokable) args -> { requireZero(args, name); return actorRef.incarnation(); };
                     case "watch" -> (Invokable) args -> { requireZero(args, name); return actorRef.watch(); };
@@ -16896,7 +16906,7 @@ public final class OresEvalRootNode extends RootNode {
                     case "request", "ask" -> throw new IllegalStateException("E_TYPED_REQUEST: request requires checked source continuation");
                     case "stop" -> (Invokable) args -> {
                         requireZero(args, "ActorRef.stop");
-                        actorRef.stop();
+                        context.actors().requestSourceStop(actorRef);
                         return null;
                     };
                     case "cancel" -> (Invokable) args -> {

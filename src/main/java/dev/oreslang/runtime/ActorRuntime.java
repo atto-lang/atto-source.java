@@ -1171,6 +1171,33 @@ public final class ActorRuntime implements AutoCloseable {
     private final UUID allocationRuntimeId = UUID.randomUUID();
     private final UUID runtimeInstanceId = UUID.randomUUID();
     private final java.security.SecureRandom actorIdRandom = newActorIdGenerator();
+    // Directory ownership is confined to this runtime. Only the same
+    // declaration may recover a typed reference from a textual name.
+    private final java.util.HashMap<String, ActorRef<?>> sourceNames = new java.util.HashMap<>();
+
+    public boolean bindName(ActorRef<?> actor, String name, boolean remove) {
+        if (!actor.ownedBy(this) || actor.initialSourceType == null || name.isEmpty()
+                || name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 128) return false;
+        synchronized (sourceNames) {
+            if (remove) return sourceNames.remove(name, actor);
+            if (actor.doneFuture.isDone()) return false;
+            sourceNames.values().removeIf(ref -> ref.doneFuture.isDone());
+            if (sourceNames.size() >= 256 || sourceNames.containsKey(name)) return false;
+            sourceNames.put(name, actor);
+            return true;
+        }
+    }
+
+    public ActorRef<?> lookupName(ActorRef<?> witness, String name) {
+        synchronized (sourceNames) {
+            var target = sourceNames.get(name);
+            if (!witness.ownedBy(this) || target == null || target.doneFuture.isDone()
+                    || target.initialSourceImage != witness.initialSourceImage
+                    || !target.initialSourceType.equals(witness.initialSourceType)) return null;
+            return target;
+        }
+    }
+
     private final AtomicLong nextActorGeneration = new AtomicLong(1);
 
     // UUID.randomUUID() can refill NativePRNG from a file while the supervisor
@@ -10903,6 +10930,16 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     public void stop(ActorRef<?> ref) {
+        stop(ref, true);
+    }
+
+    /** Source programs observe retirement through get_done(). A resumed
+     * source task can be running outside an actor turn on a bounded lane. */
+    public void requestSourceStop(ActorRef<?> ref) {
+        stop(ref, false);
+    }
+
+    private void stop(ActorRef<?> ref, boolean waitForHost) {
         requireCallerRuntimeAffinity("stop actors");
         Objects.requireNonNull(ref);
         if (!ref.ownedBy(this)) {
@@ -10917,7 +10954,7 @@ public final class ActorRuntime implements AutoCloseable {
         }
         ActorCell<?> cell = actors.get(ref.id());
         if (cell == null) {
-            if (currentActor.get() == null && finalizingActor.get() == null) {
+            if (waitForHost && currentActor.get() == null && finalizingActor.get() == null) {
                 try {
                     if (!ref.retirementBarrier.await(CLOSE_WAIT_NANOS, TimeUnit.NANOSECONDS)) {
                         throw new IllegalStateException("actor retirement notification did not finish within the stop deadline");
@@ -10935,7 +10972,7 @@ public final class ActorRuntime implements AutoCloseable {
         // Only a host/supervisor stop is a synchronization point. Actor turns
         // may stop self/descendants but must never park a bounded carrier while
         // waiting for another actor to finalize.
-        if (currentActor.get() != null || finalizingActor.get() != null) return;
+        if (!waitForHost || currentActor.get() != null || finalizingActor.get() != null) return;
 
         try {
             cell.awaitFinalized(CLOSE_WAIT_NANOS);

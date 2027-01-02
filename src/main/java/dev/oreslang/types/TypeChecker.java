@@ -8550,6 +8550,15 @@ public final class TypeChecker {
                     }
                     conditionalCalls.effect(call, "an actor operation");
                     return switch (member.member()) {
+                        case "register_name", "unregister_name", "lookup_name" -> {
+                            if (currentActorKind == Ast.ActorKind.UNTRUSTED || call.arguments().size() != 1
+                                    || actorClass.actorKind() != Ast.ActorKind.SHARED)
+                                throw new IllegalArgumentException("E_ACTOR_DIRECTORY: expected a trusted local actor and a name");
+                            requireAssignable(typeOf(call.arguments().getFirst(), env, generics, self), Primitive.STRING, "actor name");
+                            yield member.member().equals("lookup_name")
+                                    ? new Named("Result", List.of(actorRef, new Named("SendError", List.of())))
+                                    : Primitive.BOOL;
+                        }
                         case "logical_id", "incarnation", "watch" -> {
                             if (!call.arguments().isEmpty() || findClass("ActorWatch") != null || findTypeAlias("ActorWatch") != null)
                                 throw new IllegalArgumentException("E_ACTOR_WATCH: expected no arguments and unshadowed ActorWatch");
