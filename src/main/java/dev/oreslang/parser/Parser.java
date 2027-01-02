@@ -2648,7 +2648,7 @@ public final class Parser {
                 rejectDiscardedDeclarationAnnotations(annotations, "contract declarations");
                 return recordVisibility(parseContract(modifiers.visibility), modifiers);
             }
-            if (isContextualIdentifier("inverted") && nominalStructAhead()) {
+            if (nominalStructAhead()) {
                 validateOnlyVisibilityModifiers(modifiers, "structs");
                 rejectCallableStructuralAnnotation(annotations, "struct declarations");
                 rejectDiscardedDeclarationAnnotations(annotations, "struct declarations");
@@ -14734,6 +14734,11 @@ public final class Parser {
                 expr = parseNominalStructLiteral(name.name(), List.of());
             } else if (expr instanceof Ast.NameExpr name && genericStructLiteralAhead()) {
                 expr = parseNominalStructLiteral(name.name(), parseCallTypeArguments());
+            } else if (expr instanceof Ast.MemberExpr inModule && inModule.receiver() instanceof Ast.NameExpr module
+                    && (genericStructLiteralAhead()
+                            || check(LBRACE) && nominalStructs().contains(inModule.member()))) {
+                List<Ast.TypeRef> types = check(LT) ? parseCallTypeArguments() : List.of();
+                expr = parseNominalStructLiteral(module.name() + "." + inModule.member(), types);
             } else if (expr instanceof Ast.NameExpr name && check(LBRACE)
                     && rootAggregateShapes.containsKey(name.name())) {
                 // `Point{ x: 3 }` for a root define struct/record: the same checked
