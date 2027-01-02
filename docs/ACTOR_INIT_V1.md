@@ -7,7 +7,7 @@ let int step = 2;
 val worker = spawn Worker() with {
     init { step = step; seed = 40; }
 };
-step = 9;
+set step <- 9;
 await worker.get_ready();
 ```
 

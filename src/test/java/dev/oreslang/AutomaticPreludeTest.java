@@ -247,4 +247,26 @@ final class AutomaticPreludeTest {
                 pub fnc main(): int { return 42; }
                 """);
     }
+
+    /** The name stands before a dot, so the type {@code decimal} keeps its meaning. */
+    @Test
+    void aModuleMayBeCalledLikeAScalarType() {
+        var program = Parser.parse("""
+                import module decimal from "atto.alloc/decimal";
+                fnc same(decimal value): decimal { return value; }
+                pub fnc main(): int { return decimal.from_int(7).signum(); }
+                """);
+        assertDoesNotThrow(() -> OwnershipChecker.check(program));
+        // Another declaration of that name still conflicts, and a class import is refused.
+        IllegalArgumentException twice = assertThrows(IllegalArgumentException.class,
+                () -> TypeChecker.check(Parser.parse("""
+                        import module decimal from "atto.alloc/decimal";
+                        fnc decimal(int value): int { return value; }
+                        """)));
+        assertTrue(twice.getMessage().contains("conflicts with a local"), twice::getMessage);
+        assertPreludeSpoofRejected("""
+                import class decimal from "./foreign.atto";
+                pub fnc main(): int { return 42; }
+                """);
+    }
 }

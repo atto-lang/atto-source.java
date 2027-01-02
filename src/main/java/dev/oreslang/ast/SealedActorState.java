@@ -126,18 +126,13 @@ public final class SealedActorState {
         }
 
         private Ast.Expr assignment(Ast.AssignExpr assign, Set<String> locals) {
-            // The arrow of `set s.field <- value`. OwnershipChecker decides what it may take or lend.
-            Ast.Expr value = assign.value() instanceof Ast.RuntimeCallExpr arrow
-                    && arrow.operation().equals("$binding_transfer") && arrow.arguments().size() == 1
-                    ? new Ast.RuntimeCallExpr(arrow.operation(), List.of(expression(arrow.arguments().getFirst(), locals)))
-                    : expression(assign.value(), locals);
             if (assign.target() instanceof Ast.MemberExpr member
                     && member.receiver() instanceof Ast.NameExpr owner && owner.name().equals(binder)) {
                 if (!writable) throw refused("critical-read cannot assign state field '" + member.member() + "'");
-                return new Ast.AssignExpr(state(member), value);
+                return new Ast.AssignExpr(state(member), expression(assign.value(), locals));
             }
             if (assign.target() instanceof Ast.NameExpr local && locals.contains(local.name())) {
-                return new Ast.AssignExpr(local, value);
+                return new Ast.AssignExpr(local, expression(assign.value(), locals));
             }
             throw refused("a guard may assign only its state fields and its own locals");
         }
@@ -173,6 +168,10 @@ public final class SealedActorState {
                         && owner.name().equals("Integer") && !binder.equals("Integer") && !locals.contains("Integer") ->
                         new Ast.CallExpr(call.callee(),
                                 call.arguments().stream().map(argument -> expression(argument, locals)).toList());
+                // `set x <- s.count`: an arrow only marks how the value is handed over.
+                case Ast.RuntimeCallExpr arrow when arrow.operation().equals("$binding_transfer")
+                        && arrow.arguments().size() == 1 -> new Ast.RuntimeCallExpr(arrow.operation(),
+                                List.of(expression(arrow.arguments().getFirst(), locals)));
                 default -> throw unsupported(expr);
             };
         }

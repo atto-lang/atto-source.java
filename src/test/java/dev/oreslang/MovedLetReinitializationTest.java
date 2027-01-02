@@ -26,7 +26,7 @@ final class MovedLetReinitializationTest {
                 pub routine main(): void {
                   let Box current = new Box(1);
                   consume(take! current);
-                  current = new Box(9);
+                  set current <- new Box(9);
                   stdio.stdout.write(current.number);
                   return;
                 }
@@ -42,8 +42,8 @@ final class MovedLetReinitializationTest {
                   loop do
                     if i >= 2 then break; fi
                     consume(take! current);
-                    current = new Box(i + 2);
-                    i = i + 1;
+                    set current <- new Box(i + 2);
+                    set i <- i + 1;
                   done
                   stdio.stdout.write(current.number);
                   return;
@@ -59,7 +59,7 @@ final class MovedLetReinitializationTest {
                         fnc bad(): void {
                           let Box current = new Box(1);
                           consume(take! current);
-                          current = id(current);
+                          set current <- id(current);
                           return;
                         }
                         """)));
@@ -73,7 +73,7 @@ final class MovedLetReinitializationTest {
                         fnc bad(): void {
                           val Box current = new Box(1);
                           consume(take! current);
-                          current = new Box(3);
+                          set current <- new Box(3);
                           return;
                         }
                         """)));
@@ -85,7 +85,7 @@ final class MovedLetReinitializationTest {
                         fnc bad(): void {
                           let Box current = new Box(1);
                           val borrow Box view = rt borrow current;
-                          current = new Box(3);
+                          set current <- new Box(3);
                           stdio.stdout.write(view.number);
                           return;
                         }

@@ -6,12 +6,12 @@
   "cases": [
     {
       "name": "inline-assignment-writeback",
-      "blob": "22f78a5070db129397ec250f2779167a5179a73c",
+      "blob": "9bb4375bf991abcde127a55e7ed098414bef05b2",
       "expected": 42
     },
     {
       "name": "inline-conditional-writeback",
-      "blob": "84c0e81f83361e00be1f3441fc4171546654609f",
+      "blob": "139b6202bd812ad975665289f4b63801494a3836",
       "refused": "E_IF_EFFECT"
     },
     {
@@ -21,37 +21,37 @@
     },
     {
       "name": "inline-early-conditional",
-      "blob": "60d6134bfe3f2c9bce11aae78e49accf026d4807",
+      "blob": "9b96deda77ed95a943756a3168afaba76fa3659b",
       "expected": 42
     },
     {
       "name": "inline-local-loops",
-      "blob": "1dad36b38c4d34aba8c11cc55b5aa4504ffe6690",
+      "blob": "68142d61ef19084cc33f65140a800606e6f8c389",
       "expected": 42
     },
     {
       "name": "inline-local-loops-do",
-      "blob": "4ecad1e95de4d7285adaccd6127d8a1762c28eb1",
+      "blob": "51bf0a0368a019f39b76f8a159d09bb1a9a978e6",
       "expected": 42
     },
     {
       "name": "inline-match-writeback",
-      "blob": "2a85a1d585bb8b3ff98afcea5d0f201c911c8de3",
+      "blob": "2e61963edd257a0323ecd78a6513ec41fcd39595",
       "expected": 42
     },
     {
       "name": "inline-multi-conditional",
-      "blob": "cc32e3027598d5082c4d930d2db9529ba7e8e374",
+      "blob": "05b5270c83afcb58d71069627c13b794b894bb5f",
       "expected": 42
     },
     {
       "name": "inline-shortcircuit-writeback",
-      "blob": "adea3e544fd92d4b79387f7dc9881e36ecae65f3",
+      "blob": "d589af398109693debe9d33b6b6b77061b1b7b29",
       "expected": 42
     },
     {
       "name": "inline-ternary-writeback",
-      "blob": "3c756a785b22eea6b3d076f1c506c642dce4a839",
+      "blob": "422be3171e44a328c0ffd0478fb06eb555429c12",
       "refused": "E_IF_EFFECT"
     },
     {

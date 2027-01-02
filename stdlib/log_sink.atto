@@ -14,7 +14,7 @@ pub fnc safe_component(String text, int max_scalars) -> bool {
   if max_scalars < 0 || max_scalars > 16384; do return false; fi
   val points = text.codepoints();
   if points.size > max_scalars; do return false; fi
-  for (let int index = 0; index < points.size; index = index + 1) {
+  for (let int index = 0; index < points.size; set index <- index + 1) {
     val int code = points.get(index);
     if code < 32 || code == 127 || code == 8232 || code == 8233
         || code == 124 || code == 61 || code == 58 || code == 92; do

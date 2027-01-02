@@ -34,26 +34,40 @@ public final class SelectArmsV1 {
     /** {@code c} is the condition of IF. */
     private record Expr(Op op, String text, int id, Ty type, boolean flag, Expr a, Expr b, Expr c) { }
     private record Channel(Ty type, int capacity, ArrayDeque<Integer> queue) { }
-    private record Arm(List<Integer> channels, int take, Expr body) { }
+    /** {@code limit} is how often the arm may win in one loop activation, {@code wins} its counter. */
+    private record Arm(List<Integer> channels, int take, Expr body, int limit, int wins) { }
     private record Input(String name, Ty type) { }
     private record Received(int from, int id) { }
     private record Code(String text, Set<Integer> vars) { }
-    private record Typed(Code code, Ty type) { }
+    private record Typed(Code code, Long known, Ty type) { }
+    private record Policy(int group, int limit) { }
+    /** One run of a loop. Names from {@code from} on belong to the current pass. */
+    private record Activation(int from, Map<Integer, Integer> counters) { }
+    private enum Exit { NONE, CONTINUE, BREAK }
 
     private static final class Site {
         final List<Arm> arms = new ArrayList<>();
         Ty type;
         Arm winner;
         List<Integer> taken;
+        /** Always scans from the top. Otherwise the scan starts at {@code turn}. */
+        boolean first;
+        int turn;
+        /** Arms before the default. */
+        int live;
     }
 
     private static final class Slot {
         final Holds holds;
-        final int id;
+        int id;
         final Ty type;
         final int line;
         final int col;
         boolean used;
+        /** How many loops surround the declaration. */
+        int nest;
+        /** True for {@code let}, which {@code set} may change. */
+        boolean mutable;
 
         Slot(Holds holds, int id, Ty type, int line, int col) {
             this.holds = holds;
@@ -81,7 +95,8 @@ public final class SelectArmsV1 {
     private static final String[] COMPARISONS = {"==", "!=", "<=", ">=", "<", ">"};
     private static final Set<String> RESERVED = Set.of("pub", "susp", "suspends", "fnc", "int", "i64", "int64", "bool",
             "if", "then", "else", "fi", "true", "false", "val", "let", "const", "mut", "select", "await", "writech",
-            "readch", "return", "nb", "try", "do", "Channel", "Future", "over", "end", "default");
+            "readch", "return", "nb", "try", "do", "Channel", "Future", "over", "end", "default",
+            "loop", "while", "for", "break", "continue", "set");
     private static final Map<String, Long> UNITS = Map.of("ns", 1L, "us", 1_000L, "ms", 1_000_000L,
             "s", 1_000_000_000L, "m", 60_000_000_000L, "h", 3_600_000_000_000L);
 
@@ -96,6 +111,16 @@ public final class SelectArmsV1 {
     private int depth;
     private int operators;
     private int values;
+    /** What each stored value computes, or null after an overflow. */
+    private final List<Long> computed = new ArrayList<>();
+    /** Declared names in order, so that a loop pass can drop its own. */
+    private final List<String> names = new ArrayList<>();
+    private final List<Integer> counters = new ArrayList<>();
+    private final ArrayDeque<Activation> loops = new ArrayDeque<>();
+    private int steps;
+    /** Check only: no commits, writes or output. */
+    private boolean dry;
+    private boolean selects;
 
     private SelectArmsV1(List<Token> tokens) {
         this.tokens = tokens;
@@ -230,6 +255,13 @@ public final class SelectArmsV1 {
 
     private Rejection fail(String code, String message) {
         return failAt(at, code, message);
+    }
+
+    /** Two symbols written without a space, such as {@code +=} or {@code ..}. */
+    private boolean pair(String a, String b) {
+        boolean found = is(a) && nextIs(1, b) && tokens.get(at + 1).joined;
+        if (found) at += 2;
+        return found;
     }
 
     private void need(String... words) {
@@ -377,8 +409,7 @@ public final class SelectArmsV1 {
         if (eat("-")) {
             if (token().kind == Kind.INT) {
                 BigInteger n = number(MAX.add(BigInteger.ONE), "TYPE");
-                e = node(Op.LIT, n.signum() == 0 ? "0" : n.compareTo(MAX) > 0
-                        ? "(0 - 9223372036854775807 - 1)" : "(0 - " + n + ")", null, null);
+                e = node(Op.LIT, n.negate().toString(), null, null);
             } else {
                 int from = at;
                 Expr a = unary();
@@ -507,10 +538,14 @@ public final class SelectArmsV1 {
         if (n == 0 || n > Long.MAX_VALUE / scale) throw failAt(where, "POLICY", "duration out of range");
     }
 
-    /** -1 without a combination, otherwise the count to take; 0 means every input. */
-    private int policies(boolean once) {
+    /**
+     * {@code group} is -1 without a combination, otherwise the count to take; 0 means every input.
+     * {@code limit} is how often the arm may win in one loop activation.
+     */
+    private Policy policies(boolean once) {
         int group = -1;
-        if (!eat("<")) return group;
+        int usual = once ? 1 : Integer.MAX_VALUE;
+        if (!eat("<")) return new Policy(group, usual);
         int open = at;
         Map<String, Integer> seen = new HashMap<>();
         do {
@@ -523,6 +558,9 @@ public final class SelectArmsV1 {
             if (combination && group >= 0) throw failAt(where, "POLICY", "use one of all, any or quorum");
             if ((key.equals("count") && !once) || (key.equals("limit") && once)) {
                 throw failAt(where, "POLICY", "once takes count, other arms take limit");
+            }
+            if (!loops.isEmpty() && (key.equals("rl") || key.equals("cooldown"))) {
+                throw failAt(where, "UNSUPPORTED", key + " in a loop depends on time, which this profile does not know");
             }
             int n = 0;
             if (Set.of("quorum", "limit", "count", "rl", "burst").contains(key)) {
@@ -546,7 +584,7 @@ public final class SelectArmsV1 {
             throw failAt(open, "POLICY", "per and burst require rl");
         }
         if (seen.getOrDefault("burst", 0) > rl) throw failAt(open, "POLICY", "burst cannot exceed rl");
-        return group;
+        return new Policy(group, seen.getOrDefault("count", seen.getOrDefault("limit", usual)));
     }
 
     private int channel() {
@@ -611,8 +649,8 @@ public final class SelectArmsV1 {
             if (nextIs(1, "void")) throw fail("UNSUPPORTED", "select<void> is not in this profile");
             site.type = typeArgument();
         }
-        // A fresh selection starts at the first arm under either policy.
-        if (!eat("first")) eat("fair");
+        site.first = eat("first");
+        if (!site.first) eat("fair");
         String close = eat("over") ? "end" : "}";
         if (close.equals("}")) need("{");
         boolean fallback = false;
@@ -624,6 +662,7 @@ public final class SelectArmsV1 {
             List<Integer> sources = new ArrayList<>();
             List<Input> inputs = new ArrayList<>();
             int take = 0;
+            int limit = Integer.MAX_VALUE;
             boolean partial = false;
             if (eat("default")) {
                 eat(":");
@@ -634,7 +673,9 @@ public final class SelectArmsV1 {
                     throw fail("SYNTAX", "expected case, when, upon, ready, once or default");
                 }
                 at++;
-                int group = policies(once);
+                Policy policy = policies(once);
+                int group = policy.group;
+                limit = policy.limit;
                 if (group < 0 && is("(")) throw fail("GROUP", "a combination needs all, any or quorum=N");
                 if (group >= 0) need("(");
                 do {
@@ -657,21 +698,43 @@ public final class SelectArmsV1 {
             Expr result = armBody(new Scope(inputs, partial));
             if (site.type != null) expectType(where, typeOf(result), site.type);
             else site.type = typeOf(result);
-            site.arms.add(new Arm(sources, take, result));
+            site.arms.add(new Arm(sources, take, result, limit, counter(where)));
             boolean ended = tokens.get(at - 1).text.equals("}");
             if (!eat(";") && !eat(",") && !ended && !is(close)) throw fail("SYNTAX", "expected ; or , between arms");
         }
         at++;
         if (site.arms.isEmpty()) throw failAt(start, "SYNTAX", "select needs at least one arm");
+        selects = true;
+        site.turn = counter(start);
+        site.live = site.arms.size() - (fallback ? 1 : 0);
         sites.add(site);
         commit(site);
         return sites.size() - 1;
     }
 
-    /** First arm in source order that can take all it needs; a group takes its first ready inputs or nothing. */
+    /**
+     * The commit counter of an arm, or the turn of a select. The nearest loop activation owns it,
+     * so every pass through that loop shares it.
+     */
+    private int counter(int key) {
+        int fresh = counters.size();
+        Integer old = loops.isEmpty() ? null : loops.getLast().counters.putIfAbsent(key, fresh);
+        if (old != null) return old;
+        counters.add(0);
+        return fresh;
+    }
+
+    /**
+     * First arm, from this select's turn on, that is under its limit and can take all it needs.
+     * A group takes its first ready inputs in source order, or nothing.
+     */
     private void commit(Site site) {
-        if (site.winner != null) return;
-        for (Arm arm : site.arms) {
+        if (dry || site.winner != null) return;
+        int turn = site.first ? 0 : counters.get(site.turn);
+        for (int n = 0; n < site.arms.size(); n++) {
+            int index = n < site.live ? (turn + n) % site.live : n;
+            Arm arm = site.arms.get(index);
+            if (counters.get(arm.wins) >= arm.limit) continue;
             int left = arm.take;
             boolean[] chosen = new boolean[arm.channels.size()];
             for (int k = 0; k < chosen.length; k++) {
@@ -682,6 +745,10 @@ public final class SelectArmsV1 {
             List<Integer> taken = new ArrayList<>();
             for (int k = 0; k < chosen.length; k++) {
                 taken.add(chosen[k] ? channels.get(arm.channels.get(k)).queue.removeFirst() : null);
+            }
+            if (index < site.live) {
+                counters.set(arm.wins, counters.get(arm.wins) + 1);
+                counters.set(site.turn, index + 1);
             }
             site.winner = arm;
             site.taken = taken;
@@ -750,6 +817,12 @@ public final class SelectArmsV1 {
         }
     }
 
+    /** The int literal for {@code n}. Negative literals are spelled as a subtraction. */
+    private static String literal(long n) {
+        if (n >= 0) return Long.toString(n);
+        return n == Long.MIN_VALUE ? "(0 - 9223372036854775807 - 1)" : "(0 - " + -n + ")";
+    }
+
     private static Code held(int id) {
         return new Code("s" + id, Set.of(id));
     }
@@ -757,7 +830,7 @@ public final class SelectArmsV1 {
     private Code value(Expr e, List<Integer> taken) {
         switch (e.op) {
             case LIT:
-                return new Code(e.text, Set.of());
+                return new Code(literal(Long.parseLong(e.text)), Set.of());
             case LOCAL:
                 return held(e.id);
             case INPUT:
@@ -785,15 +858,78 @@ public final class SelectArmsV1 {
         }
     }
 
-    private int store(Code code) {
-        body.append("  val int s").append(values).append(" = ").append(code.text).append(";\n");
+    private static long flag(boolean b) {
+        return b ? 1 : 0;
+    }
+
+    /**
+     * What {@code e} computes, with a bool as 0 or 1, or null when it overflows. Only loop exits
+     * and ranges use this. The guest still computes every value.
+     */
+    private Long evaluate(Expr e, List<Integer> taken) {
+        switch (e.op) {
+            case LIT:
+                return Long.parseLong(e.text);
+            case FLAG:
+                return flag(e.flag);
+            case LOCAL:
+                return computed.get(e.id);
+            case INPUT:
+                return taken.get(e.id) == null ? Long.valueOf(0) : computed.get(taken.get(e.id));
+            case SELECTED:
+                return flag(taken.get(e.id) != null);
+            case IF: {
+                Long c = evaluate(e.c, taken);
+                return c == null ? null : evaluate(c != 0 ? e.a : e.b, taken);
+            }
+            default:
+                break;
+        }
+        Long a = evaluate(e.a, taken);
+        if (a == null) return null;
+        if (e.op == Op.NOT) return flag(a == 0);
+        if ((e.op == Op.AND && a == 0) || (e.op == Op.OR && a != 0)) return a;
+        Long b = e.op == Op.NEG ? Long.valueOf(0) : evaluate(e.b, taken);
+        if (b == null || e.op == Op.AND || e.op == Op.OR) return b;
+        if (e.op == Op.COMPARE) {
+            int order = a.compareTo(b);
+            return switch (e.text) {
+                case "==" -> flag(order == 0);
+                case "!=" -> flag(order != 0);
+                case "<=" -> flag(order <= 0);
+                case ">=" -> flag(order >= 0);
+                case "<" -> flag(order < 0);
+                default -> flag(order > 0);
+            };
+        }
+        try {
+            if (e.op == Op.NEG) return Math.negateExact(a);
+            return switch (e.text) {
+                case "+" -> Math.addExact(a, b);
+                case "-" -> Math.subtractExact(a, b);
+                default -> Math.multiplyExact(a, b);
+            };
+        } catch (ArithmeticException overflow) {
+            return null;
+        }
+    }
+
+    private Typed lower(Expr e, List<Integer> taken, Ty type) {
+        if (dry) return new Typed(new Code("0", Set.of()), null, type);
+        return new Typed(value(e, taken), evaluate(e, taken), type);
+    }
+
+    private int store(Typed value) {
+        if (dry) return 0;
+        body.append("  val int s").append(values).append(" = ").append(value.code.text).append(";\n");
+        computed.add(value.known);
         return values++;
     }
 
     private Typed initializer() {
         if (!is("await")) {
             Expr e = expr();
-            return new Typed(value(e, List.of()), typeOf(e));
+            return lower(e, List.of(), typeOf(e));
         }
         int where = at++;
         Site site;
@@ -804,12 +940,19 @@ public final class SelectArmsV1 {
             String name = name();
             Slot slot = known(from, name);
             if (slot.holds != Holds.FUTURE) throw failAt(from, "TYPE", name + " is not a Future");
+            if (slot.nest != loops.size()) {
+                throw failAt(from, "SCOPE", name + " would be awaited on every pass of this loop");
+            }
             if (slot.used) throw failAt(from, "SCOPE", name + " was already awaited");
             slot.used = true;
             site = sites.get(slot.id);
         }
+        if (dry) return lower(null, List.of(), site.type);
+        if (site.winner == null && site.arms.stream().allMatch(arm -> counters.get(arm.wins) >= arm.limit)) {
+            throw failAt(where, "EXHAUSTED", "every arm of this select has reached its limit");
+        }
         if (site.winner == null) throw failAt(where, "NEVER_READY", "no arm of this select can ever commit");
-        return new Typed(value(site.winner.body, site.taken), site.type);
+        return lower(site.winner.body, site.taken, site.type);
     }
 
     private String fresh() {
@@ -819,10 +962,27 @@ public final class SelectArmsV1 {
         return name;
     }
 
+    private void bind(String name, Slot slot) {
+        slot.nest = loops.size();
+        slots.put(name, slot);
+        names.add(name);
+    }
+
+    /** Every Future declared since {@code from} must have been awaited. */
+    private void settled(int from) {
+        for (String name : names.subList(from, names.size())) {
+            Slot s = slots.get(name);
+            if (s.holds == Holds.FUTURE && !s.used) {
+                throw new Rejection("UNUSED_FUTURE", "this Future is never awaited", s.line, s.col);
+            }
+        }
+    }
+
     private void declare() {
         boolean constant = eat("const");
         boolean writable = !constant || eat("mut");
-        if (!constant && !eat("val")) need("let");
+        boolean mutable = !constant && !eat("val");
+        if (mutable) need("let");
         if (is("Channel")) {
             if (!writable) throw fail("TYPE", "a Channel binds with val");
             at++;
@@ -835,7 +995,7 @@ public final class SelectArmsV1 {
             if (token().text.equals("0")) throw fail("UNSUPPORTED", "unbuffered channels are not in this profile");
             int capacity = number(BigInteger.valueOf(256), "LIMIT").intValueExact();
             need(")");
-            slots.put(name, new Slot(Holds.CHANNEL, channels.size(), type, 0, 0));
+            bind(name, new Slot(Holds.CHANNEL, channels.size(), type, 0, 0));
             channels.add(new Channel(type, capacity, new ArrayDeque<>()));
             return;
         }
@@ -852,14 +1012,16 @@ public final class SelectArmsV1 {
         if (is("select") && (future || declared == null)) {
             int id = select();
             if (declared != null) expectType(from, sites.get(id).type, declared);
-            slots.put(name, new Slot(Holds.FUTURE, id, null, named.line, named.col));
+            bind(name, new Slot(Holds.FUTURE, id, null, named.line, named.col));
             return;
         }
         if (future) throw fail("TYPE", "a Future is initialized by select");
         if (is("select")) throw fail("TYPE", "select yields a Future, use await select");
         Typed result = initializer();
         if (declared != null) expectType(from, result.type, declared);
-        slots.put(name, new Slot(Holds.VALUE, store(result.code), result.type, 0, 0));
+        Slot slot = new Slot(Holds.VALUE, store(result), result.type, 0, 0);
+        slot.mutable = mutable;
+        bind(name, slot);
     }
 
     private Rejection waitMode() {
@@ -867,14 +1029,188 @@ public final class SelectArmsV1 {
         return fail("UNSUPPORTED", "try select and do select are not in this profile");
     }
 
-    private void statement() {
+    /** {@code ++} or {@code --}, as the operator it applies, or null. */
+    private String counting() {
+        return pair("+", "+") ? "+" : pair("-", "-") ? "-" : null;
+    }
+
+    private void assign() {
+        String by = counting();
+        int where = at;
+        String name = name();
+        Slot slot = known(where, name);
+        if (!slot.mutable) throw failAt(where, "TYPE", name + " is not a let value");
+        if (by == null) by = counting();
+        Typed value;
+        if (by == null && pair("<", "-")) {
+            int from = at;
+            value = initializer();
+            expectType(from, value.type, slot.type);
+        } else {
+            expectType(where, slot.type, Ty.INT);
+            Expr right = node(Op.LIT, "1", null, null);
+            if (by == null) {
+                by = pair("+", "=") ? "+" : pair("-", "=") ? "-" : pair("*", "=") ? "*" : null;
+                if (by == null) throw fail("SYNTAX", "set needs <-, +=, -=, *=, ++ or --");
+                int from = at;
+                Typed given = initializer();
+                expectType(from, given.type, Ty.INT);
+                right = leaf(Op.LOCAL, store(given), Ty.INT, false);
+            }
+            value = lower(node(Op.ARITH, by, leaf(Op.LOCAL, slot.id, Ty.INT, false), right), List.of(), Ty.INT);
+        }
+        int id = store(value);
+        if (!dry) slot.id = id;
+    }
+
+    /** The value a loop depends on. A dry pass only checks, so any value will do. */
+    private long decide(int where, Expr e) {
+        if (dry) return 0;
+        Long n = evaluate(e, List.of());
+        if (n == null) throw failAt(where, "UNSUPPORTED", "this value overflows, so the loop cannot be followed");
+        return n;
+    }
+
+    private long bound() {
+        int where = at;
+        Expr e = expr();
+        expectType(where, typeOf(e), Ty.INT);
+        return decide(where, e);
+    }
+
+    private void step() {
+        if (!dry && ++steps > 256) {
+            throw fail("LIMIT", loops.isEmpty() ? "main exceeds 256 statements" : "loops run more than 256 statements");
+        }
+    }
+
+    /** A loop is checked once without effects, then followed pass by pass. */
+    private void loop() {
+        enter();
+        String word = token().text;
+        boolean outer = dry;
+        int count = sites.size();
+        at++;
+        String name = null;
+        long low = 0;
+        long high = 0;
+        boolean more = true;
+        if (word.equals("for")) {
+            if (token().kind != Kind.WORD || !nextIs(1, "in")) {
+                throw fail("UNSUPPORTED", "only for name in start..end is in this profile");
+            }
+            name = fresh();
+            at++;
+            low = bound();
+            if (!pair(".", ".")) throw fail("SYNTAX", "expected ..");
+            boolean inclusive = eat("=");
+            high = bound();
+            more = inclusive ? low <= high : low < high;
+            if (more && !inclusive) high--;
+        }
+        int start = at;
+        dry = true;
+        loops.addLast(new Activation(names.size(), new HashMap<>()));
+        pass(start, word, name, low);
+        loops.removeLast();
+        sites.subList(count, sites.size()).clear();
+        dry = outer;
+        int after = at;
+        if (word.equals("loop") && is("while")) {
+            throw fail("UNSUPPORTED", "loop with a trailing while is not in this profile, end the loop with ;");
+        }
+        if (!dry) {
+            loops.addLast(new Activation(names.size(), new HashMap<>()));
+            while (more && pass(start, word, name, low)) {
+                more = name == null || low < high;
+                if (more && name != null) low++;
+            }
+            loops.removeLast();
+        }
+        at = after;
+        depth--;
+    }
+
+    /** One pass through a loop. False when the loop ends here. */
+    private boolean pass(int start, String word, String name, long n) {
+        at = start;
+        step();
         operators = 0;
+        if (word.equals("while")) {
+            Expr c = condition();
+            if (decide(start, c) == 0 && !dry) return false;
+        }
+        boolean open = eat("do");
+        boolean braced = eat("{");
+        if (!open && !braced) need("{");
+        int from = loops.getLast().from;
+        if (name != null) {
+            int id = store(new Typed(new Code(literal(n), Set.of()), n, Ty.INT));
+            bind(name, new Slot(Holds.VALUE, id, Ty.INT, 0, 0));
+        }
+        Exit exit = Exit.NONE;
+        while (exit == Exit.NONE && !(braced ? is("}") : any("end", "done"))) exit = statement();
+        if (exit == Exit.NONE) at++;
+        settled(from);
+        List<String> own = names.subList(from, names.size());
+        own.forEach(slots::remove);
+        own.clear();
+        return exit != Exit.BREAK;
+    }
+
+    /** {@code break;} or {@code continue;}, when this pass takes it. */
+    private Exit leave(boolean taken) {
+        Exit exit = is("break") ? Exit.BREAK : Exit.CONTINUE;
+        if (loops.isEmpty()) throw fail("SYNTAX", token().text + " outside a loop");
+        at++;
+        need(";");
+        settled(loops.getLast().from);
+        return taken && !dry ? exit : Exit.NONE;
+    }
+
+    /** Runs one statement and its separator. */
+    private Exit statement() {
+        step();
+        operators = 0;
+        if (any("loop", "while", "for")) {
+            loop();
+            eat(";");
+            return Exit.NONE;
+        }
+        if (any("break", "continue")) return leave(true);
+        if (is("if") || (is("do") && nextIs(1, "if"))) {
+            eat("do");
+            int from = ++at;
+            Expr c = condition();
+            String close = eat("{") ? "}" : "fi";
+            if (close.equals("fi")) need("then");
+            if (!any("break", "continue")) {
+                throw fail("UNSUPPORTED", "a statement if can only break or continue in this profile");
+            }
+            Exit exit = leave(decide(from, c) != 0);
+            need(close);
+            eat(";");
+            return exit;
+        }
+        if (!loops.isEmpty() && any("return", "^")) {
+            throw fail("UNSUPPORTED", "return inside a loop is not in this profile, use break");
+        }
+        simple();
+        need(";");
+        return Exit.NONE;
+    }
+
+    private void simple() {
+        if (eat("set")) {
+            assign();
+            return;
+        }
         if (any("val", "const", "let")) {
             declare();
             return;
         }
         if (is("await")) {
-            store(initializer().code);
+            store(initializer());
             return;
         }
         if (is("select")) throw fail("UNUSED_FUTURE", "bind this Future or use await select");
@@ -894,10 +1230,11 @@ public final class SelectArmsV1 {
         Expr e = expr();
         Channel channel = channels.get(id);
         expectType(from, typeOf(e), channel.type);
+        if (dry) return;
         if (channel.queue.size() >= channel.capacity) {
             throw failAt(where, "WOULD_BLOCK", "this write can never complete, the channel is full");
         }
-        channel.queue.addLast(store(value(e, List.of())));
+        channel.queue.addLast(store(lower(e, List.of(), channel.type)));
         for (Site site : sites) commit(site);
     }
 
@@ -907,11 +1244,7 @@ public final class SelectArmsV1 {
         need("fnc", "main", "(", ")", ":");
         if (!(eat("int") || eat("i64") || eat("int64"))) throw fail("TYPE", "main returns int");
         need("{");
-        for (int count = 1; !is("return") && !is("^"); count++) {
-            if (count > 256) throw fail("LIMIT", "main exceeds 256 statements");
-            statement();
-            need(";");
-        }
+        while (!any("return", "^")) statement();
         at++;
         operators = 0;
         int from = at;
@@ -919,15 +1252,8 @@ public final class SelectArmsV1 {
         expectType(from, result.type, Ty.INT);
         need(";", "}");
         if (token().kind != Kind.END) throw fail("SYNTAX", "expected the end of the file");
-        if (sites.isEmpty()) throw fail("SYNTAX", "main has no select");
-        Slot unused = null;
-        for (Slot s : slots.values()) {
-            if (s.holds == Holds.FUTURE && !s.used && (unused == null || s.line < unused.line
-                    || (s.line == unused.line && s.col < unused.col))) unused = s;
-        }
-        if (unused != null) {
-            throw new Rejection("UNUSED_FUTURE", "this Future is never awaited", unused.line, unused.col);
-        }
+        if (!selects) throw fail("SYNTAX", "main has no select");
+        settled(0);
         return String.join("", helpers) + "pub fnc main(): int {\n" + body + "  return " + result.code.text + ";\n}\n";
     }
 }

@@ -185,7 +185,7 @@ final class NativeAttoCollectionMemberMethodTest {
     @Test
     void lambdaBodyGetsTheValueOfACalleeThatLoops() throws Exception {
         String source = """
-                fnc up(int n): int { let mut int i = 0; while i < n { i = i + 1; } return i; }
+                fnc up(int n): int { let mut int i = 0; while i < n { set i <- i + 1; } return i; }
                 pub fnc main(): void {
                   val Fnc<int(int)> next = |int n| -> int { val int k = up(n); return k + 1; };
                   let mut Array<int> items = new Array<int>();

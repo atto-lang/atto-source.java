@@ -190,7 +190,7 @@ final class ExtensionMethodsTest {
     void callsWorkInLoopsLambdasAndConditionals() throws Exception {
         assertEquals(5, result(INC + main("""
                 let i = 0;
-                while i.inc() < 5 { i = i.inc(); }
+                while i.inc() < 5 { set i <- i.inc(); }
                 val f = |int x| -> x.inc();
                 return f(i) == 5 ? i.inc() : 0;""")));
     }

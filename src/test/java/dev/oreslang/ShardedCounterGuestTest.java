@@ -30,13 +30,13 @@ final class ShardedCounterGuestTest {
                   stdio.stdout.write(counter.value());
                   stdio.stdout.write("|");
                   val Future<void> left = cpu task {
-                    for (let i = 0; i < 4000; i = i + 1) {
+                    for (let i = 0; i < 4000; set i <- i + 1) {
                       counter.add(3);
                     }
                     return;
                   };
                   val Future<void> right = cpu task {
-                    for (let i = 0; i < 4000; i = i + 1) {
+                    for (let i = 0; i < 4000; set i <- i + 1) {
                       counter.add(-1);
                     }
                     return;

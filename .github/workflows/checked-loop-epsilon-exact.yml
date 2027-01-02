@@ -54,7 +54,7 @@ jobs:
           tree="$(git rev-parse 'HEAD^{tree}')"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object tools/ci/AttoCheckedLoopBuild.java)" = 879a2eb1e23e3acc42e35aaa70b468d7e2ecd067
+          test "$(git hash-object tools/ci/AttoCheckedLoopBuild.java)" = c83ce0e482ec2a7ad6d7f828c66f8e918402e695
           test "$(git hash-object tools/ci/AttoCheckedLoopAllocationEntry.java)" = e9285d90c56d2f4e98b1afe23380c278cac6f39d
           test "$(git hash-object tools/ci/AttoCheckedLoopEntry.java)" = 178bb1e19e83844c4c0f1d5d2d5aad0eeb9b966a
           java -version

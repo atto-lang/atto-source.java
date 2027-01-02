@@ -69,6 +69,13 @@ public final class ActorRuntime implements AutoCloseable {
     private static final int MAX_EVENT_TOPICS_PER_GROUP = 1_024;
     private static final int MAX_SUPPRESSED_CLEANUP_FAILURES = 64;
     private static final long CLOSE_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
+    /**
+     * How long close() waits for carrier threads once every actor has ended, and
+     * stop() for an actor that only needs a thread to end. Nothing holds them any
+     * more, but on a busy machine the operating system may take longer than
+     * {@link #CLOSE_WAIT_NANOS} to run them.
+     */
+    private static final long CARRIER_EXIT_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
     private static final long MAILMAN_MAX_BATCH_NANOS = TimeUnit.MILLISECONDS.toNanos(2);
     private static final int INTERNAL_CONTINUATION_SLOTS = 1_024;
     private static final int REENTRANT_SOURCE_RECEIVES = 32;
@@ -4763,6 +4770,7 @@ public final class ActorRuntime implements AutoCloseable {
         volatile java.util.concurrent.ScheduledFuture<?> deadline;
         // Guarded by the cell's lifecycleLock.
         boolean cancelIssued;
+        private long cancelledWork;
         /** Queued messages that generation N still takes: up to the last one that only it can read. */
         long oldMail;
         /** What CANCEL left of it, at the head of the queue. Under ROLL_BACK there is none at the switch. */
@@ -4780,7 +4788,7 @@ public final class ActorRuntime implements AutoCloseable {
 
         void settle(ActorUpgrade.Outcome outcome, long installedGeneration, boolean migrated, String failureType) {
             result.completeFromRuntime(new ActorUpgrade.Result(
-                    outcome, installedGeneration, rejected, migrated, failureType));
+                    outcome, installedGeneration, rejected, migrated, failureType, cancelledWork));
         }
 
         void settleCommitted() {
@@ -10840,7 +10848,7 @@ public final class ActorRuntime implements AutoCloseable {
         if (currentActor.get() != null || finalizingActor.get() != null) return;
 
         try {
-            cell.awaitFinalized(CLOSE_WAIT_NANOS);
+            cell.awaitFinalizedUnlessHeld();
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(
@@ -13260,6 +13268,51 @@ public final class ActorRuntime implements AutoCloseable {
     }
 
     /**
+     * Returns once every actor has handled all its messages and none was sent
+     * meanwhile, so that no actor has anything left to do. Actors may still
+     * send and start others during this. There is no time limit.
+     *
+     * @param meanwhile called every few milliseconds by this thread, or null
+     */
+    void awaitProgramQuiet(Runnable meanwhile) throws InterruptedException {
+        requireSupervisorContext("wait for program actors");
+        requireBlockingHostContext("wait for program actors");
+        while (true) {
+            List<ActorCell<?>> cells;
+            synchronized (runtimeLifecycleLock) { cells = List.copyOf(actors.values()); }
+            long before = acceptedMessages(cells);
+            for (ActorCell<?> cell : cells) {
+                awaitQuiet(cell.ref.ready(), meanwhile);
+                awaitQuiet(cell.drainAcceptedMessages(true), meanwhile);
+            }
+            // All were idle at the same moment if nothing was accepted and no actor appeared since the start.
+            synchronized (runtimeLifecycleLock) {
+                if (cells.containsAll(actors.values()) && acceptedMessages(cells) == before) return;
+            }
+        }
+    }
+
+    private static long acceptedMessages(List<ActorCell<?>> cells) {
+        long accepted = 0;
+        for (ActorCell<?> cell : cells) synchronized (cell.lifecycleLock) { accepted += cell.nextUserMessageSequence; }
+        return accepted;
+    }
+
+    private static void awaitQuiet(OresFuture<?> settled, Runnable meanwhile) throws InterruptedException {
+        while (!settled.isDone()) {
+            try {
+                if (meanwhile == null) settled.get();
+                else settled.get(20, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException running) {
+                // Below.
+            } catch (ExecutionException | java.util.concurrent.CancellationException ended) {
+                return; // it ended by itself, and its failure is reported elsewhere
+            }
+            if (meanwhile != null) meanwhile.run();
+        }
+    }
+
+    /**
      * Finite linked-process mailbox drain, not the embedder's general close.
      * All callbacks/waits run outside admission locks. One deadline bounds
      * the cohort. A failed drain must not become a successful process exit.
@@ -13418,6 +13471,11 @@ public final class ActorRuntime implements AutoCloseable {
                 }
             }
             if (!cell.retirementFinished()) stillRunning.add(cell.ref.id());
+        }
+        // An actor that is still running may never end, so that is reported
+        // within the short limit. Carriers without actors only have to exit.
+        if (stillRunning.isEmpty() && !interrupted) {
+            deadline = System.nanoTime() + CARRIER_EXIT_WAIT_NANOS;
         }
 
         boolean dispatchersTerminated = true;
@@ -14049,6 +14107,8 @@ public final class ActorRuntime implements AutoCloseable {
         private boolean finalized;
         private boolean finalizationReady;
         private boolean finalizationPublished;
+        /** Runs the step that sourceSchedulerClosing or finalizationPublished stands for. Guarded by lifecycleLock. */
+        private Thread endingThread;
         private boolean finalizationDeferred;
         private ActorOwnedGuestState retiringState;
         // Guarded by lifecycleLock. Even rolled-back admission excludes leaf proof.
@@ -14223,6 +14283,7 @@ public final class ActorRuntime implements AutoCloseable {
                     pending.leftMail = pending.oldMail; // rejected after the switch, and counted
                     pending.oldMail = 0;
                     toCancel = new ArrayList<>(pendingOperations);
+                    pending.cancelledWork = toCancel.size();
                 } else {
                     pendingUpgrade = null;
                 }
@@ -15470,7 +15531,7 @@ public final class ActorRuntime implements AutoCloseable {
                     sourceSchedulerClosing = true;
                     try {
                         Runnable cleanup = () -> closeSourceSchedulerOutsideLock(scheduler);
-                        Thread.ofVirtual().name("ores-actor-" + ref.id() + "-scheduler-close")
+                        endingThread = Thread.ofVirtual().name("ores-actor-" + ref.id() + "-scheduler-close")
                                 .start(topologyReceipt == null ? cleanup : topologyReceipt.auxiliary("actor_scheduler_close_virtual", cleanup));
                     } catch (VirtualMachineError | ThreadDeath fatal) {
                         sourceSchedulerClosing = false;
@@ -15602,6 +15663,7 @@ public final class ActorRuntime implements AutoCloseable {
             synchronized (lifecycleLock) {
                 if (!finalizationReady || finalizationPublished) return;
                 finalizationPublished = true;
+                endingThread = Thread.currentThread();
                 state = retiringState;
                 retiringState = null;
                 leases = List.copyOf(shardLeases);
@@ -15902,6 +15964,42 @@ public final class ActorRuntime implements AutoCloseable {
                             Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(1)));
                 }
             }
+        }
+
+        /**
+         * Waits until this actor has ended, or something has held it for
+         * {@link #CLOSE_WAIT_NANOS}. Time in which it only needs a thread does not
+         * count, up to {@link #CARRIER_EXIT_WAIT_NANOS} in all.
+         */
+        private void awaitFinalizedUnlessHeld() throws InterruptedException {
+            long begun = System.nanoTime();
+            long free = begun;
+            while (true) {
+                awaitFinalized(TimeUnit.MILLISECONDS.toNanos(25));
+                long now = System.nanoTime();
+                if (retirementFinished() || now - begun >= CARRIER_EXIT_WAIT_NANOS) return;
+                if (needsOnlyAThreadToEnd()) free = now;
+                else if (now - free >= CLOSE_WAIT_NANOS) return;
+            }
+        }
+
+        /** No turn, callback, child, open resource or missing receipt keeps this stopped actor: its next step waits for a thread. */
+        private boolean needsOnlyAThreadToEnd() {
+            List<ActorCell<?>> waitsFor;
+            synchronized (lifecycleLock) {
+                if (finalizationPublished || sourceSchedulerClosing) {
+                    return switch (endingThread.getState()) {
+                        case BLOCKED, WAITING, TIMED_WAITING -> false; // such as a callback that waits
+                        case NEW, RUNNABLE, TERMINATED -> true;
+                    };
+                }
+                if (finalizationReady) return true;
+                if (activeTurns != 0) return false;
+                if (scheduled.get()) return true;
+                waitsFor = List.copyOf(children);
+            }
+            for (ActorCell<?> child : waitsFor) if (!child.needsOnlyAThreadToEnd()) return false;
+            return !waitsFor.isEmpty();
         }
 
         private void cancelQueuedScheduleOnShutdown() {

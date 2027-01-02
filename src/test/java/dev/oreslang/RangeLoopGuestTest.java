@@ -54,12 +54,12 @@ class RangeLoopGuestTest {
 
     @Test
     void boundsAreEvaluatedOnceLeftToRightAndBindBelowArithmetic() throws Exception {
-        assertEquals(14, run("let int n = 4; for id in n - 2..=n + 1 { n = 100; sum = sum + id; }"));
+        assertEquals(14, run("let int n = 4; for id in n - 2..=n + 1 { set n <- 100; set sum <- sum + id; }"));
         String source = """
                 fnc note(int digit, int result): int { stdio.stdout.write(digit); return result; }
                 pub fnc main(): int {
                   let int passes = 0;
-                  for id in note(1, 0)..note(2, 3) { passes = passes + 1; }
+                  for id in note(1, 0)..note(2, 3) { set passes <- passes + 1; }
                   return passes;
                 }
                 """;

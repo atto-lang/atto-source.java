@@ -148,7 +148,7 @@ final class ImmutableDefaultScalarLocalTest {
         // appear to enforce immutable defaults. This positive control must
         // really execute the mutation and print 8 via the Graal guest.
         String source = "pub fnc main(): void { "
-                + "let int x = 7; x = 8; stdio.println(x); return; }";
+                + "let int x = 7; set x <- 8; stdio.println(x); return; }";
         assertDoesNotThrow(() -> TypeChecker.check(Parser.parse(source)));
         var program = Source.newBuilder(OresLanguage.ID, source,
                 "mutable-let-positive-control.ores")

@@ -114,6 +114,9 @@ public final class ActorProtocolTypestateV1 {
 
     public record ActorBinding(String actor, String protocol) { }
 
+    private static final Set<Token.Type> HEADER_ENDS =
+            Set.of(Token.Type.AS, Token.Type.LBRACE, Token.Type.SEMICOLON, Token.Type.DEFINE);
+
     /** Compiler-resolved nominal marker; never inferred from a response method. */
     public record NominalMessage(Mode mode, String responseType) { }
 
@@ -236,12 +239,12 @@ public final class ActorProtocolTypestateV1 {
         // one of the statically parsed protocols. Other ordinary interfaces
         // remain owned by the existing class/interface type checker.
         for (int i = 0; i + 2 < tokens.size(); i++) {
-            if (tokens.get(i).type() != Token.Type.DEFINE || tokens.get(i + 1).type() != Token.Type.ACTOR)
-                continue;
-            Token actor = tokens.get(i + 2);
+            // Words such as `pub` may stand between `define` and `actor`.
+            if (tokens.get(i).type() != Token.Type.ACTOR) continue;
+            Token actor = tokens.get(i + 1);
             if (actor.type() != Token.Type.IDENT) continue;
-            int limit = Math.min(tokens.size(), i + 66);
-            for (int j = i + 3; j < limit && tokens.get(j).type() != Token.Type.AS; j++) {
+            int limit = Math.min(tokens.size(), i + 65);
+            for (int j = i + 2; j < limit && !HEADER_ENDS.contains(tokens.get(j).type()); j++) {
                 if (tokens.get(j).type() != Token.Type.IMPLEMENTS || j + 1 >= limit) continue;
                 Token target = tokens.get(j + 1);
                 if (target.type() != Token.Type.IDENT || !protocolNames.contains(target.lexeme())) continue;
@@ -293,6 +296,19 @@ public final class ActorProtocolTypestateV1 {
         clean.addAll(tokens.subList(0, prefix));
         clean.addAll(tokens.subList(i, tokens.size()));
         return List.copyOf(clean);
+    }
+
+    /** The tokens without any protocol declaration. */
+    static List<Token> withoutProtocols(List<Token> tokens) {
+        List<Token> clean = new ArrayList<>(tokens.size());
+        for (int i = 0; i < tokens.size(); i++) {
+            if (i + 1 < tokens.size() && tokens.get(i).type() == Token.Type.DEFINE && word(tokens.get(i + 1), "protocol")) {
+                Cursor cursor = new Cursor(tokens, i + 2);
+                parseProtocol(cursor);
+                i = cursor.index - 1;
+            } else clean.add(tokens.get(i));
+        }
+        return clean;
     }
 
     private static final class Cursor {

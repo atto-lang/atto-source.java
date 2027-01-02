@@ -108,12 +108,12 @@ final class SharedStreamModulesTest {
                     return await h.call();
                   };
                   let mut int i = 0;
-                  while i < 20 { rt cooperate; i = i + 1; }
+                  while i < 20 { rt cooperate; set i <- i + 1; }
                   reader.cancel();
                   stdio.stdout.write(await Future.settle(reader));
                   writech ch, 7;
-                  i = 0;
-                  while i < 20 { rt cooperate; i = i + 1; }
+                  set i <- 0;
+                  while i < 20 { rt cooperate; set i <- i + 1; }
                   stdio.stdout.write(try readch ch);
                 }
                 """));

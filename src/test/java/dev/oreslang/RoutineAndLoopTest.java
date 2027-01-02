@@ -200,7 +200,7 @@ final class RoutineAndLoopTest {
                 pub routine main(): void {
                   let mut int total = 0;
                   for (const item of arr[%s]) {
-                    total = total + item;
+                    set total <- total + item;
                   }
                   stdio.stdout.write(total);
                   stdio.stdout.write(":");
@@ -217,8 +217,8 @@ final class RoutineAndLoopTest {
         String output = run("""
                 pub routine main(): void {
                   let mut int total = 0;
-                  for (let i = 0; i < 300; i = i + 1) {
-                    total = total + 1;
+                  for (let i = 0; i < 300; set i <- i + 1) {
+                    set total <- total + 1;
                   }
                   stdio.stdout.write(total);
                   stdio.stdout.write(":");
@@ -242,13 +242,13 @@ final class RoutineAndLoopTest {
                     stdio.stdout.write(item);
                   done
 
-                  for (let i = 0; i < 2; i = i + 1) do
+                  for (let i = 0; i < 2; set i <- i + 1) do
                     stdio.stdout.write(i);
                   done
 
                   let n = 0;
                   loop do
-                    n = n + 1;
+                    set n <- n + 1;
                     if n == 2 {
                       break;
                     }
@@ -308,7 +308,7 @@ final class RoutineAndLoopTest {
                   done
 
                   for let item of arr[3, 4] do
-                    item = item + 10;
+                    set item <- item + 10;
                     stdio.stdout.write(item);
                   done
                   return;
@@ -346,7 +346,7 @@ final class RoutineAndLoopTest {
                 () -> TypeChecker.check(Parser.parse("""
                         pub routine main(): void {
                           for const item of arr[1, 2] do
-                            item = item + 1;
+                            set item <- item + 1;
                           done
                           return;
                         }
@@ -469,7 +469,7 @@ final class RoutineAndLoopTest {
                   done
 
                   for const [_, let value] of arr[(9, 3), (8, 4)] {
-                    value = value + 1;
+                    set value <- value + 1;
                     stdio.stdout.write(value);
                   }
                   return;
