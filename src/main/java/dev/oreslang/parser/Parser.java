@@ -555,7 +555,7 @@ public final class Parser {
 
     /** Entry points and intrinsics with admission rules of their own in an actor body. */
     private static final java.util.Set<String> RESERVED_ACTOR_METHODS = java.util.Set.of(
-            "receive", "on_start", "tear_down", "handle_state", "handle_state_ro", "handle_state_w",
+            "receive", "on_start", "on_stop", "tear_down", "handle_state", "handle_state_ro", "handle_state_w",
             "state_ro", "state_w", "on_panic", "on_throw", "on_throws", "on_raise", "on_recover");
 
     private Ast.ModuleDecl applyTraitDefaults(Ast.ModuleDecl module) {
@@ -4416,7 +4416,7 @@ public final class Parser {
             // lifecycle/CONTROL admission rules below.
             String returnFirstActorName = peekReturnFirstCallableName();
             if (returnFirstActorName != null && java.util.Set.of(
-                    "tear_down", "handle_state", "handle_state_ro", "handle_state_w", "state_ro", "state_w", "on_panic", "on_throw",
+                    "tear_down", "on_stop", "handle_state", "handle_state_ro", "handle_state_w", "state_ro", "state_w", "on_panic", "on_throw",
                     "on_throws", "on_raise", "on_recover").contains(returnFirstActorName)) {
                 throw error(peek(), "return-first actor lifecycle/CONTROL method '"
                         + returnFirstActorName + "' is reserved; use the checked legacy hook declaration");
@@ -4424,7 +4424,7 @@ public final class Parser {
             // Reserved lifecycle and unhandled-failure methods must not be
             // silently treated as ordinary actor methods before runtime
             // teardown dispatch and typed exceptional-effect lowering exist.
-            if (check(IDENT) && peek().lexeme().equals("tear_down")) {
+            if (isContextualIdentifier("tear_down") || isContextualIdentifier("on_stop")) {
                 int lifecycleStartToken = current;
                 Ast.MethodDecl teardown = parseMethod(annotations, mods);
                 // Fail closed at admission, not after state has already been
@@ -4456,6 +4456,13 @@ public final class Parser {
                 }
                 if (methods.stream().anyMatch(m -> m.name().equals("tear_down"))) {
                     throw error(previous(), "actor tear_down may be declared only once");
+                }
+                if (teardown.name().equals("on_stop")) {
+                    teardown = new Ast.MethodDecl("tear_down", teardown.visibility(), teardown.isStatic(),
+                            teardown.isAbstract(), teardown.async(), teardown.suspends(), teardown.structural(),
+                            teardown.explicitReceiverType(), teardown.genericParameters(), teardown.parameters(),
+                            teardown.returnType(), teardown.annotations(), teardown.body(), teardown.effects(),
+                            teardown.critical());
                 }
                 methods.add(teardown);
                 continue;
@@ -4497,7 +4504,7 @@ public final class Parser {
                     }
                 }
                 if (parsed.name().equals("receive") || parsed.name().equals("on_start")
-                        || parsed.name().equals("tear_down") || isStateAccessIntrinsic(parsed.name())
+                        || parsed.name().equals("tear_down") || parsed.name().equals("on_stop") || isStateAccessIntrinsic(parsed.name())
                         || parsed.name().equals("on_panic")) {
                     throw error(criticalToken,
                             "critical actor method cannot define runtime lifecycle or intrinsics");

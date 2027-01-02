@@ -479,6 +479,7 @@ public final class SupervisorStrategy {
 
         Inventory inventory() { return inventory; }
 
+        boolean declarative() { return recovery != null; }
         boolean starting() { return starting; }
 
         private void publishInventory() {
@@ -512,6 +513,7 @@ public final class SupervisorStrategy {
             } else {
                 handle = context.runtime().spawnChild(spec.kind(), spec.policy(), spec.factory());
             }
+            if (recovery != null) handle.ref().supervisorSlot(index);
             live[index] = handle;
             bindInstance(index, spec, handle.ref(), context); // carried mail goes in before the ref is known
             children.current.put(spec.name(), handle.ref());
@@ -609,6 +611,10 @@ public final class SupervisorStrategy {
             children.nested.remove(spec.name());
             if (notice.failureKind() == ActorRuntime.ActorFailureKind.HOST_FATAL) {
                 throw new FatalChildFailureException(spec.name());
+            }
+            if (context.self().treeDraining()) {
+                instances[failed].end();
+                return;
             }
             Decision decision = recovery == null ? Decision.DEFAULT : recovery.decide(notice.failureKind());
             // A terminal notice can beat the failed READY callback to CONTROL.
@@ -724,6 +730,7 @@ public final class SupervisorStrategy {
 
         /** Only called on a runtime wakeup, never from DATA or a child's finalizer. */
         void resumeRestarts(ActorRuntime.ActorContext<M> context, BooleanSupplier controlPending) {
+            if (context.self().treeDraining()) return;
             if (waiting != null) {
                 if (!waiting.isDone()) return;
                 if (waiting.isCompletedExceptionally()) {

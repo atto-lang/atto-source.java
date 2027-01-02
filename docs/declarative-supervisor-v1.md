@@ -104,3 +104,21 @@ Guest traces inject a division failure and check replacement identity,
 stale references, outputs, restart counts, escalation and memory retirement.
 The budget boundary tests inject a monotonic clock. Delay tests exercise
 the runtime timer. Latches hold initial and replacement children before READY.
+
+## Ordered shutdown
+
+An actor may declare a synchronous zero-argument `on_stop() -> void` or
+`tear_down() -> void`. Both names select the same lifecycle hook. Declaring
+both fails admission. Replacements execute startup again with the original
+arguments. The supervisor's panic hook handles a terminal failure only while
+the tree is running.
+
+The linked executable drains the tree on exit. Embedded hosts can cast the
+linked unit to `DeclarativeSupervisor.Owner` and call
+`supervision().orElseThrow().shutdown(Duration.ofSeconds(5))` outside actor
+and scheduler turns. This seals admission across the subtree, drains accepted
+messages and retires descendants before parents in reverse sibling order.
+The host waits for physical retirement. A timeout leaves the tree sealed
+and reports incomplete shutdown. A host can retry the join. A failed hook
+surfaces as a failed shutdown. General context close remains a cancellation
+path. No new force-kill authority is granted.
