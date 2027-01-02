@@ -1187,7 +1187,11 @@ public final class ActorRuntime implements AutoCloseable {
         private final ActorKind actorKind;
 
         private ActorTerminatedException(ActorId actorId, ActorKind actorKind, Throwable cause) {
-            super("actor " + actorId + " (" + actorKind + ") is terminated", cause);
+            this(actorId, actorKind, "actor " + actorId + " (" + actorKind + ") is terminated", cause);
+        }
+
+        private ActorTerminatedException(ActorId actorId, ActorKind actorKind, String message, Throwable cause) {
+            super(message, cause);
             this.actorId = actorId;
             this.actorKind = actorKind;
         }
@@ -16346,6 +16350,12 @@ public final class ActorRuntime implements AutoCloseable {
             return observerSnapshot;
         }
 
+        /** What get_ready() and await spawn report if nothing failed, but the actor never got ready. */
+        private ActorTerminatedException stoppedBeforeReady() {
+            return codeActorType == null ? new ActorTerminatedException(ref.id(), kind, null)
+                    : new ActorTerminatedException(ref.id(), kind, "actor " + codeActorType + " stopped before it was ready", null);
+        }
+
         /** What a program reads about the failure of one of its actors; null for an actor of the host. */
         private String sourceFailureText(Throwable terminal, ActorFailureNotice notice) {
             if (codeActorType == null) return null;
@@ -16893,7 +16903,7 @@ public final class ActorRuntime implements AutoCloseable {
             if (!ref.readyFuture.isDone()) {
                 ref.readyFuture.failFromRuntime(
                         terminal == null
-                                ? new ActorTerminatedException(ref.id(), kind, null)
+                                ? stoppedBeforeReady()
                                 : observerFailure);
             }
             if (terminal == null) ref.doneFuture.completeFromRuntime(null);
@@ -17584,7 +17594,7 @@ public final class ActorRuntime implements AutoCloseable {
                     if (startWaits && !startupCancelled) {
                         // Ready when its on_start is done, see runHook.
                     } else if (startupCancelled) {
-                        ref.readyFuture.failFromRuntime(terminated(ref));
+                        ref.readyFuture.failFromRuntime(stoppedBeforeReady());
                     } else {
                         ref.readyFuture.completeFromRuntime(null);
                     }

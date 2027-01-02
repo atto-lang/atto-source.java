@@ -276,12 +276,12 @@ final class ActorWaitingHooksTest {
                   await process.sleep_async(200);
                   w.stop();
                   val ready = trap! await w.get_ready();
-                  if ready.is_ok() { stdio.println("ready"); }
+                  do match ready over on Ok -> { stdio.println("ready"); } on Err(e) -> { stdio.println(e.message); } end
                   val over_now = trap! await w.get_done();
                   stdio.println("done");
                   return 7;
                 }
-                """, "start cleanup", "done");
+                """, "start cleanup", "actor Worker stopped before it was ready", "done");
     }
 
     @Test
