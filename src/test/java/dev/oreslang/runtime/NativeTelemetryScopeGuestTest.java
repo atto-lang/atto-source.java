@@ -67,27 +67,27 @@ final class NativeTelemetryScopeGuestTest {
         Path guest = Files.createTempFile("atto-telemetry-batch-", ".atto");
         try {
             Files.writeString(guest, """
-                    import module telemetry from "ores.std/telemetry";
+                    import module spans from alloc.spans;
                     pub routine main(): void {
-                      val batch = telemetry.span_batch(2);
-                      val first = telemetry.completed_span(
+                      let mut batch = spans.span_batch(2);
+                      val first = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "1111111111111111", "",
-                        201, 2, 1000, 1100, 200, false);
-                      val second = telemetry.completed_span(
+                        "1111111111111111", "", "HTTP SERVER",
+                        2, 1000, 1100, false);
+                      val second = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "2222222222222222", "1111111111111111",
-                        501, 1, 1010, 1090, 0, false);
-                      val third = telemetry.completed_span(
+                        "2222222222222222", "1111111111111111", "Actor.receive",
+                        1, 1010, 1090, false);
+                      val third = spans.finished_span(
                         "0123456789abcdef0123456789abcdef",
-                        "3333333333333333", "2222222222222222",
-                        200, 3, 1020, 1080, 200, false);
-                      stdio.println(batch.offer(first));
-                      stdio.println(batch.offer(second));
-                      stdio.println(batch.offer(third));
+                        "3333333333333333", "2222222222222222", "HTTP CLIENT",
+                        3, 1020, 1080, false);
+                      stdio.println(batch.offer(take! first));
+                      stdio.println(batch.offer(take! second));
+                      stdio.println(batch.offer(take! third));
                       stdio.println(batch.count());
                       stdio.println(batch.dropped_count());
-                      stdio.println(batch.at(1).parent_span_id);
+                      stdio.println(batch.at(1).parent_id);
                       return;
                     }
                     """);
