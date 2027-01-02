@@ -508,6 +508,112 @@ final class SourceActorUpgradeTrialGuestTest {
         assertTrue(other.awaitTermination(10, TimeUnit.SECONDS));
     }
 
+    /** It goes for another actor too: the oldest first, and only if that is enough (atto-spec chapter 27 rule 26). */
+    @Test void keptStatesMakeRoomForAnotherActor() throws Exception {
+        context.close();
+        long limit = 16 << 20;
+        context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).arguments(OresLanguage.ID, new String[] {
+                "--ores-capabilities=STDOUT,ACTOR_SPAWN,SHARED_MEMORY,HOT_CODE_LOAD", "--ores-max-heap-bytes=" + limit}).build();
+        String field = "let int count: 0\n    let String text: \"\"", adds = "s.count = s.count + mail.value;";
+        start(V1.replace("let int count: 0", field).replace(adds, adds + " s.text = \"" + "x".repeat(100_000) + "\";"),
+                V2.replace("let int count: 0", field).replace(adds, adds + " s.text = \"\";"));
+        var older = ref;
+        assertEquals(5, answer(5L));
+        assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ActorUpgrade.source_checkpoint(new Code("older", v2))).outcome());
+        ref = actors.spawnProgramActor(ActorRuntime.ActorKind.SHARED, new Code("v1", v1), "Counter", List.of(), Map.of());
+        var newer = ref;
+        try {
+            assertEquals(5, answer(5L));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ActorUpgrade.source_checkpoint(new Code("newer", v2))).outcome());
+            assertEquals(0, actors.changesOnTrial(older));
+            assertEquals(0, actors.changesOnTrial(newer));
+
+            IsolatePolicy policy = new IsolatePolicy(java.util.Set.of(IsolatePolicy.Capability.SHARED_MEMORY), limit, 16, Duration.ofSeconds(20), false);
+            OresFuture<String> seen = new OresFuture<>();
+            var other = actors.<String>spawnSharedTrusted(policy, factory -> (mail, on) -> {
+                // More than both kept states could give, and within its own limit.
+                try { on.heap().region(Math.toIntExact(limit - actors.actorMemoryBytes() + 250_000)); seen.completeFromRuntime("too much"); }
+                catch (IllegalStateException full) {
+                    long both = Math.min(actors.changesOnTrial(older), actors.changesOnTrial(newer));
+                    // Now one of them is enough.
+                    on.heap().region(Math.toIntExact(limit - actors.actorMemoryBytes() + 50_000));
+                    seen.completeFromRuntime("refused with " + both + ", then " + actors.changesOnTrial(older) + " and " + actors.changesOnTrial(newer));
+                }
+            });
+            other.send("take");
+            assertEquals("refused with 0, then -1 and 0", seen.get(10, TimeUnit.SECONDS));
+            awaitTold("older has no memory for it");
+            assertEquals(List.of("older keeps v1", "newer keeps v1", "older keeps nothing", "older has no memory for it"), told);
+            assertTrue(actors.actorMemoryBytes() <= limit);
+            other.stop();
+            assertTrue(other.awaitTermination(10, TimeUnit.SECONDS));
+            // The older one is no longer on trial: its code ends it. The newer one still goes back.
+            ref = newer;
+            fail(3L);
+            awaitTold("newer back to v1, lost 0");
+            ref = older;
+            assertEquals(1006, answer(1L));
+            fail(3L);
+            ends();
+        } finally {
+            newer.stop();
+            assertTrue(newer.awaitTermination(10, TimeUnit.SECONDS));
+            ref = older;
+        }
+        assertEquals(0, actors.actorMemoryBytes(), "every charge is returned once");
+    }
+
+    /** Memory runs short just while actors fail and go back. Each of them goes back or ends, and nothing stays charged. */
+    @Test void keptStatesAreTakenWhileActorsGoBack() throws Exception {
+        context.close();
+        long limit = 16 << 20;
+        context = Context.newBuilder(OresLanguage.ID).allowAllAccess(true).arguments(OresLanguage.ID, new String[] {
+                "--ores-capabilities=STDOUT,ACTOR_SPAWN,SHARED_MEMORY,HOT_CODE_LOAD", "--ores-max-heap-bytes=" + limit}).build();
+        String field = "let int count: 0\n    let String text: \"\"", adds = "s.count = s.count + mail.value;";
+        start(V1.replace("let int count: 0", field).replace(adds, adds + " s.text = \"" + "x".repeat(50_000) + "\";"),
+                V2.replace("let int count: 0", field).replace(adds, adds + " s.text = \"\";"));
+        ref.stop();
+        assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+        List<ActorRuntime.ActorRef<Object>> all = new java.util.ArrayList<>();
+        for (int i = 0; i < 24; i++) {
+            ref = actors.spawnProgramActor(ActorRuntime.ActorKind.SHARED, new Code("old" + i, v1), "Counter", List.of(), Map.of());
+            all.add(ref);
+            assertEquals(5, answer(5L));
+            assertEquals(ActorUpgrade.Outcome.COMMITTED, upgrade(ActorUpgrade.source_checkpoint(new Code("new" + i, v2))).outcome());
+        }
+        IsolatePolicy policy = new IsolatePolicy(java.util.Set.of(IsolatePolicy.Capability.SHARED_MEMORY), limit, 16, Duration.ofSeconds(20), false);
+        OresFuture<Integer> done = new OresFuture<>();
+        var other = actors.<String>spawnSharedTrusted(policy, factory -> (mail, on) -> {
+            on.heap().region(Math.toIntExact(limit - actors.actorMemoryBytes() - 100_000));
+            int got = 0;
+            for (long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1500); System.nanoTime() < end; Thread.sleep(2)) {
+                try { on.heap().region(20_000); got++; }
+                catch (IllegalStateException full) { /* nothing is left to take just now */ }
+            }
+            done.completeFromRuntime(got);
+        });
+        for (var one : all.subList(0, 23)) { ref = one; fail(3L); }
+        other.send("take");
+        assertTrue(done.get(20, TimeUnit.SECONDS) > 5, "kept states have made room");
+        other.stop();
+        assertTrue(other.awaitTermination(10, TimeUnit.SECONDS));
+        awaitTold("new23 has no memory for it"); // this one has not failed yet
+        ref = all.get(23);
+        fail(3L);
+        for (int i = 0; i < all.size(); i++) {
+            String name = "new" + i;
+            for (long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    told.stream().noneMatch(line -> line.equals(name + " ended") || line.startsWith(name + " back to old")); Thread.sleep(5))
+                assertTrue(System.nanoTime() < end, () -> name + " neither went back nor ended: " + told);
+            ref = all.get(i);
+            if (!told.contains(name + " ended")) assertEquals(6, answer(1L), name);
+            ref.stop();
+            assertTrue(ref.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertTrue(told.contains("new23 ended"), told::toString);
+        assertEquals(0, actors.actorMemoryBytes(), "every charge is returned once");
+    }
+
     @Test void withoutATrialNothingIsKept() throws Exception {
         start(V1, V2);
         actors.upgradeTrial(0, Duration.ZERO);
