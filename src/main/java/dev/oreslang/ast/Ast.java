@@ -343,6 +343,14 @@ public final class Ast {
             arguments = List.copyOf(arguments);
         }
         public static TypeRef simple(String name) { return new TypeRef(name, List.of(), false); }
+        /**
+         * {@code ~{x: int}} or {@code structural {x: int}} as a type alias target:
+         * an open shape (atto-spec TDS-05). A parameter records openness on
+         * {@link Param#structural()} instead; type checking rejects this alias
+         * until alias expansion can carry it.
+         */
+        public static final String OPEN_SHAPE = "$open_shape$";
+        public static TypeRef openShape(TypeRef shape) { return new TypeRef(OPEN_SHAPE, List.of(shape), false); }
         /** The result {@code : this}: the method gives back the object it was called on. */
         public static TypeRef receiver() { return simple("$this"); }
         public boolean isReceiver() { return name.equals("$this"); }

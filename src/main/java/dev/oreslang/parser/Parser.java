@@ -1357,7 +1357,7 @@ public final class Parser {
                     validateOnlyVisibilityModifiers(modifiers, "type aliases");
                     rejectCallableStructuralAnnotation(annotations, "type aliases");
                     rejectDiscardedDeclarationAnnotations(annotations, "type aliases");
-                    rootDeclarations.add(recordVisibility(parseTypeAlias(modifiers.visibility), modifiers));
+                    rootDeclarations.add(recordVisibility(parseTypeAlias(modifiers.visibility, true), modifiers));
                     continue;
                 }
                 if (hasDirectStructAttachment()) {
@@ -2425,7 +2425,7 @@ public final class Parser {
                 validateOnlyVisibilityModifiers(modifiers, "type aliases");
                 rejectCallableStructuralAnnotation(annotations, "type aliases");
                 rejectDiscardedDeclarationAnnotations(annotations, "type aliases");
-                return recordVisibility(parseTypeAlias(modifiers.visibility), modifiers);
+                return recordVisibility(parseTypeAlias(modifiers.visibility, true), modifiers);
             }
             if (hasDirectStructAttachment()) {
                 validateOnlyVisibilityModifiers(modifiers, "attached struct declarations");
@@ -2552,7 +2552,7 @@ public final class Parser {
             validateOnlyVisibilityModifiers(modifiers, "type aliases");
             rejectCallableStructuralAnnotation(annotations, "type aliases");
             rejectDiscardedDeclarationAnnotations(annotations, "type aliases");
-            return recordVisibility(parseTypeAlias(modifiers.visibility), modifiers);
+            return recordVisibility(parseTypeAlias(modifiers.visibility, false), modifiers);
         }
         if (isBindingKind(peek().type())) {
             validateOnlyVisibilityModifiers(modifiers, "module bindings");
@@ -5805,7 +5805,12 @@ public final class Parser {
         return recordVisibility(alias, after);
     }
 
-    private Ast.TypeAliasDecl parseTypeAlias(Ast.Visibility visibility) {
+    /**
+     * {@code defined} is true after {@code define}: there {@code define type X as T;}
+     * means the same as {@code define type X = T;} (atto-spec
+     * decisions/2027-01-01-type-definitions-and-bare-shapes.md, TDS-01).
+     */
+    private Ast.TypeAliasDecl parseTypeAlias(Ast.Visibility visibility, boolean defined) {
         // The contextual marker must be followed by a name. In particular,
         // legacy declarations such as `type alias = int;` continue to use
         // "alias" as their actual identifier rather than a new reserved word.
@@ -5815,8 +5820,15 @@ public final class Parser {
         List<String> generics = parseGenericParameters();
         if (namedAlias) {
             consume(AS, "expected 'as' after named type alias");
-        } else {
-            consume(EQUAL, "expected '=' in type alias");
+        } else if (!(defined && match(AS))) {
+            consume(EQUAL, defined ? "expected '=' or 'as' in type alias" : "expected '=' in type alias");
+        }
+        if ((check(TILDE) || check(STRUCTURAL) || isContextualIdentifier("structural")) && checkNext(LBRACE)) {
+            // TDS-05: `~{x: int}` and `structural {x: int}` name an open shape.
+            advance();
+            Ast.TypeRef shape = parseTypeAtom();
+            consumeStatementTerminator("type alias should end with ';'");
+            return new Ast.TypeAliasDecl(name, visibility, generics, Ast.TypeRef.openShape(shape));
         }
         boolean directStruct = check(STRUCT) && checkNext(LBRACE);
         Ast.TypeRef target = enclosedType(this::parseAliasTarget);

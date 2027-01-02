@@ -1827,6 +1827,10 @@ public final class TypeChecker {
                     putQualified(interfaces, ambiguousInterfaces, module.name(), iface.name(), iface, "interface");
                     interfaceOwners.put(iface, module.name());
                 } else if (decl instanceof Ast.TypeAliasDecl alias) {
+                    if (alias.target().name().equals(Ast.TypeRef.OPEN_SHAPE))
+                        throw new IllegalArgumentException("E_SURFACE_NOT_LOWERED: type alias '" + alias.name()
+                                + "' names an open shape (~{...}); this compiler accepts ~{...} on a parameter "
+                                + "but cannot yet carry it through an alias");
                     rejectReservedSymbolTypeName(alias.name(), "type alias");
                     putQualified(typeAliases, ambiguousTypeAliases, module.name(), alias.name(), alias, "type alias");
                     typeAliasOwners.put(alias, module.name());
