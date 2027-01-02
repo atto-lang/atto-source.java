@@ -16020,7 +16020,9 @@ public final class Parser {
                     if (check(RPAREN)) throw error(peek(), "E_RECORD_FIELD: expected item after Record marker");
                     return parseParenthesizedRecord(true);
                 }
-                if (startsParenthesizedRecordItem() || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem())) return parseParenthesizedRecord(false);
+                if ((startsParenthesizedRecordItem() && !startsGroupedPunCall())
+                        || (startsInlinePairRecordItem() && pairPrefixHasNamedRecordItem()))
+                    return parseParenthesizedRecord(false);
             }
             Ast.Expr first = parseBareInvocationRoot(true);
             if (match(COMMA)) {
@@ -17371,6 +17373,13 @@ public final class Parser {
     private boolean startsParenthesizedRecordItem() {
         return ((check(IDENT) || check(STRING)) && (checkNext(EQUAL) || checkNext(COLON)))
                 || (check(COLON) && checkNext(IDENT));
+    }
+
+    // (f :x) and (f :x, :y) are existing Records. Only a second whitespace-
+    // separated item, as in (f :x :y), rules out the Record interpretation.
+    private boolean startsGroupedPunCall() {
+        return check(IDENT) && checkNext(COLON)
+                && startsNamedLineItem(current + 1, 0) && startsNamedLineItem(current + 3, 0);
     }
 
     private boolean startsInlinePairRecordItem() {

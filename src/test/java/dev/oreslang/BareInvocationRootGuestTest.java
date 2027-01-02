@@ -57,6 +57,17 @@ final class BareInvocationRootGuestTest {
         OresCompiler.parseAndTypeCheckStrictAtto(external.replace("combine b=2 :a", "combine(b=2, :a);"));
     }
 
+    @Test void groupedPunsPreserveGenericParameterOrder() {
+        assertEquals(42, runSource("""
+            fnc pick<T,U>(T first, U second): U { return second; }
+            pub fnc main(): int {
+                val first="api.com"; val second=true;
+                if ((pick :second :first)) { return 42; }
+                return 0;
+            }
+            """));
+    }
+
     @Test void genericAndConstructorBindings() {
         assertEquals(42, runSource("""
             fnc identity<T>(T value): T { return value; }

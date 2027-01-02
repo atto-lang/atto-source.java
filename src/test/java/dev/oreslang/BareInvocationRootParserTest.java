@@ -60,6 +60,19 @@ final class BareInvocationRootParserTest {
         }
     }
 
+    @Test void groupedLeadingPunRequiresAnotherItemToDisambiguateRecords() {
+        for (String[] forms : List.of(
+                new String[]{"(add :b :a)", "add(:b, :a)"},
+                new String[]{"(add :b a: 4)", "add(:b, a: 4)"},
+                new String[]{"(add :b a=4)", "add(:b, a=4)"},
+                new String[]{"(add :b)", "(add: b)"},
+                new String[]{"(add :b, :a)", "(add: b, a: a)"},
+                new String[]{"(:b, :a)", "(b: b, a: a)"})) {
+            assertEquals(Parser.parseStrictAtto(source("return " + forms[1] + ";")),
+                    Parser.parseStrictAtto(source("return " + forms[0] + ";")), forms[0]);
+        }
+    }
+
     @Test void sourceUnitRetainsArgumentGaps() {
         for (String unit : List.of("app.atto", "app.ores", "")) {
             assertEquals(Parser.parseSourceUnit(source("return add(40, b=2);"), unit),
